@@ -237,13 +237,56 @@ export function AssertAppPackageNamesUnique(
       const here = `${member.Name}/${pkg.RelPath}`;
       const other = owners.get(name);
       if (other !== undefined && (isApp || appNames.includes(name))) {
-        throw new Error(`--apps: package name '${name}' is declared by both ${other} and ${here} — app-shell names must be unique across the workspace`);
+        throw new Error(`--apps: package name '${name}' is declared by both ${other} and ${here} — app-shell names must be unique across the workspace (if this shell replaces the other, remove that one with --drop <member>=<path>)`);
       }
       if (other === undefined) owners.set(name, here);
       if (isApp) appNames.push(name);
     }
   }
   return appNames;
+}
+
+/**
+ * `--drop <member>=<path>[,<path>]`: removes named packages from a member, for the case where an
+ * `--apps` shell replaces one. A distribution host (an `mj install` repo whose `apps/MJAPI` and
+ * `apps/MJExplorer` are named `mj_api` / `mj_explorer`) collides with the MJ monorepo's own dev
+ * shells of the same names, and {@link AssertAppPackageNamesUnique} rightly refuses that; dropping
+ * the MJ shells is the explicit statement of which side runs. Each path must be a package the
+ * member's own globs enumerate (exact relative path, no globs), so a typo throws instead of
+ * dropping nothing. A dropped package leaves the member's package list (and with it the lockfile
+ * importers, overrides and devDependency union) and gains a `!<path>` negation in the yaml. Pure.
+ */
+export function DropMemberPackages(
+  members: readonly CandidateRepo[],
+  drops: ReadonlyMap<string, readonly string[]>
+): { Members: CandidateRepo[]; Dropped: string[] } {
+  const byName = new Map(members.map((m) => [m.Name, m] as const));
+  for (const name of drops.keys()) {
+    if (!byName.has(name)) throw new Error(`--drop ${name}: not a member (check the directory name)`);
+  }
+  const dropped: string[] = [];
+  const result = members.map((member) => {
+    const paths = drops.get(member.Name);
+    if (!paths || paths.length === 0) return member;
+    const wanted = new Set<string>();
+    for (const raw of paths) {
+      const rel = raw.trim().replace(/\/+$/, '');
+      if (rel.length === 0 || rel.startsWith('!') || rel.startsWith('/') || rel.includes('*') || rel.split('/').includes('..')) {
+        throw new Error(`--drop ${member.Name}=${raw}: give a package directory relative to the member root, without globs, '!' or '..'`);
+      }
+      if (!member.Packages.some((pkg) => pkg.RelPath === rel)) {
+        throw new Error(`--drop ${member.Name}=${rel}: not a package of ${member.Name} (its workspace globs do not enumerate it)`);
+      }
+      wanted.add(rel);
+    }
+    for (const rel of wanted) dropped.push(`${member.Name}/${rel}`);
+    return {
+      ...member,
+      Packages: member.Packages.filter((pkg) => !wanted.has(pkg.RelPath)),
+      WorkspaceGlobs: [...member.WorkspaceGlobs, ...[...wanted].map((rel) => `!${rel}`)],
+    };
+  });
+  return { Members: result, Dropped: dropped };
 }
 
 /** A YAML mapping key: bare when it is a plain identifier (the pnpm setting names), single-quoted otherwise. */

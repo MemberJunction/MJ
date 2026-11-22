@@ -35,6 +35,7 @@ import {
   SENTINEL_MARKER,
   SHELL_PROVIDED_PEERS,
   AssertAppPackageNamesUnique,
+  DropMemberPackages,
 } from '../lib/dev-workspace/build.js';
 import type { CandidateRepo, MemberPackageInfo, MemberPackageJson } from '../lib/dev-workspace/types.js';
 
@@ -159,6 +160,38 @@ describe('BuildWorkspaceYaml', () => {
     // two ordinary (non-app) packages sharing a name is not this guard's business
     const plain = [repo('A', { Packages: [pkg('packages/x', 'dup')] }), repo('B', { Packages: [pkg('packages/y', 'dup')] })];
     expect(AssertAppPackageNamesUnique(plain)).toEqual([]);
+  });
+
+  it('DropMemberPackages lets a host shell replace the MJ dev shell it collides with', () => {
+    const pkg = (rel: string, name: string) => ({ RelPath: rel, PackageJson: { name } });
+    const mj = repo('MJ', {
+      Reasons: ['mj-monorepo'],
+      WorkspaceGlobs: ['packages/*'],
+      Packages: [pkg('packages/MJAPI', 'mj_api'), pkg('packages/MJExplorer', 'mj_explorer'), pkg('packages/MJCore', '@memberjunction/core')],
+    });
+    const host = repo('AGRiP-MJ', { AppGlobs: ['apps/MJAPI', 'apps/MJExplorer'], Packages: [pkg('apps/MJAPI', 'mj_api'), pkg('apps/MJExplorer', 'mj_explorer')] });
+    // without the drop the collision guard still refuses, and now says how to resolve it
+    expect(() => AssertAppPackageNamesUnique([host, mj])).toThrow(/'mj_api'.*--drop/);
+
+    const { Members, Dropped } = DropMemberPackages([host, mj], new Map([['MJ', ['packages/MJAPI', 'packages/MJExplorer/']]]));
+    expect(Dropped).toEqual(['MJ/packages/MJAPI', 'MJ/packages/MJExplorer']);
+    const droppedMj = Members.find((m) => m.Name === 'MJ')!;
+    expect(droppedMj.Packages.map((p) => p.RelPath)).toEqual(['packages/MJCore']);
+    expect(Members.find((m) => m.Name === 'AGRiP-MJ')).toBe(host); // untouched members are returned as-is
+    expect(AssertAppPackageNamesUnique(Members)).toEqual(['mj_api', 'mj_explorer']);
+    const yaml = BuildWorkspaceYaml(Members);
+    expect(yaml).toContain("  - '!MJ/packages/MJAPI'");
+    expect(yaml).toContain("  - '!MJ/packages/MJExplorer'");
+    expect(yaml).toContain("  - 'AGRiP-MJ/apps/MJAPI'");
+  });
+
+  it('DropMemberPackages refuses a path that is not one of the member\'s packages, a glob, or an unknown member', () => {
+    const mj = repo('MJ', { Packages: [{ RelPath: 'packages/MJAPI', PackageJson: { name: 'mj_api' } }] });
+    expect(() => DropMemberPackages([mj], new Map([['MJ', ['packages/MJAPl']]]))).toThrow(/not a package of MJ/);
+    expect(() => DropMemberPackages([mj], new Map([['MJ', ['packages/*']]]))).toThrow(/without globs/);
+    expect(() => DropMemberPackages([mj], new Map([['MJ', ['../x']]]))).toThrow(/without globs/);
+    expect(() => DropMemberPackages([mj], new Map([['Nope', ['packages/MJAPI']]]))).toThrow(/--drop Nope: not a member/);
+    expect(DropMemberPackages([mj], new Map()).Members[0]).toBe(mj);
   });
 
   // pnpm 10 honours overrides / patches / peer rules ONLY in pnpm-workspace.yaml — a
