@@ -26,6 +26,7 @@ import { TaskGraphActionRunner } from './TaskGraphActionRunner.js';
 import { TaskGraphAgentRunner } from './TaskGraphAgentRunner.js';
 import { randomBytes } from 'node:crypto';
 import { DurableEntityActionTaskSubmitter } from './DurableEntityActionTaskSubmitter.js';
+import { DispatcherConfigOverrides, type TaskGraphDispatcherSettings } from '../taskGraphDispatcherConfig.js';
 import { TaskGraphContinuationDeliverer } from './TaskGraphContinuationDeliverer.js';
 import { PubSubManager } from '../generic/PubSubManager.js';
 import { TaskGraphFrameBroadcaster } from '../resolvers/TaskGraphFrameResolver.js';
@@ -57,6 +58,7 @@ export async function StartTaskGraphDispatcher(
     pool: sql.ConnectionPool,
     contextUser: UserInfo,
     instanceID?: string,
+    settings: TaskGraphDispatcherSettings = {},
 ): Promise<TaskGraphDispatcher> {
     LoadTaskGraphOperations();
 
@@ -72,7 +74,11 @@ export async function StartTaskGraphDispatcher(
         // id defeats every `ClaimedBy=@me` guard at once: A's heartbeat renews B's lease, and A's
         // stale terminal write lands over B's live execution. An explicit `instanceID` still wins,
         // for hosts that have a real identity to supply.
-        { InstanceID: instanceID ?? defaultInstanceID() },
+        {
+            InstanceID: instanceID ?? defaultInstanceID(),
+            // mj.config.cjs `taskGraphDispatcher`; unset keys keep the dispatcher's defaults.
+            ...DispatcherConfigOverrides(settings),
+        },
         // Without this the dispatcher had nowhere to deliver: a finished graph logged its outcome,
         // marked itself delivered, and said nothing to the conversation that asked for it.
         new TaskGraphContinuationDeliverer(providerFactory, contextUser, pubSub),
