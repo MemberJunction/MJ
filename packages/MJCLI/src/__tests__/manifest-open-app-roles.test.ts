@@ -21,5 +21,6 @@ describe('ReadConfiguredOpenAppPackageRoles', () => {
     it('gives empty roles when nothing is configured', () => {
         expect(ReadConfiguredOpenAppPackageRoles(undefined)).toEqual({ Server: [], Client: [] });
         expect(ReadConfiguredOpenAppPackageRoles({})).toEqual({ Server: [], Client: [] });
+        expect(ReadConfiguredOpenAppPackageRoles({ server: [{}], client: [{ PackageName: '' }] })).toEqual({ Server: [], Client: [] });
     });
 });

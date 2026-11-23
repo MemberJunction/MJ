@@ -233,12 +233,11 @@ export interface ConfiguredOpenAppPackageRoles {
  * roles that cover published installs, whose packages ship no `mj-app.json`.
  */
 export function ReadConfiguredOpenAppPackageRoles(
-    dynamicPackages: { server?: Array<{ PackageName: string }>; client?: Array<{ PackageName: string }> } | undefined,
+    dynamicPackages: { server?: Array<{ PackageName?: string }>; client?: Array<{ PackageName?: string }> } | undefined,
 ): ConfiguredOpenAppPackageRoles {
-    return {
-        Server: (dynamicPackages?.server ?? []).map((e) => e.PackageName),
-        Client: (dynamicPackages?.client ?? []).map((e) => e.PackageName),
-    };
+    const names = (entries: Array<{ PackageName?: string }> | undefined): string[] =>
+        (entries ?? []).map((e) => e.PackageName).filter((n): n is string => typeof n === 'string' && n.length > 0);
+    return { Server: names(dynamicPackages?.server), Client: names(dynamicPackages?.client) };
 }
 
 /** @deprecated Use {@link ApplyOpenAppClientBootstrapBlock}. */
