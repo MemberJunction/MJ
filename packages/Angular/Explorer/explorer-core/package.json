@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "test": "vitest run",
-    "prebuild": "node ../../../../packages/MJCLI/bin/run.js codegen manifest --exclude-packages @memberjunction --appDir ../../../../packages/MJExplorer --output /dev/null --lazy-config ./src/generated/lazy-feature-config.ts || echo 'Warning: workspace CLI not built yet (build @memberjunction/cli first), using existing lazy-feature-config'",
+    "prebuild": "node ../../../../packages/MJCLI/bin/run.js codegen manifest --exclude-packages @memberjunction --appDir ../../../../packages/MJExplorer --output /dev/null --lazy-config ./src/generated/lazy-feature-config.ts || echo 'Warning: lazy-feature-config was not regenerated (the workspace CLI is not built, or MJExplorer dependencies are not installed; see above), using the existing file'",
     "build": "ngc",
     "watch": "ngc -w",
     "test:types": "tsc --noEmit -p tsconfig.spec.json"

@@ -220,6 +220,26 @@ export function ReadConfiguredPublicPages(): OpenAppPublicPageEntry[] {
     return (GetOptionalConfig()?.publicPages ?? []).filter(isCompletePublicPage);
 }
 
+/** Package names per side, from mj.config `dynamicPackages` — the shape the manifest generator takes. */
+export interface ConfiguredOpenAppPackageRoles {
+    Server: string[];
+    Client: string[];
+}
+
+/**
+ * The Open App package roles mj.config records for installed apps (`dynamicPackages.server` /
+ * `.client`). The manifest walk never follows a server package's dependency on a client-only
+ * package (a server that depends on its client bundle only to locate an asset), and these are the
+ * roles that cover published installs, whose packages ship no `mj-app.json`.
+ */
+export function ReadConfiguredOpenAppPackageRoles(
+    dynamicPackages: { server?: Array<{ PackageName?: string }>; client?: Array<{ PackageName?: string }> } | undefined,
+): ConfiguredOpenAppPackageRoles {
+    const names = (entries: Array<{ PackageName?: string }> | undefined): string[] =>
+        (entries ?? []).map((e) => e.PackageName).filter((n): n is string => typeof n === 'string' && n.length > 0);
+    return { Server: names(dynamicPackages?.server), Client: names(dynamicPackages?.client) };
+}
+
 /** @deprecated Use {@link ApplyOpenAppClientBootstrapBlock}. */
 export function applyOpenAppClientBootstrapBlock(content: string, clientEntries: OpenAppClientEntry[]): string {
     return ApplyOpenAppClientBootstrapBlock(content, clientEntries);
@@ -344,6 +364,7 @@ generate a supplemental manifest covering only your own application classes.`;
             scanDist,
             lazyConfigPath: lazyConfig,
             strict: flags.strict,
+            OpenAppPackageRoles: ReadConfiguredOpenAppPackageRoles(GetOptionalConfig()?.dynamicPackages),
         });
 
         if (!result.success) {
