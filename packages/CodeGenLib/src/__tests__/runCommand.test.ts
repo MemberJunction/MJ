@@ -27,6 +27,7 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     resolveDbPlatformFromEnv: vi.fn().mockReturnValue(undefined),
 }));
 
+import treeKill from 'tree-kill';
 import { RunCommandsBase, FormatCommandFailureDetail } from '../Misc/runCommand';
 import type { CommandExecutionResult } from '../Misc/runCommand';
 
@@ -113,6 +114,19 @@ describe('RunCommandsBase', () => {
     describe('runCommand', () => {
         it('should be a function', () => {
             expect(typeof runner.runCommand).toBe('function');
+        });
+
+        it('reports a command whose working directory does not exist as failed, without spawning or killing anything', async () => {
+            // The default AFTER commands are MJ-monorepo paths (`../MJCoreEntities`, …); run from an Open App repo they are absent.
+            const result = await runner.runCommand({
+                command: 'npm',
+                args: ['run', 'build'],
+                workingDirectory: '/definitely/not/a/real/dir-for-codegen-test',
+                when: 'after',
+            });
+            expect(result.success).toBe(false);
+            expect(result.error).toMatch(/does not exist/);
+            expect(treeKill).not.toHaveBeenCalled();
         });
 
         it('treats a zero exit as success even when stderr contains the word ERROR', async () => {
@@ -265,7 +279,6 @@ describe('RunCommandsBase', () => {
             // tree-kill is mocked file-wide, so by default nothing is actually killed
             // and the child's close event never arrives — which would make this test
             // pass without exercising anything. Give the mock a real kill for this case.
-            const treeKill = (await import('tree-kill')).default;
             vi.mocked(treeKill).mockImplementation(((pid: number) => {
                 try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
             }) as unknown as typeof treeKill);
