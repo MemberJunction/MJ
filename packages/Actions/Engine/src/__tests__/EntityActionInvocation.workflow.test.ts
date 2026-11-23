@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * scope gate that stops a narrowed binding from firing on records outside its scope.
  */
 
-const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilters, durableRegistry, mockRedactParamsToRecord, liveActionParams } = vi.hoisted(() => ({
+const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilters, durableRegistry, mockRedactParamsToRecord, liveActionParams, wellKnownUsers } = vi.hoisted(() => ({
     mockClassFactory: { CreateInstance: vi.fn(), GetAllRegistrations: vi.fn().mockReturnValue([]) },
     mockIsEntityActionInScope: vi.fn(),
     mockRunAction: vi.fn(),
@@ -20,6 +20,8 @@ const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilter
     // The engine's live ActionParam list — what ActionExecutionLog.Params redaction reads. Mutable so a
     // test can make it disagree with the per-action `Params.Items` collection, which can go stale.
     liveActionParams: [] as Array<{ ID: string; ActionID: string; Name: string; Type: string; LogValue?: boolean }>,
+    // The server's well-known-user source, which resolves a binding's RunAsUserID.
+    wellKnownUsers: { GetServicePrincipal: vi.fn() },
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => ({
@@ -46,6 +48,7 @@ vi.mock('@memberjunction/core', () => ({
     RunView: vi.fn(),
     LogError: vi.fn(),
     UserInfo: class {},
+    WellKnownUserSource: { Instance: wellKnownUsers },
     BaseEnginePropertyConfig: class {},
     IMetadataProvider: class {},
     CodeNameFromString: (s: string) => s.replace(/\s/g, '_'),
@@ -158,6 +161,7 @@ beforeEach(() => {
     // guarantees it doesn't leak into a test that runs after it, regardless of file order.
     durableRegistry.Submitter = null;
     mockRedactParamsToRecord.mockReset();
+    wellKnownUsers.GetServicePrincipal.mockReset();
     // The live list holds the same definition the cached `Params.Items` above does — both come from the
     // same ActionParam rows. Tests that exercise a stale cache replace it.
     liveActionParams.splice(0, liveActionParams.length, { ID: 'p1', ActionID: 'ACTION-1', Name: 'Record', Type: 'Input' });
@@ -575,5 +579,71 @@ describe('Durable AfterCreate with a queue submitter', () => {
 
         const runtimeParams = (mockRunAction.mock.calls[0][0] as { Params: Array<{ Name: string }> }).Params;
         expect(runtimeParams.map(p => p.Name)).toEqual(['TargetRecord']);
+    });
+});
+
+// ── RunAsUserID ──────────────────────────────────────────────────────────────────────────────────
+
+describe('InvokeAction — the user a binding runs as', () => {
+    const invocation = new EntityActionInvocationSingleRecord();
+    const PRINCIPAL_ID = '5E000000-0000-0000-0000-000000000009';
+    const principal = { ID: PRINCIPAL_ID, Email: 'automation@test.local' };
+    const owningProvider = { Name: 'owning-provider' };
+
+    function withRunAs(runAsUserID: string | null, overrides: Record<string, unknown> = {}): EntityActionInvocationParams {
+        const entity = new RecordLikeEntity({ ID: 'rec-1', Amount: 42 }) as unknown as Record<string, unknown>;
+        (entity as { ProviderToUse: object }).ProviderToUse = { RunAfterCommit: vi.fn() };
+        (entity as { EntityInfo: { ID: string; Name: string; OwningProvider: object } }).EntityInfo = { ID: TARGET_ENTITY_ID, Name: 'People', OwningProvider: owningProvider };
+        return invocationParams({
+            EntityAction: { ...invocationParams().EntityAction, RunAsUserID: runAsUserID },
+            EntityObject: entity,
+            ...overrides,
+        });
+    }
+
+    it('runs as the saving user when no principal is configured, without asking for one', async () => {
+        await invocation.InvokeAction(withRunAs(null));
+
+        expect(wellKnownUsers.GetServicePrincipal).not.toHaveBeenCalled();
+        expect((mockRunAction.mock.calls[0][0] as { ContextUser: { ID: string } }).ContextUser.ID).toBe('test-user');
+    });
+
+    it('runs as the configured principal, resolved on the provider that owns the saved record\'s metadata', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        const params = withRunAs(PRINCIPAL_ID);
+
+        await invocation.InvokeAction(params);
+
+        expect(wellKnownUsers.GetServicePrincipal).toHaveBeenCalledWith(owningProvider, PRINCIPAL_ID);
+        expect((mockRunAction.mock.calls[0][0] as { ContextUser: object }).ContextUser).toBe(principal);
+        // The caller's params are not rewritten underneath it.
+        expect((params.ContextUser as { ID: string }).ID).toBe('test-user');
+    });
+
+    it('REFUSES to run, rather than run as the saving user, when the principal cannot be resolved', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(null);
+
+        const result = await invocation.InvokeAction(withRunAs(PRINCIPAL_ID));
+
+        expect(mockRunAction).not.toHaveBeenCalled();
+        expect(result?.Success).toBe(false);
+        expect(result?.Message).toContain(PRINCIPAL_ID);
+        expect(LogError).toHaveBeenCalledWith(expect.stringContaining('never falls back'));
+    });
+
+    it('submits a durable binding\'s task graph as the principal', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        mockRedactParamsToRecord.mockReturnValue({});
+        const submit = vi.fn().mockResolvedValue({ Success: true, ParentTaskID: 'T1' });
+        durableRegistry.Submitter = { Submit: submit };
+        const params = withRunAs(PRINCIPAL_ID, { InvocationType: { ID: INVOCATION_TYPE_ID, Name: 'AfterCreate' } });
+        params.EntityAction = { ...params.EntityAction, RunMode: 'Durable' } as typeof params.EntityAction;
+
+        await invocation.InvokeAction(params);
+        const runArgs = mockRunAction.mock.calls[0][0] as { DeferExecution: (p: unknown) => Promise<{ ResultCode: string }> };
+        const result = await runArgs.DeferExecution({ Params: [] });
+
+        expect(result.ResultCode).toBe('SUBMITTED');
+        expect((submit.mock.calls[0][0] as { ContextUser: object }).ContextUser).toBe(principal);
     });
 });

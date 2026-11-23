@@ -63401,30 +63401,53 @@ export class MJEntityActionEntity extends BaseEntity<MJEntityActionEntityType> {
     }
 
     /**
+    * * Field Name: RunAsUserID
+    * * Display Name: Run As User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: The user this binding runs as, inline or durable: an administrator-chosen service principal holding the grants the action needs. NULL runs it as the user who saved the record. A principal that cannot be resolved to an active user stops the binding instead of falling back to the saving user.
+    */
+    get RunAsUserID(): string | null {
+        return this.Get('RunAsUserID');
+    }
+    set RunAsUserID(value: string | null) {
+        this.Set('RunAsUserID', value);
+    }
+
+    /**
     * * Field Name: Entity
-    * * Display Name: Entity Name
+    * * Display Name: Entity
     * * SQL Data Type: nvarchar(255)
     */
-    get Entity(): string | null {
+    get Entity(): string {
         return this.Get('Entity');
     }
 
     /**
     * * Field Name: Action
-    * * Display Name: Action Name
+    * * Display Name: Action
     * * SQL Data Type: nvarchar(425)
     */
-    get Action(): string | null {
+    get Action(): string {
         return this.Get('Action');
     }
 
     /**
     * * Field Name: ScopeEntity
-    * * Display Name: Scope Entity Name
+    * * Display Name: Scope Entity
     * * SQL Data Type: nvarchar(255)
     */
     get ScopeEntity(): string | null {
         return this.Get('ScopeEntity');
+    }
+
+    /**
+    * * Field Name: RunAsUser
+    * * Display Name: Run As User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RunAsUser(): string | null {
+        return this.Get('RunAsUser');
     }
 }
 

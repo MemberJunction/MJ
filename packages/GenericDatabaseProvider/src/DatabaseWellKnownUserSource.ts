@@ -7,7 +7,7 @@ import {
 } from '@memberjunction/core';
 import { IsSystemUser, SystemUserID } from './systemUser.js';
 import { UserCache } from './UserCache.js';
-import { RegisterClassEx } from '@memberjunction/global';
+import { RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * The server-side {@link WellKnownUserSource}: resolves MJ's built-in accounts straight out of
@@ -68,22 +68,37 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
             return cached;
         }
 
-        return this.querySystemUser(provider);
+        return this.queryUser(provider, SystemUserID);
+    }
+
+    /**
+     * Resolves an administrator-configured service principal by ID: {@link UserCache} when it holds
+     * the user, otherwise one read of `vwUsers` + `vwUserRoles` on the provider's own connection.
+     * Inactive or missing users resolve to null — never to some other account — so a caller can fail
+     * closed. Never throws.
+     */
+    public override async GetServicePrincipal(provider: IMetadataProvider, userID: string): Promise<UserInfo | null> {
+        if (!(provider instanceof DatabaseProviderBase) || !userID) {
+            return null;
+        }
+        const cached = UserCache.Instance.Users.find(u => UUIDsEqual(u.ID, userID));
+        const user = cached ?? (await this.queryUser(provider, userID));
+        return user?.IsActive ? user : null;
     }
 
     /**
      * The cold-cache path: one row from `vwUsers` plus its `vwUserRoles`, built with the provider's
      * own quoting so a single implementation serves both dialects.
      */
-    private async querySystemUser(provider: DatabaseProviderBase): Promise<UserInfo | null> {
+    private async queryUser(provider: DatabaseProviderBase, userID: string): Promise<UserInfo | null> {
         try {
             const schema = provider.MJCoreSchemaName;
             const userSQL =
                 `SELECT * FROM ${provider.QuoteSchemaAndView(schema, 'vwUsers')} ` +
                 `WHERE ${provider.QuoteIdentifier('ID')} = ${provider.BuildParameterPlaceholder(0)}`;
-            const users = await provider.ExecuteSQL<Record<string, unknown>>(userSQL, [SystemUserID]);
+            const users = await provider.ExecuteSQL<Record<string, unknown>>(userSQL, [userID]);
             if (!users || users.length === 0) {
-                return null; // no system user on this database — the caller decides how to degrade
+                return null; // no such user on this database — the caller decides how to degrade
             }
 
             // Roles matter: entity permissions and RLS are role-driven. Only field-level
@@ -91,7 +106,7 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
             const rolesSQL =
                 `SELECT * FROM ${provider.QuoteSchemaAndView(schema, 'vwUserRoles')} ` +
                 `WHERE ${provider.QuoteIdentifier('UserID')} = ${provider.BuildParameterPlaceholder(0)}`;
-            const roles = await provider.ExecuteSQL<Record<string, unknown>>(rolesSQL, [SystemUserID]);
+            const roles = await provider.ExecuteSQL<Record<string, unknown>>(rolesSQL, [userID]);
 
             // A fresh instance built from this provider's own rows. `UserInfo` holds no per-request
             // state — its constructor keeps the row data and roles and nothing else — so the warm

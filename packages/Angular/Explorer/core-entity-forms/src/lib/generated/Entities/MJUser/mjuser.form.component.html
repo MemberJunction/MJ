@@ -3320,6 +3320,206 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Space Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCollaborationSpaceItems"
+        SectionName="Space Items"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCollaborationSpaceItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Collaboration: Space Items','PromotedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Collaboration: Space Items','PromotedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCollaborationSpaceItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCollaborationSpaceItems', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Spaces Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCollaborationSpaces"
+        SectionName="Spaces"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCollaborationSpaces')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Collaboration: Spaces','OwnerID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Collaboration: Spaces','OwnerID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCollaborationSpaces')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCollaborationSpaces', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Space Members Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCollaborationSpaceMembers"
+        SectionName="Space Members"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCollaborationSpaceMembers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Collaboration: Space Members','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Collaboration: Space Members','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCollaborationSpaceMembers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCollaborationSpaceMembers', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meeting Attendees Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsTasksMeetingAttendees"
+        SectionName="Meeting Attendees"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsTasksMeetingAttendees')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Tasks: Meeting Attendees','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Tasks: Meeting Attendees','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsTasksMeetingAttendees')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsTasksMeetingAttendees', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Item Uses Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCollaborationItemUses"
+        SectionName="Item Uses"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCollaborationItemUses')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Collaboration: Item Uses','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Collaboration: Item Uses','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCollaborationItemUses')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCollaborationItemUses', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Contact Method Consent Histories Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCommonContactMethodConsentHistories"
+        SectionName="Contact Method Consent Histories"
+        Icon="fa fa-history"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCommonContactMethodConsentHistories')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Common: Contact Method Consent Histories','RecordedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Common: Contact Method Consent Histories','RecordedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCommonContactMethodConsentHistories')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCommonContactMethodConsentHistories', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meeting Series Attendees Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsTasksMeetingSeriesAttendees"
+        SectionName="Meeting Series Attendees"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsTasksMeetingSeriesAttendees')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Tasks: Meeting Series Attendees','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Tasks: Meeting Series Attendees','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsTasksMeetingSeriesAttendees')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsTasksMeetingSeriesAttendees', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Share Notices Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCollaborationShareNotices"
+        SectionName="Share Notices"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCollaborationShareNotices')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Collaboration: Share Notices','RecipientUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Collaboration: Share Notices','RecipientUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCollaborationShareNotices')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCollaborationShareNotices', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- AI Bridge Agent Identities Section -->
     <mj-collapsible-panel
         SectionKey="mJAIBridgeAgentIdentities"
@@ -3445,6 +3645,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Task Check Ins Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsTasksTaskCheckIns"
+        SectionName="Task Check Ins"
+        Icon="fa fa-tasks"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsTasksTaskCheckIns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Tasks: Task Check Ins','AuthorUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Tasks: Task Check Ins','AuthorUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsTasksTaskCheckIns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsTasksTaskCheckIns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Diagnostic Bundles (Approved By User ID) Section -->
     <mj-collapsible-panel
         SectionKey="mJDiagnosticBundlesApprovedByUserID"
@@ -3464,6 +3689,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJDiagnosticBundlesApprovedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Space Chats Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCollaborationSpaceChats"
+        SectionName="Space Chats"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCollaborationSpaceChats')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Collaboration: Space Chats','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Collaboration: Space Chats','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCollaborationSpaceChats')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCollaborationSpaceChats', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Timesheets Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsTasksTimesheets"
+        SectionName="Timesheets"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsTasksTimesheets')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Tasks: Timesheets','SubmittedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Tasks: Timesheets','SubmittedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsTasksTimesheets')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsTasksTimesheets', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -3514,6 +3789,1081 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAIAgentSuggestions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Organization Memberships Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingOrganizationMemberships"
+        SectionName="Organization Memberships"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingOrganizationMemberships')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Organization Memberships','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Organization Memberships','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingOrganizationMemberships')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingOrganizationMemberships', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Document Attestations Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingDocumentAttestations"
+        SectionName="Document Attestations"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingDocumentAttestations')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Document Attestations','AttestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Document Attestations','AttestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingDocumentAttestations')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingDocumentAttestations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Standard Responses (Last Edited By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingStandardResponsesLastEditedByUserID"
+        SectionName="Standard Responses (Last Edited By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingStandardResponsesLastEditedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Standard Responses','LastEditedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Standard Responses','LastEditedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingStandardResponsesLastEditedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingStandardResponsesLastEditedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Standard Responses (Confirmed By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingStandardResponsesConfirmedByUserID"
+        SectionName="Standard Responses (Confirmed By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingStandardResponsesConfirmedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Standard Responses','ConfirmedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Standard Responses','ConfirmedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingStandardResponsesConfirmedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingStandardResponsesConfirmedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Subject Contacts (User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingSubjectContactsUserID"
+        SectionName="Subject Contacts (User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingSubjectContactsUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Subject Contacts','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Subject Contacts','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingSubjectContactsUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingSubjectContactsUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Subject Contacts (Invited By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingSubjectContactsInvitedByUserID"
+        SectionName="Subject Contacts (Invited By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingSubjectContactsInvitedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Subject Contacts','InvitedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Subject Contacts','InvitedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingSubjectContactsInvitedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingSubjectContactsInvitedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Applications (Submitted By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationsSubmittedByUserID"
+        SectionName="Applications (Submitted By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationsSubmittedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Applications','SubmittedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Applications','SubmittedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationsSubmittedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationsSubmittedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Applications (Attested By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationsAttestedByUserID"
+        SectionName="Applications (Attested By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationsAttestedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Applications','AttestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Applications','AttestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationsAttestedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationsAttestedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Applications (Withdrawn By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationsWithdrawnByUserID"
+        SectionName="Applications (Withdrawn By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationsWithdrawnByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Applications','WithdrawnByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Applications','WithdrawnByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationsWithdrawnByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationsWithdrawnByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Evidence Documents Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingEvidenceDocuments"
+        SectionName="Evidence Documents"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingEvidenceDocuments')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Evidence Documents','UploadedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Evidence Documents','UploadedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingEvidenceDocuments')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingEvidenceDocuments', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Value Corrections (Corrected By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="valueCorrectionsCorrectedByUserID"
+        SectionName="Value Corrections (Corrected By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('valueCorrectionsCorrectedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('Value Corrections','CorrectedByUserID')"
+                [NewRecordValues]="NewRecordValues('Value Corrections','CorrectedByUserID')"
+                [AllowLoad]="IsSectionExpanded('valueCorrectionsCorrectedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('valueCorrectionsCorrectedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Application Clock Pauses (Paused By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationClockPausesPausedByUserID"
+        SectionName="Application Clock Pauses (Paused By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationClockPausesPausedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Application Clock Pauses','PausedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Application Clock Pauses','PausedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationClockPausesPausedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationClockPausesPausedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Value Corrections (Reverted By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="valueCorrectionsRevertedByUserID"
+        SectionName="Value Corrections (Reverted By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('valueCorrectionsRevertedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('Value Corrections','RevertedByUserID')"
+                [NewRecordValues]="NewRecordValues('Value Corrections','RevertedByUserID')"
+                [AllowLoad]="IsSectionExpanded('valueCorrectionsRevertedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('valueCorrectionsRevertedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Application Clock Pauses (Resumed By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationClockPausesResumedByUserID"
+        SectionName="Application Clock Pauses (Resumed By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationClockPausesResumedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Application Clock Pauses','ResumedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Application Clock Pauses','ResumedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationClockPausesResumedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationClockPausesResumedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Committee Objections (Raised By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingCommitteeObjectionsRaisedByUserID"
+        SectionName="Committee Objections (Raised By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingCommitteeObjectionsRaisedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Committee Objections','RaisedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Committee Objections','RaisedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingCommitteeObjectionsRaisedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingCommitteeObjectionsRaisedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Committee Objections (Resolved By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingCommitteeObjectionsResolvedByUserID"
+        SectionName="Committee Objections (Resolved By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingCommitteeObjectionsResolvedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Committee Objections','ResolvedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Committee Objections','ResolvedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingCommitteeObjectionsResolvedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingCommitteeObjectionsResolvedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Review Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReviewRuns"
+        SectionName="Review Runs"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReviewRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Review Runs','RequestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Review Runs','RequestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReviewRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReviewRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Message Releases Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingMessageReleases"
+        SectionName="Message Releases"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingMessageReleases')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Message Releases','DecidedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Message Releases','DecidedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingMessageReleases')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingMessageReleases', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Decisions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingDecisions"
+        SectionName="Decisions"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingDecisions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Decisions','SignedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Decisions','SignedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingDecisions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingDecisions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Application Stage Changes Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationStageChanges"
+        SectionName="Application Stage Changes"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationStageChanges')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Application Stage Changes','ChangedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Application Stage Changes','ChangedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationStageChanges')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationStageChanges', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Review Messages Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReviewMessages"
+        SectionName="Review Messages"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReviewMessages')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Review Messages','AuthorUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Review Messages','AuthorUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReviewMessages')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReviewMessages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Mode Changes Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingModeChanges"
+        SectionName="Mode Changes"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingModeChanges')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Mode Changes','ChangedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Mode Changes','ChangedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingModeChanges')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingModeChanges', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Import Batches Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingImportBatches"
+        SectionName="Import Batches"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingImportBatches')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Import Batches','ImportedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Import Batches','ImportedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingImportBatches')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingImportBatches', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Notification Logs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingNotificationLogs"
+        SectionName="Notification Logs"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingNotificationLogs')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Notification Logs','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Notification Logs','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingNotificationLogs')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingNotificationLogs', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Applications (Closed By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationsClosedByUserID"
+        SectionName="Applications (Closed By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationsClosedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Applications','ClosedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Applications','ClosedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationsClosedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationsClosedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Organization Signatories Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingOrganizationSignatories"
+        SectionName="Organization Signatories"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingOrganizationSignatories')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Organization Signatories','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Organization Signatories','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingOrganizationSignatories')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingOrganizationSignatories', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Observation Reactions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingObservationReactions"
+        SectionName="Observation Reactions"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingObservationReactions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Observation Reactions','ReviewerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Observation Reactions','ReviewerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingObservationReactions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingObservationReactions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Review Observations (Author User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReviewObservationsAuthorUserID"
+        SectionName="Review Observations (Author User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReviewObservationsAuthorUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Review Observations','AuthorUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Review Observations','AuthorUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReviewObservationsAuthorUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReviewObservationsAuthorUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Review Observations (Resolved By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReviewObservationsResolvedByUserID"
+        SectionName="Review Observations (Resolved By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReviewObservationsResolvedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Review Observations','ResolvedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Review Observations','ResolvedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReviewObservationsResolvedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReviewObservationsResolvedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Credential Status Changes Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingCredentialStatusChanges"
+        SectionName="Credential Status Changes"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingCredentialStatusChanges')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Credential Status Changes','ChangedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Credential Status Changes','ChangedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingCredentialStatusChanges')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingCredentialStatusChanges', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Evaluation Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingEvaluationRuns"
+        SectionName="Evaluation Runs"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingEvaluationRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Evaluation Runs','StartedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Evaluation Runs','StartedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingEvaluationRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingEvaluationRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Organization Reviewers (User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingOrganizationReviewersUserID"
+        SectionName="Organization Reviewers (User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingOrganizationReviewersUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Organization Reviewers','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Organization Reviewers','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingOrganizationReviewersUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingOrganizationReviewersUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Organization Reviewers (Invited By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingOrganizationReviewersInvitedByUserID"
+        SectionName="Organization Reviewers (Invited By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingOrganizationReviewersInvitedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Organization Reviewers','InvitedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Organization Reviewers','InvitedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingOrganizationReviewersInvitedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingOrganizationReviewersInvitedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Review Assignments (Reviewer User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReviewAssignmentsReviewerUserID"
+        SectionName="Review Assignments (Reviewer User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReviewAssignmentsReviewerUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Review Assignments','ReviewerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Review Assignments','ReviewerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReviewAssignmentsReviewerUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReviewAssignmentsReviewerUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Review Assignments (Assigned By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReviewAssignmentsAssignedByUserID"
+        SectionName="Review Assignments (Assigned By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReviewAssignmentsAssignedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Review Assignments','AssignedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Review Assignments','AssignedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReviewAssignmentsAssignedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReviewAssignmentsAssignedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Application Checks Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingApplicationChecks"
+        SectionName="Application Checks"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingApplicationChecks')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Application Checks','OverriddenByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Application Checks','OverriddenByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingApplicationChecks')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingApplicationChecks', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Staff Tasks Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingStaffTasks"
+        SectionName="Staff Tasks"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingStaffTasks')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Staff Tasks','CompletedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Staff Tasks','CompletedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingStaffTasks')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingStaffTasks', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Team Reports (Submitted By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingTeamReportsSubmittedByUserID"
+        SectionName="Team Reports (Submitted By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingTeamReportsSubmittedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Team Reports','SubmittedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Team Reports','SubmittedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingTeamReportsSubmittedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingTeamReportsSubmittedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Team Reports (Released By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingTeamReportsReleasedByUserID"
+        SectionName="Team Reports (Released By User ID)"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingTeamReportsReleasedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Team Reports','ReleasedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Team Reports','ReleasedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingTeamReportsReleasedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingTeamReportsReleasedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Report Responses Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingReportResponses"
+        SectionName="Report Responses"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingReportResponses')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Report Responses','SubmittedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Report Responses','SubmittedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingReportResponses')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingReportResponses', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Decision Conditions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingDecisionConditions"
+        SectionName="Decision Conditions"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingDecisionConditions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Decision Conditions','ResolvedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Decision Conditions','ResolvedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingDecisionConditions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingDecisionConditions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Assessment Results Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBizAppsCredentialingAssessmentResults"
+        SectionName="Assessment Results"
+        Icon="fa fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBizAppsCredentialingAssessmentResults')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ_BizApps_Credentialing: Assessment Results','RecordedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ_BizApps_Credentialing: Assessment Results','RecordedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBizAppsCredentialingAssessmentResults')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBizAppsCredentialingAssessmentResults', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Entity Actions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJEntityActions"
+        SectionName="Entity Actions"
+        Icon="fa fa-project-diagram"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJEntityActions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Entity Actions','RunAsUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Entity Actions','RunAsUserID')"
+                [AllowLoad]="IsSectionExpanded('mJEntityActions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJEntityActions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

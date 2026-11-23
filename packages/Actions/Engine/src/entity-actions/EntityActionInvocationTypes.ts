@@ -1,6 +1,6 @@
 import { MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
+import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from "@memberjunction/core";
 import {
     ActionInvocationProvenance,
     ActionParam,
@@ -365,6 +365,33 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
         return { Filters, Unresolved };
     }
 
+    /**
+     * The user this binding runs as: its `RunAsUserID` service principal when one is configured, else
+     * the user whose save fired it. A configured principal that does not resolve to an active user is
+     * an error, never a fallback — running as the saving user would quietly do the very thing the
+     * binding was configured not to do.
+     */
+    protected async ResolveRunAsUser(
+        params: EntityActionInvocationParams,
+    ): Promise<{ User: UserInfo | undefined; Error?: undefined } | { User?: undefined; Error: string }> {
+        const runAsUserID = params.EntityAction.RunAsUserID;
+        if (!runAsUserID) {
+            return { User: params.ContextUser };
+        }
+        // The provider that owns the saved record's metadata: in a multi-connection host, the principal
+        // is resolved on the same connection as the save that fired the binding.
+        const provider = params.EntityObject?.EntityInfo?.OwningProvider ?? Metadata.Provider;
+        const principal = await WellKnownUserSource.Instance.GetServicePrincipal(provider, runAsUserID);
+        if (!principal) {
+            return {
+                Error:
+                    `This entity action runs as user ${runAsUserID}, which is not an active user this server can ` +
+                    `resolve, so it did not run. It never falls back to the user who saved the record.`,
+            };
+        }
+        return { User: principal };
+    }
+
     public async InvokeAction(params: EntityActionInvocationParams): Promise<EntityActionResult | null> {
         // for this type of invocation we need to validate that the EntityObject is not null
         if (this.ValidateParams(params)) {
@@ -375,6 +402,17 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             const inScope = await IsEntityActionInScope(params.EntityAction, params.EntityObject, name => ResolveEntityActionScopeResolver(name));
             if (!inScope) {
                 return null;
+            }
+
+            // Who the binding runs as decides everything after this point: the action's own reads and
+            // writes, its filters, and — for a durable binding — the user its task graph is submitted as.
+            const runAs = await this.ResolveRunAsUser(params);
+            if (runAs.Error !== undefined) {
+                LogError(`Entity Action ${params.EntityAction.ID}: ${runAs.Error}`);
+                return { Success: false, Message: runAs.Error, RunParams: null, LogEntry: null };
+            }
+            if (runAs.User !== params.ContextUser) {
+                params = Object.assign(new EntityActionInvocationParams(), params, { ContextUser: runAs.User });
             }
 
             // now do the work
