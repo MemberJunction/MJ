@@ -117,14 +117,16 @@ export function groupEntitiesBySchema<T extends { SchemaName: string }>(entities
  * Resolve which schemas a file-emit pass should rebuild.
  * `--skipdb` and `dirtySchemaOnly === false` rebuild every schema (write-if-changed
  * still keeps mtimes stable). Otherwise only schemas that contain a new/modified
- * entity are dirty — missing files are added later by {@link schemasToEmit}.
+ * entity are dirty, plus `extraDirtySchemas` — schemas named directly: those an entity
+ * was deleted from, and those whose metadata changed outside CodeGen
+ * (`Misc/schema-fingerprint`). Missing files are added later by {@link schemasToEmit}.
  */
 export function ResolveDirtySchemasForEmit(
   entities: readonly SchemaNamed[],
   dirtyEntityNames: Iterable<string>,
   skipDB: boolean,
   dirtySchemaOnly: boolean,
-  deletedEntitySchemas: Iterable<string> = [],
+  extraDirtySchemas: Iterable<string> = [],
 ): DirtySchemaSet {
   if (skipDB || !dirtySchemaOnly) {
     return 'all';
@@ -132,8 +134,9 @@ export function ResolveDirtySchemasForEmit(
   const schemas = CollectDirtySchemas(entities, dirtyEntityNames);
   // Deletion arrives as a schema, not an entity name: by the time this runs the entity is gone
   // from `entities`, so `collectDirtySchemas` could never resolve it. Union it in directly, or
-  // the schema is not rebuilt and the dead class survives on disk.
-  for (const schema of deletedEntitySchemas) {
+  // the schema is not rebuilt and the dead class survives on disk. A metadata-only change
+  // arrives the same way, as the schema whose fingerprint moved.
+  for (const schema of extraDirtySchemas) {
     const trimmed = (schema ?? '').trim();
     if (trimmed.length > 0) {
       schemas.add(trimmed);
