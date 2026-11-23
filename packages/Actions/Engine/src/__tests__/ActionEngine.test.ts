@@ -776,6 +776,27 @@ describe('ActionEngineServer', () => {
             );
         });
 
+        it("falls back to the action's Name when its DriverClass names no registered class", async () => {
+            const testAction = new TestAction();
+            mockClassFactory.CreateInstance.mockImplementation((_base: unknown, key: string) =>
+                key === 'Delay' ? testAction : null,
+            );
+
+            const params = {
+                Action: { ID: 'action-1', Name: 'Delay', DriverClass: '__Delay' },
+                ContextUser: { ID: 'user-1', Name: 'Test' },
+                Filters: [],
+                Params: [],
+                SkipActionLog: true,
+            };
+
+            const result = await (engine as unknown as Record<string, Function>)['InternalRunAction'](params as unknown as Record<string, Function>);
+
+            expect(result.Success).toBe(true);
+            expect(mockClassFactory.CreateInstance).toHaveBeenNthCalledWith(1, BaseAction, '__Delay', { ID: 'user-1', Name: 'Test' });
+            expect(mockClassFactory.CreateInstance).toHaveBeenNthCalledWith(2, BaseAction, 'Delay', { ID: 'user-1', Name: 'Test' });
+        });
+
         it('should throw when ClassFactory returns null', async () => {
             mockClassFactory.CreateInstance.mockReturnValue(null);
 

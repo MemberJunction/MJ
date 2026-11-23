@@ -701,14 +701,21 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    /**
     * The registered class for a Custom / Generated action — keyed by its `DriverClass`, else its `Name` — or
     * null when nothing more specific than `BaseAction` is registered.
+    *
+    * A `DriverClass` that names no registered class falls back to the action's `Name`. Both keys are in use:
+    * core actions such as Delay and CSV Parser carry a `__`-prefixed `DriverClass` in their metadata while
+    * their classes register under the action's name, so keying on `DriverClass` alone left them unrunnable
+    * ("Could not find a class for action Delay") on every host.
     */
    protected CreateActionInstance(params: RunActionParams): BaseAction | null {
-      const action = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
-         BaseAction,
-         params.Action.DriverClass || params.Action.Name,
-         params.ContextUser
+      const keys = [params.Action.DriverClass, params.Action.Name].filter(
+         (key, index, all): key is string => !!key && all.indexOf(key) === index
       );
-      return action && action.constructor !== BaseAction ? action : null;
+      for (const key of keys) {
+         const action = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(BaseAction, key, params.ContextUser);
+         if (action && action.constructor !== BaseAction) return action;
+      }
+      return null;
    }
 
    /**
