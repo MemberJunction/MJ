@@ -785,7 +785,7 @@ export class RunCodeGenBase {
    * writes schema files that are missing.
    *
    * A schema whose generator-relevant metadata changed since the last successful
-   * emit is dirty too, whoever changed it ({@link metadataChangedSchemas}) — CodeGen's
+   * emit is dirty too, whoever changed it ({@link MetadataChangedSchemas}) — CodeGen's
    * own new/modified lists only see what CodeGen's metadata pass changed.
    */
   protected buildSchemaEmitOptions(entities: MJ.EntityInfo[], skipDB: boolean): SchemaEmitOptions {
@@ -796,7 +796,7 @@ export class RunCodeGenBase {
         [...ManageMetadataBase.newEntityList, ...ManageMetadataBase.modifiedEntityList, ...ManageMetadataBase.EntitiesWithNewJSONValidators],
         skipDB,
         fileEmit?.dirtySchemaOnly !== false,
-        [...ManageMetadataBase.deletedEntitySchemaList, ...this.metadataChangedSchemas],
+        [...ManageMetadataBase.deletedEntitySchemaList, ...this.MetadataChangedSchemas],
       ),
     };
   }
@@ -806,7 +806,7 @@ export class RunCodeGenBase {
    * recorded after the last successful file-generation phase — see `Misc/schema-fingerprint`.
    * Set at the start of {@link runFileGenerationPhase}.
    */
-  protected metadataChangedSchemas: ReadonlySet<string> = new Set<string>();
+  protected MetadataChangedSchemas: ReadonlySet<string> = new Set<string>();
 
   /** Where this project's schema fingerprints are recorded: beside its `mj.config`. */
   private schemaFingerprintStorePath(): string {
@@ -821,10 +821,10 @@ export class RunCodeGenBase {
   private detectMetadataChangedSchemas(entities: readonly MJ.EntityInfo[]): Map<string, string> {
     const fingerprints = ComputeSchemaFingerprints(entities);
     const previous = ReadSchemaFingerprints(this.schemaFingerprintStorePath());
-    this.metadataChangedSchemas = SchemasWithChangedMetadata(fingerprints, previous);
-    if (this.metadataChangedSchemas.size > 0 && configInfo.fileEmit?.dirtySchemaOnly !== false) {
+    this.MetadataChangedSchemas = SchemasWithChangedMetadata(fingerprints, previous);
+    if (this.MetadataChangedSchemas.size > 0 && configInfo.fileEmit?.dirtySchemaOnly !== false) {
       const label = previous ? 'metadata changed since the last emit' : 'no previous emit recorded';
-      logStatus(`Schemas dirty because their ${label}: ${[...this.metadataChangedSchemas].sort().join(', ')}`);
+      logStatus(`Schemas dirty because their ${label}: ${[...this.MetadataChangedSchemas].sort().join(', ')}`);
     }
     return fingerprints;
   }
