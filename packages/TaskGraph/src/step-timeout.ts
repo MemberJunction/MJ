@@ -78,17 +78,15 @@ export function StepTimeoutMessage(stepName: string, timeoutMs: number): string 
 export async function RaceStepTimeout<T>(body: Promise<T>, timeoutMs: number | null, onTimeout: () => T): Promise<T> {
     if (timeoutMs === null) return body;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<{ TimedOut: true }>((resolve) => {
-        timer = setTimeout(() => resolve({ TimedOut: true }), timeoutMs);
+    const expired = new Promise<{ Kind: 'timeout' }>((resolve) => {
+        timer = setTimeout(() => resolve({ Kind: 'timeout' }), timeoutMs);
     });
-    const finished = body.then((value) => ({ TimedOut: false as const, Value: value }));
+    const finished = body.then((value): { Kind: 'done'; Value: T } => ({ Kind: 'done', Value: value }));
     try {
         const winner = await Promise.race([finished, expired]);
-        if (winner.TimedOut) {
-            finished.catch(() => { /* abandoned body; its failure was already recorded as the timeout */ });
-            return onTimeout();
-        }
-        return winner.Value;
+        if ('Value' in winner) return winner.Value;
+        finished.catch(() => { /* abandoned body; its failure was already recorded as the timeout */ });
+        return onTimeout();
     } finally {
         if (timer !== undefined) clearTimeout(timer);
     }
