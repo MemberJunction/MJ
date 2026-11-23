@@ -371,6 +371,21 @@ export default class DevWorkspace extends Command {
     for (const conflict of [...report.PinConflicts, ...report.BlockConflicts]) {
       this.warn(`override conflict on ${conflict.Package}: ${describeConflict(conflict)}`);
     }
+    for (const raised of report.RaisedPins) {
+      this.log(
+        chalk.yellow(
+          `  pin ${raised.Package} raised ${raised.From.Version} (${raised.From.Repo}) -> ${raised.To.Version}: ` +
+            `a committed graph resolved it higher for ${raised.RequiredBy.join(', ')}`
+        )
+      );
+    }
+    for (const repo of report.UnexcludedRootBuilds) {
+      this.warn(`${repo}'s root package.json has a build script but no name, so the parent build cannot exclude it — that whole-repo build still runs inside \`pnpm run build\``);
+    }
+    for (const unpinned of report.UnpinnedNames) {
+      const specifiers = unpinned.Specifiers.map((s) => `${s.Specifier} (${s.Repo})`).join(', ') || 'none';
+      this.warn(`${unpinned.Package} left UNPINNED — ${unpinned.Reason}; declared: ${specifiers}. It resolves freshly at the parent.`);
+    }
     for (const unsupported of report.UnsupportedLockfiles) {
       this.warn(
         `${unsupported.Repo} commits ${unsupported.File} with lockfileVersion ${unsupported.Version} — a format this ` +
