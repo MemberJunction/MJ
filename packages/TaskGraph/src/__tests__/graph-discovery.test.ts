@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { UUIDSet } from '@memberjunction/global';
+import { UUIDMap } from '@memberjunction/global';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 import { BuildTaskGraphParentInputPayload, ParseTaskGraphParentMetadata } from '../TaskGraphService';
 
@@ -34,7 +34,7 @@ describe('TaskGraphDispatcher: finding the graphs to run', () => {
             },
         } as unknown as RunView);
         const dispatcher = Object.create(TaskGraphDispatcher.prototype) as Discovery;
-        Object.assign(dispatcher, { cachedWorkflowTaskTypeID: WORKFLOW_TYPE, retryingSettlement: new Map(), pendingSettlementRescues: new UUIDSet(), contextUser: {} as UserInfo });
+        Object.assign(dispatcher, { cachedWorkflowTaskTypeID: WORKFLOW_TYPE, retryingSettlement: new Map(), pendingSettlementRescues: new UUIDMap<string>(), contextUser: {} as UserInfo });
 
         const ids = await dispatcher.findActiveGraphIDs({} as IMetadataProvider);
 

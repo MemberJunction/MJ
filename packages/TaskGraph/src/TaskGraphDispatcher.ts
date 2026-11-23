@@ -606,7 +606,7 @@ export class TaskGraphDispatcher implements IShutdownable {
      * dispatch pass to review them (see {@link queueUnsettledRescues}). A pass consumes the whole set;
      * a graph whose settlement fails again moves to {@link retryingSettlement}, which every pass covers.
      */
-    private readonly pendingSettlementRescues = new UUIDSet();
+    private readonly pendingSettlementRescues = new UUIDMap<string>();
 
     /**
      * Saga rows this instance failed to write on its last passes, by the task each would compensate
@@ -1201,7 +1201,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             return;
         }
         const found = SelectUnsettledGraphIDs(result.Results ?? []);
-        for (const id of found) this.pendingSettlementRescues.Add(id);
+        for (const id of found) this.pendingSettlementRescues.Set(id, id);
         if (found.length > 0) {
             LogStatus(`[TaskGraphDispatcher] Reconciliation: ${found.length} graph(s) reached terminal without settling; queued for the next pass.`);
         }
@@ -2779,28 +2779,31 @@ export class TaskGraphDispatcher implements IShutdownable {
         if (unsettledWindowHours !== undefined) queries.push(this.unsettledGraphsQuery(ofWorkflowType, unsettledWindowHours));
         const [withPendingWork, unsettledParents, terminalRecent] = await rv.RunViews(queries, this.contextUser);
 
-        const ids = new Set<string>();
+        // Keyed case-insensitively: the same graph can arrive from more than one arm (and from the
+        // rescue queue) in different casings, and must be reviewed once per pass.
+        const ids = new UUIDMap<string>();
+        const add = (id: string): void => { if (!ids.Has(id)) ids.Set(id, id); };
         // Graphs this instance is mid-retry on, whatever any window says (R2-12). A failing pass
         // writes nothing, so their `__mj_UpdatedAt` has stopped advancing and the unsettled scan
         // will eventually stop finding them — which would turn a retry into a silent abandonment.
-        for (const id of this.retryingSettlement.keys()) ids.add(id);
+        for (const id of this.retryingSettlement.keys()) add(id);
         // What the last reconcile found, consumed once: a graph that fails to settle again moves to
         // `retryingSettlement` above, and one that is still unsettled is found again next reconcile.
-        for (const id of this.pendingSettlementRescues) ids.add(id);
+        for (const id of this.pendingSettlementRescues.Values()) add(id);
         this.pendingSettlementRescues.Clear();
         const terminalRows = (terminalRecent?.Results ?? []) as UnsettledCandidate[];
         for (const parentID of await this.workflowParentsWithOpenWork(rv, ofWorkflowType, withPendingWork, unsettledParents, terminalRows)) {
-            ids.add(parentID);
+            add(parentID);
         }
         // Childless tasks match the second query too; propagateAndRollup skips anything with no
         // nodes, so they cost one empty load and nothing else.
         for (const r of (unsettledParents?.Results ?? []) as Array<{ ID: string }>) {
-            if (r.ID) ids.add(r.ID);
+            if (r.ID) add(r.ID);
         }
         // The marker is JSON, so the filter is in TypeScript rather than in SQL — see
         // SelectUnsettledGraphIDs, which owns that decision and is tested directly.
-        for (const id of SelectUnsettledGraphIDs(terminalRows)) ids.add(id);
-        return [...ids];
+        for (const id of SelectUnsettledGraphIDs(terminalRows)) add(id);
+        return [...ids.Values()];
     }
 
     /**

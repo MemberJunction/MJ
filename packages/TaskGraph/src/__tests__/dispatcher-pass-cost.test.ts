@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
-import { UUIDSet } from '@memberjunction/global';
+import type { UUIDMap } from '@memberjunction/global';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 import { BuildTaskGraphParentInputPayload } from '../TaskGraphService';
 import { UNSETTLED_STARTUP_WINDOW_HOURS } from '../settlement-rescue';
@@ -25,7 +25,7 @@ type Internals = {
     queueUnsettledRescues(provider: IMetadataProvider): Promise<void>;
     reconcileOnce(): Promise<void>;
     retryingSettlement: Map<string, number>;
-    pendingSettlementRescues: UUIDSet;
+    pendingSettlementRescues: UUIDMap<string>;
 };
 
 function parentPayload(delivered: boolean): string {
@@ -104,12 +104,19 @@ describe('TaskGraphDispatcher pass cost', () => {
         expect(scan).toHaveLength(1);
         expect(scan[0].ExtraFilter).toContain('ParentID IS NULL');
         expect(scan[0].ExtraFilter).toContain('__mj_UpdatedAt >=');
-        expect([...d.pendingSettlementRescues]).toEqual([UNSETTLED]);
+        expect([...d.pendingSettlementRescues.Values()]).toEqual([UNSETTLED]);
 
         expect(new Set(await d.findActiveGraphIDs({} as IMetadataProvider))).toEqual(new Set([OPEN_GRAPH, UNSETTLED]));
         // Consumed: a graph still unsettled is found again by the next reconcile, and one whose
         // settlement failed is carried by retryingSettlement instead.
         expect(await d.findActiveGraphIDs({} as IMetadataProvider)).toEqual([OPEN_GRAPH]);
+    });
+
+    it('reviews a graph once per pass even when two sources name it in different casings', async () => {
+        mockRunView();
+        const d = makeDispatcher();
+        d.retryingSettlement.set(OPEN_GRAPH.toLowerCase(), 1);
+        expect(await d.findActiveGraphIDs({} as IMetadataProvider)).toEqual([OPEN_GRAPH.toLowerCase()]);
     });
 
     it('a graph this instance is mid-retry on is reviewed on every pass, without the scan', async () => {
