@@ -544,6 +544,11 @@ export interface WorkspaceStatus {
   NodeModulesExists: boolean;
   /** Member repo names parsed from pnpm-workspace.yaml (empty when the file is absent). */
   Members: string[];
+  /**
+   * Package globs the workspace file negates (`'!MJ/packages/MJAPI'`, without the `!`): packages on
+   * disk that are deliberately not workspace packages, so checks of member packages skip them.
+   */
+  ExcludedPackageGlobs: string[];
   /** Members listed in the workspace file whose directory no longer exists. */
   MissingMemberDirs: string[];
   /**

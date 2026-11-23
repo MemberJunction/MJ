@@ -4,7 +4,7 @@
  * pure. The pnpm version is injected — no spawns, and doctor writes nothing.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { BuildSentinel, BuildWorkspaceYaml } from '../lib/dev-workspace/build.js';
 import { OutputDirOf, ResolveEntryFile } from '../lib/dev-workspace/build-output.js';
@@ -370,6 +370,13 @@ describe('build output check', () => {
   it('falls back to dist/ when the package declares no entry point', () => {
     parent = installedWorkspace(buildableFixture({}, { 'packages/Core/src/index.ts': '' }));
     expect(checkNamed(CollectDoctorReport(parent, '10.33.0', 'flag'), 'build output').Detail).toContain('not built');
+  });
+
+  it('skips a package the parent workspace file excludes — a dropped app shell is not a workspace package', () => {
+    parent = installedWorkspace(buildableFixture({ main: 'dist/index.js' }, { 'packages/Core/src/index.ts': '' }));
+    const yamlPath = path.join(parent, 'pnpm-workspace.yaml');
+    writeFileSync(yamlPath, readFileSync(yamlPath, 'utf8').replace(/^packages:\n/m, "packages:\n  - '!bizapps-x/packages/Core'\n"), 'utf8');
+    expect(checkNamed(CollectDoctorReport(parent, '10.33.0', 'flag'), 'build output').Severity).toBe('skip');
   });
 
   it('skips a package with no src/ folder — there is no source to compare', () => {

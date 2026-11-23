@@ -45,6 +45,28 @@ export function ParseWorkspaceMembers(yamlText: string): string[] {
   return members;
 }
 
+/**
+ * The negated package globs of the parent's `pnpm-workspace.yaml` (`- '!MJ/packages/MJAPI'`), without
+ * the `!`: packages the workspace deliberately leaves out, such as MJ's own app shells when a host's
+ * replace them (`mj dev workspace --drop`). Pure.
+ */
+export function ParseWorkspaceExclusions(yamlText: string): string[] {
+  const exclusions: string[] = [];
+  let inPackages = false;
+  for (const rawLine of yamlText.split('\n')) {
+    const line = rawLine.trimEnd();
+    if (/^packages:\s*$/.test(line)) {
+      inPackages = true;
+      continue;
+    }
+    if (inPackages && /^\S/.test(line) && line.length > 0) inPackages = false; // next top-level key
+    if (!inPackages) continue;
+    const match = /^\s+-\s+'?!([^'#]+?)'?\s*$/.exec(line);
+    if (match) exclusions.push(match[1]);
+  }
+  return exclusions;
+}
+
 /** Reads the parent package.json's packageManager pnpm pin, or null. */
 function readPinnedPnpm(parentDir: string): string | null {
   const manifestPath = path.join(parentDir, 'package.json');
@@ -83,6 +105,15 @@ function readMembers(parentDir: string): string[] {
   return ParseWorkspaceMembers(raw);
 }
 
+/** The parent workspace file's excluded package globs (see {@link ParseWorkspaceExclusions}); empty when absent. */
+function readExclusions(parentDir: string): string[] {
+  const yamlPath = path.join(parentDir, 'pnpm-workspace.yaml');
+  if (!existsSync(yamlPath)) return [];
+  const raw = readFileSync(yamlPath, 'utf8');
+  if (raw.length > MAX_WORKSPACE_YAML_BYTES) return [];
+  return ParseWorkspaceExclusions(raw);
+}
+
 /**
  * Collects the full workspace status at a parent directory. `activePnpmVersion`
  * comes from the caller (a spawn — see `pnpm.ts`) so this stays spawn-free, and
@@ -108,6 +139,7 @@ export function CollectWorkspaceStatus(
     LockfileExists: existsSync(path.join(parentDir, 'pnpm-lock.yaml')),
     NodeModulesExists: existsSync(path.join(parentDir, 'node_modules')),
     Members: members,
+    ExcludedPackageGlobs: readExclusions(parentDir),
     MissingMemberDirs: members.filter((m) => !existsSync(path.join(parentDir, m))),
     DetectedCandidates: detected,
     CandidatesNotInWorkspace: detected.filter((c) => !memberSet.has(c)),
