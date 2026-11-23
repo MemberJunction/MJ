@@ -229,15 +229,19 @@ export interface RaisedLockfilePin {
   RequiredBy: string[];
 }
 
-/** A (name, major) the derivation left unpinned because no version satisfied every known constraint. */
-export interface UnpinnedLockfileName {
-  /** The override key it would have had. */
+/**
+ * A pin that overrides a specifier a member's importer declares. Only possible when the declared
+ * specifiers cannot all be met together (members exact-pin different versions of one name), or meeting
+ * them would put the pin below a version a non-family package in a committed graph needs — the floor
+ * wins, because going below it is what breaks a package nobody chose to override.
+ */
+export interface SpecifierOverridingPin {
+  /** The override key (`name` or `name@^N`). */
   Package: string;
-  Reason: string;
-  /** The direct importers' declared specifiers for the name in that major. */
-  Specifiers: Array<{ Repo: string; Specifier: string }>;
-  /** The highest at-depth resolution a non-family package depends on, when there is one. */
-  Floor?: { Repo: string; Version: string; RequiredBy: string[] };
+  /** The pin emitted. */
+  Version: string;
+  /** The declared specifiers the pin does not satisfy. */
+  Overridden: Array<{ Repo: string; Specifier: string }>;
 }
 
 /** A lockfile entry the pin derivation dropped — always carried to output, never silent. */
@@ -381,8 +385,8 @@ export interface ParentManifestReport {
   PinConflicts: DevDepConflict[];
   /** Pins raised above every direct resolution because a committed graph needs the higher version. */
   RaisedPins: RaisedLockfilePin[];
-  /** Names left unpinned because no version satisfied every declared range and resolution floor. */
-  UnpinnedNames: UnpinnedLockfileName[];
+  /** Pins that override a member importer's declared specifier (exact-pin disagreements, or a floor above it). */
+  SpecifierOverridingPins: SpecifierOverridingPin[];
   /** Per-member lockfile entries the derivation dropped, with reasons. */
   LockfileSkips: Array<{ Repo: string; Skip: LockfileSkip }>;
   /** Members whose committed lockfile is a format the derivation cannot read — they contribute NO pins. */

@@ -466,7 +466,7 @@ describe('DeriveLockfilePins — a pin never violates a known range', () => {
   // The field break: bizapps-caliber declares parse5 ^8.0.0 (resolved 8.0.1) and the pin `parse5@^8: 8.0.1`
   // reached parse5-sax-parser@8.0.1, which needs parse5 ^8.1.1 — Explorer's ng build died.
   it('raises a pin to the highest version a non-family package in any committed graph resolved', () => {
-    const { Pins, Raised, Unpinned } = DeriveLockfilePins(
+    const { Pins, Raised, SpecifierOverrides } = DeriveLockfilePins(
       [
         { Repo: 'bizapps-caliber', Lockfile: graph([['parse5', '8.0.1', '^8.0.0']], [['parse5', '8.0.1', []], ['parse5', '7.3.0', ['jsdom']]]) },
         { Repo: 'AGRiP-MJ', Lockfile: graph([], [['parse5', '8.1.1', ['parse5-sax-parser']], ['parse5', '7.3.0', ['jsdom']]]) },
@@ -483,7 +483,7 @@ describe('DeriveLockfilePins — a pin never violates a known range', () => {
         RequiredBy: ['parse5-sax-parser (AGRiP-MJ)'],
       },
     ]);
-    expect(Unpinned).toEqual([]);
+    expect(SpecifierOverrides).toEqual([]); // 8.1.1 still satisfies caliber's ^8.0.0
   });
 
   it('a floor set only by registry copies of family packages does not raise the pin (round-3 authority rule)', () => {
@@ -511,22 +511,34 @@ describe('DeriveLockfilePins — a pin never violates a known range', () => {
     expect(Conflicts).toEqual([{ Package: 'lib', Winner: { Repo: 'b', Version: '2.1.4' }, Losers: [{ Repo: 'a', Version: '2.3.0' }] }]);
   });
 
-  it('leaves the name unpinned, and reports it, when the ranges and floors cannot all be met', () => {
-    const { Pins, Unpinned } = DeriveLockfilePins(
+  it('holds the floor over a declared range that sits below it, and reports the override', () => {
+    const { Pins, SpecifierOverrides } = DeriveLockfilePins(
       [
         { Repo: 'a', Lockfile: graph([['parse5', '8.0.1', '~8.0.0']]) },
         { Repo: 'b', Lockfile: graph([], [['parse5', '8.1.1', ['parse5-sax-parser']]]) },
       ],
       new Set()
     );
-    expect(Pins.parse5).toBeUndefined();
-    expect(Unpinned).toHaveLength(1);
-    expect(Unpinned[0]).toMatchObject({
-      Package: 'parse5',
-      Specifiers: [{ Repo: 'a', Specifier: '~8.0.0' }],
-      Floor: { Repo: 'b', Version: '8.1.1', RequiredBy: ['parse5-sax-parser'] },
-    });
-    expect(Unpinned[0].Reason).toContain('parse5-sax-parser');
+    // below 8.1.1 parse5-sax-parser breaks; the member's own ~8.0.0 is the one that gets overridden
+    expect(Pins.parse5).toBe('8.1.1');
+    expect(SpecifierOverrides).toEqual([{ Package: 'parse5', Version: '8.1.1', Overridden: [{ Repo: 'a', Specifier: '~8.0.0' }] }]);
+  });
+
+  // Members that exact-pin different versions of one name cannot all be satisfied; one copy (the
+  // highest, as always) beats two, and the overridden exact specifiers are reported.
+  it('pins the highest when members exact-pin different versions, reporting what it overrides', () => {
+    const { Pins, Conflicts, SpecifierOverrides } = DeriveLockfilePins(
+      [
+        { Repo: 'MJ', Lockfile: graph([['@angular/core', '21.2.22', '21.2.22']]) },
+        { Repo: 'bizapps-caliber', Lockfile: graph([['@angular/core', '21.1.3', '21.1.3']]) },
+      ],
+      new Set()
+    );
+    expect(Pins['@angular/core']).toBe('21.2.22');
+    expect(Conflicts).toHaveLength(1);
+    expect(SpecifierOverrides).toEqual([
+      { Package: '@angular/core', Version: '21.2.22', Overridden: [{ Repo: 'bizapps-caliber', Specifier: '21.1.3' }] },
+    ]);
   });
 
   it('an unreadable specifier (a protocol or tag) never vetoes a pin', () => {
