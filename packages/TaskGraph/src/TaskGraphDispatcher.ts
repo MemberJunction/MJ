@@ -61,6 +61,7 @@ import {
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, LogError, LogStatus, LogWarning, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
+import type { RunViewParams, RunViewResult } from '@memberjunction/core';
 import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import type { MJActionExecutionLogEntity, MJRecordChangeEntity } from '@memberjunction/core-entities';
@@ -101,6 +102,7 @@ import {
     SweepCutoff,
     UNSETTLED_SWEEP_WINDOW_HOURS,
     UNSETTLED_STARTUP_WINDOW_HOURS,
+    type UnsettledCandidate,
 } from './settlement-rescue';
 import { DispatcherConditionEvaluator } from './DispatcherConditionEvaluator';
 import {
@@ -598,6 +600,13 @@ export class TaskGraphDispatcher implements IShutdownable {
      * or once the graph is no longer active (settled elsewhere).
      */
     private readonly failedGraphs = new UUIDMap<{ RetryAt: number }>();
+
+    /**
+     * Graphs the reconcile-cadence rescue scan found terminal-but-unsettled, waiting for the next
+     * dispatch pass to review them (see {@link queueUnsettledRescues}). A pass consumes the whole set;
+     * a graph whose settlement fails again moves to {@link retryingSettlement}, which every pass covers.
+     */
+    private readonly pendingSettlementRescues = new UUIDSet();
 
     /**
      * Saga rows this instance failed to write on its last passes, by the task each would compensate
@@ -1156,9 +1165,63 @@ export class TaskGraphDispatcher implements IShutdownable {
                 );
             }
             await this.announceReclaims(provider, released);
+            await this.queueUnsettledRescues(provider);
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Reconciliation failed: ${e instanceof Error ? e.message : String(e)}`);
         }
+    }
+
+    /**
+     * The steady-state rescue for graphs that reached terminal without settling — on the reconcile
+     * cadence, not every poll.
+     *
+     * **Why it moved off the pass.** The scan reads `ID` + the full `InputPayload` of every graph that
+     * reached terminal inside {@link UNSETTLED_SWEEP_WINDOW_HOURS} and parses each one, because the
+     * delivery marker lives in that JSON and cannot be filtered in SQL. Run every pass (5s), its cost
+     * scaled with how many graphs had FINISHED in the last day rather than with how much work was open —
+     * a busy host re-read and re-parsed thousands of settled payloads every five seconds to find, almost
+     * always, nothing. Abandonment (a process dying between the terminal write and the post-settlement
+     * sequence) is rare and is not urgent to the second, so the reconcile interval is the right cadence.
+     *
+     * **The guarantees it keeps.** An abandoned settlement is still found — every reconcile, for as long
+     * as it stays inside the window — and the graphs found are queued for the very next pass, which
+     * settles them exactly as before. A graph this instance is mid-retry on never depended on this scan:
+     * {@link findActiveGraphIDs} adds {@link retryingSettlement} on every pass. The wide startup sweep
+     * ({@link sweepUnsettledGraphs}) is unchanged.
+     */
+    private async queueUnsettledRescues(provider: IMetadataProvider): Promise<void> {
+        const typeID = await this.workflowTaskTypeID(provider);
+        if (!typeID) return;
+        const result = await RunView.FromMetadataProvider(provider).RunView<UnsettledCandidate>(
+            this.unsettledGraphsQuery(`TypeID='${typeID}'`, UNSETTLED_SWEEP_WINDOW_HOURS),
+            this.contextUser,
+        );
+        if (!result.Success) {
+            LogError(`[TaskGraphDispatcher] Could not scan for unsettled graphs: ${result.ErrorMessage}`);
+            return;
+        }
+        const found = SelectUnsettledGraphIDs(result.Results ?? []);
+        for (const id of found) this.pendingSettlementRescues.Add(id);
+        if (found.length > 0) {
+            LogStatus(`[TaskGraphDispatcher] Reconciliation: ${found.length} graph(s) reached terminal without settling; queued for the next pass.`);
+        }
+    }
+
+    /**
+     * The third sweep arm: workflow parents that reached a terminal status inside the window, with the
+     * `InputPayload` that carries their delivery marker. One definition for the startup sweep and the
+     * reconcile-cadence rescue, so the two cannot disagree about what "unsettled" means.
+     */
+    private unsettledGraphsQuery(ofWorkflowType: string, windowHours: number): RunViewParams {
+        return {
+            EntityName: 'MJ: Tasks',
+            ExtraFilter:
+                `${ofWorkflowType} AND ParentID IS NULL AND Status IN (${TERMINAL_PARENT_STATUS_SQL}) ` +
+                `AND __mj_UpdatedAt >= '${SweepCutoff(new Date(), windowHours)}'`,
+            Fields: ['ID', 'InputPayload'],
+            ResultType: 'simple',
+            BypassCache: true,
+        };
     }
 
     /**
@@ -2660,7 +2723,16 @@ export class TaskGraphDispatcher implements IShutdownable {
         return this.cachedWorkflowTaskTypeID;
     }
 
-    private async findActiveGraphIDs(provider: IMetadataProvider, windowHours: number = UNSETTLED_SWEEP_WINDOW_HOURS): Promise<string[]> {
+    /**
+     * The graphs a pass must look at: every workflow graph with open work, every non-terminal parent,
+     * every graph this instance is mid-retry on, and the rescues the last reconcile queued.
+     *
+     * @param unsettledWindowHours when given, ALSO scan for graphs that reached terminal without
+     *        settling inside that window (the third arm). Only the startup sweep passes it; the
+     *        steady-state rescue runs on the reconcile cadence ({@link queueUnsettledRescues}) because
+     *        that scan's cost scales with recent throughput, not with open work.
+     */
+    private async findActiveGraphIDs(provider: IMetadataProvider, unsettledWindowHours?: number): Promise<string[]> {
         const rv = RunView.FromMetadataProvider(provider);
 
         // EVERY arm is scoped to workflow graphs. Unscoped, the dispatcher rewrites tasks that are
@@ -2680,21 +2752,15 @@ export class TaskGraphDispatcher implements IShutdownable {
         //
         // The second query closes it: a parent that is itself non-terminal still needs looking at,
         // whatever its children are doing.
-        // THREE queries. The third rescues a graph that reached terminal without settling.
         //
-        // The post-settlement sequence — cost rollup, run settlement, continuation delivery — runs
-        // AFTER the parent's terminal write, and a terminal parent with all-terminal children
-        // matches neither query above. So a process that died in that window left the submitting
-        // agent run `Paused` FOREVER: no rollup, no notification, and nothing that would ever look
-        // again. The metadata's own doc comment promised "the next sweep retries"; that sweep did
-        // not exist.
-        //
-        // Bounded rather than unbounded, because the marker lives in `InputPayload` JSON and cannot
-        // be filtered in SQL: the window is what keeps this a targeted rescue instead of a re-parse
-        // of every graph ever run. `__mj_UpdatedAt` advances on each settle attempt, so a graph
-        // being actively retried stays in the window — the bound is on ABANDONMENT, not on age.
-        const cutoff = SweepCutoff(new Date(), windowHours);
-        const [withPendingWork, unsettledParents, terminalRecent] = await rv.RunViews([
+        // A THIRD arm rescues a graph that reached terminal without settling. The post-settlement
+        // sequence — cost rollup, run settlement, continuation delivery — runs AFTER the parent's
+        // terminal write, and a terminal parent with all-terminal children matches neither query
+        // above. So a process that died in that window left the submitting agent run `Paused`
+        // FOREVER. That arm runs here only for the startup sweep; in steady state the reconcile timer
+        // runs it (`queueUnsettledRescues`) and queues what it finds into `pendingSettlementRescues`,
+        // which this pass consumes below.
+        const queries: RunViewParams[] = [
             {
                 EntityName: 'MJ: Tasks',
                 ExtraFilter: `${ofWorkflowType} AND ParentID IS NOT NULL AND Status IN ('Pending','In Progress')`,
@@ -2709,29 +2775,52 @@ export class TaskGraphDispatcher implements IShutdownable {
                 ResultType: 'simple',
                 BypassCache: true,
             },
-            {
-                EntityName: 'MJ: Tasks',
-                ExtraFilter:
-                    `${ofWorkflowType} AND ParentID IS NULL AND Status IN (${TERMINAL_PARENT_STATUS_SQL}) ` +
-                    `AND __mj_UpdatedAt >= '${cutoff}'`,
-                Fields: ['ID', 'InputPayload'],
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-        ], this.contextUser);
+        ];
+        if (unsettledWindowHours !== undefined) queries.push(this.unsettledGraphsQuery(ofWorkflowType, unsettledWindowHours));
+        const [withPendingWork, unsettledParents, terminalRecent] = await rv.RunViews(queries, this.contextUser);
 
         const ids = new Set<string>();
-        // Graphs this instance is mid-retry on, whatever the window says (R2-12). A failing pass
-        // writes nothing, so their `__mj_UpdatedAt` has stopped advancing and the third arm below
+        // Graphs this instance is mid-retry on, whatever any window says (R2-12). A failing pass
+        // writes nothing, so their `__mj_UpdatedAt` has stopped advancing and the unsettled scan
         // will eventually stop finding them — which would turn a retry into a silent abandonment.
         for (const id of this.retryingSettlement.keys()) ids.add(id);
-        // A parent counts only when it is a workflow (a parentless task of the workflow type): the first arm finds parents
-        // by their steps' type alone, and a workflow-typed row under any other task must not turn that task into a graph
-        // whose metadata the dispatcher would trust. The other two arms prove most of them; the rest (a step retried in a
-        // run that settled before the sweep window) are checked with one read, whatever their status or age.
+        // What the last reconcile found, consumed once: a graph that fails to settle again moves to
+        // `retryingSettlement` above, and one that is still unsettled is found again next reconcile.
+        for (const id of this.pendingSettlementRescues) ids.add(id);
+        this.pendingSettlementRescues.Clear();
+        const terminalRows = (terminalRecent?.Results ?? []) as UnsettledCandidate[];
+        for (const parentID of await this.workflowParentsWithOpenWork(rv, ofWorkflowType, withPendingWork, unsettledParents, terminalRows)) {
+            ids.add(parentID);
+        }
+        // Childless tasks match the second query too; propagateAndRollup skips anything with no
+        // nodes, so they cost one empty load and nothing else.
+        for (const r of (unsettledParents?.Results ?? []) as Array<{ ID: string }>) {
+            if (r.ID) ids.add(r.ID);
+        }
+        // The marker is JSON, so the filter is in TypeScript rather than in SQL — see
+        // SelectUnsettledGraphIDs, which owns that decision and is tested directly.
+        for (const id of SelectUnsettledGraphIDs(terminalRows)) ids.add(id);
+        return [...ids];
+    }
+
+    /**
+     * The parents of open steps that are proven workflows (parentless tasks of the workflow type).
+     *
+     * The first arm finds parents by their steps' type alone, and a workflow-typed row under any other
+     * task must not turn that task into a graph whose metadata the dispatcher would trust. The other
+     * arms prove most of them; the rest (a step retried in a run that has already settled) are checked
+     * with one read, whatever their status or age.
+     */
+    private async workflowParentsWithOpenWork(
+        rv: RunView,
+        ofWorkflowType: string,
+        withPendingWork: RunViewResult | undefined,
+        unsettledParents: RunViewResult | undefined,
+        terminalRows: readonly UnsettledCandidate[],
+    ): Promise<string[]> {
         const workflowParents = new Set([
             ...((unsettledParents?.Results ?? []) as Array<{ ID: string }>).map((r) => r.ID?.toUpperCase()),
-            ...((terminalRecent?.Results ?? []) as Array<{ ID: string }>).map((r) => r.ID?.toUpperCase()),
+            ...terminalRows.map((r) => r.ID?.toUpperCase()),
         ]);
         const pendingParents = ((withPendingWork?.Results ?? []) as Array<{ ParentID: string }>).map((r) => r.ParentID).filter(Boolean);
         const unproven = [...new Set(pendingParents.map((id) => id.toUpperCase()))].filter((id) => !workflowParents.has(id) && IsValidUUID(id));
@@ -2748,22 +2837,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             );
             for (const r of (proven.Success ? proven.Results : []) ?? []) workflowParents.add(r.ID.toUpperCase());
         }
-        for (const parentID of pendingParents) {
-            if (workflowParents.has(parentID.toUpperCase())) ids.add(parentID);
-        }
-        // Childless tasks match the second query too; propagateAndRollup skips anything with no
-        // nodes, so they cost one empty load and nothing else.
-        for (const r of (unsettledParents?.Results ?? []) as Array<{ ID: string }>) {
-            if (r.ID) ids.add(r.ID);
-        }
-        // The marker is JSON, so the filter is in TypeScript rather than in SQL — see
-        // SelectUnsettledGraphIDs, which owns that decision and is tested directly.
-        for (const id of SelectUnsettledGraphIDs(
-            (terminalRecent?.Results ?? []) as Array<{ ID: string; InputPayload: string | null }>,
-        )) {
-            ids.add(id);
-        }
-        return [...ids];
+        return pendingParents.filter((parentID) => workflowParents.has(parentID.toUpperCase()));
     }
 
     /**

@@ -266,10 +266,11 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
         await (dispatcher as unknown as { pollOnce(): Promise<void> }).pollOnce();
 
         // For G = 2 active graphs with 0 pending human tasks:
-        // - findActiveGraphIDs: 1 RunViews batch of 3 queries
+        // - findActiveGraphIDs: 1 RunViews batch of 2 queries (the unsettled-graph rescue scan runs
+        //   on the reconcile cadence, not every pass)
         // - Per graph (2 graphs): 1 child tasks RunView + 1 dependencies RunView = 4 queries
-        // Total = 3 + 2*2 = 7 queries (down from 6 + 13*2 = 32)
-        expect(runViewQueryCount).toBe(7);
+        // Total = 2 + 2*2 = 6 queries (down from 6 + 13*2 = 32)
+        expect(runViewQueryCount).toBe(6);
         expect(humanTaskQueryCount).toBe(0);
 
         // Parent task for each graph is loaded only ONCE (during loadGraphState) and reused for rollup
