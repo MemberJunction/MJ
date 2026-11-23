@@ -200,17 +200,44 @@ export interface ResolvedLockEntry {
   /** Concrete resolved version (peer-suffix stripped), e.g. `1.64.1` or `2.0.0-beta.3`. */
   Version: string;
   /**
-   * For at-depth `@types/*` entries only: the package names that depend on this
+   * For at-depth entries (`Types` and `Resolutions`): the package names that depend on this
    * resolution, where the lockfile makes parentage derivable (npm v3 nesting
    * paths; pnpm v9 snapshot dependencies). Undefined/empty = parentage unknown
-   * (hoisted or importer-direct) — treated as legitimate. Used to exclude
-   * `@types` that exist ONLY beneath registry copies of family packages: those
-   * graphs cannot exist in the generated workspace, where family packages are
-   * workspace-linked, so they are not pin authority.
+   * (hoisted or importer-direct). For `@types` an unknown parentage is treated as
+   * legitimate authority; it is used to exclude `@types` that exist ONLY beneath
+   * registry copies of family packages: those graphs cannot exist in the generated
+   * workspace, where family packages are workspace-linked, so they are not pin
+   * authority. For other resolutions it decides whether the version is a floor a
+   * pin may not go below (a non-family dependent needs it).
    */
   Dependents?: string[];
   /** For DIRECT entries only: the importer that declares it, repo-relative (`.` = the repo root). */
   Importer?: string;
+  /** For DIRECT entries only: the declared specifier (`^8.0.0`) — a range any pin must keep satisfying. */
+  Specifier?: string;
+}
+
+/** A lockfile pin set above every direct declaration's resolution, and the packages that needed it. */
+export interface RaisedLockfilePin {
+  /** The override key (`name` or `name@^N`). */
+  Package: string;
+  /** The highest direct declaration's resolution — what the pin would have been. */
+  From: { Repo: string; Version: string };
+  /** The pin emitted. */
+  To: { Repo: string; Version: string };
+  /** `package (repo)` entries whose committed resolution of the name is above `From`. */
+  RequiredBy: string[];
+}
+
+/** A (name, major) the derivation left unpinned because no version satisfied every known constraint. */
+export interface UnpinnedLockfileName {
+  /** The override key it would have had. */
+  Package: string;
+  Reason: string;
+  /** The direct importers' declared specifiers for the name in that major. */
+  Specifiers: Array<{ Repo: string; Specifier: string }>;
+  /** The highest at-depth resolution a non-family package depends on, when there is one. */
+  Floor?: { Repo: string; Version: string; RequiredBy: string[] };
 }
 
 /** A lockfile entry the pin derivation dropped — always carried to output, never silent. */
@@ -352,6 +379,10 @@ export interface ParentManifestReport {
   LockfilePinCount: number;
   /** Same-major lockfile disagreements the highest committed exact resolution won. */
   PinConflicts: DevDepConflict[];
+  /** Pins raised above every direct resolution because a committed graph needs the higher version. */
+  RaisedPins: RaisedLockfilePin[];
+  /** Names left unpinned because no version satisfied every declared range and resolution floor. */
+  UnpinnedNames: UnpinnedLockfileName[];
   /** Per-member lockfile entries the derivation dropped, with reasons. */
   LockfileSkips: Array<{ Repo: string; Skip: LockfileSkip }>;
   /** Members whose committed lockfile is a format the derivation cannot read — they contribute NO pins. */
@@ -392,6 +423,11 @@ export interface ParentManifestReport {
   ShellPeerGaps: ShellPeerGap[];
   /** Client-side packages more than one member declares; the first by repo sort order is linked. */
   DuplicateClientPackages: DuplicateClientPackage[];
+  /**
+   * Members whose root has a `build` script but no package name, so the parent `build` cannot
+   * exclude it and that whole-repo build still runs inside the recursion.
+   */
+  UnexcludedRootBuilds: string[];
 }
 
 /** Result of building the parent `package.json` and the pnpm settings that accompany it. */

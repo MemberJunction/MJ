@@ -26,6 +26,7 @@ import {
   NPMRC_BASE_LINES,
   ONLY_BUILT_DEPENDENCIES,
   PARENT_BUILD_SCRIPT,
+  BuildParentBuildScript,
   PEER_INSTALL_SETTINGS,
   ResolveDevDependencyUnion,
   ResolveDuplicateProviderLinks,
@@ -951,6 +952,32 @@ describe('BuildRootPackageJson', () => {
     const manifest = JSON.parse(BuildRootPackageJson('ws', [repo('a')]).Content) as { scripts: Record<string, string> };
     expect(manifest.scripts).toEqual({ build: 'pnpm -r --workspace-concurrency=1 run build' });
     expect(PARENT_BUILD_SCRIPT).toBe(manifest.scripts.build);
+  });
+
+  // A member root's own `build` is a whole-repo build (MJ: turbo over every package); inside the
+  // recursion it duplicated and raced every per-package build. Roots are excluded by NAME — pnpm's
+  // path selector `!./MJ` would exclude every package under MJ too.
+  it('excludes every member ROOT from the parent build recursion, by package name', () => {
+    const members = [
+      repo('MJ', { RootPackageJson: { name: 'memberjunction-workspace', scripts: { build: 'turbo build' } } }),
+      repo('bizapps-forms', { RootPackageJson: { name: 'bizapps-forms', scripts: { build: 'pnpm run build:stream' } } }),
+    ];
+    const result = BuildRootPackageJson('ws', members);
+    const manifest = JSON.parse(result.Content) as { scripts: Record<string, string> };
+    expect(manifest.scripts.build).toBe(
+      'pnpm -r --workspace-concurrency=1 --filter=!bizapps-forms --filter=!memberjunction-workspace run build',
+    );
+    expect(result.Report.UnexcludedRootBuilds).toEqual([]);
+  });
+
+  it('reports a nameless member root whose build script cannot be excluded', () => {
+    const result = BuildParentBuildScript([
+      repo('named', { RootPackageJson: { name: 'named-root' } }),
+      repo('nameless', { RootPackageJson: { scripts: { build: 'tsc -b' } } }),
+      repo('nameless-no-build', { RootPackageJson: {} }),
+    ]);
+    expect(result.Script).toBe('pnpm -r --workspace-concurrency=1 --filter=!named-root run build');
+    expect(result.UnexcludedRoots).toEqual(['nameless']);
   });
 
   // #4129: an importer the generated workspace drops (an app shell outside packages/) must not vote.
