@@ -1184,7 +1184,7 @@ function buildManifestReport(
     LockfilePinCount: Object.keys(pins.Pins).length,
     PinConflicts: pins.Conflicts,
     RaisedPins: pins.Raised,
-    UnpinnedNames: pins.Unpinned,
+    SpecifierOverridingPins: pins.SpecifierOverrides,
     LockfileSkips: lockfileSkips,
     UnsupportedLockfiles: unsupportedLockfiles,
     HoistedOverrideCount: Object.keys(blocks.Overrides).length,

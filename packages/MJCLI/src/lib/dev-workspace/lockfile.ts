@@ -34,7 +34,7 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { DevDepConflict, LockfileSkip, MemberLockfile, RaisedLockfilePin, ResolvedLockEntry, UnpinnedLockfileName, UnsupportedLockfile } from './types.js';
+import type { DevDepConflict, LockfileSkip, MemberLockfile, RaisedLockfilePin, ResolvedLockEntry, SpecifierOverridingPin, UnsupportedLockfile } from './types.js';
 import { SatisfiesSpecifier } from './semver-range.js';
 
 /** Largest lockfile we will parse (MJ's is ~4MB; anything past this is not plausibly a lockfile). */
@@ -412,8 +412,8 @@ export interface LockfilePinsResult {
    * committed graph resolved the name higher in that major — and so may require it (#parse5).
    */
   Raised: RaisedLockfilePin[];
-  /** (name, major) groups left UNPINNED because no version satisfied every known constraint. */
-  Unpinned: UnpinnedLockfileName[];
+  /** Pins that do not satisfy every specifier the included importers declare for the name. */
+  SpecifierOverrides: SpecifierOverridingPin[];
 }
 
 /** One member's candidate resolutions, tagged with the repo for conflict reporting. */
@@ -483,32 +483,28 @@ function satisfiesAll(version: string, specifiers: readonly PinSpecifier[]): boo
  * Decides one (name, major) group's exact pin.
  *
  * A pin is an override: every consumer of the name in that major gets exactly this version, whatever
- * range it declared. So it must not go BELOW what any non-family package in the members' committed
- * graphs resolved the name to (that package's declared range admitted the resolved version, and may
- * admit nothing lower — `parse5-sax-parser@8.0.1` needs `parse5 ^8.1.1`; a pin of the direct 8.0.1
- * broke it), and it must satisfy every specifier a direct importer declares. The pin is the highest
- * version known in the group that does both; when none does, the group is left unpinned (floating
- * within the declared ranges, as each member's own CI allows) and reported. A pin raised above every
- * direct resolution is reported too; same-major disagreement among direct declarations stays a
- * conflict, as before.
+ * range it declared. So it must never go BELOW what a non-family package in the members' committed
+ * graphs resolved the name to — that package's declared range admitted the resolved version and may
+ * admit nothing lower. `parse5-sax-parser@8.0.1` needs `parse5 ^8.1.1`; a pin of one member's direct
+ * `8.0.1` broke Explorer's build. Those consumers are invisible to the members' own declarations,
+ * so this floor is the constraint that cannot be traded away.
+ *
+ * Above the floor, the pin is the highest known version that also satisfies every specifier the
+ * included importers declare. When none does — members exact-pin different versions of one name
+ * (`21.1.3` vs `21.2.22`), or a declared range sits wholly below the floor — the highest known version
+ * is pinned, as the derivation always did for direct disagreements (one copy beats two), and the
+ * overridden specifiers are reported. A pin raised above every direct resolution is reported too.
  */
 function decideMajorPin(key: string, group: MajorGroup, result: LockfilePinsResult): void {
   const floor = highestOf(group.Floors);
   const pool = [...group.Candidates, ...group.Floors];
-  const eligible = pool.filter((c) => satisfiesAll(c.Version, group.Specifiers));
-  const winner = highestOf(eligible);
-  if (winner === undefined || (floor !== undefined && CompareResolvedVersions(winner.Version, floor.Version) < 0)) {
-    result.Unpinned.push({
-      Package: key,
-      Reason: winner === undefined
-        ? 'no committed version satisfies every declared specifier'
-        : `${floor!.RequiredBy.join(', ')} (${floor!.Repo}) resolved ${floor!.Version}, above every version the declared specifiers allow`,
-      Specifiers: group.Specifiers.map((s) => ({ Repo: s.Repo, Specifier: s.Specifier })),
-      Floor: floor ? { Repo: floor.Repo, Version: floor.Version, RequiredBy: floor.RequiredBy } : undefined,
-    });
-    return;
-  }
+  const atOrAboveFloor = (c: PinCandidate): boolean => floor === undefined || CompareResolvedVersions(c.Version, floor.Version) >= 0;
+  const winner = highestOf(pool.filter((c) => atOrAboveFloor(c) && satisfiesAll(c.Version, group.Specifiers))) ?? highestOf(pool)!;
   result.Pins[key] = winner.Version;
+  const overridden = group.Specifiers.filter((s) => SatisfiesSpecifier(winner.Version, s.Specifier) === false);
+  if (overridden.length > 0) {
+    result.SpecifierOverrides.push({ Package: key, Version: winner.Version, Overridden: overridden.map((s) => ({ Repo: s.Repo, Specifier: s.Specifier })) });
+  }
   const highestDirect = highestOf(group.Candidates)!;
   if (CompareResolvedVersions(winner.Version, highestDirect.Version) > 0) {
     const requiredBy = group.Floors.filter((f) => CompareResolvedVersions(f.Version, highestDirect.Version) > 0);
@@ -547,13 +543,14 @@ function decideMajorPin(key: string, group: MajorGroup, result: LockfilePinsResu
  * passed 6 of 7 field-measured breaks through. Disagreements within a major
  * among direct declarations are genuine: highest committed exact wins, reported.
  *
- * NO PIN VIOLATES A KNOWN RANGE: an exact override reaches every consumer in its
- * major, not just the member that declared the name. The pin therefore never
- * goes below an at-depth resolution a non-family package in any member's graph
- * depends on, and always satisfies every specifier the included importers
- * declare — the highest such version wins (reported in `Raised` when it is above
- * every direct resolution), and a group where no version does both is left
- * unpinned and reported in `Unpinned`. See {@link decideMajorPin}.
+ * NO PIN GOES BELOW A COMMITTED CONSUMER: an exact override reaches every
+ * consumer in its major, not just the member that declared the name. The pin
+ * therefore never goes below an at-depth resolution a non-family package in any
+ * member's graph depends on (reported in `Raised` when that lifts it above every
+ * direct resolution), and satisfies every specifier the included importers
+ * declare whenever any version can — otherwise the highest version wins, as for
+ * any direct disagreement, and the overridden specifiers are reported in
+ * `SpecifierOverrides`. See {@link decideMajorPin}.
  */
 export function DeriveLockfilePins(members: readonly MemberLockfileCandidates[], familyNames: ReadonlySet<string>): LockfilePinsResult {
   const excludedFamily = new Set<string>();
@@ -579,7 +576,7 @@ export function DeriveLockfilePins(members: readonly MemberLockfileCandidates[],
   }
   collectPinFloors(sorted, byNameMajor, familyNames);
   const majorsAnywhere = collectMajorsAnywhere(sorted, byNameMajor);
-  const result: LockfilePinsResult = { Pins: {}, Conflicts: [], ExcludedFamilyNames: [...excludedFamily].sort(), Raised: [], Unpinned: [] };
+  const result: LockfilePinsResult = { Pins: {}, Conflicts: [], ExcludedFamilyNames: [...excludedFamily].sort(), Raised: [], SpecifierOverrides: [] };
   for (const name of [...byNameMajor.keys()].sort()) {
     const majors = byNameMajor.get(name)!;
     const singleMajorEverywhere = (majorsAnywhere.get(name)?.size ?? majors.size) === 1;

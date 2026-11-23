@@ -382,9 +382,11 @@ export default class DevWorkspace extends Command {
     for (const repo of report.UnexcludedRootBuilds) {
       this.warn(`${repo}'s root package.json has a build script but no name, so the parent build cannot exclude it — that whole-repo build still runs inside \`pnpm run build\``);
     }
-    for (const unpinned of report.UnpinnedNames) {
-      const specifiers = unpinned.Specifiers.map((s) => `${s.Specifier} (${s.Repo})`).join(', ') || 'none';
-      this.warn(`${unpinned.Package} left UNPINNED — ${unpinned.Reason}; declared: ${specifiers}. It resolves freshly at the parent.`);
+    if (report.SpecifierOverridingPins.length > 0) {
+      this.log(chalk.dim(`${report.SpecifierOverridingPins.length} pin(s) override a member's declared specifier (members disagree, or a committed consumer needs a higher version)${verbose ? ':' : ' — --verbose lists them'}`));
+      for (const pin of verbose ? report.SpecifierOverridingPins : []) {
+        this.log(chalk.dim(`  ${pin.Package} -> ${pin.Version} overrides ${pin.Overridden.map((o) => `${o.Specifier} (${o.Repo})`).join(', ')}`));
+      }
     }
     for (const unsupported of report.UnsupportedLockfiles) {
       this.warn(
