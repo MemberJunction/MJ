@@ -111,6 +111,7 @@ import {
 } from './debug-state';
 import { RunForEachLoop, RunWhileLoop, type LoopBodyInvoker } from './TaskLoopExecutor';
 import { RegisterTaskGraphKick } from './task-graph-kick';
+import { RaceStepTimeout, STEP_TIMEOUT_RESULT_CODE, StepTimeoutMessage, StepTimeoutMs } from './step-timeout';
 import {
     BuildCompensationEscalationSummary,
     BuildCompensationInputPayload,
@@ -1372,7 +1373,10 @@ export class TaskGraphDispatcher implements IShutdownable {
                 result = { Success: false, ErrorMessage: parsed.ErrorMessage };
             } else {
                 const onProgress = this.nodeProgressEmitter(graphID, ownerUserID, taskID, task.Name);
-                result = await this.runTaskBody(task, provider, parsed.Payload, dependencyOutputs, onProgress, nodeHydration);
+                result = await this.runWithinStepTimeout(
+                    task,
+                    this.runTaskBody(task, provider, parsed.Payload, dependencyOutputs, onProgress, nodeHydration),
+                );
             }
 
             // ONLY THE CONFIRMED OWNER MUTATES THE GRAPH (R2-10).
@@ -1448,6 +1452,24 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (heartbeat) clearInterval(heartbeat);
             this.heartbeats.delete(taskID);
         }
+    }
+
+    /**
+     * Runs a step body under its `policy.timeoutSeconds` budget (see `step-timeout`).
+     *
+     * A body that outlives its budget becomes an ordinary failed outcome — so the caller's retry policy
+     * and `onError` handling apply to it unchanged — and the caller's guarded completion write then
+     * releases the claim and stops the heartbeat. Without this, the claim heartbeat (its own timer,
+     * independent of the body) renewed a hung step's lease indefinitely and nothing could take it back.
+     * A step with no budget waits for its body however long it takes, as before.
+     */
+    private runWithinStepTimeout(task: MJTaskEntity, body: Promise<TaskBodyOutcome>): Promise<TaskBodyOutcome> {
+        const timeoutMs = StepTimeoutMs(task.ConfigurationObject);
+        return RaceStepTimeout(body, timeoutMs, () => {
+            const message = StepTimeoutMessage(task.Name, timeoutMs ?? 0);
+            LogError(`[TaskGraphDispatcher] ${message} (${task.ID})`);
+            return { Success: false, AgentRunID: null, ErrorMessage: message, ResultCode: STEP_TIMEOUT_RESULT_CODE };
+        });
     }
 
     /**
