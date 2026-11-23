@@ -216,7 +216,7 @@ describe('ParseNpmLockfile', () => {
       },
     });
     const lock = ParseNpmLockfile(gitLock) as MemberLockfile;
-    expect(lock.Direct).toEqual([{ Name: 'plain', Version: '1.0.5', Importer: '.' }]);
+    expect(lock.Direct).toEqual([{ Name: 'plain', Version: '1.0.5', Importer: '.', Specifier: '^1.0.0' }]);
     expect(lock.Skipped).toContainEqual({ Name: 'git-dep', Version: 'github:user/repo#abc', Reason: 'git/url specifier' });
     expect(lock.Skipped).toContainEqual({ Name: 'url-dep', Version: 'https://example.com/x.tgz', Reason: 'git/url specifier' });
     // the git-resolved entry is also excluded from the at-depth resolutions
