@@ -178,6 +178,24 @@ const MAX_SETTLEMENT_RETRY_PASSES = 20;
 const FAILED_GRAPH_BACKOFF_MS = 5 * 60 * 1000;
 
 /**
+ * Graphs whose rows a rollup pass reads together (see `prefetchGraphRows`): three queries per this
+ * many graphs instead of three per graph. Large enough to make a backlog cheap, small enough that the
+ * `IN` lists stay modest and a chunk's rows are fresh when its last graph is processed.
+ */
+const GRAPH_PREFETCH_CHUNK_SIZE = 100;
+
+/** Task IDs per `MJ: Task Dependencies` read when a chunk's steps are many. */
+const DEPENDENCY_READ_SLICE_SIZE = 500;
+
+/** One graph's rows, read in bulk ahead of its turn in a rollup pass. */
+interface PrefetchedGraphRows {
+    Children: MJTaskEntity[];
+    Dependencies: MJTaskDependencyEntity[];
+    /** Null when the parent row was not found, which loadGraphState reports as it does for a failed load. */
+    Parent: MJTaskEntity | null;
+}
+
+/**
  * How many passes in a row may fail to write one saga row (a compensation, or the Human step escalating a
  * failed one) for a reason that may not repeat before that row is recorded as failed (T5). A deadlock, a
  * timeout or a dropped connection fails one insert or lookup and the next pass usually succeeds, so one
@@ -594,6 +612,13 @@ export class TaskGraphDispatcher implements IShutdownable {
      * by the wide startup sweep, which is the durable backstop this leans on.
      */
     private readonly retryingSettlement = new Map<string, number>();
+
+    /**
+     * Rows for the graphs of the chunk a rollup pass is working through, read in bulk just before the
+     * chunk is processed and consumed once each by that graph's first {@link loadGraphState}. Empty
+     * between chunks. See {@link prefetchGraphRows}.
+     */
+    private readonly prefetchedGraphRows = new UUIDMap<PrefetchedGraphRows>();
 
     /**
      * Graphs whose processing threw on this instance, and when it may try each again (S6). Reported
@@ -1556,20 +1581,109 @@ export class TaskGraphDispatcher implements IShutdownable {
             }
         }
         const survivingGraphs: GraphState[] = [];
-        for (const parentID of graphs) {
-            // ONE GRAPH'S FAILURE IS ITS OWN (S6). Anything this throws (an inactive submitter in the
-            // saga's user resolution, an unreadable row) used to escape the loop and abort the whole
-            // pass, on every instance, every poll: no graph anywhere settled, skipped or claimed.
-            if (this.isBackingOffFailedGraph(parentID)) continue;
+        const due = graphs.filter((id) => !this.isBackingOffFailedGraph(id));
+        for (let start = 0; start < due.length; start += GRAPH_PREFETCH_CHUNK_SIZE) {
+            const chunk = due.slice(start, start + GRAPH_PREFETCH_CHUNK_SIZE);
+            await this.prefetchGraphRows(provider, chunk);
             try {
-                const live = await this.propagateAndRollupGraph(provider, parentID);
-                this.failedGraphs.Delete(parentID);
-                if (live) survivingGraphs.push(live);
-            } catch (e) {
-                this.backOffFailedGraph(parentID, e);
+                for (const parentID of chunk) {
+                    // ONE GRAPH'S FAILURE IS ITS OWN (S6). Anything this throws (an inactive submitter in
+                    // the saga's user resolution, an unreadable row) used to escape the loop and abort the
+                    // whole pass, on every instance, every poll: no graph anywhere settled, skipped or claimed.
+                    try {
+                        const live = await this.propagateAndRollupGraph(provider, parentID);
+                        this.failedGraphs.Delete(parentID);
+                        if (live) survivingGraphs.push(live);
+                    } catch (e) {
+                        this.backOffFailedGraph(parentID, e);
+                    }
+                }
+            } finally {
+                this.prefetchedGraphRows.Clear();
             }
         }
         return survivingGraphs;
+    }
+
+    /**
+     * Reads the children, their dependency edges and the parent row of every graph in `parentIDs` in
+     * three queries, for {@link loadGraphState} to consume in place of its three per-graph reads.
+     *
+     * A pass rolls up EVERY active graph, one after another. Read per graph, that was three round
+     * trips each — 1,750 for a 585-graph backlog — and the pass took two minutes before it claimed
+     * anything, so a backlog slowed its own draining. Read per chunk, the cost is three queries per
+     * {@link GRAPH_PREFETCH_CHUNK_SIZE} graphs.
+     *
+     * Chunked rather than read once for the whole pass so a graph's rows are never older than the
+     * processing of the graphs ahead of it in its chunk, which is the same staleness a per-graph read
+     * already had at the far end of its own rollup. A failed bulk read leaves the map empty and every
+     * graph falls back to its own reads; it never fails the pass.
+     */
+    private async prefetchGraphRows(provider: IMetadataProvider, parentIDs: readonly string[]): Promise<void> {
+        this.prefetchedGraphRows.Clear();
+        // One graph costs the same three reads either way.
+        if (parentIDs.length < 2) return;
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const idList = parentIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            // BypassCache throughout, as in loadGraphState: claim-protocol writes fire no invalidation.
+            const [childrenResult, parentsResult] = await rv.RunViews<MJTaskEntity>(
+                [
+                    { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+                    { EntityName: 'MJ: Tasks', ExtraFilter: `ID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+                ],
+                this.contextUser,
+            );
+            if (!childrenResult?.Success || !parentsResult?.Success) {
+                LogWarning(
+                    `[TaskGraphDispatcher] Bulk graph read failed; reading each graph on its own this chunk: ` +
+                    `${childrenResult?.ErrorMessage ?? parentsResult?.ErrorMessage ?? 'no result'}`,
+                );
+                return;
+            }
+            const children = childrenResult.Results ?? [];
+            const dependencies = await this.readDependenciesOf(rv, children);
+            if (dependencies === null) return;
+
+            const childrenByParent = GroupByUUID(children, (c) => c.ParentID);
+            const dependenciesByTask = GroupByUUID(dependencies, (d) => d.TaskID);
+            const parentsByID = IndexByUUID(parentsResult.Results ?? []);
+            for (const parentID of parentIDs) {
+                const graphChildren = childrenByParent.Get(parentID) ?? [];
+                this.prefetchedGraphRows.Set(parentID, {
+                    Children: graphChildren,
+                    Dependencies: graphChildren.flatMap((c) => dependenciesByTask.Get(c.ID) ?? []),
+                    Parent: parentsByID.Get(parentID) ?? null,
+                });
+            }
+        } catch (e) {
+            this.prefetchedGraphRows.Clear();
+            LogWarning(
+                `[TaskGraphDispatcher] Bulk graph read threw; reading each graph on its own this chunk: ` +
+                `${e instanceof Error ? e.message : String(e)}`,
+            );
+        }
+    }
+
+    /**
+     * The dependency edges of `tasks`, read in slices so the `IN` list stays bounded however many
+     * steps the prefetched graphs hold. Null when a slice fails, so the caller abandons the prefetch.
+     */
+    private async readDependenciesOf(rv: RunView, tasks: readonly MJTaskEntity[]): Promise<MJTaskDependencyEntity[] | null> {
+        const all: MJTaskDependencyEntity[] = [];
+        for (let start = 0; start < tasks.length; start += DEPENDENCY_READ_SLICE_SIZE) {
+            const idList = tasks.slice(start, start + DEPENDENCY_READ_SLICE_SIZE).map((t) => `'${EscapeSQLString(t.ID)}'`).join(',');
+            const result = await rv.RunView<MJTaskDependencyEntity>(
+                { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+                this.contextUser,
+            );
+            if (!result.Success) {
+                LogWarning(`[TaskGraphDispatcher] Bulk dependency read failed; reading each graph on its own this chunk: ${result.ErrorMessage}`);
+                return null;
+            }
+            all.push(...(result.Results ?? []));
+        }
+        return all;
     }
 
     /** Whether a graph that threw is still inside its back-off on this instance. */
@@ -1601,7 +1715,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         // operator answered 'false' must cascade its skips here, not merely stop being claimed.
         // `loadGraphState` loads the parent row once and populates `debugStateByGraph` and
         // `ownerByParentID` from it, avoiding a separate `primeDebugStates` RunView round-trip.
-        let graph = await this.loadGraphState(provider, parentID);
+        const prefetched = this.prefetchedGraphRows.Get(parentID);
+        this.prefetchedGraphRows.Delete(parentID);
+        let graph = await this.loadGraphState(provider, parentID, undefined, undefined, prefetched);
         if (graph.nodes.length === 0) return undefined;
         const debug = await this.readDebugState(provider, parentID);
 
@@ -3656,25 +3772,17 @@ export class TaskGraphDispatcher implements IShutdownable {
         parentTaskID: string,
         debug?: TaskGraphDebugState,
         preloadedParent?: MJTaskEntity | null,
+        prefetched?: PrefetchedGraphRows,
     ): Promise<GraphState> {
         const rv = RunView.FromMetadataProvider(provider);
         // BypassCache throughout: task status is written by the claim protocol's direct SQL, which
         // fires no cache invalidation. See findActiveGraphIDs.
-        const childrenResult = await rv.RunView<MJTaskEntity>(
-            { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID='${parentTaskID}'`, ResultType: 'entity_object', BypassCache: true },
-            this.contextUser,
-        );
-        const children = (childrenResult.Success ? childrenResult.Results : []) ?? [];
+        const children = prefetched?.Children ?? await this.readGraphChildren(rv, parentTaskID);
         if (children.length === 0) {
             return this.emptyGraphState(parentTaskID, preloadedParent ?? null);
         }
 
-        const idList = children.map((c) => `'${c.ID}'`).join(',');
-        const depsResult = await rv.RunView<MJTaskDependencyEntity>(
-            { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
-            this.contextUser,
-        );
-        const deps = (depsResult.Success ? depsResult.Results : []) ?? [];
+        const deps = prefetched?.Dependencies ?? await this.readGraphDependencies(rv, children);
 
         const entityById = new Map(children.map((c) => [c.ID, c]));
 
@@ -3683,7 +3791,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         // parsed metadata without re-querying `MJ: Tasks`.
         const parent = preloadedParent !== undefined
             ? preloadedParent
-            : await this.loadParentTask(provider, parentTaskID);
+            : prefetched
+                ? this.adoptPrefetchedParent(parentTaskID, prefetched.Parent)
+                : await this.loadParentTask(provider, parentTaskID);
         // Only a workflow's steps run: its metadata names the user they run as, and a graph is trusted on that alone. A
         // missing parent, or one that is not a parentless task of the workflow type, runs nothing.
         const workflowTypeID = await this.workflowTaskTypeID(provider);
@@ -6095,6 +6205,48 @@ export class TaskGraphDispatcher implements IShutdownable {
     /**
      * Loads a graph's parent `MJ: Tasks` row once and caches its owner and debug state when present.
      */
+    /** A graph's child steps, read on their own (no prefetch for this graph). */
+    private async readGraphChildren(rv: RunView, parentTaskID: string): Promise<MJTaskEntity[]> {
+        const result = await rv.RunView<MJTaskEntity>(
+            { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID='${EscapeSQLString(parentTaskID)}'`, ResultType: 'entity_object', BypassCache: true },
+            this.contextUser,
+        );
+        return (result.Success ? result.Results : []) ?? [];
+    }
+
+    /** The dependency edges among a graph's steps, read on their own (no prefetch for this graph). */
+    private async readGraphDependencies(rv: RunView, children: readonly MJTaskEntity[]): Promise<MJTaskDependencyEntity[]> {
+        const idList = children.map((c) => `'${EscapeSQLString(c.ID)}'`).join(',');
+        const result = await rv.RunView<MJTaskDependencyEntity>(
+            { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+            this.contextUser,
+        );
+        return (result.Success ? result.Results : []) ?? [];
+    }
+
+    /**
+     * {@link loadParentTask}'s bookkeeping for a parent row a bulk read already fetched: the same owner
+     * and debug-state caching, and the same report when the row was not there.
+     */
+    private adoptPrefetchedParent(parentTaskID: string, parent: MJTaskEntity | null): MJTaskEntity | null {
+        if (!parent) {
+            LogError(`[TaskGraphDispatcher] Parent task ${parentTaskID} could not be loaded; using default graph metadata (no invocation data/context).`);
+            return null;
+        }
+        this.recordParentTask(parentTaskID, parent);
+        return parent;
+    }
+
+    /** Caches what a pass needs from a graph's parent row: its owner and its debug state. */
+    private recordParentTask(parentTaskID: string, parent: MJTaskEntity): void {
+        const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
+        const owner = meta.submittedByUserID ?? parent.UserID ?? null;
+        this.ownerByParentID?.set(parentTaskID, owner);
+        if (!this.debugStateByGraph?.has(parentTaskID)) {
+            this.debugStateByGraph?.set(parentTaskID, ParseTaskGraphDebugState(parent.InputPayload));
+        }
+    }
+
     private async loadParentTask(
         provider: IMetadataProvider,
         parentTaskID: string,
@@ -6102,12 +6254,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         try {
             const parent = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
             if (await parent.Load(parentTaskID)) {
-                const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
-                const owner = meta.submittedByUserID ?? parent.UserID ?? null;
-                this.ownerByParentID?.set(parentTaskID, owner);
-                if (!this.debugStateByGraph?.has(parentTaskID)) {
-                    this.debugStateByGraph?.set(parentTaskID, ParseTaskGraphDebugState(parent.InputPayload));
-                }
+                this.recordParentTask(parentTaskID, parent);
                 return parent;
             }
             LogError(`[TaskGraphDispatcher] Parent task ${parentTaskID} could not be loaded; using default graph metadata (no invocation data/context).`);
