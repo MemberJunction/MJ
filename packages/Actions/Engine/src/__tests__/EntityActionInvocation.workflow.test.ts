@@ -6,7 +6,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * scope gate that stops a narrowed binding from firing on records outside its scope.
  */
 
-const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilters, durableRegistry, mockRedactParamsToRecord, liveActionParams, wellKnownUsers } = vi.hoisted(() => ({
+const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, mockIsActionHostedHere, actionFilters, durableRegistry, mockRedactParamsToRecord, liveActionParams, wellKnownUsers } = vi.hoisted(() => ({
+    // Whether this process registers the action's class. Hosted by default, as on MJAPI.
+    mockIsActionHostedHere: vi.fn().mockReturnValue(true),
     mockClassFactory: { CreateInstance: vi.fn(), GetAllRegistrations: vi.fn().mockReturnValue([]) },
     mockIsEntityActionInScope: vi.fn(),
     mockRunAction: vi.fn(),
@@ -47,6 +49,7 @@ vi.mock('@memberjunction/core', () => ({
     Metadata: vi.fn(),
     RunView: vi.fn(),
     LogError: vi.fn(),
+    LogStatus: vi.fn(),
     UserInfo: class {},
     WellKnownUserSource: { Instance: wellKnownUsers },
     BaseEnginePropertyConfig: class {},
@@ -99,14 +102,15 @@ vi.mock('../generic/ActionEngine', () => ({
             Actions: [{ ID: 'ACTION-1', Name: 'Notify', Params: { Items: [{ ID: 'p1', Name: 'Record', Type: 'Input' }] } }],
             ActionFilters: actionFilters,
             ActionParams: liveActionParams,
-            RunAction: mockRunAction
+            RunAction: mockRunAction,
+            IsActionHostedHere: mockIsActionHostedHere
         }
     }
 }));
 
 import { EntityActionInvocationSingleRecord } from '../entity-actions/EntityActionInvocationTypes';
 import type { EntityActionInvocationParams } from '@memberjunction/actions-base';
-import { LogError } from '@memberjunction/core';
+import { LogError, LogStatus } from '@memberjunction/core';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -459,6 +463,30 @@ describe('Durable AfterCreate without a queue submitter', () => {
         expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('action blew up'));
     });
 
+    it('does not run an action this process does not host: NOT_HOSTED, nothing scheduled, reported once per binding', async () => {
+        // A process that loads only some apps (a CLI, a check harness) saves a record that fires another app's
+        // durable binding: there is no queue to hand it to and no class to run it with.
+        mockIsActionHostedHere.mockReturnValue(false);
+        vi.mocked(LogError).mockClear();
+        try {
+            const provider = { RunAfterCommit: vi.fn() };
+            const first = await invokeDurable(provider);
+            const result = await first.DeferExecution!(first);
+            expect(result).toMatchObject({ Success: false, ResultCode: 'NOT_HOSTED' });
+            expect(result.Message).toMatch(/not registered here/);
+            expect(provider.RunAfterCommit).not.toHaveBeenCalled();
+
+            mockRunAction.mockClear();
+            const second = await invokeDurable(provider);
+            await second.DeferExecution!(second);
+            const reports = vi.mocked(LogStatus).mock.calls.filter((c) => String(c[0]).includes('did not run in this process'));
+            expect(reports).toHaveLength(1);
+            expect(vi.mocked(LogError)).not.toHaveBeenCalledWith(expect.stringContaining('failed after deferral'));
+        } finally {
+            mockIsActionHostedHere.mockReturnValue(true);
+        }
+    });
+
     it('falls back to running on the next tick when the provider has no post-commit queue', async () => {
         const runArgs = await invokeDurable({ TransactionDepth: 0 });
         const simple = await runArgs.DeferExecution!(runArgs);
@@ -522,6 +550,21 @@ describe('Durable AfterCreate with a queue submitter', () => {
         expect(Array.isArray(request.RedactedParams)).toBe(false);
         expect(request.RedactedParams).toEqual({ TypeCode: 'SystemEvent' });
         expect(request.Provider).toBeDefined();
+    });
+
+    it('still queues an action this process does not host: the process that hosts it runs the queued task', async () => {
+        mockRedactParamsToRecord.mockReturnValue({});
+        mockIsActionHostedHere.mockReturnValue(false);
+        try {
+            const submit = vi.fn().mockResolvedValue({ Success: true, ParentTaskID: 'T2' });
+            durableRegistry.Submitter = { Submit: submit };
+            const deferExecution = (await invokeDurable([])).DeferExecution!;
+            const result = await deferExecution({ Params: [] });
+            expect(result.ResultCode).toBe('SUBMITTED');
+            expect(submit).toHaveBeenCalledTimes(1);
+        } finally {
+            mockIsActionHostedHere.mockReturnValue(true);
+        }
     });
 
     it('defers inline fallback onto RunAfterCommit instead of nesting when Submit fails inside an open save transaction', async () => {

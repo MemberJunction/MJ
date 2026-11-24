@@ -1308,6 +1308,38 @@ describe('ActionEngineServer', () => {
     // ========================================================================
     // Actions that authorize their own caller
     // ========================================================================
+    describe('IsActionHostedHere', () => {
+        const action = (fields: { Name: string; DriverClass?: string | null; Type?: string }) =>
+            ({ ID: 'action-1', DriverClass: null, Type: 'Custom', ...fields }) as unknown as Parameters<ActionEngineServer['IsActionHostedHere']>[0];
+
+        it('is true when a subclass of BaseAction is registered under the action name', () => {
+            mockClassFactory.GetRegistration.mockReturnValue({ SubClass: TestAction });
+            expect(engine.IsActionHostedHere(action({ Name: 'Calculate Expression' }))).toBe(true);
+        });
+
+        it('is false when nothing, or only BaseAction itself, is registered', () => {
+            mockClassFactory.GetRegistration.mockReturnValue(null);
+            expect(engine.IsActionHostedHere(action({ Name: 'Another App Action' }))).toBe(false);
+            mockClassFactory.GetRegistration.mockReturnValue({ SubClass: BaseAction });
+            expect(engine.IsActionHostedHere(action({ Name: 'Another App Action' }))).toBe(false);
+        });
+
+        it('checks DriverClass, then the action name, as RunAction resolves the class', () => {
+            mockClassFactory.GetRegistration.mockImplementation((_base: unknown, key: string) =>
+                (key === 'Create Entity' ? { SubClass: TestAction } : null));
+            expect(engine.IsActionHostedHere(action({ Name: 'Create Entity', DriverClass: '__CreateEntity' }))).toBe(true);
+            expect(mockClassFactory.GetRegistration).toHaveBeenCalledWith(BaseAction, '__CreateEntity');
+            expect(mockClassFactory.GetRegistration).toHaveBeenCalledWith(BaseAction, 'Create Entity');
+            mockClassFactory.GetRegistration.mockReset();
+            mockClassFactory.GetRegistration.mockReturnValue(null);
+        });
+
+        it('is true for a Runtime action, which runs without a class', () => {
+            mockClassFactory.GetRegistration.mockReturnValue(null);
+            expect(engine.IsActionHostedHere(action({ Name: 'Runtime One', Type: 'Runtime' }))).toBe(true);
+        });
+    });
+
     describe('ActionAuthorizesCaller', () => {
         class SelfAuthorizingAction extends BaseAction {
             public static readonly AuthorizesCaller = true;

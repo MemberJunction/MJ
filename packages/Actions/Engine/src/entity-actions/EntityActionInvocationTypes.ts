@@ -1,6 +1,6 @@
 import { MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from "@memberjunction/core";
+import { BaseEntity, DatabaseProviderBase, LogError, LogStatus, Metadata, RunView, UserInfo, WellKnownUserSource } from "@memberjunction/core";
 import {
     ActionInvocationProvenance,
     ActionParam,
@@ -228,6 +228,12 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             return undefined;
         }
         const submitter = DurableEntityActionRegistry.Instance.Submitter;
+        if (!submitter && !ActionEngineServer.Instance.IsActionHostedHere(action)) {
+            // No queue to hand the run to, and no class to run it with: this process does not host the action
+            // (it loads only some of the host's apps). Running it here could only fail, on every save; the
+            // process that hosts the action runs it from its own saves.
+            return async (): Promise<ActionResultSimple> => this.notHostedHere(params, action);
+        }
         if (!submitter) {
             return async (runParams: RunActionParams): Promise<ActionResultSimple | null> => {
                 this.scheduleDurableLocalRun(params, action, runParams);
@@ -294,6 +300,25 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             }
             return null;
         };
+    }
+
+    /** Bindings already reported as not hosted in this process (reported once each, not on every save). */
+    private static readonly notHostedReported = new Set<string>();
+
+    /**
+     * The result of a Durable binding this process can neither queue nor run: `NOT_HOSTED`, reported once per
+     * binding per process. Not a successful run, so `Success` is false; not an error of the save that fired it.
+     */
+    protected notHostedHere(params: EntityActionInvocationParams, action: MJActionEntityExtended): ActionResultSimple {
+        const message =
+            `Durable entity action ${params.EntityAction.ID} (${action.Name}) did not run in this process: it has no ` +
+            `durable queue to hand the run to, and the action's class is not registered here. A process that loads ` +
+            `the app owning this action runs it.`;
+        if (!EntityActionInvocationSingleRecord.notHostedReported.has(params.EntityAction.ID)) {
+            EntityActionInvocationSingleRecord.notHostedReported.add(params.EntityAction.ID);
+            LogStatus(message);
+        }
+        return { Success: false, ResultCode: 'NOT_HOSTED', Message: message };
     }
 
     /**
