@@ -1847,6 +1847,84 @@ describe('generateClassRegistrationsManifest - types entry when the checkout liv
     });
 });
 
+// A named re-export (`export { MANIFEST } from './edge/index.js'`) makes only the names it lists public.
+// The scanner used to follow the target file and collect every class it exports, so a registered class the
+// package deliberately keeps private (imported only for its @RegisterClass side effect) was written into the
+// manifest as `import { PrivateEdge } from '@test/lib'`, which the host then failed to compile (TS2305).
+
+describe('generateClassRegistrationsManifest - named re-exports expose only the names they list', () => {
+    let virtualFiles: Record<string, string>;
+    let writtenFiles: Array<{ path: string; content: string }>;
+
+    const appDir = path.resolve('/home/dev/repo/packages/test-app').replace(/\\/g, '/');
+    const libDir = `${appDir}/node_modules/@test/lib`;
+    const outputPath = `${appDir}/src/generated/manifest.ts`;
+    const norm = (p: string) => p.replace(/\\/g, '/');
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        writtenFiles = [];
+        virtualFiles = {
+            [`${appDir}/package.json`]: JSON.stringify({ name: 'test-app', version: '1.0.0', dependencies: { '@test/lib': '1.0.0' } }),
+            [`${libDir}/package.json`]: JSON.stringify({ name: '@test/lib', version: '1.0.0', main: './dist/index.js', types: './dist/index.d.ts', dependencies: {} }),
+            [`${libDir}/src/index.ts`]: [
+                "import { PrivateEdge } from './edge/index.js';",
+                "export { MANIFEST } from './edge/index.js';",
+                "export * from './public.js';",
+                'void PrivateEdge;',
+            ].join('\n'),
+            [`${libDir}/src/public.ts`]: [
+                "import { RegisterClass } from '@memberjunction/global';",
+                "@RegisterClass(BaseThing, 'PublicThing')",
+                'export class PublicThing extends BaseThing {}',
+            ].join('\n'),
+            [`${libDir}/src/edge/index.ts`]: [
+                "import { RegisterClass } from '@memberjunction/global';",
+                'export const MANIFEST = [];',
+                "@RegisterClass(BaseEdge, 'PrivateEdge')",
+                'export class PrivateEdge extends BaseEdge {}',
+            ].join('\n'),
+            [`${libDir}/dist/index.d.ts`]: "export { MANIFEST } from './edge/index.js';\nexport * from './public.js';",
+            [`${libDir}/dist/public.d.ts`]: 'export declare class PublicThing extends BaseThing {}',
+            [`${libDir}/dist/edge/index.d.ts`]: 'export declare const MANIFEST: never[];\nexport declare class PrivateEdge extends BaseEdge {}',
+        };
+
+        vi.mocked(fs.existsSync).mockImplementation((p: fs.PathLike) => {
+            const pathStr = norm(p.toString());
+            if (pathStr in virtualFiles) return true;
+            return Object.keys(virtualFiles).some(f => f.startsWith(pathStr + '/'));
+        });
+        vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathLike) => {
+            const pathStr = norm(p.toString());
+            if (pathStr in virtualFiles) return virtualFiles[pathStr] as string & Buffer;
+            const err = new Error(`ENOENT: no such file or directory, open '${pathStr}'`);
+            (err as NodeJS.ErrnoException).code = 'ENOENT';
+            throw err;
+        });
+        vi.mocked(fs.writeFileSync).mockImplementation((p: fs.PathLike, content: string | NodeJS.ArrayBufferView) => {
+            writtenFiles.push({ path: norm(p.toString()), content: content.toString() });
+        });
+        vi.mocked(fs.mkdirSync).mockImplementation(() => undefined as unknown as string);
+        vi.mocked(fs.realpathSync).mockImplementation((p: fs.PathLike) => norm(p.toString()) as string & Buffer);
+        vi.mocked(glob).mockImplementation(async (_pattern: string | string[], opts?: Record<string, unknown>) => {
+            const cwd = norm((opts?.cwd as string) || '');
+            return Object.keys(virtualFiles).filter(f => f.startsWith(cwd + '/') && f.endsWith('.ts') && !f.endsWith('.d.ts'));
+        });
+    });
+
+    it('keeps a class exported through export * and drops one the package only names in a sibling named re-export', async () => {
+        const result = await GenerateClassRegistrationsManifest({ outputPath, appDir, verbose: false, syncDependencies: false });
+
+        expect(result.success).toBe(true);
+        const names = result.classes.map(c => c.className);
+        expect(names).toContain('PublicThing');
+        expect(names).not.toContain('PrivateEdge');
+        const manifest = writtenFiles.find(w => w.path === outputPath);
+        expect(manifest).toBeDefined();
+        expect(manifest!.content).not.toContain('PrivateEdge');
+    });
+});
+
 // ============================================================================
 // Test / Spec / Mock File Exclusion
 // ============================================================================

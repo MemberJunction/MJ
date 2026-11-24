@@ -1182,13 +1182,9 @@ function collectExportedClassNames(entryDtsPath: string): Set<string> {
                         exported.add(exportedName);
                     }
                 }
-
-                // If this is a re-export from another file, also follow it
-                const fromMatch = trimmed.match(/from\s+['"]([^'"]+)['"]/);
-                if (fromMatch) {
-                    const resolvedPath = resolveDtsImport(fromMatch[1], fileDir);
-                    if (resolvedPath) processFile(resolvedPath);
-                }
+                // A named re-export (`export { Foo } from './m'`) makes public only the names it lists, which
+                // were added above. The target file is not followed: its other exports stay private, and a
+                // registered class kept private there must not be imported by name from the package root.
                 continue;
             }
 
