@@ -736,6 +736,10 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * Does NOT send a bot acknowledgement message — the agent's own response
      * serves as the acknowledgement, and a bot-authored echo of the form values
      * would pollute the conversation history the agent sees.
+     *
+     * Returns when the answer is accepted. Teams waits only a few seconds for a card button, so
+     * the agent runs after that in a new turn on the same conversation. The sender email is found
+     * first, in this turn, where the Teams activity can still be checked.
      */
     public async HandleFormSubmit(turnContext: TurnContext): Promise<void> {
         try {
@@ -773,7 +777,9 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             });
             const messageText = `@${formResponse}`;
 
-            const senderEmail = this.senderEmailOf(activity);
+            const senderEmail = this.senderEmailOf(activity)
+                ?? await this.lookupTeamsEmail(activity.from?.id ?? '', turnContext)
+                ?? undefined;
 
             // Store conversation reference for proactive messaging
             const conversationRef = TurnContext.getConversationReference(activity);
@@ -794,7 +800,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 ? claimedAgent
                 : null;
 
-            const incomingMessage: IncomingMessage = {
+            const incomingMessage: Omit<IncomingMessage, 'RawEvent'> = {
                 MessageID: activityId,
                 Text: messageText,
                 SenderID: activity.from?.id ?? '',
@@ -806,13 +812,30 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 IsBotMention: true,
                 MentionedAgentNames: formAgentName ? [formAgentName] : undefined,
                 Timestamp: activity.timestamp ? new Date(activity.timestamp) : new Date(),
-                RawEvent: { activity, turnContext } as unknown as Record<string, unknown>,
             };
 
-            await this.HandleMessage(incomingMessage);
+            await this.runInNewTurn(turnContext, (replyContext) => this.HandleMessage({
+                ...incomingMessage,
+                RawEvent: { activity, turnContext: replyContext } as unknown as Record<string, unknown>,
+            }));
         } catch (error) {
             LogError('Failed to handle Teams form submission:', undefined, error);
         }
+    }
+
+    /**
+     * Starts `work` in a new turn on the conversation of `turnContext` and does not wait for it,
+     * so the webhook can answer Teams at once. Without a bot adapter, `work` runs in this turn.
+     */
+    private async runInNewTurn(turnContext: TurnContext, work: (context: TurnContext) => Promise<void>): Promise<void> {
+        if (!this.botAdapter) {
+            await work(turnContext);
+            return;
+        }
+        const reference = TurnContext.getConversationReference(turnContext.activity);
+        this.botAdapter.continueConversationAsync(this.botID, reference, work).catch((error: unknown) => {
+            LogError('Teams: the agent run for a form answer failed', undefined, error);
+        });
     }
 
     /**

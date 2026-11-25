@@ -1077,4 +1077,65 @@ describe('TeamsAdapter', () => {
             expect(post).toBeNull();
         });
     });
+
+    describe('form submits', () => {
+        // Teams waits only a few seconds for the bot to answer a card button. The agent run that a
+        // form answer starts can take minutes, so it must not hold the webhook request.
+
+        /** A form answer from a channel thread. Teams puts no email in `from` there. */
+        function formSubmitTurn(): TurnContext {
+            return createMockTurnContext({
+                id: 'submit-1',
+                text: undefined,
+                value: { action: 'mj:form_submit', mj_agent: 'Default Agent', mj_form_decision: 'proceed' },
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: '19:channel@thread.tacv2;messageid=1', conversationType: 'channel', tenantId: 'tenant-1' },
+            }) as unknown as TurnContext;
+        }
+
+        /** A bot adapter that keeps each new turn, so the test decides when it runs. */
+        function botAdapterThatHoldsTurns() {
+            const turns: Array<(context: TurnContext) => Promise<void>> = [];
+            const continueConversationAsync = vi.fn(
+                async (_appId: string, _reference: Partial<ConversationReference>, logic: (context: TurnContext) => Promise<void>) => {
+                    turns.push(logic);
+                }
+            );
+            return { turns, continueConversationAsync, BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'] };
+        }
+
+        const replyTurn = { activity: { type: 'event', name: 'ContinueConversation' } } as unknown as TurnContext;
+
+        it('answers the submit before the agent runs, then runs the agent in a new turn on the same conversation', async () => {
+            const { turns, continueConversationAsync, BotAdapter } = botAdapterThatHoldsTurns();
+            const adapter = await createInitializedAdapter(undefined, undefined, { BotAdapter });
+            const handle = vi.spyOn(adapter, 'HandleMessage').mockResolvedValue(undefined);
+
+            await adapter.HandleFormSubmit(formSubmitTurn());
+
+            expect(handle).not.toHaveBeenCalled();
+            expect(continueConversationAsync).toHaveBeenCalledWith('ms-app-id-123', { conversation: { id: 'conv-1' } }, expect.any(Function));
+
+            await turns[0](replyTurn);
+
+            expect(handle).toHaveBeenCalledTimes(1);
+            const message = handle.mock.calls[0][0];
+            expect((message.RawEvent as Record<string, unknown>)['turnContext']).toBe(replyTurn);
+            expect(message.MentionedAgentNames).toEqual(['Default Agent']);
+        });
+
+        it('finds the sender email in the original turn, while the Teams activity can still be checked', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            const { turns, BotAdapter } = botAdapterThatHoldsTurns();
+            const adapter = await createInitializedAdapter(undefined, undefined, { BotAdapter });
+            const handle = vi.spyOn(adapter, 'HandleMessage').mockResolvedValue(undefined);
+
+            await adapter.HandleFormSubmit(formSubmitTurn());
+            for (const turn of turns) {
+                await turn(replyTurn);
+            }
+
+            expect(handle.mock.calls[0][0].SenderEmail).toBe('alice@example.com');
+        });
+    });
 });
