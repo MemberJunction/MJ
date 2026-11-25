@@ -21522,17 +21522,17 @@ export const MJEntityActionSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: The user this binding runs as, inline or durable: an administrator-chosen service principal holding the grants the action needs. NULL runs it as the user who saved the record. A principal that cannot be resolved to an active user stops the binding instead of falling back to the saving user.`),
-    Entity: z.string().describe(`
+    Entity: z.string().nullable().describe(`
         * * Field Name: Entity
-        * * Display Name: Entity
+        * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
-    Action: z.string().describe(`
+    Action: z.string().nullable().describe(`
         * * Field Name: Action
-        * * Display Name: Action
+        * * Display Name: Action Name
         * * SQL Data Type: nvarchar(425)`),
     ScopeEntity: z.string().nullable().describe(`
         * * Field Name: ScopeEntity
-        * * Display Name: Scope Entity
+        * * Display Name: Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
     RunAsUser: z.string().nullable().describe(`
         * * Field Name: RunAsUser
