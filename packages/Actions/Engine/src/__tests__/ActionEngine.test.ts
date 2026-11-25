@@ -403,6 +403,39 @@ describe('ActionEngineServer', () => {
             await engine.RunAction(params as unknown as Record<string, Function>);
             expect(defer).not.toHaveBeenCalled();
         });
+
+        it.each(['All', 'FailuresOnly'] as const)(
+            'writes an execution log row for a NOT_HOSTED deferral (binding LoggingMode %s), as for any other failed run',
+            async (loggingMode) => {
+                // A durable binding this process can neither queue nor run returns NOT_HOSTED from its
+                // deferral. That result goes through the same log path as an executed run, so the lost
+                // run leaves a row naming why.
+                vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(true as never);
+                vi.spyOn(engine as never, 'RunFilters' as never).mockResolvedValue(true as never);
+                const logRow = { ID: 'log-1' };
+                const startSpy = vi.spyOn(engine as never, 'StartActionLog' as never).mockResolvedValue(logRow as never);
+                const endSpy = vi.spyOn(engine as never, 'EndActionLog' as never).mockResolvedValue(undefined as never);
+                const defer = vi.fn().mockResolvedValue({ Success: false, ResultCode: 'NOT_HOSTED', Message: 'not hosted here' });
+
+                const result = await engine.RunAction({
+                    Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Type: 'Custom' },
+                    ContextUser: { ID: 'user-1', Name: 'Test' },
+                    Filters: [],
+                    Params: [],
+                    SkipActionLog: false,
+                    Provenance: { EntityActionID: 'ea-1', LoggingMode: loggingMode },
+                    DeferExecution: defer,
+                } as unknown as RunActionParams);
+
+                expect(defer).toHaveBeenCalledTimes(1);
+                expect(startSpy).toHaveBeenCalledTimes(1);
+                expect(endSpy).toHaveBeenCalledTimes(1);
+                const ended = endSpy.mock.calls[0] as unknown as [object, unknown, { ResultCode: string; Success: boolean }];
+                expect(ended[0]).toBe(logRow);
+                expect(ended[2]).toMatchObject({ Success: false, ResultCode: 'NOT_HOSTED' });
+                expect(result.LogEntry).toBe(logRow);
+            },
+        );
     });
 
     describe('audience gate (RunActionParams.Audience)', () => {
