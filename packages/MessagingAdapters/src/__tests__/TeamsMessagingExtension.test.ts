@@ -24,7 +24,7 @@ vi.mock('botbuilder', () => {
             constructor(_config: Record<string, unknown>) {}
         },
         TurnContext: { getConversationReference: vi.fn().mockReturnValue({}) },
-        ActivityTypes: { Typing: 'typing', Message: 'message' },
+        ActivityTypes: { Typing: 'typing', Message: 'message', Invoke: 'invoke', InvokeResponse: 'invokeResponse', InstallationUpdate: 'installationUpdate' },
     };
 });
 
@@ -79,6 +79,7 @@ vi.mock('@slack/web-api', () => ({
 // ─── Import after mocks ─────────────────────────────────────────────────────
 
 import { TeamsMessagingExtension } from '../teams/TeamsMessagingExtension.js';
+import { TeamsAdapter } from '../teams/TeamsAdapter.js';
 import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
@@ -340,6 +341,47 @@ describe('TeamsMessagingExtension', () => {
             await handler(mockReq, mockRes);
 
             expect(mockRes.status).not.toHaveBeenCalled();
+        });
+
+        /** Runs one activity through the registered webhook route. */
+        async function deliverActivity(activity: Record<string, unknown>): Promise<Record<string, unknown>> {
+            const turnContext = { activity, sendActivity: vi.fn() };
+            mocks.cloudAdapterProcess.mockImplementationOnce(
+                async (_req: unknown, _res: unknown, logic: (context: unknown) => Promise<void>) => logic(turnContext)
+            );
+            const app = createMockApp();
+            await extension.Initialize(app, createConfig());
+            const postCall = vi.mocked(app.post).mock.calls[0];
+            const handler = postCall[postCall.length - 1] as Function;
+            await handler({ body: activity }, { status: vi.fn().mockReturnThis(), send: vi.fn(), headersSent: false });
+            return turnContext;
+        }
+
+        it('saves the DM conversation when a user sends the bot a message', async () => {
+            const remember = vi.spyOn(TeamsAdapter.prototype, 'RememberConversation').mockResolvedValue(undefined);
+            vi.spyOn(TeamsAdapter.prototype, 'HandleMessage').mockResolvedValue(undefined);
+
+            const turnContext = await deliverActivity({
+                type: 'message',
+                text: 'hello',
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal' },
+            });
+
+            expect(remember).toHaveBeenCalledWith(turnContext);
+        });
+
+        it('saves the DM conversation when a user installs the app', async () => {
+            const remember = vi.spyOn(TeamsAdapter.prototype, 'RememberConversation').mockResolvedValue(undefined);
+
+            const turnContext = await deliverActivity({
+                type: 'installationUpdate',
+                action: 'add',
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal' },
+            });
+
+            expect(remember).toHaveBeenCalledWith(turnContext);
         });
     });
 });

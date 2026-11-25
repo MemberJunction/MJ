@@ -9,14 +9,24 @@
  * - Stripping bot `<at>` mentions from message text
  */
 
-import { TurnContext, ActivityTypes, Activity, ConversationReference, TeamsInfo } from 'botbuilder';
+import { TurnContext, ActivityTypes, Activity, CloudAdapter, ConversationReference, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { LogError, LogStatus } from '@memberjunction/core';
+import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { SanitizeForLog } from '@memberjunction/global';
 import { BaseMessagingAdapter } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
+import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
+
+/** Optional dependencies of {@link TeamsAdapter}. */
+export interface TeamsAdapterOptions {
+    /** Bot Framework adapter used to send messages the bot starts (proactive messages). */
+    BotAdapter?: Pick<CloudAdapter, 'continueConversationAsync'>;
+    /** Where DM conversation references are kept. Defaults to `MJ: User Settings`. */
+    ReferenceStore?: TeamsConversationReferenceStore;
+}
 
 /**
  * Microsoft Teams-specific adapter that implements all platform operations
@@ -85,8 +95,16 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     protected get PlatformName(): string { return 'Teams'; }
 
-    constructor(settings: MessagingAdapterSettings) {
+    /** Sends proactive messages. Without it, {@link SendDirectMessage} returns `false`. */
+    private readonly botAdapter: TeamsAdapterOptions['BotAdapter'] | null;
+
+    /** Durable DM conversation references, set in `onInitialize` when not given in the options. */
+    private referenceStore: TeamsConversationReferenceStore | null;
+
+    constructor(settings: MessagingAdapterSettings, options?: TeamsAdapterOptions) {
         super(settings);
+        this.botAdapter = options?.BotAdapter ?? null;
+        this.referenceStore = options?.ReferenceStore ?? null;
     }
 
     /**
@@ -137,6 +155,83 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     protected async onInitialize(): Promise<void> {
         const settings = this.settings;
         this.botID = settings.MicrosoftAppId ?? process.env.MICROSOFT_APP_ID ?? '';
+        this.referenceStore ??= new UserSettingsConversationReferenceStore(this.botID);
+    }
+
+    /**
+     * Saves the reference to a Teams DM so the bot can message that user later.
+     *
+     * Saves only for a sender whose Teams email matches an active MJ user. The service-account
+     * fallback is never used here, so a DM is never filed under the wrong user. Channel and group
+     * chats are ignored. Errors are logged and never thrown.
+     *
+     * @param turnContext - Turn for a DM message or a personal-scope app install.
+     */
+    public async RememberConversation(turnContext: TurnContext): Promise<void> {
+        const activity = turnContext.activity;
+        if (activity.conversation?.conversationType !== 'personal' || !this.referenceStore) {
+            return;
+        }
+        try {
+            const user = await this.findMappedUser(turnContext);
+            if (user) {
+                await this.referenceStore.Save(user, this.directMessageReference(turnContext));
+            }
+        } catch (error) {
+            LogError('Teams: could not save the DM conversation reference', undefined, error);
+        }
+    }
+
+    /**
+     * Sends a message to the user's Teams DM, without an incoming message to reply to.
+     *
+     * The user must have sent the bot a DM or installed the app at least once, so a reference
+     * was saved by {@link RememberConversation}.
+     *
+     * @param user - MJ user to message.
+     * @param markdown - Message body in Markdown, sent as an Adaptive Card.
+     * @returns `true` when Teams accepted the message; `false` when there is no saved
+     * conversation, no bot adapter, or the send failed.
+     */
+    public async SendDirectMessage(user: UserInfo, markdown: string): Promise<boolean> {
+        const reference = this.referenceStore ? await this.referenceStore.Load(user) : null;
+        if (!reference || !this.botAdapter) {
+            LogStatus(`Teams: cannot send a DM to user ${user.ID}: ${reference ? 'no bot adapter' : 'no saved DM conversation'}`);
+            return false;
+        }
+        try {
+            await this.botAdapter.continueConversationAsync(this.botID, reference, async (context: TurnContext) => {
+                await context.sendActivity({
+                    type: ActivityTypes.Message,
+                    attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: MarkdownToAdaptiveCard(markdown) }],
+                } as Partial<Activity>);
+            });
+            return true;
+        } catch (error) {
+            LogError(`Teams: DM to user ${user.ID} failed`, undefined, error);
+            return false;
+        }
+    }
+
+    /** Returns the active MJ user whose email matches the Teams sender, or `null`. */
+    private async findMappedUser(turnContext: TurnContext): Promise<UserInfo | null> {
+        const from = turnContext.activity.from;
+        const email = ((from as unknown as Record<string, unknown> | undefined)?.['email'] as string | undefined)
+            ?? await this.lookupTeamsEmail(from?.id ?? '', turnContext);
+        const user = email ? UserCache.Instance.UserByEmail(email) : undefined;
+        return user && user.IsActive !== false ? user : null;
+    }
+
+    /** The parts of the turn's conversation reference needed to message the user later. */
+    private directMessageReference(turnContext: TurnContext): Partial<ConversationReference> {
+        const full = TurnContext.getConversationReference(turnContext.activity);
+        return {
+            channelId: full.channelId,
+            serviceUrl: full.serviceUrl,
+            conversation: full.conversation,
+            bot: full.bot,
+            user: full.user,
+        };
     }
 
     protected getBotUserId(): string {
@@ -320,6 +415,12 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * @returns Email address, or `null` if not available.
      */
     protected async lookupUserEmail(platformUserId: string, message?: IncomingMessage): Promise<string | null> {
+        const turnContext = (message?.RawEvent as Record<string, unknown> | undefined)?.['turnContext'] as TurnContext | undefined;
+        return this.lookupTeamsEmail(platformUserId, turnContext);
+    }
+
+    /** Resolves a Teams user's email or UPN through `TeamsInfo.getMember`, with a short cache. */
+    private async lookupTeamsEmail(platformUserId: string, turnContext: TurnContext | undefined): Promise<string | null> {
         if (!platformUserId) {
             return null;
         }
@@ -329,7 +430,6 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             return cached;
         }
 
-        const turnContext = (message?.RawEvent as Record<string, unknown> | undefined)?.['turnContext'] as TurnContext | undefined;
         if (!turnContext || turnContext.activity?.channelId !== 'msteams') {
             return null;
         }

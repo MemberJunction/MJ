@@ -40,6 +40,7 @@ import express, { Application } from 'express';
 import { RegisterClass } from '@memberjunction/global';
 import { LogError, LogStatus } from '@memberjunction/core';
 import {
+    Activity,
     CloudAdapter,
     ConfigurationBotFrameworkAuthentication,
     TurnContext,
@@ -124,7 +125,7 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             };
 
             // Create and initialize the Teams adapter
-            this.adapter = new TeamsAdapter(settings);
+            this.adapter = new TeamsAdapter(settings, { BotAdapter: this.cloudAdapterInstance });
             await this.adapter.Initialize();
 
             // Register the Bot Framework webhook route
@@ -151,8 +152,11 @@ export class TeamsMessagingExtension extends BaseServerExtension {
                                 } as Partial<import('botbuilder').Activity>);
                             }
                         } else if (turnContext.activity.type === ActivityTypes.Message) {
+                            await adapter.RememberConversation(turnContext);
                             const incomingMessage = adapter.MapTeamsActivity(turnContext);
                             await adapter.HandleMessage(incomingMessage);
+                        } else if (this.isAppInstall(turnContext.activity)) {
+                            await adapter.RememberConversation(turnContext);
                         }
                     });
                 } catch (error) {
@@ -176,6 +180,12 @@ export class TeamsMessagingExtension extends BaseServerExtension {
                 Message: `Failed to initialize Teams extension: ${message}`
             };
         }
+    }
+
+    /** True for the `installationUpdate` Teams sends when a user adds or upgrades the app. */
+    private isAppInstall(activity: Activity): boolean {
+        return activity.type === ActivityTypes.InstallationUpdate
+            && (activity.action === 'add' || activity.action === 'add-upgrade');
     }
 
     /**

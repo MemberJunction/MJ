@@ -6,7 +6,10 @@
  * and Adaptive Card formatting.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { TeamsAdapter } from '../teams/TeamsAdapter.js';
+import type { ConversationReference, TurnContext } from 'botbuilder';
+import type { UserInfo } from '@memberjunction/core';
+import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
+import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
 import { MessagingAdapterSettings, IncomingMessage } from '../base/types.js';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
@@ -84,11 +87,18 @@ vi.mock('@memberjunction/generic-database-provider', () => {
     // Models the real UserCache: BaseSingleton's constructor returns the shared instance, and
     // `Instance` is the only supported accessor (see BaseMessagingAdapter.test.ts for the full
     // note — `new UserCache()` wipes the shared cache and is why this mock must expose Instance).
-    const users = [{ ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' }];
+    const users = [
+        { ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' },
+        { ID: 'user-alice', Email: 'alice@example.com', Name: 'Alice', IsActive: true },
+    ];
     const store: { instance?: MockUserCache } = {};
     class MockUserCache {
         _users = users;
         get Users() { return this._users; }
+        UserByEmail(email: string) {
+            const normalized = email.trim().toLowerCase();
+            return this._users.find((u) => u.Email.toLowerCase() === normalized);
+        }
         static get Instance(): MockUserCache {
             if (!store.instance) store.instance = new MockUserCache();
             return store.instance;
@@ -135,7 +145,8 @@ function createMockTurnContext(overrides: Record<string, unknown> = {}): Record<
 
 async function createInitializedAdapter(
     settings?: Partial<MessagingAdapterSettings>,
-    agents: Array<{ ID: string; Name: string }> = [{ ID: 'agent-guid-123', Name: 'Default Agent' }]
+    agents: Array<{ ID: string; Name: string }> = [{ ID: 'agent-guid-123', Name: 'Default Agent' }],
+    options?: TeamsAdapterOptions
 ): Promise<TeamsAdapter> {
     aiEngineState.agents = agents.map(a => ({ ...a, Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }));
     aiEngineState.permissions = [];
@@ -147,9 +158,43 @@ async function createInitializedAdapter(
         })
     }) as ReturnType<typeof vi.fn>);
 
-    const adapter = new TeamsAdapter({ ...defaultSettings, ...settings });
+    const adapter = new TeamsAdapter({ ...defaultSettings, ...settings }, options);
     await adapter.Initialize();
     return adapter;
+}
+
+/** Keeps references in memory, so two adapter instances can share them like a database. */
+class InMemoryReferenceStore implements TeamsConversationReferenceStore {
+    private readonly saved: Array<{ UserID: string; Reference: Partial<ConversationReference> }> = [];
+
+    public async Load(user: UserInfo): Promise<Partial<ConversationReference> | null> {
+        return this.saved.find((s) => s.UserID === user.ID)?.Reference ?? null;
+    }
+
+    public async Save(user: UserInfo, reference: Partial<ConversationReference>): Promise<boolean> {
+        this.saved.push({ UserID: user.ID, Reference: reference });
+        return true;
+    }
+}
+
+const aliceUser = { ID: 'user-alice', Email: 'alice@example.com', Name: 'Alice', IsActive: true } as UserInfo;
+
+/** The reference Bot Framework builds for an incoming DM from Alice. */
+const aliceIncomingReference: Partial<ConversationReference> = {
+    activityId: 'activity-1',
+    channelId: 'msteams',
+    serviceUrl: 'https://smba.example.net/amer/',
+    conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
+    bot: { id: '28:ms-app-id-123', name: 'MJ' },
+    user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
+    locale: 'en-US',
+};
+
+function aliceDirectMessageTurn(): TurnContext {
+    return createMockTurnContext({
+        from: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
+        conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1' },
+    }) as unknown as TurnContext;
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -705,6 +750,64 @@ describe('TeamsAdapter', () => {
 
             expect(getBotId()).toBe('env-app-id');
             process.env.MICROSOFT_APP_ID = origEnv;
+        });
+    });
+
+    describe('direct messages', () => {
+        it('saves the DM reference for the MJ user whose Teams email matches the sender', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'Alice@Example.com', userPrincipalName: 'alice@example.com' });
+            mocks.getConversationReference.mockReturnValueOnce(aliceIncomingReference);
+            const store = new InMemoryReferenceStore();
+            const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+
+            await adapter.RememberConversation(aliceDirectMessageTurn());
+
+            expect(await store.Load(aliceUser)).toEqual({
+                channelId: 'msteams',
+                serviceUrl: 'https://smba.example.net/amer/',
+                conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
+                bot: { id: '28:ms-app-id-123', name: 'MJ' },
+                user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
+            });
+        });
+
+        it('sends from a new adapter instance to the conversation an earlier instance saved', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            mocks.getConversationReference.mockReturnValueOnce(aliceIncomingReference);
+            const store = new InMemoryReferenceStore();
+            const before = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+            await before.RememberConversation(aliceDirectMessageTurn());
+
+            const continueConversationAsync = vi.fn(
+                async (_appId: string, _ref: Partial<ConversationReference>, logic: (context: TurnContext) => Promise<void>) => {
+                    await logic({ sendActivity: mocks.sendActivity } as unknown as TurnContext);
+                }
+            );
+            const after = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: store,
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            const sent = await after.SendDirectMessage(aliceUser, '**Job failed:** Nightly sync');
+
+            expect(sent).toBe(true);
+            expect(continueConversationAsync).toHaveBeenCalledWith('ms-app-id-123', await store.Load(aliceUser), expect.any(Function));
+            const activity = mocks.sendActivity.mock.calls[0][0] as { attachments: Array<{ contentType: string; content: unknown }> };
+            expect(activity.attachments[0].contentType).toBe('application/vnd.microsoft.card.adaptive');
+            expect(JSON.stringify(activity.attachments[0].content)).toContain('Nightly sync');
+        });
+
+        it('returns false and sends nothing when the user has no saved conversation', async () => {
+            const continueConversationAsync = vi.fn();
+            const adapter = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: new InMemoryReferenceStore(),
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            const sent = await adapter.SendDirectMessage(aliceUser, 'Job failed');
+
+            expect(sent).toBe(false);
+            expect(continueConversationAsync).not.toHaveBeenCalled();
         });
     });
 });
