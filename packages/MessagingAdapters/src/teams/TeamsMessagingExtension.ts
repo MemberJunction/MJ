@@ -37,7 +37,7 @@
  */
 
 import express, { Application } from 'express';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, SanitizeForLog } from '@memberjunction/global';
 import { LogError, LogStatus } from '@memberjunction/core';
 import {
     Activity,
@@ -146,6 +146,10 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             app.post(config.RootPath, express.json(), async (req, res) => {
                 try {
                     await cloudAdapter.process(req, res, async (turnContext: TurnContext) => {
+                        if (adapter.IsFromRefusedTenant(turnContext.activity)) {
+                            LogStatus(`Teams: refused an activity from tenant ${SanitizeForLog(turnContext.activity.conversation?.tenantId ?? 'unknown')}`);
+                            return;
+                        }
                         const activityValue = turnContext.activity.value as Record<string, unknown> | null;
                         const isFormSubmit = activityValue != null &&
                             activityValue['action'] === 'mj:form_submit';

@@ -121,6 +121,7 @@ const defaultSettings: MessagingAdapterSettings = {
     BotToken: '',
     MicrosoftAppId: 'ms-app-id-123',
     MicrosoftAppPassword: 'ms-app-password',
+    MicrosoftAppTenantId: 'tenant-1',
     MaxThreadMessages: 50,
     ShowTypingIndicator: true,
     StreamingUpdateIntervalMs: 1000,
@@ -133,7 +134,8 @@ function createMockTurnContext(overrides: Record<string, unknown> = {}): Record<
             text: 'Hello Teams bot',
             from: { id: 'user-teams-1', name: 'Test User' },
             channelId: 'msteams',
-            conversation: { id: 'conv-1', conversationType: 'personal' },
+            channelData: { tenant: { id: 'tenant-1' } },
+            conversation: { id: 'conv-1', conversationType: 'personal', tenantId: 'tenant-1' },
             timestamp: new Date().toISOString(),
             entities: [],
             ...overrides,
@@ -726,6 +728,59 @@ describe('TeamsAdapter', () => {
 
             const result = await lookup('user-err-1', msg);
             expect(result).toBeNull();
+        });
+    });
+
+    describe('tenant check', () => {
+        /** A Teams DM from Mallory, whose tenant is not the bot's. Her activity claims Alice's email. */
+        function otherTenantTurn(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+            return createMockTurnContext({
+                from: { id: '29:mallory', name: 'Mallory', email: 'alice@example.com' },
+                channelData: { tenant: { id: 'tenant-other' } },
+                conversation: { id: 'a:dm-mallory', conversationType: 'personal', tenantId: 'tenant-other' },
+                ...overrides,
+            });
+        }
+
+        it('does not take the sender email from a Teams activity in another tenant', async () => {
+            const adapter = await createInitializedAdapter();
+
+            const msg = adapter.MapTeamsActivity(otherTenantTurn() as never);
+
+            expect(msg.SenderEmail).toBeUndefined();
+        });
+
+        it('does not take the sender email from a channel other than Teams', async () => {
+            const adapter = await createInitializedAdapter();
+
+            const msg = adapter.MapTeamsActivity(createMockTurnContext({
+                channelId: 'directline',
+                from: { id: 'dl-user', name: 'Mallory', email: 'alice@example.com' },
+            }) as never);
+
+            expect(msg.SenderEmail).toBeUndefined();
+        });
+
+        it('does not look up the email of a sender in another tenant', async () => {
+            const adapter = await createInitializedAdapter();
+            const msg = adapter.MapTeamsActivity(otherTenantTurn({ from: { id: '29:mallory', name: 'Mallory' } }) as never);
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            const email = await lookup('29:mallory', msg);
+
+            expect(email).toBeNull();
+            expect(mocks.getMember).not.toHaveBeenCalled();
+        });
+
+        it('does not save the DM conversation of a sender in another tenant', async () => {
+            const store = new InMemoryReferenceStore();
+            const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+
+            await adapter.RememberConversation(otherTenantTurn() as unknown as TurnContext);
+
+            expect(await store.Load(aliceUser)).toBeNull();
         });
     });
 

@@ -204,6 +204,13 @@ export interface MessagingAdapterSettings {
     MicrosoftAppType?: string;
 
     /**
+     * More Microsoft Entra tenant IDs the Teams bot accepts messages from, as well as
+     * `MicrosoftAppTenantId`. The bot refuses Teams activities from every other tenant, and when no
+     * tenant is configured it refuses all of them. Only needed for a multi-tenant Teams bot.
+     */
+    AllowedTenantIDs?: string[];
+
+    /**
      * Teams service URL for messages the bot starts in a channel. Only needed for Teams adapters.
      * Defaults to Microsoft's public-cloud global URL `https://smba.trafficmanager.net/teams/`.
      * Set it for a government cloud (for example GCC: `https://smba.infra.gcc.teams.microsoft.com/teams`).

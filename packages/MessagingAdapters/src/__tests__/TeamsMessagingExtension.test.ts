@@ -373,18 +373,60 @@ describe('TeamsMessagingExtension', () => {
         });
 
         /** Runs one activity through the registered webhook route. */
-        async function deliverActivity(activity: Record<string, unknown>): Promise<Record<string, unknown>> {
+        async function deliverActivity(
+            activity: Record<string, unknown>,
+            settings: Partial<ServerExtensionConfig['Settings']> = {}
+        ): Promise<Record<string, unknown>> {
             const turnContext = { activity, sendActivity: vi.fn() };
             mocks.cloudAdapterProcess.mockImplementationOnce(
                 async (_req: unknown, _res: unknown, logic: (context: unknown) => Promise<void>) => logic(turnContext)
             );
             const app = createMockApp();
-            await extension.Initialize(app, createConfig());
+            await extension.Initialize(app, createConfig(settings));
             const postCall = vi.mocked(app.post).mock.calls[0];
             const handler = postCall[postCall.length - 1] as Function;
             await handler({ body: activity }, { status: vi.fn().mockReturnThis(), send: vi.fn(), headersSent: false });
             return turnContext;
         }
+
+        /** A Teams DM message whose conversation belongs to `tenantId`. */
+        function teamsMessageFrom(tenantId: string): Record<string, unknown> {
+            return {
+                type: 'message',
+                text: 'hello',
+                channelId: 'msteams',
+                channelData: { tenant: { id: tenantId } },
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId },
+            };
+        }
+
+        it('accepts Teams activities only from the bot tenant and the tenants in AllowedTenantIDs', async () => {
+            const handle = vi.spyOn(TeamsAdapter.prototype, 'HandleMessage').mockResolvedValue(undefined);
+            vi.spyOn(TeamsAdapter.prototype, 'RememberConversation').mockResolvedValue(undefined);
+            const settings = { MicrosoftAppTenantId: 'tenant-home', AllowedTenantIDs: ['tenant-partner'] };
+
+            await deliverActivity(teamsMessageFrom('tenant-home'), settings);
+            await deliverActivity(teamsMessageFrom('tenant-partner'), settings);
+            await deliverActivity(teamsMessageFrom('tenant-other'), settings);
+
+            expect(handle).toHaveBeenCalledTimes(2);
+        });
+
+        it('refuses every Teams activity when no tenant is configured', async () => {
+            vi.stubEnv('MICROSOFT_APP_TENANT_ID', '');
+            try {
+                const handle = vi.spyOn(TeamsAdapter.prototype, 'HandleMessage').mockResolvedValue(undefined);
+                const remember = vi.spyOn(TeamsAdapter.prototype, 'RememberConversation').mockResolvedValue(undefined);
+
+                await deliverActivity(teamsMessageFrom('tenant-any'));
+
+                expect(handle).not.toHaveBeenCalled();
+                expect(remember).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
 
         it('saves the DM conversation when a user sends the bot a message', async () => {
             const remember = vi.spyOn(TeamsAdapter.prototype, 'RememberConversation').mockResolvedValue(undefined);

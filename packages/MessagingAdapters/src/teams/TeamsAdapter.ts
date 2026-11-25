@@ -9,12 +9,12 @@
  * - Stripping bot `<at>` mentions from message text
  */
 
-import { TurnContext, ActivityTypes, Activity, ConversationParameters, ConversationReference, TeamsInfo } from 'botbuilder';
+import { TurnContext, ActivityTypes, Activity, ConversationParameters, ConversationReference, TeamsChannelData, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, SanitizeForLog } from '@memberjunction/global';
+import { EscapeSQLString, SanitizeForLog, UUIDSet } from '@memberjunction/global';
 import { BaseMessagingAdapter } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
@@ -80,6 +80,9 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Microsoft Entra tenant of the bot. Empty for a multi-tenant bot. */
     private tenantID: string = '';
+
+    /** Tenants whose Teams activities the bot accepts: `MicrosoftAppTenantId` and `AllowedTenantIDs`. */
+    private allowedTenantIDs = new UUIDSet();
 
     /** Teams service URL for channel threads the bot starts. */
     private channelServiceUrl: string = TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
@@ -189,15 +192,12 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         const conversationRef = TurnContext.getConversationReference(activity);
         this.storeConversationRef(activity.conversation?.id ?? '', conversationRef);
 
-        // Extract sender email from activity (available in Teams)
-        const senderEmail = (activity.from as unknown as Record<string, unknown>)?.['email'] as string | undefined;
-
         return {
             MessageID: activity.id ?? '',
             Text: activity.text ?? '',
             SenderID: activity.from?.id ?? '',
             SenderName: activity.from?.name ?? '',
-            SenderEmail: senderEmail,
+            SenderEmail: this.senderEmailOf(activity),
             ChannelID: activity.channelId ?? '',
             ThreadID: activity.conversation?.id ?? null,
             IsDirectMessage: activity.conversation?.conversationType === 'personal',
@@ -223,8 +223,38 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         const settings = this.settings;
         this.botID = settings.MicrosoftAppId ?? process.env.MICROSOFT_APP_ID ?? '';
         this.tenantID = settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '';
+        this.allowedTenantIDs = new UUIDSet([this.tenantID, ...(settings.AllowedTenantIDs ?? [])].filter((id) => id.trim()));
+        if (this.allowedTenantIDs.Size === 0) {
+            LogError('Teams: no MicrosoftAppTenantId or AllowedTenantIDs is set, so the bot refuses all Teams messages');
+        }
         this.channelServiceUrl = settings.TeamsServiceUrl ?? TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
         this.referenceStore ??= new UserSettingsConversationReferenceStore(this.botID);
+    }
+
+    /**
+     * True for a Teams activity whose tenant is not allowed, or that has no tenant. Allowed tenants
+     * are `MicrosoftAppTenantId` and `AllowedTenantIDs`. False for other channels, such as Web Chat.
+     */
+    public IsFromRefusedTenant(activity: Partial<Activity>): boolean {
+        return activity.channelId === 'msteams' && !this.hasAllowedTenant(activity);
+    }
+
+    /** True when the sender's identity can be used: a Teams activity from an allowed tenant. */
+    private isTrustedSender(activity: Partial<Activity>): boolean {
+        return activity.channelId === 'msteams' && this.hasAllowedTenant(activity);
+    }
+
+    /** True when the activity names a tenant and every tenant it names is allowed. */
+    private hasAllowedTenant(activity: Partial<Activity>): boolean {
+        const channelData = activity.channelData as TeamsChannelData | undefined;
+        const tenants = [channelData?.tenant?.id, activity.conversation?.tenantId].filter((id): id is string => !!id);
+        return tenants.length > 0 && tenants.every((id) => this.allowedTenantIDs.Has(id));
+    }
+
+    /** The sender email carried in the activity, only when the sender can be trusted. */
+    private senderEmailOf(activity: Partial<Activity>): string | undefined {
+        const email = (activity.from as unknown as Record<string, unknown> | undefined)?.['email'];
+        return typeof email === 'string' && this.isTrustedSender(activity) ? email : undefined;
     }
 
     /**
@@ -350,9 +380,8 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Returns the active MJ user whose email matches the Teams sender, or `null`. */
     private async findMappedUser(turnContext: TurnContext): Promise<UserInfo | null> {
-        const from = turnContext.activity.from;
-        const email = ((from as unknown as Record<string, unknown> | undefined)?.['email'] as string | undefined)
-            ?? await this.lookupTeamsEmail(from?.id ?? '', turnContext);
+        const email = this.senderEmailOf(turnContext.activity)
+            ?? await this.lookupTeamsEmail(turnContext.activity.from?.id ?? '', turnContext);
         const user = email ? UserCache.Instance.UserByEmail(email) : undefined;
         return user && user.IsActive !== false ? user : null;
     }
@@ -543,7 +572,8 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * Teams activities often omit `activity.from.email` and carry only `{ id, name, aadObjectId }`.
      * Calling `TeamsInfo.getMember(turnContext, userId)` resolves `email` / `userPrincipalName`
      * using the bot's existing Bot Framework token (no Microsoft Graph API permission required).
-     * Non-Teams channels (Web Chat, Emulator) return `null` cleanly.
+     * Returns `null` for other channels (Web Chat, Emulator) and for Teams activities from a tenant
+     * that is not allowed (see {@link IsFromRefusedTenant}).
      *
      * @param platformUserId - Teams user ID (`activity.from.id`).
      * @param message - Incoming message whose `RawEvent.turnContext` provides the active turn.
@@ -556,17 +586,13 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Resolves a Teams user's email or UPN through `TeamsInfo.getMember`, with a short cache. */
     private async lookupTeamsEmail(platformUserId: string, turnContext: TurnContext | undefined): Promise<string | null> {
-        if (!platformUserId) {
+        if (!platformUserId || !turnContext?.activity || !this.isTrustedSender(turnContext.activity)) {
             return null;
         }
 
         const cached = this.getCachedUserEmail(platformUserId);
         if (cached) {
             return cached;
-        }
-
-        if (!turnContext || turnContext.activity?.channelId !== 'msteams') {
-            return null;
         }
 
         try {
@@ -677,8 +703,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             });
             const messageText = `@${formResponse}`;
 
-            // Build a synthetic IncomingMessage and route through the adapter
-            const senderEmail = (activity.from as unknown as Record<string, unknown>)?.['email'] as string | undefined;
+            const senderEmail = this.senderEmailOf(activity);
 
             // Store conversation reference for proactive messaging
             const conversationRef = TurnContext.getConversationReference(activity);

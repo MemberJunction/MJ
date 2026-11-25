@@ -345,8 +345,10 @@ Add environment variables:
 ```bash
 MICROSOFT_APP_ID=your-app-id-guid
 MICROSOFT_APP_PASSWORD=your-client-secret
-MICROSOFT_APP_TENANT_ID=your-tenant-id  # Only for Single Tenant
+MICROSOFT_APP_TENANT_ID=your-tenant-id  # Required: the bot accepts Teams messages only from this tenant
 ```
+
+The bot accepts Teams activities only from the tenant in `MICROSOFT_APP_TENANT_ID` (or `MicrosoftAppTenantId`), plus any tenants in `AllowedTenantIDs`. It refuses activities from every other tenant, and with no tenant set it refuses all Teams activities. For a Multi Tenant bot, put each customer tenant ID in `AllowedTenantIDs`.
 
 Add to `mj.config.cjs`:
 
@@ -441,7 +443,7 @@ module.exports = {
 | `SLACK_APP_TOKEN` | Slack (Socket) | App-Level Token (`xapp-...`) for Socket Mode |
 | `MICROSOFT_APP_ID` | Teams | Azure Bot Service App ID |
 | `MICROSOFT_APP_PASSWORD` | Teams | Azure Bot Service client secret |
-| `MICROSOFT_APP_TENANT_ID` | Teams (Single Tenant) | Azure AD Tenant ID |
+| `MICROSOFT_APP_TENANT_ID` | Teams | Microsoft Entra tenant ID. The bot accepts Teams messages only from this tenant and `AllowedTenantIDs` |
 | `MJ_BOT_DEFAULT_AGENT_NAME` | Both | Default agent name (e.g., "Sage") |
 | `MJ_BOT_CONTEXT_USER_EMAIL` | Both | Fallback MJ user email for agent execution |
 | `MJ_EXPLORER_BASE_URL` | Both (optional) | MJ Explorer URL for deep-link buttons |
@@ -469,7 +471,8 @@ module.exports = {
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
 | `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
 | `MicrosoftAppPassword` | `string` | — | Azure Bot Service client secret (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Microsoft Entra tenant ID of the bot. Teams activities from other tenants are refused (Teams only) |
+| `AllowedTenantIDs` | `string[]` | — | More tenant IDs whose Teams activities are accepted, for a Multi Tenant bot (Teams only) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
 
 ---
@@ -515,7 +518,7 @@ In thread replies, the adapter remembers which agent was originally invoked (thr
 ### User Identity Mapping & Agent Permissions
 
 Platform users are mapped to active MJ users by email:
-1. Extract email from the incoming platform message (`activity.from.email` on Teams when present)
+1. Extract email from the incoming platform message (`activity.from.email` on Teams when present). **Teams:** the email is used only for a Teams activity from an allowed tenant (`MicrosoftAppTenantId` or `AllowedTenantIDs`). Other channels, such as Web Chat and Direct Line, never supply an email, because their clients write the activity.
 2. Look up email via the platform API if omitted:
    - **Slack:** `users.info` (`users:read.email` scope)
    - **Teams:** `TeamsInfo.getMember(turnContext, userId)` using the Bot Framework token (no Microsoft Graph permission required)
