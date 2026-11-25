@@ -40,6 +40,7 @@ import { TrailingRuntimeStateChecks } from '../checks/trailing-runtime-state.che
 import { AgentDecisionsSwitchChecks } from '../checks/agent-decisions-switch.checks';
 import { AgentPromptCancellationChecks } from '../checks/agent-prompt-cancellation.checks';
 import { ListsChecks } from '../checks/lists.checks';
+import { ListsMembersClientChecks } from '../checks/lists-members-client.checks';
 import { ListRefreshChecks } from '../checks/list-refresh.checks';
 import { ListFromQueryChecks } from '../checks/list-from-query.checks';
 import { OpenAppLocalSourceChecks } from '../checks/open-app-local-source.checks';
@@ -234,7 +235,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['concurrent', ConcurrentChecks, 2],
         ['agent-runner', AgentRunnerChecks, 1],
         ['remote-op-ai-authoring', RemoteOpAiAuthoringChecks, 3],
-        ['lists', ListsChecks, 3],
+        ['lists', ListsChecks, 4],
+        ['lists-members-client', ListsMembersClientChecks, 1], // LC1 add, move, remove over the API (IT193)
         ['list-refresh', ListRefreshChecks, 7], // LR1-LR7 source fingerprint, routine, approval (IT175)
         ['list-from-query', ListFromQueryChecks, 5], // LQ1-LQ5 conversation SQL saved Pending, list linked, refresh, edit stops it (IT179)
         ['open-app-local-source', OpenAppLocalSourceChecks, 11], // OLS1-OLS11 install, upgrade and remove from a local folder (IT178)
@@ -351,7 +353,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['transaction-group-concurrency-client', TransactionGroupConcurrencyClientChecks, 4], // TGC1-TGC4 optimistic concurrency for transaction groups across two GraphQL sessions: a stale overlapping update refuses the group, non-overlapping and converging updates commit, SkipOldValuesCheck is honored (IT173)
         ['integration-schema-pipeline', IntegrationSchemaPipelineChecks, 5], // ISP1-ISP5 live SQL native typing, key capping, Soft PK/FK/Organic Key auto-indexing, and ADD COLUMN descriptions (IT165)
         ['gemini-decisions', GeminiDecisionsChecks, 8], // GD1-GD8 Gemini Decision 1 catalog, ClassFactory, guarded Google & OpenRouter runner calls, bound credentials, block_reason & 400/403 failover, and Default Decision ordering (IT175)
-        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT193)
+        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT194)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -498,7 +500,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'layered-base-views': 6,
         'list-from-query': 5,
         'list-refresh': 7,
-        'lists': 3,
+        'lists': 4,
+        'lists-members-client': 1,
         'livekit-room': 1,
         'materialized-entity-read': 2,
         'materialized-read': 3,
@@ -714,7 +717,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(292);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(293);
     });
 });
 
