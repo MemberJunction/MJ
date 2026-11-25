@@ -305,6 +305,13 @@ class TestAdapter extends BaseMessagingAdapter {
         return this.MockReportImage;
     }
 
+    /** Each mockup RenderMockupImage was asked to draw. */
+    public MockupRenders: string[] = [];
+    protected override async RenderMockupImage(mockupHtml: string): Promise<string | null> {
+        this.MockupRenders.push(mockupHtml);
+        return Buffer.from('mockup-png').toString('base64');
+    }
+
     public get PlatformName(): string { return 'TestPlatform'; }
 
     /**
@@ -807,11 +814,13 @@ describe('BaseMessagingAdapter', () => {
         const report: ReportArtifact = {
             Summary: { Title: 'Sales by Region', Description: 'Revenue per region this quarter.' },
             Spec: reportSpec,
+            Mockup: null,
         };
 
         async function replyWithReport(
             settings: Partial<MessagingAdapterSettings>,
-            message: Partial<IncomingMessage>
+            message: Partial<IncomingMessage>,
+            artifact: ReportArtifact = report
         ): Promise<TestAdapter> {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             vi.mocked(AgentRunner).mockImplementation(() => ({
@@ -822,7 +831,7 @@ describe('BaseMessagingAdapter', () => {
             }) as ReturnType<typeof vi.fn>);
             const a = new TestAdapter({ ...defaultSettings, ...settings });
             await a.Initialize();
-            a.MockReport = report;
+            a.MockReport = artifact;
             await a.HandleMessage(createMessage(message));
             return a;
         }
@@ -855,6 +864,24 @@ describe('BaseMessagingAdapter', () => {
 
             expect(directOnly.ReportRenders).toHaveLength(0);
             expect(allChats.Uploads).toHaveLength(1);
+        });
+
+        it('posts a picture of the mockup, marked as a mockup, while the report has no code yet', async () => {
+            const requirementsOnly: ReportArtifact = {
+                ...report,
+                Spec: { name: 'SalesByRegion', title: 'Sales by Region' } as unknown as ComponentSpec,
+                Mockup: '<div>Mockup</div>',
+            };
+
+            const a = await replyWithReport({ ReportPreviewImages: 'DirectMessages' }, { IsDirectMessage: true }, requirementsOnly);
+
+            expect(a.ReportRenders).toHaveLength(0);
+            expect(a.MockupRenders).toEqual(['<div>Mockup</div>']);
+            expect(a.Uploads).toEqual([expect.objectContaining({
+                data: Buffer.from('mockup-png').toString('base64'),
+                fileName: 'Sales by Region mockup.png',
+                label: 'Sales by Region (mockup)',
+            })]);
         });
     });
 

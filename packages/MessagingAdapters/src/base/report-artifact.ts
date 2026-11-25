@@ -22,7 +22,18 @@ export interface ReportArtifact {
     Summary: ReportSummary;
     /** The component spec from the artifact's latest version. */
     Spec: ComponentSpec;
+    /**
+     * The HTML under the `## Mockup` heading of the spec's functional requirements, or `null`.
+     * Agents write the mockup before the component code, with sample data.
+     */
+    Mockup: string | null;
 }
+
+/** The `## Mockup` heading line in functional requirements. */
+const MOCKUP_HEADING = /^##[ \t]+Mockup[ \t]*$/im;
+
+/** The next level-1 or level-2 heading, where the mockup section ends. */
+const NEXT_SECTION_HEADING = /^#{1,2}[ \t]/m;
 
 type ArtifactRow = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'>;
 type VersionRow = Pick<MJArtifactVersionEntity, 'ID' | 'VersionNumber' | 'Name' | 'Description' | 'Content'>;
@@ -43,7 +54,7 @@ export async function LoadReportArtifact(artifactId: string, contextUser: UserIn
         if (!spec) {
             return null;
         }
-        return { Summary: buildSummary(spec, rows.artifact, rows.version), Spec: spec };
+        return { Summary: buildSummary(spec, rows.artifact, rows.version), Spec: spec, Mockup: readMockup(spec.functionalRequirements) };
     } catch (error) {
         LogError(`Could not read artifact ${artifactId} as a report`, undefined, error);
         return null;
@@ -98,6 +109,21 @@ function parseSpec(content: string | null): ComponentSpec | null {
     }
     const spec = SafeJSONParse<ComponentSpec>(content);
     return spec && typeof spec === 'object' && typeof spec.name === 'string' ? spec : null;
+}
+
+/** Returns the text of the `## Mockup` section, up to the next section, or `null` when there is none. */
+function readMockup(requirements: string | null | undefined): string | null {
+    if (typeof requirements !== 'string') {
+        return null;
+    }
+    const heading = MOCKUP_HEADING.exec(requirements);
+    if (!heading) {
+        return null;
+    }
+    const rest = requirements.slice(heading.index + heading[0].length);
+    const next = NEXT_SECTION_HEADING.exec(rest);
+    const section = (next ? rest.slice(0, next.index) : rest).trim();
+    return section || null;
 }
 
 function buildSummary(spec: ComponentSpec, artifact: ArtifactRow, version: VersionRow): ReportSummary {

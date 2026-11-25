@@ -1886,6 +1886,17 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
+     * Makes a picture of a report's HTML mockup. The mockup holds sample data from the agent, so
+     * it is drawn with no user and no data access.
+     *
+     * @returns The PNG as base64, or `null` when no picture can be made.
+     */
+    protected async RenderMockupImage(mockupHtml: string): Promise<string | null> {
+        this.reportImageRenderer ??= new ReportImageRenderer();
+        return this.reportImageRenderer.RenderMockup(mockupHtml);
+    }
+
+    /**
      * Posts the report picture in the conversation. By default it is uploaded as a file through
      * `uploadMediaOutputs`. A platform without file uploads posts nothing unless it overrides this.
      */
@@ -1894,24 +1905,29 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Posts a picture of the report when `ReportPreviewImages` allows it in this chat. Errors are
-     * logged, because the text reply has already posted.
+     * Posts a picture of the report when `ReportPreviewImages` allows it in this chat. A report
+     * with no code yet shows its mockup instead, marked as a mockup. Errors are logged, because
+     * the text reply has already posted.
      */
     private async sendReportPicture(message: IncomingMessage, report: ReportArtifact, contextUser: UserInfo): Promise<void> {
         if (!this.reportPictureAllowed(message)) {
             return;
         }
         try {
-            const data = await this.RenderReportImage(report.Spec, contextUser);
+            const mockup = report.Spec.code ? null : report.Mockup;
+            const data = mockup
+                ? await this.RenderMockupImage(mockup)
+                : await this.RenderReportImage(report.Spec, contextUser);
             if (!data) {
                 return;
             }
+            const title = report.Summary.Title;
             await this.SendReportImage(message, {
                 modality: 'image',
                 mimeType: 'image/png',
                 data,
-                fileName: `${report.Summary.Title}.png`,
-                label: report.Summary.Title,
+                fileName: mockup ? `${title} mockup.png` : `${title}.png`,
+                label: mockup ? `${title} (mockup)` : title,
             });
         } catch (error) {
             LogError('Failed to post the report picture (the text reply already posted):', undefined, error);

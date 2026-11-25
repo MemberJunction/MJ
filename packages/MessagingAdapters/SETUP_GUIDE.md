@@ -562,6 +562,12 @@ How the picture is made:
 - No picture is posted when the report has an error, a data call fails, the picture is larger than 1 MB (the Teams limit), or Chromium cannot start. The reply is not changed.
 - A render takes about 10 to 15 seconds and uses a few hundred MB of memory while it runs. The test harness that makes the picture is loaded at the first picture, not at startup.
 
+Mockups:
+
+- An agent can write a report's requirements before its code. Skip does this, and waits for the user to approve the requirements. A report with no code yet has nothing to run, so the picture shows the HTML mockup from the `## Mockup` section of its functional requirements. The caption ends with "(mockup)".
+- A mockup holds sample data that the agent wrote. It reads no data from MJ.
+- The mockup page runs no scripts and makes no network requests: a content security policy allows only inline styles and `data:` images and fonts, and the browser blocks all hosts. The picture is cropped to the mockup and to the first screen (1024 × 768). A mockup draws in about 1 second.
+
 ---
 
 ## Troubleshooting

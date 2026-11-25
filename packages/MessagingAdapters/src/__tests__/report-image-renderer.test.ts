@@ -14,10 +14,15 @@ interface FakeRunResult {
     errors: Array<{ message: string }>;
 }
 
+interface Box { x: number; y: number; width: number; height: number }
+
 const harness = vi.hoisted(() => ({
     managers: [] as Array<{ options: Record<string, unknown>; closed: boolean }>,
     executions: [] as Array<Record<string, unknown>>,
     run: (async () => ({ success: true, errors: [] })) as (options: Record<string, unknown>) => Promise<unknown>,
+    /** What the renderer did on each page: the HTML it loaded, the element it measured, the area it captured. */
+    pages: [] as Array<{ content?: string; measured?: string; clip?: Box }>,
+    mockupBox: { x: 0, y: 0, width: 400, height: 300 } as Box,
 }));
 
 vi.mock('@memberjunction/react-test-harness', () => {
@@ -27,6 +32,17 @@ vi.mock('@memberjunction/react-test-harness', () => {
             harness.managers.push(this);
         }
         async Initialize(): Promise<void> {}
+        async GetPage(): Promise<unknown> {
+            const record: { content?: string; measured?: string; clip?: Box } = {};
+            harness.pages.push(record);
+            return {
+                setContent: async (html: string) => { record.content = html; },
+                locator: (selector: string) => ({
+                    boundingBox: async () => { record.measured = selector; return harness.mockupBox; },
+                }),
+                screenshot: async (options: { clip: Box }) => { record.clip = options.clip; return Buffer.from('mockup-png'); },
+            };
+        }
         async Close(): Promise<void> {
             this.closed = true;
         }
@@ -57,6 +73,8 @@ function returns(result: FakeRunResult): void {
 beforeEach(() => {
     harness.managers = [];
     harness.executions = [];
+    harness.pages = [];
+    harness.mockupBox = { x: 0, y: 0, width: 400, height: 300 };
     returns({ success: true, codeExecutionSuccess: true, screenshot: Buffer.from('png-bytes'), errors: [] });
 });
 
@@ -106,5 +124,25 @@ describe('ReportImageRenderer', () => {
 
         expect(mostAtOnce).toBe(1);
         expect(harness.executions).toHaveLength(3);
+    });
+
+    describe('RenderMockup', () => {
+        it('draws the mockup HTML with scripts and network turned off, cropped to the mockup', async () => {
+            const image = await new ReportImageRenderer().RenderMockup('<div>Mockup</div>');
+
+            expect(image).toBe(Buffer.from('mockup-png').toString('base64'));
+            expect(harness.pages[0].content).toContain('<div>Mockup</div>');
+            expect(harness.pages[0].content).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'`);
+            expect(harness.pages[0].clip).toEqual(harness.mockupBox);
+            expect(harness.managers[0].closed).toBe(true);
+        });
+
+        it('crops a mockup larger than the window to the first screen', async () => {
+            harness.mockupBox = { x: 0, y: 0, width: 2000, height: 3000 };
+
+            await new ReportImageRenderer().RenderMockup('<div>Tall mockup</div>');
+
+            expect(harness.pages[0].clip).toEqual({ x: 0, y: 0, width: 1024, height: 768 });
+        });
     });
 });

@@ -22,7 +22,7 @@ Built on the [`@memberjunction/server-extensions-core`](../ServerExtensionsCore/
 - **Interactive forms** — Response forms render as Slack modals or Teams Adaptive Card forms, with round-trip back to the agent.
 - **Slash commands** — Slack slash commands auto-generated from agent names, with config overrides.
 - **Deep links** — "View in MJ Explorer" buttons link to artifacts and conversations.
-- **Reports** — A report (an artifact that MJ Explorer runs as a live component, such as a Skip report) is shown as its title and description with an "Open report" button. With `ReportPreviewImages`, a picture of the report made on the server follows the reply. See the [setup guide](SETUP_GUIDE.md#reports).
+- **Reports** — A report (an artifact that MJ Explorer runs as a live component, such as a Skip report) is shown as its title and description with an "Open report" button. With `ReportPreviewImages`, a picture of the report made on the server follows the reply. Before the report has code (Skip writes requirements first), the picture shows the HTML mockup from the requirements, marked "(mockup)". See the [setup guide](SETUP_GUIDE.md#reports).
 - **Platform-specific auth** — Slack uses HMAC-SHA256 signature verification with replay protection; Teams uses Bot Framework JWT validation.
 - **Dual Slack connection modes** — HTTP webhooks (production) or Socket Mode (local dev, no public URL needed).
 

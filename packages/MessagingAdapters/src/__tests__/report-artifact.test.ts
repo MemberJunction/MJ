@@ -81,6 +81,15 @@ describe('LoadReportArtifact', () => {
         expect(await LoadReportArtifact('art-1', sender)).toBeNull();
     });
 
+    it('reads the HTML mockup from the requirements, up to the next section', async () => {
+        const requirements = '# Sales by Region\n\nA summary.\n\n## Mockup\n\n<div>Mockup</div>\n\n## FUNC: Functional Requirements\n\nText.';
+        state.version = { ...state.version, Content: JSON.stringify({ ...reportSpec, code: undefined, functionalRequirements: requirements }) };
+
+        const report = await LoadReportArtifact('art-1', sender);
+
+        expect(report?.Mockup).toBe('<div>Mockup</div>');
+    });
+
     it('returns null when the latest version holds no component spec', async () => {
         state.version = { ...state.version, Content: 'not json' };
 

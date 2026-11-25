@@ -1,6 +1,7 @@
 /**
  * @module @memberjunction/messaging-adapters
- * @description Makes a PNG picture of a report by running its component in a headless browser.
+ * @description Makes a PNG picture of a report in a headless browser: it runs the report
+ * component, or draws the report's HTML mockup.
  */
 
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
@@ -8,6 +9,22 @@ import type { ComponentSpec } from '@memberjunction/interactive-component-types'
 import type { BrowserManager, ComponentExecutionResult } from '@memberjunction/react-test-harness';
 
 type TestHarnessModule = typeof import('@memberjunction/react-test-harness');
+type HarnessPage = Awaited<ReturnType<BrowserManager['GetPage']>>;
+type PageArea = { x: number; y: number; width: number; height: number };
+
+/** The element that holds a mockup on its page. */
+const MOCKUP_ELEMENT_ID = 'mj-mockup';
+
+/** Allows inline styles and `data:` images and fonts only: no scripts, frames or network requests. */
+const MOCKUP_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+/** A page that shows only the mockup, with the content security policy before the mockup. */
+function mockupDocument(mockupHtml: string): string {
+    return '<!doctype html><html><head><meta charset="utf-8">'
+        + `<meta http-equiv="Content-Security-Policy" content="${MOCKUP_CONTENT_SECURITY_POLICY}">`
+        + `<style>body { margin: 0; } #${MOCKUP_ELEMENT_ID} { display: inline-block; padding: 16px; }</style>`
+        + `</head><body><div id="${MOCKUP_ELEMENT_ID}">${mockupHtml}</div></body></html>`;
+}
 
 /**
  * The test harness, loaded on first use. Bundle-size deferral: it brings the TypeScript compiler,
@@ -52,9 +69,25 @@ export class ReportImageRenderer {
      * {@link MAX_IMAGE_BYTES}, or no browser can start.
      */
     public Render(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
-        const render = this.queue.then(() => this.renderOnce(spec, contextUser));
-        this.queue = render;
-        return render;
+        return this.enqueue(() => this.renderOnce(spec, contextUser));
+    }
+
+    /**
+     * Draws an HTML mockup and returns a picture of it, cropped to the mockup and to the first
+     * screen. The mockup comes from the agent, so its page runs no scripts and makes no network
+     * requests. It reads no data.
+     *
+     * @returns The PNG as base64, or `null` when the mockup cannot be drawn or the picture is
+     * larger than {@link MAX_IMAGE_BYTES}.
+     */
+    public RenderMockup(mockupHtml: string): Promise<string | null> {
+        return this.enqueue(() => this.renderMockupOnce(mockupHtml));
+    }
+
+    private enqueue(render: () => Promise<string | null>): Promise<string | null> {
+        const next = this.queue.then(render);
+        this.queue = next;
+        return next;
     }
 
     private async renderOnce(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
@@ -81,6 +114,46 @@ export class ReportImageRenderer {
         }
     }
 
+    private async renderMockupOnce(mockupHtml: string): Promise<string | null> {
+        let browser: BrowserManager | null = null;
+        try {
+            const harness = await loadHarness();
+            browser = new harness.BrowserManager({ viewport: ReportImageRenderer.VIEWPORT });
+            await browser.Initialize();
+            const page = await browser.GetPage();
+            await page.setContent(mockupDocument(mockupHtml), { waitUntil: 'load', timeout: ReportImageRenderer.RENDER_TIMEOUT_MS });
+            return await this.captureMockup(page);
+        } catch (error) {
+            LogError('Could not make a picture of the mockup', undefined, error);
+            return null;
+        } finally {
+            await this.closeBrowser(browser);
+        }
+    }
+
+    /** Takes a picture of the mockup element, cropped to the first screen. */
+    private async captureMockup(page: HarnessPage): Promise<string | null> {
+        const box = await page.locator(`#${MOCKUP_ELEMENT_ID}`).boundingBox({ timeout: ReportImageRenderer.RENDER_TIMEOUT_MS });
+        if (!box) {
+            LogStatus('No picture of the mockup: it has no visible content');
+            return null;
+        }
+        const screenshot = await page.screenshot({ type: 'png', clip: this.firstScreenOf(box) });
+        return this.withinSizeLimit(screenshot, 'the mockup');
+    }
+
+    /** The part of an area that is inside the browser window. */
+    private firstScreenOf(area: PageArea): PageArea {
+        const x = Math.max(0, Math.floor(area.x));
+        const y = Math.max(0, Math.floor(area.y));
+        return {
+            x,
+            y,
+            width: Math.min(Math.ceil(area.width), ReportImageRenderer.VIEWPORT.width - x),
+            height: Math.min(Math.ceil(area.height), ReportImageRenderer.VIEWPORT.height - y),
+        };
+    }
+
     /** Returns the screenshot as base64 when the report ran without errors and fits the size limit. */
     private pictureFrom(result: ComponentExecutionResult, spec: ComponentSpec): string | null {
         if (!result.success || !result.screenshot) {
@@ -88,11 +161,16 @@ export class ReportImageRenderer {
             LogStatus(`No picture of report "${spec.name}": ${reasons}`);
             return null;
         }
-        if (result.screenshot.length > ReportImageRenderer.MAX_IMAGE_BYTES) {
-            LogStatus(`No picture of report "${spec.name}": ${result.screenshot.length} bytes is more than the ${ReportImageRenderer.MAX_IMAGE_BYTES} byte limit`);
+        return this.withinSizeLimit(result.screenshot, `report "${spec.name}"`);
+    }
+
+    /** Returns the picture as base64, or `null` when it is larger than {@link MAX_IMAGE_BYTES}. */
+    private withinSizeLimit(screenshot: Buffer, subject: string): string | null {
+        if (screenshot.length > ReportImageRenderer.MAX_IMAGE_BYTES) {
+            LogStatus(`No picture of ${subject}: ${screenshot.length} bytes is more than the ${ReportImageRenderer.MAX_IMAGE_BYTES} byte limit`);
             return null;
         }
-        return Buffer.from(result.screenshot).toString('base64');
+        return Buffer.from(screenshot).toString('base64');
     }
 
     private async closeBrowser(browser: BrowserManager | null): Promise<void> {
