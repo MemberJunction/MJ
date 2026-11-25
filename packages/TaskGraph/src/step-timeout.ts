@@ -21,6 +21,15 @@
  * heartbeat; whatever the abandoned body later produces is never written, because its outcome was
  * only ever going to be recorded by the code that has already moved on.
  *
+ * **The body still runs, and that has two consequences.** First, it is still work on the process:
+ * the dispatcher keeps the step's concurrency slot (`MaxConcurrentTasks`) until the body settles, and
+ * `Stop()` waits for it up to its drain deadline. Second, **its side effects may still happen**. A
+ * timed-out action can go on to commit its writes, send its message or call its API after the step
+ * reads `Failed`. The step model has no "outcome unknown" status, so `Failed` with result code
+ * `TIMEOUT` is that signal: it means "stopped waiting", not "did nothing". Retry is offered only to
+ * steps whose policy allows it (idempotent actions and model calls), where a second run is safe by
+ * definition; for any other step, check the action's own effects before re-running it by hand.
+ *
  * **Which steps it applies to.** Only the steps a dispatcher executes under a claim: Action, Agent,
  * Prompt, Decision, and ForEach/While loops (for a loop, the budget covers the whole loop, every
  * pass). Waiting steps — Human, Wait and External — are never executed under a claim, and each
@@ -57,7 +66,10 @@ export function StepTimeoutMs(config: MJTaskEntity_ITaskStepConfiguration | null
 /** Why a timed-out step failed, worded for the step's `ErrorMessage`. */
 export function StepTimeoutMessage(stepName: string, timeoutMs: number): string {
     const seconds = timeoutMs / 1000;
-    return `Step '${stepName}' exceeded its timeout of ${seconds} second${seconds === 1 ? '' : 's'} and was abandoned.`;
+    return (
+        `Step '${stepName}' exceeded its timeout of ${seconds} second${seconds === 1 ? '' : 's'} and was abandoned. ` +
+        `Its work could not be stopped and may still complete, so its effects are unknown rather than absent.`
+    );
 }
 
 /**

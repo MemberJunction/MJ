@@ -214,6 +214,84 @@ describe('TaskGraphDispatcher step timeout', () => {
         expect((h.claims.CompleteClaimed.mock.calls[0][2] as { Status: string }).Status).toBe('Complete');
     });
 
+    type SlotInternals = {
+        abandonedBodies: Set<Promise<void>>;
+        busySlots: number;
+        propagateAndRollup: () => Promise<unknown[]>;
+        findClaimableTasks: ReturnType<typeof vi.fn>;
+        pollOnce(): Promise<void>;
+        config: { MaxConcurrentTasks: number };
+    };
+
+    it('keeps the timed-out body\'s slot until the body settles: it is still work on this process', async () => {
+        vi.useFakeTimers();
+        let finish: () => void = () => undefined;
+        const hung: TaskActionRunner = {
+            RunActionForTask: vi.fn(() => new Promise((r) => { finish = () => r({ Success: true, Output: {} }); })),
+        };
+        const h = makeHarness(hung);
+        const internals = h.dispatcher as unknown as SlotInternals;
+        const executing = h.run(makeTask({ policy: { timeoutSeconds: 1 } }));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await executing;
+
+        // The step is recorded, its claim released — but the body is still running.
+        expect(h.claims.CompleteClaimed).toHaveBeenCalledTimes(1);
+        expect(internals.abandonedBodies.size).toBe(1);
+        expect(internals.busySlots).toBe(1);
+
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(internals.abandonedBodies.size).toBe(0);
+        // Its late result is discarded: the outcome was already written.
+        expect(h.claims.CompleteClaimed).toHaveBeenCalledTimes(1);
+    });
+
+    it('claims nothing while abandoned bodies fill MaxConcurrentTasks', async () => {
+        vi.useFakeTimers();
+        const hung: TaskActionRunner = { RunActionForTask: vi.fn(() => new Promise(() => undefined)) };
+        const h = makeHarness(hung);
+        const internals = h.dispatcher as unknown as SlotInternals;
+        internals.config.MaxConcurrentTasks = 1;
+        const executing = h.run(makeTask({ policy: { timeoutSeconds: 1 } }));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await executing;
+
+        internals.propagateAndRollup = async () => [];
+        internals.findClaimableTasks = vi.fn().mockResolvedValue({ tasks: [], stats: new Map() });
+        await internals.pollOnce();
+
+        expect(internals.findClaimableTasks).not.toHaveBeenCalled();
+    });
+
+    it('Stop() waits for an abandoned body to settle before returning', async () => {
+        vi.useFakeTimers();
+        let finish: () => void = () => undefined;
+        const hung: TaskActionRunner = {
+            RunActionForTask: vi.fn(() => new Promise((r) => { finish = () => r({ Success: true, Output: {} }); })),
+        };
+        const h = makeHarness(hung);
+        const internals = h.dispatcher as unknown as SlotInternals;
+        const executing = h.run(makeTask({ policy: { timeoutSeconds: 1 } }));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await executing;
+
+        let stopped = false;
+        const stopping = h.dispatcher.Stop().then(() => { stopped = true; });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(stopped).toBe(false);
+
+        finish();
+        await vi.advanceTimersByTimeAsync(100);
+        await stopping;
+        expect(stopped).toBe(true);
+        expect(internals.abandonedBodies.size).toBe(0);
+    });
+
+    it('says a timed-out step\'s effects are unknown, not absent', () => {
+        expect(StepTimeoutMessage('Send Invoice', 3000)).toMatch(/may still complete/);
+    });
+
     it('carries the TIMEOUT result code', () => {
         expect(STEP_TIMEOUT_RESULT_CODE).toBe('TIMEOUT');
     });

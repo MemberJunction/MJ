@@ -668,6 +668,20 @@ export class TaskGraphDispatcher implements IShutdownable {
     private unregisterKick: (() => void) | null = null;
     /** Tasks this instance is currently executing — bounds concurrency and drives heartbeats. */
     private readonly inFlight = new Set<string>();
+
+    /**
+     * Bodies of steps that outlived their `policy.timeoutSeconds` and were recorded as failed, but are
+     * still running: the runners take no cancellation signal, so a timed-out body cannot be stopped.
+     * Each holds a concurrency slot until it settles ({@link busySlots}) and `Stop()` waits for it, so
+     * a step that keeps timing out cannot pile unbounded work onto this process, and a shutdown does
+     * not cut a body off mid-write while reporting a clean stop.
+     */
+    private readonly abandonedBodies = new Set<Promise<void>>();
+
+    /** Slots in use: tasks executing plus timed-out bodies still running. Bounded by `MaxConcurrentTasks`. */
+    private get busySlots(): number {
+        return this.inFlight.size + this.abandonedBodies.size;
+    }
     /** Guards against a slow poll overlapping the next tick. */
     private polling = false;
 
@@ -1086,8 +1100,16 @@ export class TaskGraphDispatcher implements IShutdownable {
         // Short poll interval: a pass is usually milliseconds from done, and the old 250ms granularity
         // was most of the cost of stopping a dispatcher that had nothing left to do.
         const deadline = Date.now() + STOP_DRAIN_TIMEOUT_MS;
-        while ((this.activePasses > 0 || this.inFlight.size > 0) && Date.now() < deadline) {
+        while ((this.activePasses > 0 || this.inFlight.size > 0 || this.abandonedBodies.size > 0) && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 25));
+        }
+        if (this.abandonedBodies.size > 0) {
+            // Their steps are already recorded as failed (or rescheduled), so nothing reclaims them;
+            // what is left is work this process can neither stop nor wait for any longer.
+            LogError(
+                `[TaskGraphDispatcher] Stopped with ${this.abandonedBodies.size} timed-out step bod(ies) still running; ` +
+                `whatever they write from here lands after shutdown.`,
+            );
         }
         if (this.inFlight.size > 0) {
             // The promise in this message was FALSE while the process lived (R2-13): each in-flight
@@ -1307,7 +1329,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             // Only CLAIMING consumes capacity, because only claiming starts work.
             const activeGraphs = await this.propagateAndRollup(provider);
 
-            const capacity = this.config.MaxConcurrentTasks - this.inFlight.size;
+            // A timed-out body still running holds its slot: it is still work on this process.
+            const capacity = this.config.MaxConcurrentTasks - this.busySlots;
             if (capacity <= 0) return;
 
             // The rollup above can take seconds, and `Stop()` may have been called during it. Claiming
@@ -1327,7 +1350,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // Unchecked, a shutting-down process takes ownership of work it is about to abandon,
                 // manufacturing the orphaned claims reconciliation exists to clean up.
                 if (!this.running) break;
-                if (this.inFlight.size >= this.config.MaxConcurrentTasks) break;
+                if (this.busySlots >= this.config.MaxConcurrentTasks) break;
                 if (!(await this.claims.TryClaim(provider, task.ID, this.contextUser))) {
                     // A write that was REFUSED is not a lost race (#4575). Both return false, and
                     // reading the first as the second is what let a dispatcher skip every task in
@@ -1558,8 +1581,24 @@ export class TaskGraphDispatcher implements IShutdownable {
         return RaceStepTimeout(body, timeoutMs, () => {
             const message = StepTimeoutMessage(task.Name, timeoutMs ?? 0);
             LogError(`[TaskGraphDispatcher] ${message} (${task.ID})`);
+            this.holdSlotForAbandonedBody(task, body);
             return { Success: false, AgentRunID: null, ErrorMessage: message, ResultCode: STEP_TIMEOUT_RESULT_CODE };
         });
+    }
+
+    /**
+     * Keeps a concurrency slot for a timed-out body until it settles (see {@link abandonedBodies}).
+     * Its result is discarded either way: the step's outcome was recorded when the budget elapsed.
+     */
+    private holdSlotForAbandonedBody(task: MJTaskEntity, body: Promise<TaskBodyOutcome>): void {
+        const settled: Promise<void> = body.then(
+            () => undefined,
+            () => undefined,
+        ).finally(() => {
+            this.abandonedBodies.delete(settled);
+            LogStatus(`[TaskGraphDispatcher] Timed-out step '${task.Name}' (${task.ID}) finished running; its slot is free.`);
+        });
+        this.abandonedBodies.add(settled);
     }
 
     /**
