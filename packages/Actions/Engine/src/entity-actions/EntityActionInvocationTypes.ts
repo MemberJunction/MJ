@@ -27,6 +27,15 @@ import { ActionEngineServer } from "../generic/ActionEngine";
 const AFTER_INVOCATION_TYPES: readonly string[] = ['AfterCreate', 'AfterUpdate', 'AfterDelete'];
 
 /**
+ * The invocation types a record lifecycle event dispatches. A binding's `RunAsUserID` applies only
+ * to these, and only when the provider's lifecycle dispatch fired them
+ * (`EntityActionInvocationParams.DispatchedByRecordEvent`).
+ */
+const RECORD_EVENT_INVOCATION_TYPES: readonly string[] = [
+    'Validate', 'BeforeCreate', 'BeforeUpdate', 'BeforeDelete', ...AFTER_INVOCATION_TYPES,
+];
+
+/**
  * Base class for invocation of any entity action invocation type
  */
 export abstract class EntityActionInvocationBase {
@@ -391,16 +400,32 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
     }
 
     /**
-     * The user this binding runs as: its `RunAsUserID` service principal when one is configured, else
-     * the user whose save fired it. A configured principal that does not resolve to an active user is
-     * an error, never a fallback — running as the saving user would quietly do the very thing the
-     * binding was configured not to do.
+     * Whether this run takes the binding's `RunAsUserID`: only a record event the provider's lifecycle
+     * dispatch fired (`DispatchedByRecordEvent`) for a `Validate`, `Before*` or `After*` type.
+     *
+     * Anything else was asked for by a caller — `RunEntityAction` over GraphQL, a View or List
+     * fan-out, a direct call — and runs as that caller. The invocation type alone is not enough: the
+     * GraphQL mutation takes it as input, so a caller naming `AfterCreate` would otherwise run the
+     * action with the principal's grants.
+     */
+    protected AppliesRunAsUser(params: EntityActionInvocationParams): boolean {
+        return params.DispatchedByRecordEvent === true
+            && RECORD_EVENT_INVOCATION_TYPES.includes(params.InvocationType?.Name);
+    }
+
+    /**
+     * The user this binding runs as: for a record event ({@link AppliesRunAsUser}), its `RunAsUserID`
+     * service principal when one is configured; otherwise the user whose save fired it, or the caller
+     * who invoked it. A configured principal that does not resolve is an error, never a fallback —
+     * running as the saving user would quietly do the very thing the binding was configured not to
+     * do. `WellKnownUserSource.GetServicePrincipal` resolves only an active user that is neither the
+     * system user nor an Owner.
      */
     protected async ResolveRunAsUser(
         params: EntityActionInvocationParams,
     ): Promise<{ User: UserInfo | undefined; Error?: undefined } | { User?: undefined; Error: string }> {
         const runAsUserID = params.EntityAction.RunAsUserID;
-        if (!runAsUserID) {
+        if (!runAsUserID || !this.AppliesRunAsUser(params)) {
             return { User: params.ContextUser };
         }
         // The provider that owns the saved record's metadata: in a multi-connection host, the principal
@@ -410,8 +435,9 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
         if (!principal) {
             return {
                 Error:
-                    `This entity action runs as user ${runAsUserID}, which is not an active user this server can ` +
-                    `resolve, so it did not run. It never falls back to the user who saved the record.`,
+                    `This entity action runs as user ${runAsUserID}, which does not resolve to an active service ` +
+                    `principal (the system user and Owners never do), so it did not run. It never falls back to ` +
+                    `the user who saved the record.`,
             };
         }
         return { User: principal };
@@ -431,6 +457,8 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
 
             // Who the binding runs as decides everything after this point: the action's own reads and
             // writes, its filters, and — for a durable binding — the user its task graph is submitted as.
+            // A record event takes the binding's RunAsUserID; an invocation a caller asked for runs as
+            // that caller.
             const runAs = await this.ResolveRunAsUser(params);
             if (runAs.Error !== undefined) {
                 LogError(`Entity Action ${params.EntityAction.ID}: ${runAs.Error}`);

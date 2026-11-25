@@ -102,7 +102,8 @@ export class WellKnownUserSource {
      * A configured **service principal**: an active, non-human-by-policy account an administrator
      * named for platform work to run as (an entity action binding's `RunAsUserID`, for one), with
      * `UserRoles` populated. Null when this process has no such identity to offer, the user does not
-     * exist, or the user is inactive.
+     * exist, the user is inactive, or the user is the system user or of `Type = 'Owner'` — a
+     * principal is a narrowly granted account, never one of the platform's superusers.
      *
      * The base returns null, which is right wherever no server-side source is registered: a browser
      * must never be able to assume another account. Implementations MUST NOT throw — callers treat

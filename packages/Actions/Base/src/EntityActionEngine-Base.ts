@@ -60,6 +60,21 @@ export class EntityActionInvocationParams {
      * Absent outside a transaction and on invocations with no save behind them.
      */
     public PostCommitToken?: PostCommitToken;
+
+    /**
+     * True only when a record lifecycle event fired this run: the database provider's
+     * `HandleEntityActions` dispatch of a `Validate`, `Before*` or `After*` binding for a save or
+     * delete that is happening in this process.
+     *
+     * It decides who the run is FOR. A binding's `RunAsUserID` service principal applies only to these
+     * runs, because nobody chose to start them — the platform did, on behalf of the configuration.
+     * Every other invocation (`RunEntityAction` over GraphQL, a View or List fan-out, a direct call)
+     * has a caller who asked for it, and runs as that caller: honouring the principal there would let
+     * any signed-in user borrow its grants by invoking the binding.
+     *
+     * Never set from client input. Absent means "not a record event".
+     */
+    public DispatchedByRecordEvent?: boolean;
 }
 
 

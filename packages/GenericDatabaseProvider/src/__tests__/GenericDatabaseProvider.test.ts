@@ -3110,6 +3110,23 @@ describe('GenericDatabaseProvider after-save dispatch captures the token before 
         expect(r).toEqual([]);
     });
 
+    it('entity actions: the dispatch marks its run as a record event, the only kind RunAsUserID applies to', async () => {
+        const engine = EntityActionEngineServer.Instance;
+        vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(engine, 'InvocationTypes', 'get').mockReturnValue([afterCreate] as never);
+        vi.spyOn(engine, 'GetActionsByEntityNameAndInvocationType').mockReturnValue([{ ID: 'ea-1' }] as never);
+        vi.spyOn(EntityActionDispatchGuard.Instance, 'Dispatch').mockImplementation(async (_key, run) => {
+            await run();
+            return 'Ran';
+        });
+        const run = vi.spyOn(engine, 'RunEntityAction').mockResolvedValue(null);
+
+        await new DispatchProvider().DispatchAfterSave();
+
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run.mock.calls[0][0].DispatchedByRecordEvent).toBe(true);
+    });
+
     it('AI actions: the token captured at dispatch reaches EnqueueAfterSaveAIAction', async () => {
         let releaseConfig!: () => void;
         vi.spyOn(AIEngine.Instance, 'Config').mockImplementation(() => new Promise<void>((resolve) => { releaseConfig = resolve; }));

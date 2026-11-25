@@ -166,6 +166,9 @@ beforeEach(() => {
     durableRegistry.Submitter = null;
     mockRedactParamsToRecord.mockReset();
     wellKnownUsers.GetServicePrincipal.mockReset();
+    // Hosted by default, as on MJAPI. Re-armed per test: the shared config's `restoreMocks` strips the
+    // return value given in vi.hoisted, which left every durable test without a submitter on NOT_HOSTED.
+    mockIsActionHostedHere.mockReturnValue(true);
     // The live list holds the same definition the cached `Params.Items` above does — both come from the
     // same ActionParam rows. Tests that exercise a stale cache replace it.
     liveActionParams.splice(0, liveActionParams.length, { ID: 'p1', ActionID: 'ACTION-1', Name: 'Record', Type: 'Input' });
@@ -637,9 +640,12 @@ describe('InvokeAction — the user a binding runs as', () => {
         const entity = new RecordLikeEntity({ ID: 'rec-1', Amount: 42 }) as unknown as Record<string, unknown>;
         (entity as { ProviderToUse: object }).ProviderToUse = { RunAfterCommit: vi.fn() };
         (entity as { EntityInfo: { ID: string; Name: string; OwningProvider: object } }).EntityInfo = { ID: TARGET_ENTITY_ID, Name: 'People', OwningProvider: owningProvider };
+        // A record event by default: what the provider's lifecycle dispatch builds for an AfterUpdate.
         return invocationParams({
             EntityAction: { ...invocationParams().EntityAction, RunAsUserID: runAsUserID },
             EntityObject: entity,
+            InvocationType: { ID: INVOCATION_TYPE_ID, Name: 'AfterUpdate' },
+            DispatchedByRecordEvent: true,
             ...overrides,
         });
     }
@@ -672,6 +678,41 @@ describe('InvokeAction — the user a binding runs as', () => {
         expect(result?.Success).toBe(false);
         expect(result?.Message).toContain(PRINCIPAL_ID);
         expect(LogError).toHaveBeenCalledWith(expect.stringContaining('never falls back'));
+    });
+
+    it('applies the principal to every record-event type: Validate, Before* and After*', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        for (const name of ['Validate', 'BeforeCreate', 'BeforeUpdate', 'BeforeDelete', 'AfterCreate', 'AfterUpdate', 'AfterDelete']) {
+            mockRunAction.mockClear();
+            await invocation.InvokeAction(withRunAs(PRINCIPAL_ID, { InvocationType: { ID: INVOCATION_TYPE_ID, Name: name } }));
+            expect((mockRunAction.mock.calls[0][0] as { ContextUser: object }).ContextUser).toBe(principal);
+        }
+    });
+
+    it('runs an interactive invocation (RunEntityAction, a fan-out, a direct call) as its caller, never the principal', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        for (const name of ['SingleRecord', 'Read', 'List', 'View']) {
+            mockRunAction.mockClear();
+            await invocation.InvokeAction(withRunAs(PRINCIPAL_ID, {
+                InvocationType: { ID: INVOCATION_TYPE_ID, Name: name },
+                DispatchedByRecordEvent: undefined,
+            }));
+            expect((mockRunAction.mock.calls[0][0] as { ContextUser: { ID: string } }).ContextUser.ID).toBe('test-user');
+        }
+        expect(wellKnownUsers.GetServicePrincipal).not.toHaveBeenCalled();
+    });
+
+    it('does not take the principal for a caller who NAMES a record-event type: only the lifecycle dispatch marks one', async () => {
+        // RunEntityAction takes the invocation type as GraphQL input, so a caller can send 'AfterCreate'.
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+
+        await invocation.InvokeAction(withRunAs(PRINCIPAL_ID, {
+            InvocationType: { Name: 'AfterCreate' },
+            DispatchedByRecordEvent: undefined,
+        }));
+
+        expect(wellKnownUsers.GetServicePrincipal).not.toHaveBeenCalled();
+        expect((mockRunAction.mock.calls[0][0] as { ContextUser: { ID: string } }).ContextUser.ID).toBe('test-user');
     });
 
     it('submits a durable binding\'s task graph as the principal', async () => {

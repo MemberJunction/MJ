@@ -136,6 +136,31 @@ describe('DatabaseWellKnownUserSource.GetServicePrincipal', () => {
         await expect(new DatabaseWellKnownUserSource().GetServicePrincipal(failing, PRINCIPAL_ID)).resolves.toBeNull();
     });
 
+    it('refuses the system user, without SQL — a binding must never run as the platform account', async () => {
+        const { provider, calls } = makeProvider((sql) => respondWithSystemUser(sql));
+
+        await expect(new DatabaseWellKnownUserSource().GetServicePrincipal(provider, SystemUserID)).resolves.toBeNull();
+        await expect(new DatabaseWellKnownUserSource().GetServicePrincipal(provider, SystemUserID.toUpperCase())).resolves.toBeNull();
+        expect(calls).toHaveLength(0);
+    });
+
+    it('refuses an Owner, whatever the NCHAR padding or casing of its Type', async () => {
+        for (const type of ['Owner', 'Owner          ', 'owner']) {
+            const { provider } = makeProvider(async (sql) =>
+                sql.includes('vwUserRoles') ? [] : [{ ...principalRow(true), Type: type }],
+            );
+            await expect(new DatabaseWellKnownUserSource().GetServicePrincipal(provider, PRINCIPAL_ID)).resolves.toBeNull();
+        }
+    });
+
+    it('resolves an active User-type account', async () => {
+        const { provider } = makeProvider(async (sql) =>
+            sql.includes('vwUserRoles') ? [] : [{ ...principalRow(true), Type: 'User           ' }],
+        );
+        const user = await new DatabaseWellKnownUserSource().GetServicePrincipal(provider, PRINCIPAL_ID);
+        expect(user?.ID).toBe(PRINCIPAL_ID);
+    });
+
     it('returns null without SQL for a non-database provider or an empty ID', async () => {
         const networkProvider = { ProviderType: 'Network' } as unknown as IMetadataProvider;
         const { provider, calls } = makeProvider(async () => [principalRow(true)]);
