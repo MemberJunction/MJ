@@ -454,5 +454,18 @@ describe('TeamsMessagingExtension', () => {
 
             expect(remember).toHaveBeenCalledWith(turnContext);
         });
+
+        it('deletes the DM conversation when a user removes the app', async () => {
+            const forget = vi.spyOn(TeamsAdapter.prototype, 'ForgetConversation').mockResolvedValue(undefined);
+
+            const turnContext = await deliverActivity({
+                type: 'installationUpdate',
+                action: 'remove',
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal' },
+            });
+
+            expect(forget).toHaveBeenCalledWith(turnContext);
+        });
     });
 });

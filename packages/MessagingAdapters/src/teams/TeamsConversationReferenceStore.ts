@@ -15,6 +15,8 @@ export interface TeamsConversationReferenceStore {
     Load(user: UserInfo): Promise<Partial<ConversationReference> | null>;
     /** Saves the user's DM reference. Returns `false` when the save fails. */
     Save(user: UserInfo, reference: Partial<ConversationReference>): Promise<boolean>;
+    /** Deletes the user's DM reference. Returns `true` when none is left, `false` when the delete fails. */
+    Delete(user: UserInfo): Promise<boolean>;
 }
 
 /**
@@ -57,6 +59,23 @@ export class UserSettingsConversationReferenceStore implements TeamsConversation
             return saved;
         } catch (error) {
             LogError(`Teams: could not save the DM conversation reference for user ${user.ID}`, undefined, error);
+            return false;
+        }
+    }
+
+    public async Delete(user: UserInfo): Promise<boolean> {
+        try {
+            const setting = await this.findSetting(user);
+            if (!setting) {
+                return true;
+            }
+            const deleted = await setting.Delete();
+            if (!deleted) {
+                LogError(`Teams: could not delete the DM conversation reference for user ${user.ID}: ${setting.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            return deleted;
+        } catch (error) {
+            LogError(`Teams: could not delete the DM conversation reference for user ${user.ID}`, undefined, error);
             return false;
         }
     }

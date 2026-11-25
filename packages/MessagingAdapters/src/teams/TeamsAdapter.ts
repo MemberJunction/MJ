@@ -47,6 +47,12 @@ export interface TeamsChannelThread {
     MessageID: string;
 }
 
+/** Fields of the REST error Bot Framework throws when Teams refuses a send. */
+interface TeamsRestErrorFields {
+    statusCode?: number;
+    response?: { bodyAsText?: string | null };
+}
+
 /** Optional dependencies of {@link TeamsAdapter}. */
 export interface TeamsAdapterOptions {
     /** Bot Framework adapter used to send messages the bot starts (proactive messages). */
@@ -92,6 +98,9 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Separates the channel ID from the first message ID in a Teams channel thread ID. */
     private static readonly THREAD_MESSAGE_ID_MARKER = ';messageid=';
+
+    /** Teams error subcode for a DM to a user who blocked or removed the app. */
+    private static readonly MESSAGE_WRITES_BLOCKED = 'MessageWritesBlocked';
 
     /**
      * Teams delivers a channel message to a bot only when that bot is @mentioned, so replies
@@ -282,6 +291,26 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
+     * Deletes the saved DM reference of the user who removed the app in a `remove`
+     * `installationUpdate`. Channel and group chats are ignored. Errors are logged and never thrown.
+     *
+     * @param turnContext - Turn for a personal-scope app removal.
+     */
+    public async ForgetConversation(turnContext: TurnContext): Promise<void> {
+        if (turnContext.activity.conversation?.conversationType !== 'personal' || !this.referenceStore) {
+            return;
+        }
+        try {
+            const user = await this.findMappedUser(turnContext);
+            if (user) {
+                await this.referenceStore.Delete(user);
+            }
+        } catch (error) {
+            LogError('Teams: could not delete the DM conversation reference', undefined, error);
+        }
+    }
+
+    /**
      * Sends a message to the user's Teams DM, without an incoming message to reply to.
      *
      * The user must have sent the bot a DM or installed the app at least once, so a reference
@@ -290,7 +319,8 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * @param user - MJ user to message.
      * @param markdown - Message body in Markdown, sent as an Adaptive Card.
      * @returns `true` when Teams accepted the message; `false` when there is no saved
-     * conversation, no bot adapter, or the send failed.
+     * conversation, no bot adapter, or the send failed. When Teams answers that the user blocked
+     * or removed the app, the saved conversation is deleted.
      */
     public async SendDirectMessage(user: UserInfo, markdown: string): Promise<boolean> {
         const reference = this.referenceStore ? await this.referenceStore.Load(user) : null;
@@ -310,9 +340,25 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             });
             return true;
         } catch (error) {
+            if (this.isBlockedDirectMessage(error)) {
+                LogStatus(`Teams: user ${user.ID} blocked or removed the app; deleting the saved DM conversation`);
+                await this.referenceStore?.Delete(user);
+                return false;
+            }
             LogError(`Teams: DM to user ${user.ID} failed`, undefined, error);
             return false;
         }
+    }
+
+    /** True when Teams refused a DM with 403 `MessageWritesBlocked`: the user blocked or removed the app. */
+    private isBlockedDirectMessage(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false;
+        }
+        const restError: Error & TeamsRestErrorFields = error;
+        const body = restError.response?.bodyAsText ?? '';
+        return restError.statusCode === 403
+            && `${restError.message} ${body}`.includes(TeamsAdapter.MESSAGE_WRITES_BLOCKED);
     }
 
     /**

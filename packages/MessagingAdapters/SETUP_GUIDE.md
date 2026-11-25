@@ -474,6 +474,9 @@ module.exports = {
 | `MicrosoftAppTenantId` | `string` | — | Microsoft Entra tenant ID of the bot. Teams activities from other tenants are refused (Teams only) |
 | `AllowedTenantIDs` | `string[]` | — | More tenant IDs whose Teams activities are accepted, for a Multi Tenant bot (Teams only) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
+| `TeamsServiceUrl` | `string` | `https://smba.trafficmanager.net/teams/` | Teams service URL for messages the bot starts in a channel. Set it for a government cloud (Teams only) |
+| `JobAlertChannelID` | `string` | — | Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one thread per run (Teams only) |
+| `ForwardNotificationsToDM` | `boolean` | `false` | Send each new `MJ: User Notifications` record to the user's Teams DM. The user must have sent the bot a DM or installed the app (Teams only) |
 
 ---
 
@@ -616,5 +619,5 @@ Or use **Slack Socket Mode** to avoid ngrok entirely (see Part 1b above).
 
 - **Teams thread history across restarts**: Teams multi-turn history is loaded from MJ's own `MJ: Conversation Details` (no Graph `ChannelMessage.Read.All` required), keyed by the in-memory thread-to-conversation map. Restarting MJAPI starts a fresh conversation on the next Teams turn; users can also type `/new` (or `/new <prompt>`) anytime to start fresh.
 - **Full response text store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
-- **Conversation references**: Teams conversation references for proactive messaging are stored in memory (lost on restart).
+- **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains are limited to 3 hops to prevent infinite loops.

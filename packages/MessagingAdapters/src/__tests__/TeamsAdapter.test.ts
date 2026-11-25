@@ -177,6 +177,11 @@ class InMemoryReferenceStore implements TeamsConversationReferenceStore {
         this.saved.push({ UserID: user.ID, Reference: reference });
         return true;
     }
+
+    public async Delete(user: UserInfo): Promise<boolean> {
+        this.saved.splice(0, this.saved.length, ...this.saved.filter((s) => s.UserID !== user.ID));
+        return true;
+    }
 }
 
 const aliceUser = { ID: 'user-alice', Email: 'alice@example.com', Name: 'Alice', IsActive: true } as UserInfo;
@@ -850,6 +855,39 @@ describe('TeamsAdapter', () => {
             const activity = mocks.sendActivity.mock.calls[0][0] as { attachments: Array<{ contentType: string; content: unknown }> };
             expect(activity.attachments[0].contentType).toBe('application/vnd.microsoft.card.adaptive');
             expect(JSON.stringify(activity.attachments[0].content)).toContain('Nightly sync');
+        });
+
+        it('removes the saved DM only when Teams says the user blocked or removed the app', async () => {
+            const store = new InMemoryReferenceStore();
+            await store.Save(aliceUser, aliceIncomingReference);
+            const unavailable = Object.assign(new Error('Service Unavailable'), { statusCode: 503 });
+            const blocked = Object.assign(new Error('Forbidden'), {
+                statusCode: 403,
+                response: { bodyAsText: '{"errorCode":209,"message":"{\\n  \\"subCode\\": \\"MessageWritesBlocked\\"\\n}"}' },
+            });
+            const continueConversationAsync = vi.fn().mockRejectedValueOnce(unavailable).mockRejectedValueOnce(blocked);
+            const adapter = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: store,
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            expect(await adapter.SendDirectMessage(aliceUser, 'Job failed')).toBe(false);
+            expect(await store.Load(aliceUser)).not.toBeNull();
+            expect(await adapter.SendDirectMessage(aliceUser, 'Job failed')).toBe(false);
+            expect(await store.Load(aliceUser)).toBeNull();
+        });
+
+        it('removes the saved DM when the user removes the app', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            const store = new InMemoryReferenceStore();
+            await store.Save(aliceUser, aliceIncomingReference);
+            const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+            const removeTurn = aliceDirectMessageTurn();
+            Object.assign(removeTurn.activity, { type: 'installationUpdate', action: 'remove' });
+
+            await adapter.ForgetConversation(removeTurn);
+
+            expect(await store.Load(aliceUser)).toBeNull();
         });
 
         it('returns false and sends nothing when the user has no saved conversation', async () => {

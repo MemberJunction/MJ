@@ -172,6 +172,8 @@ export class TeamsMessagingExtension extends BaseServerExtension {
                             await adapter.HandleMessage(incomingMessage);
                         } else if (this.isAppInstall(turnContext.activity)) {
                             await adapter.RememberConversation(turnContext);
+                        } else if (this.isAppRemove(turnContext.activity)) {
+                            await adapter.ForgetConversation(turnContext);
                         }
                     });
                 } catch (error) {
@@ -201,6 +203,12 @@ export class TeamsMessagingExtension extends BaseServerExtension {
     private isAppInstall(activity: Activity): boolean {
         return activity.type === ActivityTypes.InstallationUpdate
             && (activity.action === 'add' || activity.action === 'add-upgrade');
+    }
+
+    /** True for the `installationUpdate` Teams sends when a user removes the app. */
+    private isAppRemove(activity: Activity): boolean {
+        return activity.type === ActivityTypes.InstallationUpdate
+            && (activity.action === 'remove' || activity.action === 'remove-upgrade');
     }
 
     /**
