@@ -15,7 +15,7 @@ import { ChatMessage } from '@memberjunction/ai';
 import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, SanitizeForLog, UUIDSet } from '@memberjunction/global';
-import { BaseMessagingAdapter } from '../base/BaseMessagingAdapter.js';
+import { BaseMessagingAdapter, UploadableFile } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
@@ -535,6 +535,29 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
+     * Post the report picture as an inline image. Teams shows inline images in every chat type,
+     * with no Graph permission and no file upload. The caption is plain text, because the report
+     * title comes from the agent.
+     */
+    protected override async SendReportImage(originalMessage: IncomingMessage, image: UploadableFile): Promise<void> {
+        const turnContext = (originalMessage.RawEvent as Record<string, unknown>)['turnContext'] as TurnContext | undefined;
+        if (!turnContext || !image.data) {
+            return;
+        }
+        const mimeType = image.mimeType ?? 'image/png';
+        await turnContext.sendActivity({
+            type: ActivityTypes.Message,
+            text: image.label,
+            textFormat: 'plain',
+            attachments: [{
+                contentType: mimeType,
+                contentUrl: `data:${mimeType};base64,${image.data}`,
+                name: image.fileName,
+            }],
+        } as Partial<Activity>);
+    }
+
+    /**
      * Update the streaming progress message with the final Adaptive Card.
      * Falls back to sending a new message if the channel doesn't support updates.
      */
@@ -584,6 +607,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 explorerBaseURL: this.settings.ExplorerBaseURL,
                 artifactId: metadata?.ArtifactId,
                 conversationId: metadata?.ConversationId,
+                report: metadata?.Report,
             })
             : MarkdownToAdaptiveCard(responseText);
 

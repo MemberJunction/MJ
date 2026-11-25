@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SlackAdapter } from '../slack/SlackAdapter.js';
-import { MessagingAdapterSettings } from '../base/types.js';
+import { MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 
 // ─── Mock Slack Web API ──────────────────────────────────────────────────────
 
@@ -428,6 +428,27 @@ describe('SlackAdapter', () => {
             expect(self(adapter, 'UHUMAN001')).toBe(false);
             expect(self(adapter, '')).toBe(false);
             expect(self(adapter, undefined)).toBe(false);
+        });
+    });
+
+    describe('report artifacts', () => {
+        it('names the report in the reply and links to it with "Open report in MJ Explorer"', async () => {
+            const adapter = Object.create(SlackAdapter.prototype) as SlackAdapter;
+            (adapter as unknown as { settings: Partial<MessagingAdapterSettings> }).settings = { ExplorerBaseURL: 'https://explorer.example.com' };
+            const format = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await format(
+                { success: true },
+                { Name: 'Sage', LogoURL: null },
+                'Here is your report.',
+                { ArtifactId: 'art-1', Report: { Title: 'Sales by Region', Description: null } }
+            );
+
+            const blocks = JSON.stringify(response.RichPayload.blocks);
+            expect(blocks).toContain('Sales by Region');
+            expect(blocks).toContain('Open report in MJ Explorer');
         });
     });
 

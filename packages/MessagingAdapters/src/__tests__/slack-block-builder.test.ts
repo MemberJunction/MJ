@@ -1002,3 +1002,24 @@ describe('BuildActionButtons — compose:email', () => {
         expect((text.match(/_/g) ?? []).length).toBe(2);
     });
 });
+
+describe('report summary', () => {
+    // A report runs as a live component in Explorer, so the reply names it and links to it there.
+    it('shows the report title and description and an "Open report" link', () => {
+        const blocks = BuildRichResponse(
+            createMockResult() as never,
+            createMockAgent() as never,
+            'Here is your report.',
+            {
+                explorerBaseURL: 'https://explorer.example.com',
+                artifactId: 'art-1',
+                report: { Title: 'Sales <by> Region', Description: 'Revenue per region this quarter.' },
+            }
+        );
+
+        const text = JSON.stringify(blocks);
+        expect(text).toContain('Sales &lt;by&gt; Region');
+        expect(text).toContain('Revenue per region this quarter.');
+        expect(text).toContain('<https://explorer.example.com/resource/artifact/art-1|Open report in MJ Explorer>');
+    });
+});

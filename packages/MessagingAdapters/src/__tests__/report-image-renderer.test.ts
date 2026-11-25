@@ -1,0 +1,110 @@
+/**
+ * Unit tests for report-image-renderer.ts — the picture of a report, made in a headless browser.
+ * The browser is replaced with a fake that records what the renderer asked for.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { UserInfo } from '@memberjunction/core';
+import { ReportImageRenderer } from '../base/report-image-renderer.js';
+
+interface FakeRunResult {
+    success: boolean;
+    codeExecutionSuccess?: boolean;
+    screenshot?: Buffer;
+    errors: Array<{ message: string }>;
+}
+
+const harness = vi.hoisted(() => ({
+    managers: [] as Array<{ options: Record<string, unknown>; closed: boolean }>,
+    executions: [] as Array<Record<string, unknown>>,
+    run: (async () => ({ success: true, errors: [] })) as (options: Record<string, unknown>) => Promise<unknown>,
+}));
+
+vi.mock('@memberjunction/react-test-harness', () => {
+    class BrowserManager {
+        public closed = false;
+        constructor(public options: Record<string, unknown>) {
+            harness.managers.push(this);
+        }
+        async Initialize(): Promise<void> {}
+        async Close(): Promise<void> {
+            this.closed = true;
+        }
+    }
+    class ComponentRunner {
+        async ExecuteComponent(options: Record<string, unknown>): Promise<unknown> {
+            harness.executions.push(options);
+            return harness.run(options);
+        }
+    }
+    return { BrowserManager, ComponentRunner };
+});
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/core')>();
+    return { ...orig, LogError: vi.fn(), LogStatus: vi.fn() };
+});
+
+const sender = { ID: 'user-alice', Email: 'alice@example.com' } as UserInfo;
+const spec = { name: 'SalesByRegion', title: 'Sales by Region', code: 'function SalesByRegion() {}' } as unknown as ComponentSpec;
+/** One byte more than the 1 MB Teams accepts for an inline image. */
+const TOO_LARGE_BYTES = 1024 * 1024 + 1;
+
+function returns(result: FakeRunResult): void {
+    harness.run = async () => result;
+}
+
+beforeEach(() => {
+    harness.managers = [];
+    harness.executions = [];
+    returns({ success: true, codeExecutionSuccess: true, screenshot: Buffer.from('png-bytes'), errors: [] });
+});
+
+describe('ReportImageRenderer', () => {
+    it('renders the report as the sender in a 1024 x 768 window and returns the picture as base64', async () => {
+        const image = await new ReportImageRenderer().Render(spec, sender);
+
+        expect(image).toBe(Buffer.from('png-bytes').toString('base64'));
+        expect(harness.executions[0].componentSpec).toBe(spec);
+        expect(harness.executions[0].contextUser).toBe(sender);
+        expect(harness.managers[0].options.viewport).toEqual({ width: 1024, height: 768 });
+        expect(harness.managers[0].closed).toBe(true);
+    });
+
+    it('returns null when the report code fails, so an error screen is never posted', async () => {
+        returns({ success: false, codeExecutionSuccess: false, screenshot: Buffer.from('error-screen'), errors: [{ message: 'x is undefined' }] });
+
+        expect(await new ReportImageRenderer().Render(spec, sender)).toBeNull();
+    });
+
+    it('returns null for a picture larger than Teams accepts (1 MB)', async () => {
+        returns({ success: true, codeExecutionSuccess: true, screenshot: Buffer.alloc(TOO_LARGE_BYTES), errors: [] });
+
+        expect(await new ReportImageRenderer().Render(spec, sender)).toBeNull();
+    });
+
+    it('closes the browser and returns null when the render throws', async () => {
+        harness.run = async () => { throw new Error('Chromium is not installed'); };
+
+        expect(await new ReportImageRenderer().Render(spec, sender)).toBeNull();
+        expect(harness.managers[0].closed).toBe(true);
+    });
+
+    it('runs one render at a time', async () => {
+        let running = 0;
+        let mostAtOnce = 0;
+        harness.run = async () => {
+            running++;
+            mostAtOnce = Math.max(mostAtOnce, running);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            running--;
+            return { success: true, codeExecutionSuccess: true, screenshot: Buffer.from('png'), errors: [] };
+        };
+        const renderer = new ReportImageRenderer();
+
+        await Promise.all([renderer.Render(spec, sender), renderer.Render(spec, sender), renderer.Render(spec, sender)]);
+
+        expect(mostAtOnce).toBe(1);
+        expect(harness.executions).toHaveLength(3);
+    });
+});

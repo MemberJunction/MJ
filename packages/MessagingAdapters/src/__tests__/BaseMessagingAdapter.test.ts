@@ -13,6 +13,8 @@ import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseMessagingAdapter, ResolveAgentResult } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
+import type { ReportArtifact } from '../base/report-artifact.js';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 
 // ─── Mock external modules ──────────────────────────────────────────────────
 
@@ -219,12 +221,16 @@ class TestAdapter extends BaseMessagingAdapter {
         this.FinalUpdates.push({ messageId, response });
     }
 
+    /** The metadata each formatResponse call received. */
+    public FormatMetadata: (AgentResponseMetadata | undefined)[] = [];
+
     protected async formatResponse(
         _result: ExecuteAgentResult | null,
         _agent: MJAIAgentEntityExtended,
         responseText: string,
-        _metadata?: AgentResponseMetadata
+        metadata?: AgentResponseMetadata
     ): Promise<FormattedResponse> {
+        this.FormatMetadata.push(metadata);
         return {
             PlainText: responseText,
             RichPayload: { formatted: true, text: responseText }
@@ -281,6 +287,22 @@ class TestAdapter extends BaseMessagingAdapter {
     public Uploads: { mimeType?: string; fileName?: string; label?: string; data?: string }[] = [];
     protected async uploadMediaOutputs(_message: IncomingMessage, files: readonly { mimeType?: string; fileName?: string; label?: string; data?: string }[]): Promise<void> {
         this.Uploads.push(...files);
+    }
+
+    /** The report LoadReportArtifact returns, and the artifact IDs it was asked for. */
+    public MockReport: ReportArtifact | null = null;
+    public ReportLoads: string[] = [];
+    protected override async LoadReportArtifact(artifactId: string, _contextUser: UserInfo): Promise<ReportArtifact | null> {
+        this.ReportLoads.push(artifactId);
+        return this.MockReport;
+    }
+
+    /** The picture RenderReportImage returns, and each render it was asked for. */
+    public MockReportImage: string | null = Buffer.from('png-bytes').toString('base64');
+    public ReportRenders: { spec: ComponentSpec; user: UserInfo }[] = [];
+    protected override async RenderReportImage(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
+        this.ReportRenders.push({ spec, user: contextUser });
+        return this.MockReportImage;
     }
 
     public get PlatformName(): string { return 'TestPlatform'; }
@@ -775,6 +797,64 @@ describe('BaseMessagingAdapter', () => {
 
             await adapter.HandleMessage(createMessage({ IsDirectMessage: true }));
             expect(adapter.Uploads).toHaveLength(0);
+        });
+    });
+
+    describe('report artifacts', () => {
+        // A report is an artifact Explorer runs as a live React component. A chat card cannot run
+        // it, so the reply names the report and, when the setting allows, a picture follows.
+        const reportSpec = { name: 'SalesByRegion', title: 'Sales by Region', code: 'function SalesByRegion() {}' } as unknown as ComponentSpec;
+        const report: ReportArtifact = {
+            Summary: { Title: 'Sales by Region', Description: 'Revenue per region this quarter.' },
+            Spec: reportSpec,
+        };
+
+        async function replyWithReport(
+            settings: Partial<MessagingAdapterSettings>,
+            message: Partial<IncomingMessage>
+        ): Promise<TestAdapter> {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Here is your report.' } }),
+                    artifactInfo: { artifactId: 'report-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter({ ...defaultSettings, ...settings });
+            await a.Initialize();
+            a.MockReport = report;
+            await a.HandleMessage(createMessage(message));
+            return a;
+        }
+
+        it('gives the reply the report title and description', async () => {
+            const a = await replyWithReport({}, { IsDirectMessage: true });
+
+            expect(a.ReportLoads).toEqual(['report-artifact-1']);
+            expect(a.FormatMetadata.at(-1)?.Report).toEqual(report.Summary);
+        });
+
+        it('posts a picture of the report in a direct message, rendered as the sender', async () => {
+            const a = await replyWithReport({ ReportPreviewImages: 'DirectMessages' }, { IsDirectMessage: true });
+
+            expect(a.ReportRenders).toHaveLength(1);
+            expect(a.ReportRenders[0].spec).toBe(reportSpec);
+            expect(a.ReportRenders[0].user.Email).toBe('alice@example.com');
+            expect(a.Uploads).toEqual([expect.objectContaining({
+                mimeType: 'image/png',
+                data: Buffer.from('png-bytes').toString('base64'),
+                fileName: 'Sales by Region.png',
+            })]);
+        });
+
+        it('posts a picture in a shared chat only when ReportPreviewImages is AllChats', async () => {
+            const sharedChat = { IsDirectMessage: false, IsBotMention: true };
+
+            const directOnly = await replyWithReport({ ReportPreviewImages: 'DirectMessages' }, sharedChat);
+            const allChats = await replyWithReport({ ReportPreviewImages: 'AllChats' }, sharedChat);
+
+            expect(directOnly.ReportRenders).toHaveLength(0);
+            expect(allChats.Uploads).toHaveLength(1);
         });
     });
 

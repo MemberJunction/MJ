@@ -14625,6 +14625,12 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.2
         version: link:../MJGlobal
+      '@memberjunction/interactive-component-types':
+        specifier: 6.3.0-edge.2
+        version: link:../InteractiveComponents
+      '@memberjunction/react-test-harness':
+        specifier: 6.3.0-edge.2
+        version: link:../React/test-harness
       '@memberjunction/server-extensions-core':
         specifier: 6.3.0-edge.2
         version: link:../ServerExtensionsCore

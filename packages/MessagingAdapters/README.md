@@ -22,6 +22,7 @@ Built on the [`@memberjunction/server-extensions-core`](../ServerExtensionsCore/
 - **Interactive forms** — Response forms render as Slack modals or Teams Adaptive Card forms, with round-trip back to the agent.
 - **Slash commands** — Slack slash commands auto-generated from agent names, with config overrides.
 - **Deep links** — "View in MJ Explorer" buttons link to artifacts and conversations.
+- **Reports** — A report (an artifact that MJ Explorer runs as a live component, such as a Skip report) is shown as its title and description with an "Open report" button. With `ReportPreviewImages`, a picture of the report made on the server follows the reply. See the [setup guide](SETUP_GUIDE.md#reports).
 - **Platform-specific auth** — Slack uses HMAC-SHA256 signature verification with replay protection; Teams uses Bot Framework JWT validation.
 - **Dual Slack connection modes** — HTTP webhooks (production) or Socket Mode (local dev, no public URL needed).
 
@@ -148,6 +149,7 @@ LoadMessagingAdapters();
 | `MicrosoftAppPassword` | `string` | — | Azure Bot Service App Password (Teams only) |
 | `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
+| `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ## Exported Utilities
 
@@ -225,6 +227,7 @@ Test suites cover every module:
 - **Full response store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
 - **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains limited to 3 hops.
+- **Report pictures**: A picture shows the first screen only, at the time it was made. Reports that need a click or a filter before they show data give a picture of the start screen. The server must have a Playwright Chromium.
 
 ## Related Packages
 

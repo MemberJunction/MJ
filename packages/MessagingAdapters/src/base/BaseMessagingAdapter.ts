@@ -17,6 +17,9 @@ import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunctio
 import { MJArtifactEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, SanitizeForLog, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { LoadReportArtifact as ReadReportArtifact, ReportArtifact } from './report-artifact.js';
+import { ReportImageRenderer } from './report-image-renderer.js';
 import {
     MessagingAdapterSettings,
     IncomingMessage,
@@ -152,6 +155,9 @@ export abstract class BaseMessagingAdapter {
 
     /** Extension settings from `mj.config.cjs`. */
     protected settings: MessagingAdapterSettings;
+
+    /** Makes report pictures. Created on first use. */
+    private reportImageRenderer: ReportImageRenderer | null = null;
 
     /** Fallback context user (service account) loaded from config email. */
     protected fallbackContextUser: UserInfo | null = null;
@@ -1351,6 +1357,7 @@ export abstract class BaseMessagingAdapter {
                                 : undefined;
                             await this.sendAgentResult(
                                 message,
+                                contextUser,
                                 hopInfo.targetAgent,
                                 outcome.agentResult,
                                 null,
@@ -1380,7 +1387,7 @@ export abstract class BaseMessagingAdapter {
             if (outcomes.length === 0) {
                 // Hop 0 target was refused before OnHopStart ran; deliver the source result.
                 const metadata: AgentResponseMetadata = { ArtifactId: artifactId, ConversationId: conversationId };
-                await this.sendAgentResult(message, agent, result, multiAgentNote, metadata, activeProgressMessageId);
+                await this.sendAgentResult(message, contextUser, agent, result, multiAgentNote, metadata, activeProgressMessageId);
             } else {
                 const lastOutcome = outcomes[outcomes.length - 1];
                 if (conversationId && lastOutcome.targetAgent?.ID) {
@@ -1396,6 +1403,7 @@ export abstract class BaseMessagingAdapter {
                         : undefined;
                     await this.sendAgentResult(
                         message,
+                        contextUser,
                         lastOutcome.targetAgent,
                         lastOutcome.agentResult,
                         null,
@@ -1428,7 +1436,7 @@ export abstract class BaseMessagingAdapter {
 
         // No delegation — send the result directly
         const metadata: AgentResponseMetadata = { ArtifactId: artifactId, ConversationId: conversationId };
-        await this.sendAgentResult(message, agent, result, multiAgentNote, metadata, progressMessageId);
+        await this.sendAgentResult(message, contextUser, agent, result, multiAgentNote, metadata, progressMessageId);
     }
 
     /**
@@ -1708,7 +1716,7 @@ export abstract class BaseMessagingAdapter {
         // Prevent infinite delegation loops
         if (hopCount >= MAX_HANDOFF_HOPS) {
             LogError(`Delegation loop detected: exceeded ${MAX_HANDOFF_HOPS} hops`);
-            await this.sendAgentResult(message, sourceAgent, sourceResult, multiAgentNote);
+            await this.sendAgentResult(message, contextUser, sourceAgent, sourceResult, multiAgentNote);
             return;
         }
 
@@ -1726,7 +1734,7 @@ export abstract class BaseMessagingAdapter {
             LogError(
                 `Delegation target '${targetAgentName}' refused (${resolution.Refusal?.Reason ?? 'NotFound'}): ${resolution.Refusal?.Message ?? 'Target not found'}`
             );
-            await this.sendAgentResult(message, sourceAgent, sourceResult, multiAgentNote);
+            await this.sendAgentResult(message, contextUser, sourceAgent, sourceResult, multiAgentNote);
             return;
         }
         const targetAgent = resolution.Target;
@@ -1783,7 +1791,7 @@ export abstract class BaseMessagingAdapter {
                 ArtifactId: targetAgentResult.artifactId,
                 ConversationId: targetAgentResult.conversationId ?? conversationId,
             };
-            await this.sendAgentResult(message, targetAgent, targetAgentResult.result, null, metadata);
+            await this.sendAgentResult(message, contextUser, targetAgent, targetAgentResult.result, null, metadata);
         } catch (error) {
             // runAgentWithStreaming already sent an error message
             LogError(`Delegation target '${targetAgent.Name}' failed:`, undefined, error);
@@ -1795,6 +1803,7 @@ export abstract class BaseMessagingAdapter {
      */
     private async sendAgentResult(
         message: IncomingMessage,
+        contextUser: UserInfo,
         agent: MJAIAgentEntityExtended,
         result: ExecuteAgentResult,
         multiAgentNote: string | null,
@@ -1806,7 +1815,9 @@ export abstract class BaseMessagingAdapter {
             ? multiAgentNote + '\n\n' + responseText
             : responseText;
 
-        const formatted = await this.formatResponse(result, agent, fullResponse, metadata);
+        const report = metadata?.ArtifactId ? await this.LoadReportArtifact(metadata.ArtifactId, contextUser) : null;
+        const formatted = await this.formatResponse(
+            result, agent, fullResponse, report ? { ...metadata, Report: report.Summary } : metadata);
         if (progressMessageId) {
             await this.updateFinalMessage(message, progressMessageId, formatted);
         } else {
@@ -1848,6 +1859,69 @@ export abstract class BaseMessagingAdapter {
                 }
             }
         }
+
+        if (report) {
+            await this.sendReportPicture(message, report, contextUser);
+        }
+    }
+
+    /**
+     * Loads the artifact as a report, with the user's permissions. A report is an artifact MJ
+     * Explorer runs as a live component.
+     *
+     * @returns The report, or `null` when the artifact is not a report.
+     */
+    protected async LoadReportArtifact(artifactId: string, contextUser: UserInfo): Promise<ReportArtifact | null> {
+        return ReadReportArtifact(artifactId, contextUser);
+    }
+
+    /**
+     * Makes a picture of the report as the user.
+     *
+     * @returns The PNG as base64, or `null` when no picture can be made.
+     */
+    protected async RenderReportImage(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
+        this.reportImageRenderer ??= new ReportImageRenderer();
+        return this.reportImageRenderer.Render(spec, contextUser);
+    }
+
+    /**
+     * Posts the report picture in the conversation. By default it is uploaded as a file through
+     * `uploadMediaOutputs`. A platform without file uploads posts nothing unless it overrides this.
+     */
+    protected async SendReportImage(message: IncomingMessage, image: UploadableFile): Promise<void> {
+        await this.uploadMediaOutputs?.(message, [image]);
+    }
+
+    /**
+     * Posts a picture of the report when `ReportPreviewImages` allows it in this chat. Errors are
+     * logged, because the text reply has already posted.
+     */
+    private async sendReportPicture(message: IncomingMessage, report: ReportArtifact, contextUser: UserInfo): Promise<void> {
+        if (!this.reportPictureAllowed(message)) {
+            return;
+        }
+        try {
+            const data = await this.RenderReportImage(report.Spec, contextUser);
+            if (!data) {
+                return;
+            }
+            await this.SendReportImage(message, {
+                modality: 'image',
+                mimeType: 'image/png',
+                data,
+                fileName: `${report.Summary.Title}.png`,
+                label: report.Summary.Title,
+            });
+        } catch (error) {
+            LogError('Failed to post the report picture (the text reply already posted):', undefined, error);
+        }
+    }
+
+    /** True when `ReportPreviewImages` allows a report picture in this chat. */
+    private reportPictureAllowed(message: IncomingMessage): boolean {
+        const mode = this.settings.ReportPreviewImages ?? 'Off';
+        return mode === 'AllChats' || (mode === 'DirectMessages' && message.IsDirectMessage);
     }
 
     /**

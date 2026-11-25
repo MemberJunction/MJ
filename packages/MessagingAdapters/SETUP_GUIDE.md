@@ -477,6 +477,7 @@ module.exports = {
 | `TeamsServiceUrl` | `string` | `https://smba.trafficmanager.net/teams/` | Teams service URL for messages the bot starts in a channel. Set it for a government cloud (Teams only) |
 | `JobAlertChannelID` | `string` | — | Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one thread per run (Teams only) |
 | `ForwardNotificationsToDM` | `boolean` | `false` | Send each new `MJ: User Notifications` record to the user's Teams DM. The user must have sent the bot a DM or installed the app (Teams only) |
+| `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ---
 
@@ -546,6 +547,20 @@ When an agent returns `payload.invokeAgent`, the adapter auto-delegates:
 When `ExplorerBaseURL` is configured, responses include a "View in MJ Explorer" button:
 - If an artifact was created: links to `{base}/resource/artifact/{artifactId}`
 - If only a conversation: links to `{base}/conversations/{conversationId}`
+
+### Reports
+
+A report is an artifact that MJ Explorer runs as a live React component: an artifact type whose viewer class (`DriverClass`, or the nearest parent type's) is `ComponentArtifactViewerPlugin`. This includes the Report and Component types, which Skip uses. A chat card cannot run a component, so:
+
+- The reply shows the report title and description, and the Explorer button is "Open report". The report runs in Explorer with live data.
+- When `ReportPreviewImages` allows it for the chat, a picture of the report follows the reply. Teams shows it as an inline image (no Graph permission and no manifest change). Slack uploads it as a file (`files:write`).
+
+How the picture is made:
+
+- MJAPI runs the report in a headless Chromium browser at 1024 × 768 and takes a picture of the first screen. The report reads its data through MJ as the sender, so the sender's permissions apply.
+- The browser can reach only the runtime and component library CDNs. It is closed after each picture, and pictures are made one at a time.
+- No picture is posted when the report has an error, a data call fails, the picture is larger than 1 MB (the Teams limit), or Chromium cannot start. The reply is not changed.
+- A render takes about 10 to 15 seconds and uses a few hundred MB of memory while it runs. The test harness that makes the picture is loaded at the first picture, not at startup.
 
 ---
 

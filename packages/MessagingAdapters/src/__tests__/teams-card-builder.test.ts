@@ -795,3 +795,28 @@ describe('BuildUnopenableResourceNotes — compose:email', () => {
         expect(String((notes[0] as { text: string }).text)).toContain('a\\_b\\_c');
     });
 });
+
+describe('report summary', () => {
+    // A report runs as a live component in Explorer, so the card names it and opens it there.
+    it('shows the report title and description and an "Open report" button', () => {
+        const card = BuildRichAdaptiveCard(
+            createMockResult() as never,
+            createMockAgent() as never,
+            'Here is your report.',
+            {
+                explorerBaseURL: 'https://explorer.example.com/',
+                artifactId: 'art-1',
+                report: { Title: 'Sales by Region', Description: 'Revenue per region this quarter.' },
+            }
+        );
+
+        const body = JSON.stringify(card.body);
+        expect(body).toContain('Sales by Region');
+        expect(body).toContain('Revenue per region this quarter.');
+        expect(card.actions).toContainEqual({
+            type: 'Action.OpenUrl',
+            title: 'Open report',
+            url: 'https://explorer.example.com/resource/artifact/art-1',
+        });
+    });
+});

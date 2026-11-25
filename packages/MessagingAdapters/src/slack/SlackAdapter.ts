@@ -409,6 +409,7 @@ export class SlackAdapter extends BaseMessagingAdapter {
             explorerBaseURL: this.settings.ExplorerBaseURL,
             artifactId: metadata?.ArtifactId,
             conversationId: metadata?.ConversationId,
+            report: metadata?.Report,
         });
 
         return {

@@ -16,6 +16,7 @@
 import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenResourceCommand, ComposeEmailCommand, AutomaticCommand, MediaOutput, AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
 import { BuildExplorerDeepLink, IsOpenableURI, SplitMarkdownIntoSections } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
+import { ReportSummary } from '../base/types.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -44,7 +45,12 @@ export interface BuildRichCardOptions {
     artifactId?: string;
     /** MJ Conversation ID — links to the conversation in MJ Explorer. */
     conversationId?: string;
+    /** Set when the artifact is a report: the card names it and the button opens it. */
+    report?: ReportSummary;
 }
+
+/** Button title for an artifact that is a report. */
+const OPEN_REPORT_TITLE = 'Open report';
 
 // ─── Main Composer ───────────────────────────────────────────────────────────
 
@@ -88,6 +94,10 @@ export function BuildRichAdaptiveCard(
     }
     body.push(...textElements);
 
+    if (options?.report) {
+        body.push(BuildReportSummary(options.report));
+    }
+
     // Media images
     if (result?.mediaOutputs && result.mediaOutputs.length > 0) {
         body.push(...buildMediaElements(result.mediaOutputs));
@@ -124,7 +134,8 @@ export function BuildRichAdaptiveCard(
     const explorerAction = BuildExplorerLink(
         options?.explorerBaseURL,
         options?.artifactId,
-        options?.conversationId
+        options?.conversationId,
+        options?.report ? OPEN_REPORT_TITLE : undefined
     );
     if (explorerAction) {
         actions.push(explorerAction);
@@ -396,14 +407,31 @@ export function buildActionButtons(
 }
 
 /**
+ * Build a block that names a report and gives its description. The report itself runs only in
+ * MJ Explorer, so the card shows this summary instead.
+ */
+export function BuildReportSummary(report: ReportSummary): Record<string, unknown> {
+    const items: Record<string, unknown>[] = [
+        { type: 'TextBlock', text: `📊 ${escapeCardMarkdown(report.Title)}`, weight: 'Bolder', wrap: true },
+    ];
+    if (report.Description) {
+        items.push({ type: 'TextBlock', text: escapeCardMarkdown(report.Description), wrap: true, isSubtle: true, spacing: 'Small' });
+    }
+    return { type: 'Container', style: 'emphasis', spacing: 'Medium', items };
+}
+
+/**
  * Build an "Open in MJ Explorer" Action.OpenUrl.
  * Prefers artifact link; falls back to conversation link.
  * Returns null if neither ID is available or no explorer URL.
+ *
+ * @param artifactTitle - Button title for the artifact link.
  */
 export function BuildExplorerLink(
     explorerBaseURL?: string,
     artifactId?: string,
-    conversationId?: string
+    conversationId?: string,
+    artifactTitle: string = 'View in MJ Explorer'
 ): Record<string, unknown> | null {
     if (!explorerBaseURL) return null;
     if (!conversationId && !artifactId) return null;
@@ -413,7 +441,7 @@ export function BuildExplorerLink(
     if (artifactId) {
         return {
             type: 'Action.OpenUrl',
-            title: 'View in MJ Explorer',
+            title: artifactTitle,
             url: `${base}/resource/artifact/${encodeURIComponent(artifactId)}`,
         };
     }
@@ -845,11 +873,12 @@ function enforcePayloadSize(
     const explorerLink = BuildExplorerLink(
         options?.explorerBaseURL,
         options?.artifactId,
-        options?.conversationId
+        options?.conversationId,
+        options?.report ? OPEN_REPORT_TITLE : undefined
     );
     const actions = (card.actions as Record<string, unknown>[] | undefined) ?? [];
     const finalActions = explorerLink
-        ? [...actions.filter(a => (a as Record<string, unknown>).title !== 'View in MJ Explorer' && (a as Record<string, unknown>).title !== 'Open in MJ Explorer'), explorerLink]
+        ? [...actions.filter(a => a.title !== explorerLink.title && a.title !== 'Open in MJ Explorer'), explorerLink]
         : actions;
 
     return {

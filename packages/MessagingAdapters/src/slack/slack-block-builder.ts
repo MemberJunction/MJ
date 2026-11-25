@@ -15,6 +15,7 @@ import { LogStatus } from '@memberjunction/core';
 import { MarkdownToBlocks } from './slack-formatter.js';
 import { BuildExplorerDeepLink, IsOpenableURI } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
+import { ReportSummary } from '../base/types.js';
 
 /** Slack enforces a hard 50-block limit per message. */
 const SLACK_MAX_BLOCKS = 50;
@@ -100,6 +101,8 @@ export interface BuildRichResponseOptions {
   artifactId?: string;
   /** MJ Conversation ID — when no artifact exists, links to the conversation in MJ Explorer. */
   conversationId?: string;
+  /** Set when the artifact is a report: the reply names it and the link opens it. */
+  report?: ReportSummary;
 }
 
 /**
@@ -141,6 +144,10 @@ export function BuildRichResponse(
   // agentRun.Message is the text, the artifact is the structured content.
   blocks.push(...BuildTextBlocks(responseText));
 
+  if (options?.report) {
+    blocks.push(BuildReportSummaryBlock(options.report));
+  }
+
   // Media blocks (images from agent)
   if (result?.mediaOutputs && result.mediaOutputs.length > 0) {
     blocks.push(...BuildMediaBlocks(result.mediaOutputs.map((m) => mediaOutputToRecord(m))));
@@ -165,7 +172,7 @@ export function BuildRichResponse(
   }
 
   // "Open in MJ Explorer" link — shown for all successful agent runs when ExplorerBaseURL is configured
-  const explorerLink = buildExplorerArtifactLink(result, options?.explorerBaseURL, options?.artifactId, options?.conversationId);
+  const explorerLink = buildExplorerArtifactLink(result, options?.explorerBaseURL, options?.artifactId, options?.conversationId, !!options?.report);
   if (explorerLink) {
     blocks.push(...explorerLink);
   }
@@ -503,7 +510,7 @@ const RESOURCE_TYPE_ICONS: Record<string, string> = {
  * Build MJ Explorer deep-link context blocks.
  *
  * - No artifact: single "Open conversation in MJ Explorer" link
- * - With artifact: two links — conversation + artifact
+ * - With artifact: two links — conversation + artifact ("Open report" when the artifact is a report)
  * - Neither ID present: returns `null`
  */
 function buildExplorerArtifactLink(
@@ -511,6 +518,7 @@ function buildExplorerArtifactLink(
   explorerBaseURL: string | undefined,
   artifactId?: string,
   conversationId?: string,
+  isReport = false,
 ): Record<string, unknown>[] | null {
   if (!explorerBaseURL) return null;
   if (!conversationId && !artifactId) return null;
@@ -525,7 +533,9 @@ function buildExplorerArtifactLink(
 
   if (artifactId) {
     const artifactLink = `${base}/resource/artifact/${encodeURIComponent(artifactId)}`;
-    links.push(`:desktop_computer: <${artifactLink}|View full artifact in MJ Explorer>`);
+    links.push(isReport
+      ? `:bar_chart: <${artifactLink}|Open report in MJ Explorer>`
+      : `:desktop_computer: <${artifactLink}|View full artifact in MJ Explorer>`);
   }
 
   return [
@@ -534,6 +544,18 @@ function buildExplorerArtifactLink(
       elements: links.map(text => ({ type: 'mrkdwn', text }))
     }
   ];
+}
+
+/**
+ * Build a section that names a report and gives its description. The report itself runs only in
+ * MJ Explorer, so the reply shows this summary instead.
+ */
+export function BuildReportSummaryBlock(report: ReportSummary): Record<string, unknown> {
+  const description = report.Description ? `\n${escapeMrkdwn(report.Description)}` : '';
+  return {
+    type: 'section',
+    text: { type: 'mrkdwn', text: `:bar_chart: *${escapeMrkdwn(report.Title)}*${description}` },
+  };
 }
 
 /**

@@ -232,6 +232,20 @@ export interface MessagingAdapterSettings {
      * @default false
      */
     ForwardNotificationsToDM?: boolean;
+
+    /**
+     * Where the bot posts a picture of a report (a Component or Report artifact) after its reply.
+     * The picture is made on the server in a headless Chromium browser, with the sender's data
+     * permissions. Everyone in the chat can see it, and the platform keeps it with the message.
+     * - `'Off'`: no picture.
+     * - `'DirectMessages'`: only in direct messages with the bot.
+     * - `'AllChats'`: also in group chats and channels.
+     *
+     * The server must have a Playwright Chromium (`npx playwright install chromium`).
+     *
+     * @default 'Off'
+     */
+    ReportPreviewImages?: 'Off' | 'DirectMessages' | 'AllChats';
 }
 
 /**
@@ -337,6 +351,16 @@ export interface AgentResponseMetadata {
     ArtifactId?: string;
     /** MJ Conversation ID for this interaction. */
     ConversationId?: string;
+    /** Set when the artifact is a report, which Explorer runs as a live component. */
+    Report?: ReportSummary;
+}
+
+/** The name and description of a report, shown in the reply. */
+export interface ReportSummary {
+    /** Report title. */
+    Title: string;
+    /** Short report description, or `null` when the report has none. */
+    Description: string | null;
 }
 
 /**

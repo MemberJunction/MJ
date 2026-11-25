@@ -10,7 +10,7 @@ import type { ConversationParameters, ConversationReference, TurnContext } from 
 import type { UserInfo } from '@memberjunction/core';
 import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
 import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
-import { MessagingAdapterSettings, IncomingMessage } from '../base/types.js';
+import { MessagingAdapterSettings, IncomingMessage, AgentResponseMetadata } from '../base/types.js';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
 
@@ -642,6 +642,71 @@ describe('TeamsAdapter', () => {
             expect(result.RichPayload).toHaveProperty('version', '1.4');
             expect(result.RichPayload).toHaveProperty('body');
             expect(Array.isArray(result.RichPayload.body)).toBe(true);
+        });
+    });
+
+    describe('report artifacts', () => {
+        function directMessage(): IncomingMessage {
+            return {
+                MessageID: 'act-1',
+                Text: 'show me sales by region',
+                SenderID: 'user-1',
+                SenderName: 'User',
+                ChannelID: 'msteams',
+                ThreadID: null,
+                IsDirectMessage: true,
+                IsBotMention: false,
+                Timestamp: new Date(),
+                RawEvent: { turnContext: createMockTurnContext() },
+            };
+        }
+
+        it('names the report in the card and opens it with "Open report"', async () => {
+            const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
+            const formatResp = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await formatResp(
+                { success: true },
+                { Name: 'Sage', LogoURL: null },
+                'Here is your report.',
+                { ArtifactId: 'art-1', Report: { Title: 'Sales by Region', Description: null } }
+            );
+
+            expect(JSON.stringify(response.RichPayload.body)).toContain('Sales by Region');
+            expect(response.RichPayload.actions).toContainEqual(expect.objectContaining({ title: 'Open report' }));
+        });
+
+        it('sends the report picture as an inline image', async () => {
+            const adapter = await createInitializedAdapter();
+            const sendImage = (adapter as unknown as {
+                SendReportImage(message: IncomingMessage, image: Record<string, string>): Promise<void>
+            }).SendReportImage.bind(adapter);
+
+            await sendImage(directMessage(), {
+                modality: 'image',
+                mimeType: 'image/png',
+                data: 'cG5n',
+                fileName: 'Sales by Region.png',
+                label: 'Sales by Region',
+            });
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'message',
+                attachments: [{ contentType: 'image/png', contentUrl: 'data:image/png;base64,cG5n', name: 'Sales by Region.png' }],
+            }));
+        });
+
+        it('sends the picture title as plain text, so an agent-written title cannot add a link', async () => {
+            const adapter = await createInitializedAdapter();
+            const sendImage = (adapter as unknown as {
+                SendReportImage(message: IncomingMessage, image: Record<string, string>): Promise<void>
+            }).SendReportImage.bind(adapter);
+
+            await sendImage(directMessage(), { mimeType: 'image/png', data: 'cG5n', label: 'Sales [click](https://evil.example)' });
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({ textFormat: 'plain' }));
         });
     });
 
