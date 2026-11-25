@@ -6,7 +6,7 @@
  * and Adaptive Card formatting.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { ConversationReference, TurnContext } from 'botbuilder';
+import type { ConversationParameters, ConversationReference, TurnContext } from 'botbuilder';
 import type { UserInfo } from '@memberjunction/core';
 import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
 import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
@@ -808,6 +808,74 @@ describe('TeamsAdapter', () => {
 
             expect(sent).toBe(false);
             expect(continueConversationAsync).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('channel threads', () => {
+        const alertChannelId = '19:alerts@thread.tacv2';
+        const newThreadId = `${alertChannelId};messageid=1700000000001`;
+
+        /** Stands in for CloudAdapter: Teams creates the thread and returns its conversation ID. */
+        function fakeBotAdapter(createResult?: Error) {
+            const createConversationAsync = vi.fn(
+                async (
+                    _appId: string,
+                    _channelId: string,
+                    _serviceUrl: string,
+                    _audience: string,
+                    _params: ConversationParameters,
+                    logic: (context: TurnContext) => Promise<void>
+                ) => {
+                    if (createResult) {
+                        throw createResult;
+                    }
+                    await logic({ activity: { conversation: { id: newThreadId } } } as unknown as TurnContext);
+                }
+            );
+            return { createConversationAsync, BotAdapter: { createConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'] };
+        }
+
+        it('starts a new thread in the channel and returns the IDs that replies in the thread carry', async () => {
+            const { createConversationAsync, BotAdapter } = fakeBotAdapter();
+            const adapter = await createInitializedAdapter({ MicrosoftAppTenantId: 'tenant-1' }, undefined, { BotAdapter });
+
+            const post = await adapter.StartChannelThread(alertChannelId, '**Job failed:** Nightly sync');
+
+            expect(post).toEqual({ ThreadID: newThreadId, MessageID: '1700000000001' });
+            const [appId, platform, serviceUrl, , params] = createConversationAsync.mock.calls[0];
+            expect(appId).toBe('ms-app-id-123');
+            expect(platform).toBe('msteams');
+            expect(serviceUrl).toBe('https://smba.trafficmanager.net/teams/');
+            expect(params).toMatchObject({
+                isGroup: true,
+                tenantId: 'tenant-1',
+                channelData: { channel: { id: alertChannelId }, tenant: { id: 'tenant-1' } },
+            });
+            const card = params.activity?.attachments?.[0];
+            expect(card?.contentType).toBe('application/vnd.microsoft.card.adaptive');
+            expect(JSON.stringify(card?.content)).toContain('Nightly sync');
+        });
+
+        it('uses the configured Teams service URL', async () => {
+            const { createConversationAsync, BotAdapter } = fakeBotAdapter();
+            const adapter = await createInitializedAdapter(
+                { MicrosoftAppTenantId: 'tenant-1', TeamsServiceUrl: 'https://smba.infra.gcc.teams.microsoft.com/teams' },
+                undefined,
+                { BotAdapter }
+            );
+
+            await adapter.StartChannelThread(alertChannelId, 'Job failed');
+
+            expect(createConversationAsync.mock.calls[0][2]).toBe('https://smba.infra.gcc.teams.microsoft.com/teams');
+        });
+
+        it('returns null when Teams refuses the post', async () => {
+            const { BotAdapter } = fakeBotAdapter(new Error('Forbidden: the bot is not installed in this team'));
+            const adapter = await createInitializedAdapter({ MicrosoftAppTenantId: 'tenant-1' }, undefined, { BotAdapter });
+
+            const post = await adapter.StartChannelThread(alertChannelId, 'Job failed');
+
+            expect(post).toBeNull();
         });
     });
 });

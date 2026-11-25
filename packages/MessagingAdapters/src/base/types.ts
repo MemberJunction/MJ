@@ -202,6 +202,13 @@ export interface MessagingAdapterSettings {
      * Auto-detected from MicrosoftAppTenantId if not set (tenant ID present = SingleTenant).
      */
     MicrosoftAppType?: string;
+
+    /**
+     * Teams service URL for messages the bot starts in a channel. Only needed for Teams adapters.
+     * Defaults to Microsoft's public-cloud global URL `https://smba.trafficmanager.net/teams/`.
+     * Set it for a government cloud (for example GCC: `https://smba.infra.gcc.teams.microsoft.com/teams`).
+     */
+    TeamsServiceUrl?: string;
 }
 
 /**

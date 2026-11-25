@@ -9,7 +9,7 @@
  * - Stripping bot `<at>` mentions from message text
  */
 
-import { TurnContext, ActivityTypes, Activity, CloudAdapter, ConversationReference, TeamsInfo } from 'botbuilder';
+import { TurnContext, ActivityTypes, Activity, ConversationParameters, ConversationReference, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -20,10 +20,36 @@ import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
 import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
 
+/** The Bot Framework `CloudAdapter` methods used to send messages the bot starts (proactive messages). */
+export interface TeamsBotAdapter {
+    continueConversationAsync(
+        botAppId: string,
+        reference: Partial<ConversationReference>,
+        logic: (context: TurnContext) => Promise<void>
+    ): Promise<void>;
+    /** An `undefined` audience uses the cloud the bot authenticates with. */
+    createConversationAsync(
+        botAppId: string,
+        channelId: string,
+        serviceUrl: string,
+        audience: string | undefined,
+        conversationParameters: ConversationParameters,
+        logic: (context: TurnContext) => Promise<void>
+    ): Promise<void>;
+}
+
+/** A channel thread the bot started. */
+export interface TeamsChannelThread {
+    /** Conversation ID of the thread. Replies in the thread carry it as `activity.conversation.id`. */
+    ThreadID: string;
+    /** ID of the bot's first message in the thread. */
+    MessageID: string;
+}
+
 /** Optional dependencies of {@link TeamsAdapter}. */
 export interface TeamsAdapterOptions {
     /** Bot Framework adapter used to send messages the bot starts (proactive messages). */
-    BotAdapter?: Pick<CloudAdapter, 'continueConversationAsync'>;
+    BotAdapter?: TeamsBotAdapter;
     /** Where DM conversation references are kept. Defaults to `MJ: User Settings`. */
     ReferenceStore?: TeamsConversationReferenceStore;
 }
@@ -50,6 +76,18 @@ export interface TeamsAdapterOptions {
 export class TeamsAdapter extends BaseMessagingAdapter {
     /** The bot's Microsoft App ID (also used as the bot's user ID). */
     private botID: string = '';
+
+    /** Microsoft Entra tenant of the bot. Empty for a multi-tenant bot. */
+    private tenantID: string = '';
+
+    /** Teams service URL for channel threads the bot starts. */
+    private channelServiceUrl: string = TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
+
+    /** Microsoft's global service URL for proactive messages in the public cloud. */
+    private static readonly PUBLIC_CLOUD_SERVICE_URL = 'https://smba.trafficmanager.net/teams/';
+
+    /** Separates the channel ID from the first message ID in a Teams channel thread ID. */
+    private static readonly THREAD_MESSAGE_ID_MARKER = ';messageid=';
 
     /**
      * Teams delivers a channel message to a bot only when that bot is @mentioned, so replies
@@ -155,6 +193,8 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     protected async onInitialize(): Promise<void> {
         const settings = this.settings;
         this.botID = settings.MicrosoftAppId ?? process.env.MICROSOFT_APP_ID ?? '';
+        this.tenantID = settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '';
+        this.channelServiceUrl = settings.TeamsServiceUrl ?? TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
         this.referenceStore ??= new UserSettingsConversationReferenceStore(this.botID);
     }
 
@@ -211,6 +251,69 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             LogError(`Teams: DM to user ${user.ID} failed`, undefined, error);
             return false;
         }
+    }
+
+    /**
+     * Posts a message as a new thread in a Teams channel, without an incoming message to reply to.
+     *
+     * The app must be installed in the channel's team.
+     *
+     * @param channelId - Teams channel ID (`19:...@thread.tacv2`). The team ID is the ID of its General channel.
+     * @param markdown - Message body in Markdown, sent as an Adaptive Card.
+     * @returns The new thread, or `null` when there is no bot adapter or Teams refused the post.
+     */
+    public async StartChannelThread(channelId: string, markdown: string): Promise<TeamsChannelThread | null> {
+        if (!this.botAdapter) {
+            LogStatus(`Teams: cannot post to channel ${channelId}: no bot adapter`);
+            return null;
+        }
+        try {
+            let threadId = '';
+            await this.botAdapter.createConversationAsync(
+                this.botID,
+                'msteams',
+                this.channelServiceUrl,
+                undefined,
+                this.channelThreadParameters(channelId, markdown),
+                async (context: TurnContext) => {
+                    threadId = context.activity.conversation?.id ?? '';
+                }
+            );
+            return this.toChannelThread(threadId);
+        } catch (error) {
+            LogError(`Teams: post to channel ${channelId} failed`, undefined, error);
+            return null;
+        }
+    }
+
+    /**
+     * Bot Framework parameters that create a channel thread whose first message is the card.
+     * `bot` is left out, as in `TeamsInfo.sendMessageToTeamsChannel`: Teams takes the bot from the token.
+     */
+    private channelThreadParameters(channelId: string, markdown: string): ConversationParameters {
+        const parameters: Omit<ConversationParameters, 'bot'> = {
+            isGroup: true,
+            channelData: { channel: { id: channelId } },
+            activity: {
+                type: ActivityTypes.Message,
+                attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: MarkdownToAdaptiveCard(markdown) }],
+            } as Activity,
+        };
+        if (this.tenantID) {
+            parameters.tenantId = this.tenantID;
+            parameters.channelData.tenant = { id: this.tenantID };
+        }
+        return parameters as ConversationParameters;
+    }
+
+    /** Splits a Teams thread ID (`<channel>;messageid=<id>`) into the thread and its first message. */
+    private toChannelThread(threadId: string): TeamsChannelThread | null {
+        const marker = threadId.indexOf(TeamsAdapter.THREAD_MESSAGE_ID_MARKER);
+        if (marker < 0) {
+            LogError(`Teams: the new channel thread ID has no message ID: ${SanitizeForLog(threadId)}`);
+            return null;
+        }
+        return { ThreadID: threadId, MessageID: threadId.slice(marker + TeamsAdapter.THREAD_MESSAGE_ID_MARKER.length) };
     }
 
     /** Returns the active MJ user whose email matches the Teams sender, or `null`. */
