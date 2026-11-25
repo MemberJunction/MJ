@@ -8621,7 +8621,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ExecutionTime: executionTime,
                 SQL: finalSQL,
             }),
-            '',
+            null,
             query.ID,
             params.AuditLogDescription ?? null,
             { IgnoreDirtyState: true },
