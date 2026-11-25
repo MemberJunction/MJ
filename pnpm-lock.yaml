@@ -11385,6 +11385,12 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.2
         version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.2
+        version: link:../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.2
+        version: link:../Credentials/Engine
       '@memberjunction/global':
         specifier: 6.3.0-edge.2
         version: link:../MJGlobal
@@ -14613,6 +14619,9 @@ importers:
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.2
         version: link:../Communication/base-types
+      '@memberjunction/component-registry-client-sdk':
+        specifier: 6.3.0-edge.2
+        version: link:../ComponentRegistryClientSDK
       '@memberjunction/core':
         specifier: 6.3.0-edge.2
         version: link:../MJCore

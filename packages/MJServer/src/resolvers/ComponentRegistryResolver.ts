@@ -1,12 +1,12 @@
 import { Arg, Ctx, Field, InputType, ObjectType, Query, Mutation, Resolver } from 'type-graphql';
-import { UserInfo, LogError, LogStatus } from '@memberjunction/core';
+import { UserInfo, LogError } from '@memberjunction/core';
 import { UUIDsEqual, MJLruCache } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJComponentRegistryEntity, ComponentMetadataEngine } from '@memberjunction/core-entities';
-import { CredentialEngine } from '@memberjunction/credentials';
 import { ComponentSpec } from '@memberjunction/interactive-component-types';
 import {
     ComponentRegistryClient,
+    CreateComponentRegistryClient,
     ComponentResponse,
     ComponentSearchResult,
     DependencyTree,
@@ -480,89 +480,14 @@ export class ComponentRegistryExtendedResolver {
     }
     
     /**
-     * Get the registry URI, checking for environment variable override first
-     * Environment variable format: REGISTRY_URI_OVERRIDE_<REGISTRY_NAME>
-     * Example: REGISTRY_URI_OVERRIDE_MJ_CENTRAL=http://localhost:8080
-     */
-    private getRegistryUri(registry: MJComponentRegistryEntity): string {
-        if (!registry.Name) {
-            return registry.URI || '';
-        }
-        
-        // Convert registry name to environment variable format
-        // Replace spaces, hyphens, and other non-alphanumeric chars with underscores
-        const envVarName = `REGISTRY_URI_OVERRIDE_${registry.Name.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}`;
-        
-        // Check for environment variable override
-        const override = process.env[envVarName];
-        if (override) {
-            LogStatus(`Using URI override for registry ${registry.Name}: ${override}`);
-            return override;
-        }
-        
-        // Use production URI from database
-        return registry.URI || '';
-    }
-
-    /**
-     * Create a client for a registry on-demand
-     * Checks configuration first, then falls back to default settings
+     * Makes a client for a registry, with the registry's settings from `componentRegistries` in
+     * `mj.config.cjs`. `CreateComponentRegistryClient` applies the URI override and API key rules.
      */
     private async createClientForRegistry(registry: MJComponentRegistryEntity, user?: UserInfo): Promise<ComponentRegistryClient> {
-        // Check if there's a configuration for this registry
-        const config = configInfo.componentRegistries?.find(r =>
+        const settings = configInfo.componentRegistries?.find(r =>
             UUIDsEqual(r.id, registry.ID) || r.name === registry.Name
         );
-
-        // Get API key from environment or config, falling back to the encrypted
-        // credential store (a credential named "Component Registry: <RegistryName>").
-        // The credential-store path lets an installer provision the key once, without
-        // an env var or a plaintext entry in mj.config.cjs. Env/config still win so
-        // existing deployments are unchanged.
-        const apiKey = process.env[`REGISTRY_API_KEY_${registry.ID.replace(/-/g, '_').toUpperCase()}`] ||
-                      process.env[`REGISTRY_API_KEY_${registry.Name?.replace(/-/g, '_').toUpperCase()}`] ||
-                      config?.apiKey ||
-                      await this.resolveRegistryApiKeyFromCredentialStore(registry, user);
-
-        // Get the registry URI (with possible override)
-        const baseUrl = this.getRegistryUri(registry);
-        
-        // Build retry policy with defaults
-        const retryPolicy = {
-            maxRetries: config?.retryPolicy?.maxRetries ?? 3,
-            initialDelay: config?.retryPolicy?.initialDelay ?? 1000,
-            maxDelay: config?.retryPolicy?.maxDelay ?? 10000,
-            backoffMultiplier: config?.retryPolicy?.backoffMultiplier ?? 2
-        };
-        
-        // Use config settings if available, otherwise defaults
-        return new ComponentRegistryClient({
-            baseUrl: baseUrl,
-            apiKey: apiKey,
-            timeout: config?.timeout || 30000,
-            retryPolicy: retryPolicy,
-            headers: config?.headers
-        });
-    }
-
-    /**
-     * Resolves a registry's API key from the encrypted credential store, using the
-     * convention credential name "Component Registry: <RegistryName>". Returns undefined
-     * when no such credential exists (e.g. public registries that need no key) or the
-     * store is unavailable — callers treat the missing key as "unauthenticated".
-     */
-    private async resolveRegistryApiKeyFromCredentialStore(registry: MJComponentRegistryEntity, user?: UserInfo): Promise<string | undefined> {
-        try {
-            await CredentialEngine.Instance.Config(false, user);
-            const resolved = await CredentialEngine.Instance.getCredential<{ apiKey: string }>(
-                `Component Registry: ${registry.Name}`,
-                { contextUser: user, subsystem: 'ComponentRegistry' }
-            );
-            return resolved?.values?.apiKey || undefined;
-        } catch {
-            // Credential not found or store unavailable — fall through to no key.
-            return undefined;
-        }
+        return CreateComponentRegistryClient(registry, settings, user);
     }
 
     /**

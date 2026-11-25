@@ -561,6 +561,7 @@ How the picture is made:
 - The browser can reach only the runtime and component library CDNs. It is closed after each picture, and pictures are made one at a time.
 - No picture is posted when the report has an error, a data call fails, the picture is larger than 1 MB (the Teams limit), or Chromium cannot start. The reply is not changed.
 - A render takes about 10 to 15 seconds and uses a few hundred MB of memory while it runs. The test harness that makes the picture is loaded at the first picture, not at startup.
+- A report saved as a reference to a component registry (Skip saves its finished reports this way) is fetched from that registry first, as MJ Explorer does: MJAPI finds the active `MJ: Component Registries` record by name, uses the `REGISTRY_URI_OVERRIDE_<NAME>` variable when set, and takes the API key from `REGISTRY_API_KEY_<NAME>` or the credential "Component Registry: <Name>". The Skip server extension sets both variables at startup. An API key set only in `componentRegistries` in `mj.config.cjs` is not used for pictures.
 
 Mockups:
 

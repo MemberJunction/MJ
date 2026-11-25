@@ -7,6 +7,7 @@
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import type { BrowserManager, ComponentExecutionResult } from '@memberjunction/react-test-harness';
+import { EmbedRegistryComponents } from './registry-components.js';
 
 type TestHarnessModule = typeof import('@memberjunction/react-test-harness');
 type HarnessPage = Awaited<ReturnType<BrowserManager['GetPage']>>;
@@ -64,6 +65,7 @@ export class ReportImageRenderer {
 
     /**
      * Renders the report as the user. Each render uses a new browser, which is closed after.
+     * A report that points to a component registry is fetched from that registry first.
      *
      * @returns The PNG as base64, or `null` when the report fails, the picture is larger than
      * {@link MAX_IMAGE_BYTES}, or no browser can start.
@@ -97,7 +99,7 @@ export class ReportImageRenderer {
             browser = new harness.BrowserManager({ viewport: ReportImageRenderer.VIEWPORT });
             await browser.Initialize();
             const result = await new harness.ComponentRunner(browser).ExecuteComponent({
-                componentSpec: spec,
+                componentSpec: await EmbedRegistryComponents(spec, contextUser),
                 contextUser,
                 isRootComponent: true,
                 debug: false,

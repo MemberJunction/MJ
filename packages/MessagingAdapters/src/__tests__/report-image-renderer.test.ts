@@ -56,6 +56,19 @@ vi.mock('@memberjunction/react-test-harness', () => {
     return { BrowserManager, ComponentRunner };
 });
 
+/** The registry fetch: records each call, and returns `embedded.result` or the spec as it is. */
+const embedded = vi.hoisted(() => ({
+    calls: [] as Array<{ spec: unknown; contextUser: unknown }>,
+    result: null as unknown,
+}));
+
+vi.mock('../base/registry-components.js', () => ({
+    EmbedRegistryComponents: async (spec: unknown, contextUser: unknown) => {
+        embedded.calls.push({ spec, contextUser });
+        return embedded.result ?? spec;
+    },
+}));
+
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const orig = await importOriginal<typeof import('@memberjunction/core')>();
     return { ...orig, LogError: vi.fn(), LogStatus: vi.fn() };
@@ -74,6 +87,8 @@ beforeEach(() => {
     harness.managers = [];
     harness.executions = [];
     harness.pages = [];
+    embedded.calls = [];
+    embedded.result = null;
     harness.mockupBox = { x: 0, y: 0, width: 400, height: 300 };
     returns({ success: true, codeExecutionSuccess: true, screenshot: Buffer.from('png-bytes'), errors: [] });
 });
@@ -124,6 +139,17 @@ describe('ReportImageRenderer', () => {
 
         expect(mostAtOnce).toBe(1);
         expect(harness.executions).toHaveLength(3);
+    });
+
+    it('runs a registry report with the components fetched from its registry', async () => {
+        const reference = { name: 'AgentsByStatus', location: 'registry', registry: 'Skip', namespace: 'operations/ai-agents' } as unknown as ComponentSpec;
+        const withCode = { ...reference, location: 'embedded', code: 'function AgentsByStatus() {}' } as unknown as ComponentSpec;
+        embedded.result = withCode;
+
+        await new ReportImageRenderer().Render(reference, sender);
+
+        expect(embedded.calls).toEqual([{ spec: reference, contextUser: sender }]);
+        expect(harness.executions[0].componentSpec).toBe(withCode);
     });
 
     describe('RenderMockup', () => {
