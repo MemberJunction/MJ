@@ -73,8 +73,8 @@ const BROWSER_FIELD_PROPERTIES: ReadonlySet<string> = new Set([
  * projecting fields took that injection from 1,059ms to 321ms — 23 of 77 properties kept,
  * 75% smaller — and halved total component-test time.
  *
- * Entity-level properties are preserved as-is; only `Fields` is projected. The input is never
- * mutated.
+ * Entity-level properties are kept as the entity's `toJSON()` gives them, or as-is for a plain
+ * object; only `Fields` is projected. The input is never mutated.
  */
 function projectEntitiesForBrowser(entities: readonly unknown[]): unknown[] {
   if (!Array.isArray(entities) || entities.length === 0) {
@@ -84,8 +84,10 @@ function projectEntitiesForBrowser(entities: readonly unknown[]): unknown[] {
   return entities.map(entity => {
     if (!entity || typeof entity !== 'object') return entity;
 
-    const source = entity as Record<string, unknown>;
-    const projected: Record<string, unknown> = { ...source };
+    const source = entity as Record<string, unknown> & { toJSON?: () => Record<string, unknown> };
+    // toJSON() leaves out private caches, such as the IS-A ancestor memo that holds the provider
+    // and its database pool, which page.evaluate cannot copy.
+    const projected: Record<string, unknown> = typeof source.toJSON === 'function' ? source.toJSON() : { ...source };
     const fields = source.Fields;
 
     if (Array.isArray(fields)) {
@@ -2896,17 +2898,18 @@ export class ComponentRunner {
     const rv = new RunView();
     const rq = new RunQuery();
     const md = new Metadata(); // global-provider-ok: test/demo harness, single-provider context
+    // Bound, because the component calls them as utilities.rv.RunView(...), not as rv.RunView(...).
     return {
       rv: {
-        RunView: rv.RunView,
-        RunViews: rv.RunViews
+        RunView: rv.RunView.bind(rv),
+        RunViews: rv.RunViews.bind(rv)
       },
       rq: {
-        RunQuery: rq.RunQuery
+        RunQuery: rq.RunQuery.bind(rq)
       },
       md: {
-        GetEntityObject: md.GetEntityObject, // return the function
-        Entities: md.Entities // return the function
+        GetEntityObject: md.GetEntityObject.bind(md),
+        Entities: md.Entities
       },
       ai: await this.BuildLocalSimpleAITools(contextUser)
     }
