@@ -884,7 +884,7 @@ export abstract class BaseMessagingAdapter {
             return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
         }
 
-        return this.resolveMentionedAgent(message, mentionedNames, threadHistory, contextUser, rememberedAgentId);
+        return this.resolveMentionedAgent(mentionedNames, threadHistory, contextUser, rememberedAgentId);
     }
 
     /**
@@ -952,19 +952,22 @@ export abstract class BaseMessagingAdapter {
      * allow-list checks without leaking the existence of agents `contextUser` cannot view.
      */
     private async resolveMentionedAgent(
-        message: IncomingMessage,
         mentionedNames: string[],
         threadHistory: IncomingMessage[],
         contextUser: UserInfo,
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
-        const firstAgentName = mentionedNames[0];
+        const names = await this.withoutHiddenAgentNames(mentionedNames, contextUser);
+        if (names.length === 0) {
+            return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
+        }
+        const firstAgentName = names[0];
         const lookupResult = await this.findAuthorizedAgentByName(firstAgentName, contextUser);
 
         if (lookupResult.agent) {
             const name = lookupResult.agent.Name ?? 'Agent';
-            const multiAgentNote = mentionedNames.length > 1
-                ? `_Note: Only one agent can be addressed per message. Routing to **${name}**. Other mentioned agents (${mentionedNames.slice(1).join(', ')}) were not invoked._`
+            const multiAgentNote = names.length > 1
+                ? `_Note: Only one agent can be addressed per message. Routing to **${name}**. Other mentioned agents (${names.slice(1).join(', ')}) were not invoked._`
                 : null;
             return { agent: lookupResult.agent, multiAgentNote };
         }
@@ -973,13 +976,7 @@ export abstract class BaseMessagingAdapter {
             return { agent: null, multiAgentNote: null, refusalMessage: lookupResult.refusalMessage };
         }
 
-        // Unviewable agent matched only by implicit bare/anywhere text scan (not an explicit @mention
-        // or slash command): silently ignore to avoid a side-channel leak of hidden agent names.
-        if (lookupResult.matchedHiddenAgent && !this.isExplicitMentionRequest(message, firstAgentName)) {
-            return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
-        }
-
-        // Agent not found (or unviewable explicit @mention) — fall back to default if permitted,
+        // No agent has this name — fall back to default if permitted,
         // listing ONLY agents this user may view and run.
         const permittedAgents = await this.getPermittedAvailableAgents(contextUser);
         const agentNames = permittedAgents.map(a => a.Name ?? '').filter(Boolean).join(', ');
@@ -1022,11 +1019,7 @@ export abstract class BaseMessagingAdapter {
         requestedName: string,
         contextUser: UserInfo
     ): Promise<{ agent: MJAIAgentEntityExtended | null; refusalMessage?: string; matchedHiddenAgent?: boolean }> {
-        const normalized = requestedName.trim().toLowerCase();
-        const catalog = this.allActiveAgents.length > 0 ? this.allActiveAgents : this.availableAgents;
-        const candidates = catalog
-            .filter(a => a.Name != null && a.Name.trim().toLowerCase() === normalized)
-            .sort((a, b) => NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID)));
+        const candidates = this.agentsNamed(requestedName);
 
         if (candidates.length === 0) {
             return { agent: null };
@@ -1058,6 +1051,40 @@ export abstract class BaseMessagingAdapter {
         }
 
         return { agent: null, matchedHiddenAgent: sawHiddenMatch };
+    }
+
+    /** Active agents with this name (case-insensitive, trimmed), in UUID order. */
+    private agentsNamed(name: string): MJAIAgentEntityExtended[] {
+        const normalized = name.trim().toLowerCase();
+        const catalog = this.allActiveAgents.length > 0 ? this.allActiveAgents : this.availableAgents;
+        return catalog
+            .filter(a => a.Name != null && a.Name.trim().toLowerCase() === normalized)
+            .sort((a, b) => NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID)));
+    }
+
+    /**
+     * `names` without the names that match only agents `contextUser` cannot view. Such a name is
+     * handled as if it matched nothing, so no reply or note shows that the agent exists.
+     */
+    private async withoutHiddenAgentNames(names: string[], contextUser: UserInfo): Promise<string[]> {
+        const kept: string[] = [];
+        for (const name of names) {
+            if (!(await this.matchesOnlyHiddenAgents(name, contextUser))) {
+                kept.push(name);
+            }
+        }
+        return kept;
+    }
+
+    /** True when `name` matches at least one agent and `contextUser` can view none of them. */
+    private async matchesOnlyHiddenAgents(name: string, contextUser: UserInfo): Promise<boolean> {
+        const candidates = this.agentsNamed(name);
+        for (const candidate of candidates) {
+            if ((await this.evaluateAgentAccess(candidate, contextUser)) !== 'NotFound') {
+                return false;
+            }
+        }
+        return candidates.length > 0;
     }
 
     /** Format a user-safe refusal message for a viewable-but-blocked agent. */

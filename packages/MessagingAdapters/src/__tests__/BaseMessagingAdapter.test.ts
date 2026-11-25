@@ -261,6 +261,10 @@ class TestAdapter extends BaseMessagingAdapter {
         return this.resolveAgent(msg, user ?? this.fallbackContextUser!, threadHistory);
     }
 
+    public testMatchAgentMentions(text: string): string[] {
+        return this.matchAgentMentions(text);
+    }
+
     public testBuildConversationMessages(history: IncomingMessage[], current: IncomingMessage) {
         return this.buildConversationMessages(history, current);
     }
@@ -1969,16 +1973,14 @@ describe('BaseMessagingAdapter', () => {
             const secAdapter = new TestAdapter(defaultSettings);
             await secAdapter.Initialize();
 
-            // Explicit @Secret Audit by Alice: indistinguishable from NotFound, and Secret Audit is omitted from available list
+            // Explicit @Secret Audit by Alice: handled as no match, with no note that could show the agent exists
             const explicitRes = await secAdapter.testResolveAgent(
                 createMessage({ Text: '@Secret Audit report', MentionedAgentNames: ['Secret Audit'] }),
                 [],
                 alice
             );
             expect(explicitRes.agent?.Name).toBe('Default Agent');
-            expect(explicitRes.multiAgentNote).toContain("couldn't find");
-            expect(explicitRes.multiAgentNote).toContain('Public Helper');
-            expect(explicitRes.multiAgentNote).not.toContain('Available agents: Default Agent, Public Helper, Secret Audit');
+            expect(explicitRes.multiAgentNote).toBeNull();
 
             // Implicit prose match (no '@') by Alice: silently ignored without a "couldn't find" side-channel note
             const proseRes = await secAdapter.testResolveAgent(
@@ -1988,6 +1990,45 @@ describe('BaseMessagingAdapter', () => {
             );
             expect(proseRes.agent?.Name).toBe('Default Agent');
             expect(proseRes.multiAgentNote).toBeNull();
+        });
+
+        it('never names an agent the user cannot view, whichever matcher pass found it', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            /** What Alice gets back for `text`, routed through the real mention matchers. */
+            const outcomeFor = async (text: string) => {
+                const res = await secAdapter.testResolveAgent(
+                    createMessage({ Text: text, MentionedAgentNames: secAdapter.testMatchAgentMentions(text) }),
+                    [],
+                    alice
+                );
+                return { Agent: res.agent?.Name ?? null, Note: res.multiAgentNote, Refusal: res.refusalMessage ?? null };
+            };
+
+            // Each line matches Secret Audit in a different matcher pass; the second line of each pair
+            // names an agent that does not exist, and must give Alice the same result.
+            const pairs = [
+                ['@Secret Audit report', '@Bogus Agent report'],    // exact
+                ['@Secret report', '@Bogus report'],                // first-word prefix
+                ['Secret Audit report please', 'Bogus Agent report please'], // bare name at the start
+                ['please get me a secret audit report', 'please get me a bogus agent report'], // anywhere
+                ['@Public @Secret hi', '@Public @Bogus hi'],         // a second mention
+            ];
+            for (const [hidden, missing] of pairs) {
+                const hiddenOutcome = await outcomeFor(hidden);
+                expect(JSON.stringify(hiddenOutcome), hidden).not.toMatch(/secret/i);
+                expect(hiddenOutcome, hidden).toEqual(await outcomeFor(missing));
+            }
         });
 
         it('enforces permissions on thread affinity when another user replies to an admin thread', async () => {
@@ -2083,7 +2124,7 @@ describe('BaseMessagingAdapter', () => {
                 alice
             );
             expect(aliceRes.agent?.Name).toBe('Default Agent');
-            expect(aliceRes.multiAgentNote).toContain("couldn't find");
+            expect(aliceRes.multiAgentNote).toBeNull();
         });
 
         it('stays silent when multi-bot thread gate declines an unmapped sender in another bot thread', async () => {
