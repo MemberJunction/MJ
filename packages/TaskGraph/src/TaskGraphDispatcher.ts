@@ -1616,9 +1616,14 @@ export class TaskGraphDispatcher implements IShutdownable {
      * anything, so a backlog slowed its own draining. Read per chunk, the cost is three queries per
      * {@link GRAPH_PREFETCH_CHUNK_SIZE} graphs.
      *
-     * Chunked rather than read once for the whole pass so a graph's rows are never older than the
-     * processing of the graphs ahead of it in its chunk, which is the same staleness a per-graph read
-     * already had at the far end of its own rollup. A failed bulk read leaves the map empty and every
+     * **The rows are older than a per-graph read's.** A graph's prefetched rows are as old as the
+     * processing of every graph ahead of it in its chunk — seconds, more under load — where a
+     * per-graph read was only as old as that graph's own rollup. Chunking bounds that age; it does not
+     * remove it. That is safe for the decisions a pass makes on them that are guarded in the statement
+     * (route skips, progress writes) or merely deferred by staleness (eligibility, claiming — the claim
+     * itself is a CAS). It is not safe for the final ones, so {@link propagateAndRollupGraph} re-reads
+     * a graph on its own before blocking a step or settling the parent from a bulk-read snapshot
+     * ({@link snapshotPointsAtTerminalDecision}). A failed bulk read leaves the map empty and every
      * graph falls back to its own reads; it never fails the pass.
      */
     private async prefetchGraphRows(provider: IMetadataProvider, parentIDs: readonly string[]): Promise<void> {
@@ -1727,6 +1732,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         let graph = await this.loadGraphState(provider, parentID, undefined, undefined, prefetched);
         if (graph.nodes.length === 0) return undefined;
         const debug = await this.readDebugState(provider, parentID);
+        // Whether `graph` still holds the chunk's bulk-read rows, which can be as old as the processing
+        // of every graph ahead of this one in its chunk. Any reload below is a fresh read.
+        let snapshotFromPrefetch = prefetched !== undefined;
 
         // Human steps are only swept when the loaded graph actually contains at least one
         // non-terminal Human task. When a graph has 0 pending human tasks (99% of graphs), this
@@ -1745,6 +1753,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // answer and status have landed, reusing the already-loaded parent task.
                 graph = await this.loadGraphState(provider, parentID, debug, graph.parent);
                 if (graph.nodes.length === 0) return undefined;
+                snapshotFromPrefetch = false;
             }
         }
 
@@ -1759,7 +1768,20 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (settledWaiting > 0) {
                 graph = await this.loadGraphState(provider, parentID, debug, graph.parent);
                 if (graph.nodes.length === 0) return undefined;
+                snapshotFromPrefetch = false;
             }
+        }
+
+        // TERMINAL DECISIONS ARE MADE ON FRESH ROWS. Blocking a step and settling the parent are final,
+        // and the Blocked write below is a full-row save of the loaded entity. On bulk-read rows a step
+        // another instance has since claimed, retried or completed would be decided — and written —
+        // from its old state. So when the bulk-read snapshot points at either decision, the graph is
+        // re-read on its own first: its steps, edges and parent row are then as fresh as the per-graph
+        // reads before the prefetch. Graphs with no terminal decision in sight (most of a backlog)
+        // keep the bulk read's saving.
+        if (snapshotFromPrefetch && this.snapshotPointsAtTerminalDecision(graph)) {
+            graph = await this.loadGraphState(provider, parentID, debug);
+            if (graph.nodes.length === 0) return undefined;
         }
 
         // SKIPS FIRST — before blocking, before eligibility. A task whose gating predecessors
@@ -4702,6 +4724,21 @@ export class TaskGraphDispatcher implements IShutdownable {
      * compensation is yet to be created or run, and settling then would mark the graph `Failed` (and
      * announce it) with the rollback unfinished, or never started. Such a graph stays `In Progress`.
      */
+    /**
+     * Whether `graph` would lead this pass to a terminal decision: a step to block, a saga to drive
+     * (which skips and settles), or a parent rollup that settles once the pass's route skips land. An
+     * over-approximation on purpose — a false positive costs one graph's three reads, a false negative
+     * would let a stale snapshot write a final status.
+     */
+    private snapshotPointsAtTerminalDecision(graph: GraphState): boolean {
+        const toBlock = ComputeTasksToBlock(graph.nodes, graph.edges, graph.handledFailureIDs)
+            .filter((id) => !graph.cascadeSkipTaskIDs.has(id));
+        if (toBlock.length > 0 || this.sagaHoldsForwardWork(graph)) return true;
+        const afterSkips = graph.nodes.map((n): TaskGraphNode =>
+            n.status === 'Pending' && graph.cascadeSkipTaskIDs.has(n.id) ? { ...n, status: 'Skipped' } : n);
+        return ComputeParentRollup(afterSkips, graph.handledFailureIDs).outcome === 'settled';
+    }
+
     private rollupWhileCompensating(rollup: ParentRollup, sagaPending: boolean): ParentRollup {
         if (!sagaPending || rollup.outcome !== 'settled') {
             return rollup;
