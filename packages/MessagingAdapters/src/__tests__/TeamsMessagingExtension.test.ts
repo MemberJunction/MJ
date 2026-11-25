@@ -84,6 +84,7 @@ vi.mock('@slack/web-api', () => ({
 import { TeamsMessagingExtension } from '../teams/TeamsMessagingExtension.js';
 import { TeamsAdapter } from '../teams/TeamsAdapter.js';
 import { TeamsJobAlerts } from '../teams/TeamsJobAlerts.js';
+import { TeamsNotificationForwarder } from '../teams/TeamsNotificationForwarder.js';
 import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
@@ -258,6 +259,17 @@ describe('TeamsMessagingExtension', () => {
             const stop = vi.spyOn(TeamsJobAlerts.prototype, 'Stop').mockImplementation(() => undefined);
 
             await extension.Initialize(createMockApp(), createConfig({ JobAlertChannelID: '19:alerts@thread.tacv2' }));
+            expect(start).toHaveBeenCalledTimes(1);
+
+            await extension.Shutdown();
+            expect(stop).toHaveBeenCalledTimes(1);
+        });
+
+        it('forwards new user notifications to Teams DMs when turned on, and stops on shutdown', async () => {
+            const start = vi.spyOn(TeamsNotificationForwarder.prototype, 'Start').mockImplementation(() => undefined);
+            const stop = vi.spyOn(TeamsNotificationForwarder.prototype, 'Stop').mockImplementation(() => undefined);
+
+            await extension.Initialize(createMockApp(), createConfig({ ForwardNotificationsToDM: true }));
             expect(start).toHaveBeenCalledTimes(1);
 
             await extension.Shutdown();

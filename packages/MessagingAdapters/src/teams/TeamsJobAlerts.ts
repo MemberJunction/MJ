@@ -3,10 +3,11 @@
  * @description Posts failed scheduled job runs to a Teams channel.
  */
 
-import { BaseEntity, BaseEntityEvent, IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { MJConversationEntity, MJScheduledJobRunEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, MJEventType, MJGlobal, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import { TeamsAdapter, TeamsChannelThread } from './TeamsAdapter.js';
+import { OnEntitySaved } from './entity-save-events.js';
 
 const JOB_RUNS_ENTITY = 'MJ: Scheduled Job Runs';
 
@@ -45,14 +46,9 @@ export class TeamsJobAlerts {
 
     /** Starts watching for saved job runs. */
     public Start(): void {
-        this.subscription ??= MJGlobal.Instance.GetEventListener(false).subscribe((event) => {
-            if (event.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) {
-                return;
-            }
-            const run = this.savedJobRun(event.args as BaseEntityEvent | undefined);
-            if (run) {
-                this.HandleRunSaved(run).catch((error) => LogError(`Teams: job alert for run ${run.ID} failed`, undefined, error));
-            }
+        this.subscription ??= OnEntitySaved(JOB_RUNS_ENTITY, (event) => {
+            const run = event.baseEntity as MJScheduledJobRunEntity;
+            this.HandleRunSaved(run).catch((error) => LogError(`Teams: job alert for run ${run.ID} failed`, undefined, error));
         });
     }
 
@@ -94,17 +90,6 @@ export class TeamsJobAlerts {
 
     private get md(): IMetadataProvider {
         return this.provider ?? Metadata.Provider;
-    }
-
-    /** Returns the run from a save event of a job run, or `null` for any other event. */
-    private savedJobRun(event: BaseEntityEvent | undefined): MJScheduledJobRunEntity | null {
-        if (event?.type !== 'save' || !event.baseEntity) {
-            return null;
-        }
-        const entityName = event.baseEntity.EntityInfo?.Name ?? event.entityName;
-        return entityName?.trim().toLowerCase() === JOB_RUNS_ENTITY.toLowerCase()
-            ? event.baseEntity as MJScheduledJobRunEntity
-            : null;
     }
 
     /**

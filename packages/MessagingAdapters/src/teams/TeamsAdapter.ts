@@ -12,7 +12,7 @@
 import { TurnContext, ActivityTypes, Activity, ConversationParameters, ConversationReference, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
-import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, SanitizeForLog } from '@memberjunction/global';
 import { BaseMessagingAdapter } from '../base/BaseMessagingAdapter.js';
@@ -265,7 +265,10 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     public async SendDirectMessage(user: UserInfo, markdown: string): Promise<boolean> {
         const reference = this.referenceStore ? await this.referenceStore.Load(user) : null;
         if (!reference || !this.botAdapter) {
-            LogStatus(`Teams: cannot send a DM to user ${user.ID}: ${reference ? 'no bot adapter' : 'no saved DM conversation'}`);
+            LogStatusEx({
+                message: `Teams: cannot send a DM to user ${user.ID}: ${reference ? 'no bot adapter' : 'no saved DM conversation'}`,
+                verboseOnly: true,
+            });
             return false;
         }
         try {

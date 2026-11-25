@@ -216,6 +216,15 @@ export interface MessagingAdapterSettings {
      * Only runs that fail in the same server process are seen. Only needed for Teams adapters.
      */
     JobAlertChannelID?: string;
+
+    /**
+     * Send each new `MJ: User Notifications` record to the user's Teams DM. A user gets these DMs
+     * only after sending the bot a DM or installing the app. Only notifications created in the same
+     * server process are seen. Only needed for Teams adapters.
+     *
+     * @default false
+     */
+    ForwardNotificationsToDM?: boolean;
 }
 
 /**

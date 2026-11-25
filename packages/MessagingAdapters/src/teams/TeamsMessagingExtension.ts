@@ -56,6 +56,7 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { TeamsAdapter } from './TeamsAdapter.js';
 import { TeamsJobAlerts } from './TeamsJobAlerts.js';
+import { TeamsNotificationForwarder } from './TeamsNotificationForwarder.js';
 import { MessagingAdapterSettings } from '../base/types.js';
 
 /**
@@ -86,6 +87,9 @@ export class TeamsMessagingExtension extends BaseServerExtension {
 
     /** Posts failed scheduled job runs to Teams. Set only when `JobAlertChannelID` is configured. */
     private jobAlerts: TeamsJobAlerts | null = null;
+
+    /** Sends new user notifications to Teams DMs. Set only when `ForwardNotificationsToDM` is on. */
+    private notificationForwarder: TeamsNotificationForwarder | null = null;
 
     /**
      * Initialize the Teams extension.
@@ -133,6 +137,7 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             this.adapter = new TeamsAdapter(settings, { BotAdapter: this.cloudAdapterInstance });
             await this.adapter.Initialize();
             this.startJobAlerts(settings, this.adapter);
+            this.startNotificationForwarder(settings, this.adapter);
 
             // Register the Bot Framework webhook route
             const adapter = this.adapter;
@@ -226,6 +231,8 @@ export class TeamsMessagingExtension extends BaseServerExtension {
         LogStatus('Shutting down Teams messaging extension');
         this.jobAlerts?.Stop();
         this.jobAlerts = null;
+        this.notificationForwarder?.Stop();
+        this.notificationForwarder = null;
         this.adapter = null;
         this.cloudAdapterInstance = null;
     }
@@ -243,6 +250,16 @@ export class TeamsMessagingExtension extends BaseServerExtension {
         this.jobAlerts = new TeamsJobAlerts(adapter, settings.JobAlertChannelID, alertUser);
         this.jobAlerts.Start();
         LogStatus(`Teams: posting failed scheduled job runs to channel ${settings.JobAlertChannelID}`);
+    }
+
+    /** Starts sending new user notifications to Teams DMs when `ForwardNotificationsToDM` is on. */
+    private startNotificationForwarder(settings: MessagingAdapterSettings, adapter: TeamsAdapter): void {
+        if (!settings.ForwardNotificationsToDM) {
+            return;
+        }
+        this.notificationForwarder = new TeamsNotificationForwarder(adapter);
+        this.notificationForwarder.Start();
+        LogStatus('Teams: sending new user notifications to Teams DMs');
     }
 
     /**
