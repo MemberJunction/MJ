@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { UserInfo, RunView } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseMessagingAdapter, ResolveAgentResult } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 
@@ -1488,6 +1488,27 @@ describe('BaseMessagingAdapter', () => {
             ]);
         });
 
+        it('does not delegate to an agent that was deactivated after start', async () => {
+            const marketing = aiEngineState.agents.find(a => a['Name'] === 'Marketing Agent');
+            if (marketing) marketing['Status'] = 'Disabled';
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            let runCalls = 0;
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(() => {
+                    runCalls++;
+                    return Promise.resolve(wrapInConversationResult({
+                        success: true,
+                        payload: { invokeAgent: 'Marketing Agent' },
+                        agentRun: { Message: 'Delegating to Marketing Agent...', Steps: [] },
+                    }));
+                }),
+            }) as ReturnType<typeof vi.fn>);
+
+            await adapter.HandleMessage(createMessage({ IsDirectMessage: true }));
+
+            expect(runCalls).toBe(1);
+        });
+
         it('should resolve fallback delegation targets via ResolveHandoffTarget and refuse sub-agents or action-only agents', async () => {
             const { AgentRunner, ResolveHandoffTarget } = await import('@memberjunction/ai-agents');
             vi.mocked(ResolveHandoffTarget).mockClear();
@@ -2031,6 +2052,73 @@ describe('BaseMessagingAdapter', () => {
             }
         });
 
+        it('does not route to an agent that was deactivated after start', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            seedCatalog(catalog.map(a => ({ ...a })));
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+            aiEngineState.agents = catalog.map(a => (a.ID === 'public-id' ? { ...a, Status: 'Disabled' } : { ...a }));
+
+            const res = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@Public Helper hi', MentionedAgentNames: ['Public Helper'] }),
+                [],
+                alice
+            );
+
+            expect(res.agent?.Name).toBe('Default Agent');
+        });
+
+        it('does not route to an agent when its permissions cannot be read', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            seedCatalog(catalog);
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+            vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).mockImplementation(async (agentId) => {
+                if (agentId === 'public-id') throw new Error('permission store unavailable');
+                return { canView: true, canRun: true, canEdit: false, canDelete: false, isOwner: false };
+            });
+
+            const res = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@Public Helper hi', MentionedAgentNames: ['Public Helper'] }),
+                [],
+                alice
+            );
+
+            expect(res.agent?.Name).toBe('Default Agent');
+        });
+
+        it('gives the agent run only the agents the sender may run, in ALL_AVAILABLE_AGENTS', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+            const runInConversation = vi.fn().mockResolvedValue(wrapInConversationResult({
+                success: true, payload: 'ok', agentRun: { Message: 'ok', Steps: [] },
+            }));
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({ RunAgentInConversation: runInConversation }) as ReturnType<typeof vi.fn>);
+            const secAdapter = new TestAdapter({ ...defaultSettings, AllowedAgentIDs: ['default-id', 'public-id', 'secret-id'] });
+            await secAdapter.Initialize();
+
+            await secAdapter.HandleMessage(createMessage({ IsDirectMessage: true, Text: 'hello' }));
+
+            const params = runInConversation.mock.calls[0][0] as { data?: { ALL_AVAILABLE_AGENTS?: Array<{ Name: string }> } };
+            const names = (params.data?.ALL_AVAILABLE_AGENTS ?? []).map(a => a.Name);
+            expect(names).toEqual(expect.arrayContaining(['Default Agent', 'Public Helper']));
+            expect(names).not.toContain('Secret Audit');
+        });
+
         it('enforces permissions on thread affinity when another user replies to an admin thread', async () => {
             const catalog = [
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
@@ -2466,6 +2554,45 @@ describe('BaseMessagingAdapter', () => {
                 await idleAdapter.HandleMessage(createMessage({ MessageID: 'i-4', ThreadID: 'dm-idle', IsDirectMessage: true, Text: 'turn 4' }));
 
                 expect(observedConvoIds).toEqual([undefined, 'idle-convo-1', 'idle-convo-1', undefined]);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('keeps a rolling conversation for its full ConversationIdleTimeoutMs when that is longer than 24 hours', async () => {
+            vi.useFakeTimers();
+            try {
+                vi.setSystemTime(new Date('2026-11-24T12:00:00.000Z'));
+                const { AgentRunner } = await import('@memberjunction/ai-agents');
+                const observedConvoIds: Array<string | undefined> = [];
+                let createdCount = 0;
+                vi.mocked(AgentRunner).mockImplementation(() => ({
+                    RunAgentInConversation: vi.fn().mockImplementation(
+                        async (_params: Record<string, unknown>, opts: { conversationId?: string }) => {
+                            observedConvoIds.push(opts.conversationId);
+                            return {
+                                agentResult: { success: true, agentRun: { Message: 'Ok.', Steps: [] } },
+                                conversationId: opts.conversationId ?? `long-convo-${++createdCount}`,
+                                userMessageDetailId: 'u-det',
+                                agentResponseDetailId: 'a-det',
+                                artifactInfo: undefined,
+                            };
+                        }
+                    ),
+                    FollowHandoffs: vi.fn().mockResolvedValue([]),
+                }) as ReturnType<typeof vi.fn>);
+                const longAdapter = new DBHistoryTestAdapter({
+                    ...defaultSettings,
+                    ConversationIdleTimeoutMs: 48 * 60 * 60 * 1000,
+                });
+                await longAdapter.Initialize();
+
+                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-1', ThreadID: 'dm-long', IsDirectMessage: true, Text: 'turn 1' }));
+                vi.advanceTimersByTime(30 * 60 * 60 * 1000);
+                await longAdapter.HandleMessage(createMessage({ MessageID: 'o-1', ThreadID: 'dm-other', IsDirectMessage: true, Text: 'other chat' }));
+                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-2', ThreadID: 'dm-long', IsDirectMessage: true, Text: 'turn 2' }));
+
+                expect(observedConvoIds).toEqual([undefined, undefined, 'long-convo-1']);
             } finally {
                 vi.useRealTimers();
             }

@@ -52,6 +52,8 @@ interface ConversationDetailHistoryRow {
 interface ThreadConversationEntry {
     conversationId: string;
     lastActivityAt: number;
+    /** Idle time (ms) after which this entry expires. */
+    idleTimeoutMs: number;
     lastAgentId?: string;
 }
 
@@ -1239,7 +1241,7 @@ export abstract class BaseMessagingAdapter {
 
         // Store the conversation ID + answering agent for future messages in this thread
         if (conversationId) {
-            this.setThreadConversationId(threadKey, conversationId, agent.ID);
+            this.setThreadConversationId(threadKey, conversationId, this.resolveIdleTimeoutMs(message), agent.ID);
         }
 
         // First-class Handoff step: follow the handoff chain via AgentRunner.FollowHandoffs
@@ -1382,7 +1384,7 @@ export abstract class BaseMessagingAdapter {
             } else {
                 const lastOutcome = outcomes[outcomes.length - 1];
                 if (conversationId && lastOutcome.targetAgent?.ID) {
-                    this.setThreadConversationId(threadKey, conversationId, lastOutcome.targetAgent.ID);
+                    this.setThreadConversationId(threadKey, conversationId, this.resolveIdleTimeoutMs(message), lastOutcome.targetAgent.ID);
                 }
                 if (activeProgressMessageId != null && lastOutcome.agentResult) {
                     // A subsequent hop requested another handoff that was refused before OnHopStart ran;
@@ -1461,10 +1463,10 @@ export abstract class BaseMessagingAdapter {
 
         // When AllowedAgentIDs is configured, propagate it through ALL_AVAILABLE_AGENTS so
         // downstream BaseAgent decision discovery, task graph validation, and FollowHandoffs
-        // enforce the exact same host allow-list.
+        // enforce the exact same host allow-list. Only agents the user may run are listed.
         const hostAllowedData = this.settings.AllowedAgentIDs !== undefined
             ? {
-                ALL_AVAILABLE_AGENTS: this.availableAgents.map(a => ({
+                ALL_AVAILABLE_AGENTS: (await this.getPermittedAvailableAgents(contextUser)).map(a => ({
                     ID: a.ID,
                     Name: a.Name,
                     Description: a.Description,
@@ -1575,21 +1577,6 @@ export abstract class BaseMessagingAdapter {
      *
      * @returns The target agent name, or null if no delegation.
      */
-    /** Cached environment lookup — messaging adapters are long-lived and single-environment. */
-    private cachedEnvironmentID: string | null = null;
-    private async resolveEnvironmentID(contextUser: UserInfo): Promise<string | null> {
-        if (this.cachedEnvironmentID) return this.cachedEnvironmentID;
-        const res = await new RunView().RunView<{ ID: string }>(
-            { EntityName: 'MJ: Environments', Fields: ['ID'], ResultType: 'simple', MaxRows: 1, SkipTotalRowCount: true },
-            contextUser,
-        );
-        this.cachedEnvironmentID = res.Results?.[0]?.ID ?? null;
-        if (!this.cachedEnvironmentID) {
-            LogError('[BaseMessagingAdapter] Could not resolve an Environment; task graphs cannot be submitted.');
-        }
-        return this.cachedEnvironmentID;
-    }
-
     protected detectDelegation(result: ExecuteAgentResult): string | null {
         // A bot pinned to one agent must not be delegated away from it. Checked before any
         // strategy runs, because Strategy 3 below reads the reply TEXT — so an orchestrator
@@ -1733,7 +1720,7 @@ export abstract class BaseMessagingAdapter {
             HandoffChain: currentChain,
             HostAllowedIDs: this.settings.AllowedAgentIDs,
             ContextUser: contextUser,
-            Agents: this.availableAgents,
+            Agents: AIEngineBase.Instance.Agents,
         });
         if (resolution.Refusal || !resolution.Target) {
             LogError(
@@ -1775,7 +1762,7 @@ export abstract class BaseMessagingAdapter {
             );
             const resolvedTargetConvoId = targetAgentResult.conversationId ?? conversationId;
             if (resolvedTargetConvoId && targetAgent.ID) {
-                this.setThreadConversationId(this.getThreadKey(message), resolvedTargetConvoId, targetAgent.ID);
+                this.setThreadConversationId(this.getThreadKey(message), resolvedTargetConvoId, this.resolveIdleTimeoutMs(message), targetAgent.ID);
             }
 
             // Check if the target agent also delegates
@@ -2270,13 +2257,16 @@ export abstract class BaseMessagingAdapter {
 
     /**
      * Store or refresh a conversation ID (and optional answering agent ID) in the thread map,
-     * updating the sliding `lastActivityAt` timestamp and running max-size/TTL eviction.
+     * updating the sliding `lastActivityAt` timestamp and running max-size/idle eviction.
+     *
+     * @param idleTimeoutMs - Idle time after which the entry expires (see `resolveIdleTimeoutMs`).
      */
-    private setThreadConversationId(threadKey: string, conversationId: string, lastAgentId?: string): void {
+    private setThreadConversationId(threadKey: string, conversationId: string, idleTimeoutMs: number, lastAgentId?: string): void {
         const prev = this.threadConversationMap.get(threadKey);
         this.threadConversationMap.set(threadKey, {
             conversationId,
             lastActivityAt: Date.now(),
+            idleTimeoutMs,
             lastAgentId: lastAgentId ?? prev?.lastAgentId,
         });
         this.evictExpiredThreadEntries();
@@ -2288,12 +2278,13 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Evict expired and overflow entries from the thread conversation map.
+     * Evict entries idle for longer than their own timeout, then the oldest entries when the map
+     * is over its size limit.
      */
     private evictExpiredThreadEntries(): void {
         const now = Date.now();
         for (const [key, entry] of this.threadConversationMap) {
-            if (now - entry.lastActivityAt > BaseMessagingAdapter.THREAD_MAP_TTL_MS) {
+            if (now - entry.lastActivityAt > entry.idleTimeoutMs) {
                 this.threadConversationMap.delete(key);
             }
         }

@@ -443,12 +443,12 @@ export class SlackMessagingExtension extends BaseServerExtension {
 
         LogStatus(`Slack slash command: command=${logValue(command)}, text="${logValue(text)}", user=${logValue(user_id)}, channel=${logValue(channel_id)}`);
 
-        // Look up the agent for this command
+        // The sender is not checked yet, so these replies name no agent.
         const agentName = this.resolveSlashCommandAgent(command);
         if (!agentName) {
             res.json({
                 response_type: 'ephemeral',
-                text: `Unknown command \`${command}\`. Configured commands: ${this.listSlashCommands()}`
+                text: `Unknown command \`${command}\`.`
             });
             return;
         }
@@ -456,11 +456,11 @@ export class SlackMessagingExtension extends BaseServerExtension {
         // Acknowledge within 3 seconds — visible only to the user
         res.json({
             response_type: 'ephemeral',
-            text: `_Routing to *${agentName}*..._`
+            text: '_Working on your request..._'
         });
 
         // Process asynchronously — post a thread-root message first, then route to the agent
-        this.processSlashCommandAsync(agentName, text ?? '', user_id, user_name, channel_id).catch(error => {
+        this.processSlashCommandAsync(command, agentName, text ?? '', user_id, user_name, channel_id).catch(error => {
             LogError(`Error processing slash command for agent '${agentName}':`, undefined, error);
         });
     }
@@ -506,18 +506,12 @@ export class SlackMessagingExtension extends BaseServerExtension {
         return merged;
     }
 
-    /** Format the list of configured slash commands for display. */
-    private listSlashCommands(): string {
-        const entries = Object.entries(this.slashCommands);
-        if (entries.length === 0) return '_none configured_';
-        return entries.map(([cmd, agent]) => `\`${cmd}\` → ${agent}`).join(', ');
-    }
-
     /**
-     * Post a visible thread-root message for the slash command, then construct
+     * Post a visible thread-root message that shows the command as typed, then construct
      * an IncomingMessage with that thread's `ts` so all responses appear as replies.
      */
     private async processSlashCommandAsync(
+        command: string,
         agentName: string,
         text: string,
         userId: string,
@@ -533,13 +527,13 @@ export class SlackMessagingExtension extends BaseServerExtension {
                 const displayText = text || `(invoked via slash command)`;
                 const result = await this.interactClient.chat.postMessage({
                     channel: channelId,
-                    text: `*/${agentName.split(/\s+/)[0].toLowerCase()}* ${displayText}`,
+                    text: `*${command}* ${displayText}`,
                     blocks: [
                         {
                             type: 'section',
                             text: {
                                 type: 'mrkdwn',
-                                text: `<@${userId}> used \`/${agentName.split(/\s+/)[0].toLowerCase()}\`\n>${displayText}`
+                                text: `<@${userId}> used \`${command}\`\n>${displayText}`
                             }
                         }
                     ]

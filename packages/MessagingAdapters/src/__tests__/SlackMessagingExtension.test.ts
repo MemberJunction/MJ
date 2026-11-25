@@ -426,6 +426,37 @@ describe('SlackMessagingExtension', () => {
         });
     });
 
+    describe('slash command replies', () => {
+        it('never names an agent before the sender is checked', async () => {
+            const app = createMockApp();
+            await extension.Initialize(app, createConfig({ SlashCommands: { '/audit': 'Secret Audit' } }));
+            const internals = extension as unknown as {
+                handleSlashCommand: (req: Request, res: Response) => Promise<void>;
+                adapter: { HandleMessage: (m: unknown) => Promise<void> };
+                interactClient: { chat: { postMessage: ReturnType<typeof vi.fn> } };
+            };
+            const handleMessage = vi.fn().mockResolvedValue(undefined);
+            internals.adapter.HandleMessage = handleMessage;
+            const replies: string[] = [];
+            const res = {
+                json: vi.fn((body: { text?: string }) => { replies.push(body.text ?? ''); }),
+                status: vi.fn().mockReturnThis(),
+                send: vi.fn(),
+            } as unknown as Response;
+
+            for (const command of ['/audit', '/nope']) {
+                const req = { body: { command, text: 'hi', user_id: 'U1', user_name: 'bob', channel_id: 'C1' } } as unknown as Request;
+                await internals.handleSlashCommand.call(extension, req, res);
+            }
+            await vi.waitFor(() => expect(handleMessage).toHaveBeenCalled());
+
+            const posted = JSON.stringify(internals.interactClient.chat.postMessage.mock.calls);
+            expect(replies).toHaveLength(2);
+            expect(replies.join('\n')).not.toMatch(/secret|audit/i);
+            expect(posted).not.toMatch(/secret/i);
+        });
+    });
+
     describe('request values in log lines', () => {
         it('logs a slash command whose text holds CR/LF as one line', async () => {
             const { LogStatus } = await import('@memberjunction/core');
