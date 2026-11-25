@@ -89,6 +89,7 @@ export type { BuildRichResponseOptions } from './slack/slack-block-builder.js';
 export { TeamsMessagingExtension } from './teams/TeamsMessagingExtension.js';
 export { TeamsAdapter } from './teams/TeamsAdapter.js';
 export type { TeamsAdapterOptions, TeamsBotAdapter, TeamsChannelThread } from './teams/TeamsAdapter.js';
+export { TeamsJobAlerts } from './teams/TeamsJobAlerts.js';
 export { UserSettingsConversationReferenceStore } from './teams/TeamsConversationReferenceStore.js';
 export type { TeamsConversationReferenceStore } from './teams/TeamsConversationReferenceStore.js';
 export { MarkdownToAdaptiveCard, markdownToAdaptiveCard } from './teams/teams-formatter.js';

@@ -43,6 +43,9 @@ vi.mock('@memberjunction/generic-database-provider', () => {
     class MockUserCache {
         _users = users;
         get Users() { return this._users; }
+        UserByEmail(email: string) {
+            return this._users.find((u) => u.Email.toLowerCase() === email.trim().toLowerCase());
+        }
         static get Instance(): MockUserCache {
             if (!store.instance) store.instance = new MockUserCache();
             return store.instance;
@@ -80,6 +83,7 @@ vi.mock('@slack/web-api', () => ({
 
 import { TeamsMessagingExtension } from '../teams/TeamsMessagingExtension.js';
 import { TeamsAdapter } from '../teams/TeamsAdapter.js';
+import { TeamsJobAlerts } from '../teams/TeamsJobAlerts.js';
 import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
@@ -245,6 +249,19 @@ describe('TeamsMessagingExtension', () => {
 
         it('should not throw when called before initialization', async () => {
             await expect(extension.Shutdown()).resolves.not.toThrow();
+        });
+    });
+
+    describe('job alerts', () => {
+        it('watches for failed job runs when an alert channel is set, and stops on shutdown', async () => {
+            const start = vi.spyOn(TeamsJobAlerts.prototype, 'Start').mockImplementation(() => undefined);
+            const stop = vi.spyOn(TeamsJobAlerts.prototype, 'Stop').mockImplementation(() => undefined);
+
+            await extension.Initialize(createMockApp(), createConfig({ JobAlertChannelID: '19:alerts@thread.tacv2' }));
+            expect(start).toHaveBeenCalledTimes(1);
+
+            await extension.Shutdown();
+            expect(stop).toHaveBeenCalledTimes(1);
         });
     });
 

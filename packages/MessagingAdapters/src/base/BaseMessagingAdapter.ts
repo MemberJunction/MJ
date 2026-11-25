@@ -362,10 +362,14 @@ export abstract class BaseMessagingAdapter {
             await this.safeShowTypingIndicator(effectiveMessage, agent);
         }
 
-        // 10. Build conversation messages from platform history or DB-backed history
-        const conversationMessages = dbHistoryMessages != null
-            ? this.appendCurrentUserMessage(dbHistoryMessages, effectiveMessage)
-            : this.buildConversationMessages(effectiveThreadHistory, effectiveMessage);
+        // 10. Build conversation messages: thread context, then platform history or DB-backed history
+        const threadContext = await this.LoadThreadContext(effectiveMessage);
+        const conversationMessages = [
+            ...threadContext,
+            ...(dbHistoryMessages != null
+                ? this.appendCurrentUserMessage(dbHistoryMessages, effectiveMessage)
+                : this.buildConversationMessages(effectiveThreadHistory, effectiveMessage)),
+        ];
 
         // 11. Run the agent with streaming
         await this.executeAgentAndRespond(
@@ -564,6 +568,14 @@ export abstract class BaseMessagingAdapter {
      */
     protected IsRollingConversation(message: IncomingMessage): boolean {
         return message.IsDirectMessage;
+    }
+
+    /**
+     * Messages the agent sees before the conversation history on every turn of this thread,
+     * for example the alert the bot posted to start the thread. Defaults to none.
+     */
+    protected async LoadThreadContext(_message: IncomingMessage): Promise<ChatMessage[]> {
+        return [];
     }
 
     /**

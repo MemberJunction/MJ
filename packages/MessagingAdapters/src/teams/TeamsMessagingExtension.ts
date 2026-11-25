@@ -53,7 +53,9 @@ import {
     ExtensionInitResult,
     ExtensionHealthResult
 } from '@memberjunction/server-extensions-core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { TeamsAdapter } from './TeamsAdapter.js';
+import { TeamsJobAlerts } from './TeamsJobAlerts.js';
 import { MessagingAdapterSettings } from '../base/types.js';
 
 /**
@@ -81,6 +83,9 @@ export class TeamsMessagingExtension extends BaseServerExtension {
 
     /** The Bot Framework cloud adapter for JWT validation and activity processing. */
     private cloudAdapterInstance: CloudAdapter | null = null;
+
+    /** Posts failed scheduled job runs to Teams. Set only when `JobAlertChannelID` is configured. */
+    private jobAlerts: TeamsJobAlerts | null = null;
 
     /**
      * Initialize the Teams extension.
@@ -127,6 +132,7 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             // Create and initialize the Teams adapter
             this.adapter = new TeamsAdapter(settings, { BotAdapter: this.cloudAdapterInstance });
             await this.adapter.Initialize();
+            this.startJobAlerts(settings, this.adapter);
 
             // Register the Bot Framework webhook route
             const adapter = this.adapter;
@@ -218,8 +224,25 @@ export class TeamsMessagingExtension extends BaseServerExtension {
      */
     async Shutdown(): Promise<void> {
         LogStatus('Shutting down Teams messaging extension');
+        this.jobAlerts?.Stop();
+        this.jobAlerts = null;
         this.adapter = null;
         this.cloudAdapterInstance = null;
+    }
+
+    /** Starts posting failed scheduled job runs when `JobAlertChannelID` is set. */
+    private startJobAlerts(settings: MessagingAdapterSettings, adapter: TeamsAdapter): void {
+        if (!settings.JobAlertChannelID) {
+            return;
+        }
+        const alertUser = UserCache.Instance.UserByEmail(settings.ContextUserEmail);
+        if (!alertUser) {
+            LogError('Teams: job alerts are off: no MJ user has the ContextUserEmail address');
+            return;
+        }
+        this.jobAlerts = new TeamsJobAlerts(adapter, settings.JobAlertChannelID, alertUser);
+        this.jobAlerts.Start();
+        LogStatus(`Teams: posting failed scheduled job runs to channel ${settings.JobAlertChannelID}`);
     }
 
     /**

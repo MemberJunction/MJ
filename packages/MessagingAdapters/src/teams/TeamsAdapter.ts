@@ -11,9 +11,10 @@
 
 import { TurnContext, ActivityTypes, Activity, ConversationParameters, ConversationReference, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
+import { ChatMessage } from '@memberjunction/ai';
+import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { SanitizeForLog } from '@memberjunction/global';
+import { EscapeSQLString, SanitizeForLog } from '@memberjunction/global';
 import { BaseMessagingAdapter } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
@@ -114,12 +115,40 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * 24-hour thread TTL.
      */
     protected override IsRollingConversation(message: IncomingMessage): boolean {
-        const activity = (message.RawEvent as Record<string, unknown> | undefined)?.['activity'] as Partial<Activity> | undefined;
-        const convType = activity?.conversation?.conversationType;
-        if (convType === 'channel') {
-            return false;
+        return this.conversationTypeOf(message) !== 'channel';
+    }
+
+    /**
+     * In a channel thread the bot started, returns the bot's first message, so the agent knows what
+     * the thread is about. The thread is an `MJ: Conversations` record owned by the service account
+     * (`ContextUserEmail`), with `ExternalID` set to the Teams thread ID and the first message in
+     * `Description`. `TeamsJobAlerts` saves these records.
+     */
+    protected override async LoadThreadContext(message: IncomingMessage): Promise<ChatMessage[]> {
+        const serviceAccount = UserCache.Instance.UserByEmail(this.settings.ContextUserEmail);
+        if (!message.ThreadID || this.conversationTypeOf(message) !== 'channel' || !serviceAccount) {
+            return [];
         }
-        return true;
+        try {
+            const result = await new RunView().RunView<{ ID: string; Description: string | null }>({
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `UserID='${EscapeSQLString(serviceAccount.ID)}' AND ExternalID='${EscapeSQLString(message.ThreadID)}'`,
+                Fields: ['ID', 'Description'],
+                ResultType: 'simple',
+                MaxRows: 1,
+            }, serviceAccount);
+            const opening = result.Success ? result.Results[0]?.Description?.trim() : undefined;
+            return opening ? [{ role: 'assistant', content: opening }] : [];
+        } catch (error) {
+            LogError(`Teams: could not load the first message of thread ${SanitizeForLog(message.ThreadID)}`, undefined, error);
+            return [];
+        }
+    }
+
+    /** Teams conversation type of the message: `personal`, `groupChat` or `channel`. */
+    private conversationTypeOf(message: IncomingMessage): string | undefined {
+        const activity = (message.RawEvent as Record<string, unknown> | undefined)?.['activity'] as Partial<Activity> | undefined;
+        return activity?.conversation?.conversationType;
     }
 
     /**

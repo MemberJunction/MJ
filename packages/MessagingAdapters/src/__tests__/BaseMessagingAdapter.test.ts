@@ -306,6 +306,13 @@ class DBHistoryTestAdapter extends SingleBotTestAdapter {
     }
 }
 
+/** A DBHistoryTestAdapter whose threads start with a message the bot posted on its own (a job alert). */
+class ThreadContextTestAdapter extends DBHistoryTestAdapter {
+    protected override async LoadThreadContext(_message: IncomingMessage): Promise<Array<{ role: 'assistant'; content: string }>> {
+        return [{ role: 'assistant', content: '**Job failed:** Nightly sync' }];
+    }
+}
+
 // ─── Test helpers ────────────────────────────────────────────────────────────
 
 const defaultSettings: MessagingAdapterSettings = {
@@ -2182,6 +2189,63 @@ describe('BaseMessagingAdapter', () => {
             expect(detailRunViewCalls).toHaveLength(1);
             expect(detailRunViewCalls[0].user.Email).toBe('alice@example.com');
             expect(String(detailRunViewCalls[0].params.ExtraFilter)).toContain("ConversationID='teams-convo-1'");
+        });
+
+        it('puts the thread context before the conversation history on every turn', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const observedMessages: Array<Array<{ role: string; content: string }>> = [];
+            let initCall = 0;
+            vi.mocked(RunView).mockImplementation(() => ({
+                RunView: vi.fn().mockImplementation((params: Record<string, unknown>) => {
+                    if (params.EntityName === 'MJ: Conversation Details') {
+                        // Returned newest-first (OrderBy: __mj_CreatedAt DESC)
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: 'd2', Role: 'AI', Message: 'The SFTP host refused the login.', AgentID: 'agent-1' },
+                                { ID: 'd1', Role: 'User', Message: 'Why did it fail?', AgentID: null },
+                            ],
+                        };
+                    }
+                    initCall++;
+                    if (initCall === 1) {
+                        return { Success: true, Results: [defaultTestAgents[0]] };
+                    }
+                    return { Success: true, Results: defaultTestAgents.map(a => ({ ...a })) };
+                }),
+            }) as unknown as RunView);
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(
+                    async (params: { conversationMessages: Array<{ role: string; content: string }> }, opts: { conversationId?: string }) => {
+                        observedMessages.push([...params.conversationMessages]);
+                        return {
+                            agentResult: { success: true, agentRun: { Message: 'Done.', Steps: [] } },
+                            conversationId: opts.conversationId ?? 'alert-reply-convo-1',
+                            userMessageDetailId: 'u-det',
+                            agentResponseDetailId: 'a-det',
+                            artifactInfo: undefined,
+                        };
+                    }
+                ),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const contextAdapter = new ThreadContextTestAdapter(defaultSettings);
+            await contextAdapter.Initialize();
+            const reply = { ThreadID: 'alerts;messageid=1', IsBotMention: true, RawEvent: { conversationType: 'channel' } };
+            await contextAdapter.HandleMessage(createMessage({ ...reply, MessageID: 'r-1', Text: 'Why did it fail?' }));
+            await contextAdapter.HandleMessage(createMessage({ ...reply, MessageID: 'r-2', Text: 'How do I fix it?' }));
+
+            expect(observedMessages[0]).toEqual([
+                { role: 'assistant', content: '**Job failed:** Nightly sync' },
+                { role: 'user', content: 'Why did it fail?' },
+            ]);
+            expect(observedMessages[1]).toEqual([
+                { role: 'assistant', content: '**Job failed:** Nightly sync' },
+                { role: 'user', content: 'Why did it fail?' },
+                { role: 'assistant', content: 'The SFTP host refused the login.' },
+                { role: 'user', content: 'How do I fix it?' },
+            ]);
         });
 
         it('enforces permissions on remembered DB conversation agent when an unauthorized user replies', async () => {

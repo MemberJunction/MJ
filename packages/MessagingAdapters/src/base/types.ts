@@ -209,6 +209,13 @@ export interface MessagingAdapterSettings {
      * Set it for a government cloud (for example GCC: `https://smba.infra.gcc.teams.microsoft.com/teams`).
      */
     TeamsServiceUrl?: string;
+
+    /**
+     * Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one
+     * thread per run. The team ID is the ID of its General channel. When omitted, no alerts are posted.
+     * Only runs that fail in the same server process are seen. Only needed for Teams adapters.
+     */
+    JobAlertChannelID?: string;
 }
 
 /**

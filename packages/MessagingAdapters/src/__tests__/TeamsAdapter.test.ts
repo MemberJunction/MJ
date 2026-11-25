@@ -835,6 +835,13 @@ describe('TeamsAdapter', () => {
             return { createConversationAsync, BotAdapter: { createConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'] };
         }
 
+        /** The adapter's protected thread-context hook. */
+        function threadContextOf(adapter: TeamsAdapter) {
+            return (adapter as unknown as {
+                LoadThreadContext(message: IncomingMessage): Promise<Array<{ role: string; content: string }>>;
+            }).LoadThreadContext.bind(adapter);
+        }
+
         it('starts a new thread in the channel and returns the IDs that replies in the thread carry', async () => {
             const { createConversationAsync, BotAdapter } = fakeBotAdapter();
             const adapter = await createInitializedAdapter({ MicrosoftAppTenantId: 'tenant-1' }, undefined, { BotAdapter });
@@ -867,6 +874,40 @@ describe('TeamsAdapter', () => {
             await adapter.StartChannelThread(alertChannelId, 'Job failed');
 
             expect(createConversationAsync.mock.calls[0][2]).toBe('https://smba.infra.gcc.teams.microsoft.com/teams');
+        });
+
+        it('gives the agent the message that started a thread the bot posted', async () => {
+            const adapter = await createInitializedAdapter();
+            const conversationLookup = vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [{ ID: 'alert-convo-1', Description: '**Job failed:** Nightly sync' }],
+            });
+            const { RunView } = await import('@memberjunction/core');
+            vi.mocked(RunView).mockImplementation(() => ({ RunView: conversationLookup }) as ReturnType<typeof vi.fn>);
+            const reply = adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: newThreadId, conversationType: 'channel' },
+            }) as unknown as TurnContext);
+
+            const context = await threadContextOf(adapter)(reply);
+
+            expect(context).toEqual([{ role: 'assistant', content: '**Job failed:** Nightly sync' }]);
+            const [params, user] = conversationLookup.mock.calls[0] as [{ EntityName: string; ExtraFilter: string }, UserInfo];
+            expect(params.EntityName).toBe('MJ: Conversations');
+            expect(params.ExtraFilter).toContain(`ExternalID='${newThreadId}'`);
+            expect(params.ExtraFilter).toContain("UserID='fallback'");
+            expect(user.Email).toBe('bot@company.com');
+        });
+
+        it('gives no thread context in a DM', async () => {
+            const adapter = await createInitializedAdapter();
+            const conversationLookup = vi.fn();
+            const { RunView } = await import('@memberjunction/core');
+            vi.mocked(RunView).mockImplementation(() => ({ RunView: conversationLookup }) as ReturnType<typeof vi.fn>);
+
+            const context = await threadContextOf(adapter)(adapter.MapTeamsActivity(aliceDirectMessageTurn()));
+
+            expect(context).toEqual([]);
+            expect(conversationLookup).not.toHaveBeenCalled();
         });
 
         it('returns null when Teams refuses the post', async () => {
