@@ -1247,6 +1247,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             Fields: ['ID', 'InputPayload'],
             ResultType: 'simple',
             BypassCache: true,
+            // A rescue scan that stops at 1,000 rows would leave the rest of a day's unsettled graphs unfound.
+            IgnoreMaxRows: true,
         };
     }
 
@@ -1627,10 +1629,13 @@ export class TaskGraphDispatcher implements IShutdownable {
             const rv = RunView.FromMetadataProvider(provider);
             const idList = parentIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
             // BypassCache throughout, as in loadGraphState: claim-protocol writes fire no invalidation.
+            // IgnoreMaxRows throughout: `MJ: Tasks` caps a read at its UserViewMaxRows (1,000) with an
+            // unordered TOP that still reports success, so a chunk holding more steps than that would
+            // silently lose some — and a graph missing a step rolls up as if the step did not exist.
             const [childrenResult, parentsResult] = await rv.RunViews<MJTaskEntity>(
                 [
-                    { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
-                    { EntityName: 'MJ: Tasks', ExtraFilter: `ID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+                    { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
+                    { EntityName: 'MJ: Tasks', ExtraFilter: `ID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
                 ],
                 this.contextUser,
             );
@@ -1674,7 +1679,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         for (let start = 0; start < tasks.length; start += DEPENDENCY_READ_SLICE_SIZE) {
             const idList = tasks.slice(start, start + DEPENDENCY_READ_SLICE_SIZE).map((t) => `'${EscapeSQLString(t.ID)}'`).join(',');
             const result = await rv.RunView<MJTaskDependencyEntity>(
-                { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+                // A slice of 500 steps holds more than 1,000 edges whenever its steps average more than two
+                // prerequisites; the entity's row cap would drop the rest without failing the read.
+                { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
                 this.contextUser,
             );
             if (!result.Success) {
@@ -2905,6 +2912,10 @@ export class TaskGraphDispatcher implements IShutdownable {
                 Fields: ['ParentID'],
                 ResultType: 'simple',
                 BypassCache: true,
+                // Every arm is unbounded: `MJ: Tasks` would otherwise apply its 1,000-row cap as an
+                // unordered TOP, and a graph left out of the active set is never rolled up or claimed —
+                // a backlog of more than 1,000 open steps would strand graphs at random.
+                IgnoreMaxRows: true,
             },
             {
                 EntityName: 'MJ: Tasks',
@@ -2912,6 +2923,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 Fields: ['ID'],
                 ResultType: 'simple',
                 BypassCache: true,
+                IgnoreMaxRows: true,
             },
         ];
         if (unsettledWindowHours !== undefined) queries.push(this.unsettledGraphsQuery(ofWorkflowType, unsettledWindowHours));
@@ -2973,6 +2985,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     Fields: ['ID'],
                     ResultType: 'simple',
                     BypassCache: true,
+                    IgnoreMaxRows: true,
                 },
                 this.contextUser,
             );
@@ -6208,7 +6221,8 @@ export class TaskGraphDispatcher implements IShutdownable {
     /** A graph's child steps, read on their own (no prefetch for this graph). */
     private async readGraphChildren(rv: RunView, parentTaskID: string): Promise<MJTaskEntity[]> {
         const result = await rv.RunView<MJTaskEntity>(
-            { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID='${EscapeSQLString(parentTaskID)}'`, ResultType: 'entity_object', BypassCache: true },
+            // IgnoreMaxRows: the entity's 1,000-row cap would drop steps of a large graph without failing the read.
+            { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID='${EscapeSQLString(parentTaskID)}'`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
             this.contextUser,
         );
         return (result.Success ? result.Results : []) ?? [];
@@ -6218,7 +6232,7 @@ export class TaskGraphDispatcher implements IShutdownable {
     private async readGraphDependencies(rv: RunView, children: readonly MJTaskEntity[]): Promise<MJTaskDependencyEntity[]> {
         const idList = children.map((c) => `'${EscapeSQLString(c.ID)}'`).join(',');
         const result = await rv.RunView<MJTaskDependencyEntity>(
-            { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true },
+            { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
             this.contextUser,
         );
         return (result.Success ? result.Results : []) ?? [];
