@@ -18,7 +18,7 @@
  * Runs automatically as a prebuild step (see package.json).
  */
 
-import { readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -79,11 +79,17 @@ function main() {
 
     try {
         const fileContent = buildFileContent(PARTS);
-        writeFileSync(OUTPUT_FILE, fileContent, 'utf8');
         for (const { constName } of PARTS) {
             console.log(`  ✓ ${constName}`);
         }
-        console.log(`✓ Wrote ${OUTPUT_FILE}`);
+        // Rewriting identical content bumps the file's mtime on every build, so the source always looks newer
+        // than an incremental tsc's untouched output (`mj dev workspace doctor` then reports a stale build).
+        if (existsSync(OUTPUT_FILE) && readFileSync(OUTPUT_FILE, 'utf8') === fileContent) {
+            console.log(`✓ ${OUTPUT_FILE} is up to date`);
+        } else {
+            writeFileSync(OUTPUT_FILE, fileContent, 'utf8');
+            console.log(`✓ Wrote ${OUTPUT_FILE}`);
+        }
     } catch (error) {
         console.error('✗ Error generating prompt parts:', error.message);
         process.exit(1);

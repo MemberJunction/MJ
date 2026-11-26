@@ -74,8 +74,10 @@ const repoRoot = path.resolve(pkgRoot, '..', '..');               // monorepo ro
   const destDir = path.join(pkgRoot, 'dist', 'init-templates', 'citizen-builder');
   const srcInitDir = path.join(pkgRoot, 'src', 'init-templates', 'citizen-builder');
   if (existsSync(srcDir)) {
-    cpSync(srcDir, destDir, { recursive: true });
+    // The src/ copy first: refreshed after dist/, it made src/ newer than every build's output, so
+    // `mj dev workspace doctor` always reported this package's build as stale.
     cpSync(srcDir, srcInitDir, { recursive: true });
+    cpSync(srcDir, destDir, { recursive: true });
     console.log(`[copy-regression-assets] bundled citizen-builder → ${path.relative(pkgRoot, destDir)}/`);
   } else {
     console.warn(`  [copy-regression-assets] citizen-builder source not found, skipped: ${srcDir}`);
