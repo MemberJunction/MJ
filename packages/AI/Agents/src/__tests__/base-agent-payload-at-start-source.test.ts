@@ -617,6 +617,50 @@ describe('BaseAgent.createStepEntity — which earlier step is compared', () => 
         expect(h.SavedStart(step)).toBe(JSON.stringify({ n: 1 }));
     });
 
+    it('points at a finished step whose INSERT landed and reverted it to Running before its finalize UPDATE ran', async () => {
+        // BaseEntity re-hydrates a step from the values its INSERT started with when the INSERT lands, and
+        // Save() resolves only after the post-save work that follows. In that window a step finalized during
+        // its INSERT reads Running, with its creation-time end, until the queued finalize UPDATE re-applies
+        // it. Dedup must still see the end the step finished with.
+        const h = new Harness();
+        h.InsertDelayMs = 20;
+        const handOut = h.Internals._activeProvider.GetEntityObject;
+        h.Internals._activeProvider.GetEntityObject = async (): Promise<MockStep> => {
+            const created = await handOut();
+            const write = created.Save.bind(created);
+            let saves = 0;
+            created.Save = async (): Promise<boolean> => {
+                const ok = await write();
+                if (++saves === 1) {
+                    await wait(30); // the INSERT's post-save work: the row has landed, Save() has not resolved
+                }
+                return ok;
+            };
+            h.Internals._activeProvider.GetEntityObject = handOut;
+            return created;
+        };
+        const finished = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtStart: { n: 0 } });
+        await wait(5); // the step's work runs while its INSERT is in flight
+        finished.PayloadAtEnd = JSON.stringify({ n: 1 });
+        await h.Internals.finalizeStepEntity(finished, true);
+        h.InsertDelayMs = 0;
+        await wait(25);
+        expect(finished.Status).toBe('Running'); // reverted by the landed INSERT
+        expect(finished.PayloadAtEnd).toBeNull();
+
+        const step = await h.Create({ payloadAtStart: { n: 1 } });
+
+        expect(step.PayloadAtStart).toBeNull();
+        expect(step.PayloadAtStartSourceStepID).toBe(finished.ID);
+        // The harness's Rule check records the end a pointer compared from the step's in-memory fields,
+        // which are the reverted ones here, so check the Rule on the saved rows directly: the source row
+        // ends with the end the pointer was compared with, and the pointer resolves to it.
+        await h.Flush();
+        expect(finished.SavedRow?.PayloadAtEnd).toBe(JSON.stringify({ n: 1 }));
+        expect(finished.SavedRow?.Status).toBe('Completed');
+        expect(h.SavedStart(step)).toBe(JSON.stringify({ n: 1 }));
+    });
+
     it('falls back to storing inline PayloadAtStart when the in-flight source step INSERT fails', async () => {
         const h = new Harness();
         h.InsertDelayMs = 20;
@@ -955,6 +999,47 @@ describe('BaseAgent.finalizeStepEntity — PayloadAtEndSourceStepID deduplicates
             expect(h.SavedEnd(laterStep)).toBe(JSON.stringify(payload));
         }
         expect(BaseAgent.LastStepPayload(h.Steps.map(s => s.SavedRow!))).toBe(JSON.stringify(payload));
+    });
+});
+
+describe('BaseAgent.finalizeStepEntity — an unchanged end points at a source whose INSERT is still in flight', () => {
+    it("stores the pointer, and holds the step's finalize UPDATE until the source's INSERT lands", async () => {
+        const h = new Harness();
+        const payload = { customer: 'Acme', status: 'open' };
+        h.InsertDelayMs = 25;
+        const source = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(source, true);
+        h.InsertDelayMs = 0;
+
+        const step = await h.Create({ payloadAtStart: payload });
+        step.PayloadAtEnd = JSON.stringify(payload); // the step's work left the payload unchanged
+        await h.Internals.finalizeStepEntity(step, true);
+        expect(source.IsSaved).toBe(false); // the step finished before its source's INSERT landed
+
+        await h.Flush();
+        expect(step.SavedRow?.PayloadAtEnd).toBeNull();
+        expect(step.SavedRow?.PayloadAtEndSourceStepID).toBe(source.ID);
+        expect(h.SaveIndex(step, 2, 'start')).toBeGreaterThan(h.SaveIndex(source, 1, 'end'));
+        expect(h.SavedEnd(step)).toBe(JSON.stringify(payload));
+    });
+
+    it("stores the end inline when the source's INSERT fails", async () => {
+        const h = new Harness();
+        const payload = { customer: 'Acme', status: 'open' };
+        const failingSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtStart: payload, payloadAtEnd: payload });
+        failingSource.Save = async (): Promise<boolean> => {
+            await wait(20);
+            return false;
+        };
+        await h.Internals.finalizeStepEntity(failingSource, true);
+
+        const step = await h.Create({ payloadAtStart: { other: true }, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step, true);
+        await h.Flush();
+
+        expect(failingSource.IsSaved).toBe(false);
+        expect(step.SavedRow?.PayloadAtEnd).toBe(JSON.stringify(payload));
+        expect(step.SavedRow?.PayloadAtEndSourceStepID).toBeNull();
     });
 });
 

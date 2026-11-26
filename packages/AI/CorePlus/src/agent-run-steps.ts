@@ -380,6 +380,20 @@ export class AgentRunStepSaveQueue {
     }
 
     /**
+     * Queues a force-persisted UPDATE like {@link QueueUpdate} that also waits for `prerequisite`'s
+     * pending saves, for an UPDATE that writes a foreign key to it (`FK_AIAgentRunStep_PayloadAtEndSourceStepID`
+     * on a source step whose INSERT is still in flight). `applyMutation` runs after both waits, so it can
+     * check `prerequisite.IsSaved` and fall back when the prerequisite's INSERT failed.
+     */
+    public QueueUpdateAfter(
+        step: MJAIAgentRunStepEntity,
+        prerequisite: MJAIAgentRunStepEntity,
+        applyMutation?: (step: MJAIAgentRunStepEntity) => void,
+    ): void {
+        this.queue.UpdateAfter(step, prerequisite, applyMutation ? (entity) => applyMutation(entity as MJAIAgentRunStepEntity) : undefined);
+    }
+
+    /**
      * Resolves once every save queued so far for `step` has settled (its INSERT and any UPDATE behind it),
      * or at once when none is pending. Never rejects: a failed save is already logged. Await it before writing
      * a row outside this queue that has a foreign key to the step, such as an `MJ: AI Agent Requests` row's

@@ -289,6 +289,12 @@ import _ from 'lodash';
  * This is agent-type agnostic and handles both ForEach and While loops.
  */
 /** What one run's prompt leaves out (`BaseAgent.promptWithholding`). */
+/** The end a finished step stores: its own payload, or a pointer to the earlier step that holds it. */
+interface FinishedStepEnd {
+    PayloadAtEnd: string | null;
+    PayloadAtEndSourceStepID: string | null;
+}
+
 interface PromptWithholding {
     /** Task graphs are not offered (a constraint no security envelope will carry: see taskGraphWithholdingReason). */
     TaskGraphs: boolean;
@@ -751,6 +757,19 @@ export class BaseAgent {
      * {@link AgentRunStepSaveQueue} (shared with `@memberjunction/computer-use-engine`'s step tracker).
      */
     private _stepSaveQueue = new AgentRunStepSaveQueue();
+
+    /**
+     * The end each finished step finished with, as {@link findPayloadEndSourceBefore} must see it.
+     *
+     * A step's own fields are not a reliable record of that while its INSERT is in flight. The INSERT
+     * runs with `SaveReturnMode: 'datestamps_only'`, so when it lands the entity is re-hydrated from the
+     * snapshot taken when the save STARTED: a step finalized in the meantime reads `Running` again, with
+     * the end it was created with, until its queued finalize UPDATE re-applies the real state. A dedup
+     * lookup in that window skipped the step (or compared a stale end) and stored a full copy of a
+     * payload an earlier step already held, so how much a run stored depended on how fast the database
+     * answered. Keyed by the entity instance, so it lives exactly as long as the run's steps.
+     */
+    private readonly _finishedStepEnds = new WeakMap<MJAIAgentRunStepEntityExtended, FinishedStepEnd>();
 
     /**
      * Active per-request metadata provider, set at the start of Execute().
@@ -15712,6 +15731,7 @@ The context is now within limits. Please retry your request with the recovered c
         // Completed-at-creation steps: stamp the terminal state NOW so the INSERT below is the
         // step's ONLY write (same shared helper + OutputData treatment finalizeStepEntity uses).
         if (params.completed) {
+            this.recordFinishedStepEnd(stepEntity, stepEntity.PayloadAtEnd ?? null, stepEntity.PayloadAtEndSourceStepID ?? null);
             finalizeAgentRunStep(stepEntity, {
                 success: params.completed.success,
                 errorMessage: params.completed.errorMessage,
@@ -15733,14 +15753,25 @@ The context is now within limits. Please retry your request with the recovered c
         const parentStepEntity = params.parentId && this._agentRun?.Steps
             ? this._agentRun.Steps.find(s => UUIDsEqual(s.ID, params.parentId))
             : undefined;
-        if (payloadAtStartSource && !payloadAtStartSource.IsSaved) {
+        // The same holds for an end pointer set at creation (a completed-at-creation step): its source
+        // may still be INSERTing too, and FK_AIAgentRunStep_PayloadAtEndSourceStepID needs it landed.
+        const unsavedStartSource = payloadAtStartSource && !payloadAtStartSource.IsSaved ? payloadAtStartSource : undefined;
+        const unsavedEndSource = payloadAtEndSource && !payloadAtEndSource.IsSaved ? payloadAtEndSource : undefined;
+        if (unsavedStartSource || unsavedEndSource) {
             this._stepSaveQueue.Insert(
                 stepEntity,
-                [parentStepEntity, payloadAtStartSource],
+                [parentStepEntity, unsavedStartSource, unsavedEndSource],
                 (s) => {
-                    if (!payloadAtStartSource.IsSaved) {
+                    if (unsavedStartSource && !unsavedStartSource.IsSaved) {
                         s.PayloadAtStart = payloadAtStart;
                         s.PayloadAtStartSourceStepID = null;
+                    }
+                    if (unsavedEndSource && !unsavedEndSource.IsSaved) {
+                        s.PayloadAtEnd = payloadAtEnd;
+                        s.PayloadAtEndSourceStepID = null;
+                        if (this._finishedStepEnds.has(stepEntity)) {
+                            this.recordFinishedStepEnd(stepEntity, payloadAtEnd, null);
+                        }
                     }
                 }
             );
@@ -15796,14 +15827,16 @@ The context is now within limits. Please retry your request with the recovered c
      */
     private findPayloadAtEndSource(
         serializedEnd: string | null,
-        beforeStep?: MJAIAgentRunStepEntityExtended
+        beforeStep?: MJAIAgentRunStepEntityExtended,
+        allowUnsavedSource = false
     ): MJAIAgentRunStepEntityExtended | undefined {
-        return this.findPayloadEndSourceBefore(serializedEnd, beforeStep);
+        return this.findPayloadEndSourceBefore(serializedEnd, beforeStep, beforeStep != null && !allowUnsavedSource);
     }
 
     private findPayloadEndSourceBefore(
         serializedPayload: string | null,
-        beforeStep?: MJAIAgentRunStepEntityExtended
+        beforeStep?: MJAIAgentRunStepEntityExtended,
+        requireSavedSource: boolean = beforeStep != null
     ): MJAIAgentRunStepEntityExtended | undefined {
         if (serializedPayload == null) {
             return undefined;
@@ -15816,36 +15849,73 @@ The context is now within limits. Please retry your request with the recovered c
                 startIdx = foundIdx - 1;
             }
         }
-        // When beforeStep is provided (findPayloadAtEndSource during finalizeStepEntity), the
-        // source step must already be IsSaved because finalizeStepEntity queues an UPDATE rather
-        // than an INSERT with prerequisite chaining. When beforeStep is omitted (findPayloadAtStartSource
-        // during createStepEntity), an in-flight source step is allowed because createStepEntity chains
-        // the new step's INSERT after the source step on _stepSaveQueue.
-        const requireSavedSource = beforeStep != null;
+        // requireSavedSource: the caller writes the pointer with an UPDATE that is not chained after the
+        // source's INSERT, so an in-flight source would break FK_AIAgentRunStep_PayloadAtEndSourceStepID.
+        // finalizeStepEntity does not need it (it chains its UPDATE after an in-flight source), and nor
+        // does createStepEntity (it chains the new step's INSERT after an in-flight start source).
         let candidateStep: MJAIAgentRunStepEntityExtended | undefined;
+        let candidateEnd: FinishedStepEnd | undefined;
         for (let i = startIdx; i >= 0; i--) {
-            const step = steps[i];
-            if (step.Status !== 'Running' && (step.PayloadAtEnd != null || step.PayloadAtEndSourceStepID != null)) {
-                candidateStep = step;
+            const end = this.finishedStepEnd(steps[i]);
+            if (end && (end.PayloadAtEnd != null || end.PayloadAtEndSourceStepID != null)) {
+                candidateStep = steps[i];
+                candidateEnd = end;
                 break;
             }
         }
-        if (!candidateStep) {
+        if (!candidateStep || !candidateEnd) {
             return undefined;
         }
         if (requireSavedSource && !candidateStep.IsSaved) {
             return undefined;
         }
-        const source = candidateStep.PayloadAtEndSourceStepID
-            ? steps.find(s => UUIDsEqual(s.ID, candidateStep.PayloadAtEndSourceStepID))
-            : candidateStep;
+        const sourceID = candidateEnd.PayloadAtEndSourceStepID;
+        const source = sourceID ? steps.find(s => UUIDsEqual(s.ID, sourceID)) : candidateStep;
         if (!source) {
             return undefined;
         }
         if (requireSavedSource && !source.IsSaved) {
             return undefined;
         }
-        return source.PayloadAtEnd === serializedPayload ? source : undefined;
+        const sourceEnd = source === candidateStep ? candidateEnd : this.finishedStepEnd(source);
+        return sourceEnd?.PayloadAtEnd === serializedPayload ? source : undefined;
+    }
+
+    /**
+     * The end a step's `PayloadAtEndSourceStepID` points at (a pointer set when the step was created),
+     * read from the source's finished end; null when the step has no end pointer.
+     */
+    private pointedPayloadAtEnd(step: MJAIAgentRunStepEntityExtended): string | null {
+        const sourceID = step.PayloadAtEndSourceStepID;
+        if (!sourceID) {
+            return null;
+        }
+        const source = this._agentRun?.Steps?.find(s => UUIDsEqual(s.ID, sourceID));
+        return source ? (this.finishedStepEnd(source)?.PayloadAtEnd ?? source.PayloadAtEnd ?? null) : null;
+    }
+
+    /**
+     * Records the end a step finished with, for {@link findPayloadEndSourceBefore}. Call it wherever a
+     * step's end is decided at or after its finish; see {@link _finishedStepEnds} for why the step's own
+     * fields cannot stand in for it.
+     */
+    private recordFinishedStepEnd(step: MJAIAgentRunStepEntityExtended, payloadAtEnd: string | null, payloadAtEndSourceStepID: string | null): void {
+        this._finishedStepEnds.set(step, { PayloadAtEnd: payloadAtEnd, PayloadAtEndSourceStepID: payloadAtEndSourceStepID });
+    }
+
+    /**
+     * The end a step finished with: the recorded one when the step finished through this run, otherwise
+     * the step's own fields when it is not `Running`; `undefined` for a step that has not finished.
+     */
+    private finishedStepEnd(step: MJAIAgentRunStepEntityExtended): FinishedStepEnd | undefined {
+        const recorded = this._finishedStepEnds.get(step);
+        if (recorded) {
+            return recorded;
+        }
+        if (step.Status === 'Running') {
+            return undefined;
+        }
+        return { PayloadAtEnd: step.PayloadAtEnd ?? null, PayloadAtEndSourceStepID: step.PayloadAtEndSourceStepID ?? null };
     }
 
     /**
@@ -16054,13 +16124,20 @@ The context is now within limits. Please retry your request with the recovered c
             const finalPayloadValidationResult = stepEntity.FinalPayloadValidationResult;
             const finalPayloadValidationMessages = stepEntity.FinalPayloadValidationMessages;
 
-            // Deduplicate PayloadAtEnd against the latest earlier finished, saved step when unchanged.
-            if (stepEntity.PayloadAtEnd != null) {
-                const endSource = this.findPayloadAtEndSource(stepEntity.PayloadAtEnd, stepEntity);
+            // Deduplicate PayloadAtEnd against the latest earlier finished step when unchanged. The source
+            // may still be INSERTing (a fast turn on a slow database); the UPDATE then waits for it, and
+            // stores the end inline after all if that INSERT failed. Requiring a saved source instead made
+            // how much a run stored depend on how quickly the database answered.
+            const inlineEnd = stepEntity.PayloadAtEnd ?? this.pointedPayloadAtEnd(stepEntity);
+            let unsavedEndSource: MJAIAgentRunStepEntityExtended | undefined;
+            if (inlineEnd != null) {
+                const endSource = this.findPayloadAtEndSource(inlineEnd, stepEntity, true);
                 if (endSource) {
                     stepEntity.PayloadAtEnd = null;
                     stepEntity.PayloadAtEndSourceStepID = endSource.ID;
+                    unsavedEndSource = endSource.IsSaved ? undefined : endSource;
                 } else {
+                    stepEntity.PayloadAtEnd = inlineEnd;
                     stepEntity.PayloadAtEndSourceStepID = null;
                 }
             }
@@ -16068,6 +16145,7 @@ The context is now within limits. Please retry your request with the recovered c
             // step after comparing this end, so the saved row must end with it.
             const payloadAtEnd = stepEntity.PayloadAtEnd;
             const payloadAtEndSourceStepID = stepEntity.PayloadAtEndSourceStepID ?? null;
+            this.recordFinishedStepEnd(stepEntity, payloadAtEnd, payloadAtEndSourceStepID);
 
             // Apply to the in-memory entity NOW so the run's Steps array / UI see the terminal state
             // immediately. This in-memory copy can be reverted by the INSERT's post-save reload if the step
@@ -16078,7 +16156,7 @@ The context is now within limits. Please retry your request with the recovered c
             // Fire-and-forget the UPDATE, but re-assert the finalize state and the end AFTER the INSERT (and
             // its reload) lands so the force-persisted UPDATE never writes stale pre-finalize values. The
             // agent flow never blocks on this UPDATE.
-            this.queueStepSave(stepEntity, (s) => {
+            const applyFinalState = (s: MJAIAgentRunStepEntityExtended): void => {
                 if (finalizeOpts.outputData === undefined && existingRawOutputData != null) {
                     s.OutputData = existingRawOutputData;
                 }
@@ -16091,7 +16169,20 @@ The context is now within limits. Please retry your request with the recovered c
                 finalizeAgentRunStep(s, finalizeOpts);
                 s.PayloadAtEnd = payloadAtEnd;
                 s.PayloadAtEndSourceStepID = payloadAtEndSourceStepID;
-            });
+            };
+            if (unsavedEndSource) {
+                this._stepSaveQueue.QueueUpdateAfter(stepEntity, unsavedEndSource, (s) => {
+                    applyFinalState(s as MJAIAgentRunStepEntityExtended);
+                    if (!unsavedEndSource.IsSaved) {
+                        // The source's INSERT failed: the pointer would break its foreign key.
+                        s.PayloadAtEnd = inlineEnd;
+                        s.PayloadAtEndSourceStepID = null;
+                        this.recordFinishedStepEnd(stepEntity, inlineEnd, null);
+                    }
+                });
+            } else {
+                this.queueStepSave(stepEntity, applyFinalState);
+            }
         }
         catch (e) {
             LogError(`Failed to update agent run step record: ${(e as Error)?.message ?? e}`, undefined, e);
@@ -19634,6 +19725,9 @@ The context is now within limits. Please retry your request with the recovered c
                         const payloadAtEndSourceStepId = endSource ? endSource.ID : null;
                         lastStep.PayloadAtEnd = payloadAtEnd;
                         lastStep.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;
+                        if (this._finishedStepEnds.has(lastStep)) {
+                            this.recordFinishedStepEnd(lastStep, payloadAtEnd, payloadAtEndSourceStepId);
+                        }
                         // Queued behind the step's earlier saves, so the saved row ends with this end.
                         this.queueStepSave(lastStep, (s) => {
                             s.PayloadAtEnd = payloadAtEnd;
