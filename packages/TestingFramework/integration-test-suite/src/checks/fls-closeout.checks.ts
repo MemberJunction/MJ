@@ -526,8 +526,19 @@ export async function CheckCo11DatasetItemFilterRefused(ctx: IntegrationCheckCon
 /** One audit row's payload columns. */
 interface AuditRow { ID: string; ChangesJSON?: string; ChangesDescription?: string; FullRecordJSON?: string }
 
-/** The audit row columns CO12 reads. */
+/** The audit row payload columns. */
 const AUDIT_PAYLOAD_FIELDS = ['ID', 'ChangesJSON', 'ChangesDescription', 'FullRecordJSON'] as const;
+
+/**
+ * The columns CO12 and CO19 read from the audit trail: the payload plus `EntityID`.
+ *
+ * `EntityID` is what lets the projection resolve the entity a row is ABOUT. Without it the
+ * projector fails closed and drops every payload column — for any caller who is denied a field
+ * on ANY field-security-enabled entity, not only on the entity under test. A host that enables
+ * field security elsewhere (Collaboration on `MJ: AI Agents`, BizApps Common on its People) gives
+ * the unrestricted writer such a denial, so CO12's control read came back with `ID` alone.
+ */
+export const AUDIT_READ_FIELDS = [...AUDIT_PAYLOAD_FIELDS, 'EntityID'] as const;
 
 /** CO12 — a ViewID-only read of the audit trail projects each row's payload against the entity it is about. */
 export async function CheckCo12RecordChangesViewIDProjected(ctx: IntegrationCheckContext): Promise<void> {
@@ -549,8 +560,9 @@ export async function CheckCo12RecordChangesViewIDProjected(ctx: IntegrationChec
         const read = async (user: UserInfo) => {
             // A fixture view has no saved columns, so a ViewID read would select only the key;
             // name the payload columns explicitly (still a ViewID-only request, no EntityName).
+            // EntityID is selected so each row's payload is projected against its own entity.
             const res = await new RunView().RunView<AuditRow>(
-                { ViewID: view.ID, Fields: [...AUDIT_PAYLOAD_FIELDS], ResultType: 'simple', BypassCache: true }, user);
+                { ViewID: view.ID, Fields: [...AUDIT_READ_FIELDS], ResultType: 'simple', BypassCache: true }, user);
             Assert(res.Success, `CO12: the ViewID read as ${user.Email} failed: ${res.ErrorMessage}`);
             return res.Results;
         };
@@ -575,7 +587,7 @@ async function auditRowCarrying(ctx: IntegrationCheckContext, fx: FlsFixture, ma
         EntityName: RECORD_CHANGES_ENTITY,
         ExtraFilter: `EntityID = '${FlsEntity(ctx).ID}' AND RecordID LIKE '%${fx.FixtureEmployeeID}%' AND Type = 'Update' AND ChangesJSON LIKE '%${marker}%'`,
         // EntityID is selected so the projection can resolve the row's subject; without it the payload fails closed.
-        Fields: [...AUDIT_PAYLOAD_FIELDS, 'EntityID'], OrderBy: 'ChangedAt DESC', ResultType: 'simple', BypassCache: true,
+        Fields: [...AUDIT_READ_FIELDS], OrderBy: 'ChangedAt DESC', ResultType: 'simple', BypassCache: true,
     }, user);
     Assert(res.Success, `CO19: reading the audit trail as ${user.Email} failed: ${res.ErrorMessage}`);
     return res.Results[0];
