@@ -80,6 +80,7 @@ import {
     EvaluateEdgePreDiscoveryHint,
     PayloadManager,
 } from '@memberjunction/ai-agents';
+import { DeterministicBenchmarkPromptParams } from './deterministic-agent-run-data';
 import {
     CalibrateEdgeLogitToConfidence,
     IsEdgePreDiscoveryHintConfident,
@@ -555,6 +556,10 @@ async function runDeterministicScriptedAgent(
             agent,
             conversationMessages: UserTurn(userMessage),
             payload: initialPayload,
+            // Decision discovery would make a model call the script was not written for (see
+            // DeterministicBenchmarkPromptParams); the override is read only from trusted run data.
+            data: { __agentTypePromptParams: DeterministicBenchmarkPromptParams(agent.AgentTypePromptParams) },
+            TrustReservedRunData: true,
             apiKeys: SCRIPTED_API_KEYS,
             CredentialScope: 'RuntimeOnly',
         });
