@@ -59,10 +59,19 @@ export interface CodeExecutionParams {
     /**
      * Whether outbound network access via `fetch()` is permitted inside the sandbox
      * (default: `false` — fail-closed). When enabled, `globalThis.fetch` inside the
-     * isolate delegates safely through the worker host with JSON serialization and
-     * execution-timeout enforcement; direct Node sockets remain blocked.
+     * isolate delegates through an SSRF-guarded host bridge with private/internal
+     * destination blocking, per-hop redirect validation, and execution-timeout
+     * enforcement; direct Node sockets remain blocked.
      */
     networkAccess?: boolean;
+
+    /**
+     * Optional hostname/domain allowlist enforced when `networkAccess` is `true`.
+     * Supports exact hostnames (e.g. `'api.example.com'`) and wildcard subdomains
+     * (e.g. `'*.example.com'`). Private, loopback, link-local, metadata, and internal
+     * destinations are always blocked regardless of this list.
+     */
+    allowedNetworkHosts?: string[];
 
     /**
      * Optional map of bridge handlers to expose to sandbox code as

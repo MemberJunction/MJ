@@ -44,6 +44,7 @@
 import ivm from 'isolated-vm';
 import { CodeExecutionParams, CodeExecutionResult } from './types';
 import { GetLibrarySource, IsModuleAllowed, GetAllowedModuleNames } from './libraries';
+import { ExecuteSandboxFetch } from './networkFetch';
 
 /**
  * Message types for IPC communication with parent process
@@ -205,9 +206,10 @@ async function executeInIsolate(
         `);
 
         // SECURITY: Network access is disabled by default (`networkAccess !== true`).
-        // Only when `params.networkAccess === true` do we expose a host-mediated
-        // `fetch()` wrapper bounded by `timeoutMs`; otherwise `globalThis.fetch` throws
-        // a Security Error synchronously.
+        // Only when `params.networkAccess === true` do we expose an SSRF-guarded,
+        // host-mediated `fetch()` wrapper bounded by `timeoutMs` (blocking private/loopback/
+        // metadata/internal targets and re-validating redirects); otherwise `globalThis.fetch`
+        // throws a Security Error synchronously.
         if (params.networkAccess === true) {
             const hostFetchRef = new ivm.Reference(
                 async (url: string, initJson?: string): Promise<string> => {
@@ -225,21 +227,16 @@ async function executeInIsolate(
                                 body: rawInit.body
                             };
                         }
-                        const response = await globalThis.fetch(url, {
-                            ...parsedInit,
-                            signal: AbortSignal.timeout(timeoutMs)
-                        });
-                        const bodyText = await response.text();
-                        const headers: Record<string, string> = {};
-                        response.headers.forEach((value, key) => {
-                            headers[key] = value;
+                        const response = await ExecuteSandboxFetch(url, parsedInit, {
+                            TimeoutMs: timeoutMs,
+                            AllowedNetworkHosts: params.allowedNetworkHosts
                         });
                         return JSON.stringify({
-                            ok: response.ok,
-                            status: response.status,
-                            statusText: response.statusText,
-                            headers,
-                            bodyText
+                            ok: response.Ok,
+                            status: response.Status,
+                            statusText: response.StatusText,
+                            headers: response.Headers,
+                            bodyText: response.BodyText
                         });
                     } catch (err) {
                         const message = err instanceof Error ? err.message : String(err);

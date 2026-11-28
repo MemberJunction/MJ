@@ -506,7 +506,7 @@ const result = await service.execute({
 ## Sandbox Resource & Network Controls
 
 - `memoryLimitMB` (default `128`): enforces V8 isolate heap sizing inside each worker.
-- `networkAccess` (default `false`, fail-closed): blocks `globalThis.fetch` with a `Security Error` unless explicitly set to `true`, in which case calls are host-mediated with serialized headers/body and execution timeout enforcement while Node socket modules remain blocked.
+- `networkAccess` (default `false`, fail-closed): blocks `globalThis.fetch` with a `Security Error` unless explicitly set to `true`, in which case calls are host-mediated with serialized headers/body, execution timeout enforcement, SSRF protection (`@memberjunction/network-utils` private/loopback/link-local/metadata IP blocking and DNS resolution validation), internal hostname blocking (`.internal`, `.local`, `.svc`, `localhost`, dotless names), manual per-hop redirect re-validation, and optional `allowedNetworkHosts` allowlisting while Node socket modules remain blocked.
 
 ## Limitations
 
