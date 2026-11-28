@@ -231,6 +231,25 @@ Parse, transform, aggregate, and explore structured data.
 | `Explore Database Schema` | `ExploreDatabaseSchemaAction` | Retrieve entity metadata and schema information |
 | `Run Ad-hoc Query` | `RunAdhocQueryAction` | Execute ad-hoc SQL queries against entity data |
 
+### Semantic Graph & Canon (3 actions)
+
+Retrieve governed Canon/semantic graph context, discover weighted paths, and propose domain clusters.
+
+| Registration Name | Class | Description |
+|---|---|---|
+| `Get Graph Context` | `GetGraphContextAction` | Resolve concepts from a `Question` or `Seeds` and return a bounded permission-checked subgraph + prompt text; logs non-blocking gap alerts on `NO_MATCH` / `AMBIGUOUS_CONCEPT` |
+| `Find Graph Path` | `FindGraphPathAction` | Find bounded weighted paths between two concepts or entity records in a semantic graph |
+| `Propose Canon Domains` | `ProposeCanonDomainsAction` | Group entities into candidate business domains by community detection (`DryRun` by default) |
+
+#### Gap Alerts (`Get Graph Context`)
+
+When `Get Graph Context` resolves to `NO_MATCH` or `AMBIGUOUS_CONCEPT`, it records a fault-isolated `MJ: Audit Logs` entry (using the seeded `Graph Context No Match` or `Graph Context Ambiguous Concept` `MJ: Audit Log Types` from `metadata/audit-log-types/.canon-gap-alert-audit-types.json`) so knowledge stewards can query unanswered or ambiguous questions via `RunView`:
+
+- **`EntityID` / `RecordID`**: References the queried `MJ: Graphs` record (`graph.ID`).
+- **`UserID`**: The calling `ContextUser.ID` (persisted via `UserCache.Instance.GetSystemUser()` when available so non-admin callers never hit audit write denials).
+- **`Details` JSON**: `{ graphName, question, resolution, candidates, userId }`.
+- **Matched (`SUCCESS`) & Fault Isolation**: Emits nothing when concepts resolve cleanly (`SUCCESS`), and logs a warning via `LogWarning` without altering or failing the action response if metadata lookup or audit persistence fails.
+
 ### File Operations (8 actions)
 
 Document generation, parsing, compression, and spreadsheet I/O.

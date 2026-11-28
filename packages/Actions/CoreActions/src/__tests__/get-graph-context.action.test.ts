@@ -3,18 +3,50 @@
  * dependencies) are stubbed with spies and the tests check what the action asks of them and returns.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
-import type { RunActionParams } from '@memberjunction/actions-base';
+import {
+    AuditLogTypeInfo,
+    BaseEntity,
+    BaseEntityResult,
+    CompositeKey,
+    EntityInfo,
+    ProviderBase,
+    RegisterLogSink,
+    UserInfo,
+    type DatasetResultType,
+    type DatasetStatusResultType,
+    type EntityRecordNameResult,
+    type GetEntityObjectOptions,
+    type ILocalStorageProvider,
+    type IMetadataProvider,
+    type LogEntry,
+    type PotentialDuplicateResponse,
+    type ProviderType,
+    type RecordDependency,
+    type RecordMergeResult,
+    type RunQueryResult,
+    type RunViewResult,
+    type ScoredCandidate,
+    type TransactionGroupBase,
+} from '@memberjunction/core';
+import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
 import {
     CanonGraphEngine,
     GraphEngine,
+    MJAuditLogEntity,
+    MJGraphConceptEntity,
     type ConceptMatch,
     type ConceptResolution,
     type GraphNodeView,
     type GraphSubgraph,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
-import { GetGraphContextAction, type GetGraphContextActionResult } from '../custom/data/get-graph-context.action';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+    GRAPH_CONTEXT_AMBIGUOUS_AUDIT_TYPE,
+    GRAPH_CONTEXT_NO_MATCH_AUDIT_TYPE,
+    GetGraphContextAction,
+    type GetGraphContextActionResult,
+} from '../custom/data/get-graph-context.action';
 
 const caller = { ID: 'u-1', Name: 'User 1', UserRoles: [{ UserID: 'u-1', RoleID: 'r-1', Role: 'Analyst' }] } as unknown as UserInfo;
 const canon = { ID: 'g-canon', Name: 'MJ Canon', Status: 'Active', LoadMode: 'Preload' } as unknown as MJGraphEntity;
@@ -147,5 +179,410 @@ describe('GetGraphContextAction', () => {
         const result = await run([]);
         expect(result.Success).toBe(false);
         expect(result.ResultCode).toBe('MISSING_PARAMETER');
+    });
+
+    describe('gap alert audit logging', () => {
+        const noMatchTypeId = 'F2E5EE87-3E3D-457C-A2EB-C9A6F1159FAE';
+        const ambiguousTypeId = '92ECF642-462D-4795-B38E-73645C92F77E';
+        const graphsEntityId = 'E1000001-0000-4000-8000-000000000001';
+        const auditLogsEntityId = 'E1000002-0000-4000-8000-000000000002';
+        const conceptsEntityId = 'E1000003-0000-4000-8000-000000000003';
+
+        type GapAlertParamValue = string | number | boolean | string[];
+
+        interface ParsedGapAlertCandidate {
+            Name: string;
+            RecordID: string;
+            Description: string | null;
+            Score: number;
+        }
+
+        interface ParsedGapAlertDetails {
+            graphName: string;
+            question: string | null;
+            resolution: 'NO_MATCH' | 'AMBIGUOUS_CONCEPT';
+            candidates: ParsedGapAlertCandidate[];
+            userId: string;
+        }
+
+        interface CapturedAuditRow {
+            UserID?: string;
+            AuditLogTypeID?: string;
+            Status?: string;
+            EntityID?: string | null;
+            RecordID?: string | null;
+            Description?: string | null;
+            Details?: string | null;
+            NewRecordCalled: boolean;
+            SaveCalled: boolean;
+            WriterUser?: UserInfo;
+        }
+
+        const auditLogsEntityInfo = new EntityInfo({
+            ID: auditLogsEntityId,
+            Name: 'MJ: Audit Logs',
+            EntityFields: [
+                { ID: 'A1', EntityID: auditLogsEntityId, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'A2', EntityID: auditLogsEntityId, Name: 'UserID', Type: 'uniqueidentifier', Sequence: 2 },
+                { ID: 'A3', EntityID: auditLogsEntityId, Name: 'AuditLogTypeID', Type: 'uniqueidentifier', Sequence: 3 },
+                { ID: 'A4', EntityID: auditLogsEntityId, Name: 'Status', Type: 'nvarchar', Sequence: 4 },
+                { ID: 'A5', EntityID: auditLogsEntityId, Name: 'EntityID', Type: 'uniqueidentifier', Sequence: 5 },
+                { ID: 'A6', EntityID: auditLogsEntityId, Name: 'RecordID', Type: 'nvarchar', Sequence: 6 },
+                { ID: 'A7', EntityID: auditLogsEntityId, Name: 'Description', Type: 'nvarchar', Sequence: 7 },
+                { ID: 'A8', EntityID: auditLogsEntityId, Name: 'Details', Type: 'nvarchar', Sequence: 8 },
+            ],
+        });
+
+        const graphConceptsEntityInfo = new EntityInfo({
+            ID: conceptsEntityId,
+            Name: 'MJ: Graph Concepts',
+            EntityFields: [
+                { ID: 'C1', EntityID: conceptsEntityId, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'C2', EntityID: conceptsEntityId, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 },
+                { ID: 'C3', EntityID: conceptsEntityId, Name: 'Name', Type: 'nvarchar', Sequence: 3 },
+                { ID: 'C4', EntityID: conceptsEntityId, Name: 'Status', Type: 'nvarchar', Sequence: 4 },
+            ],
+        });
+
+        class TestAuditMetadataProvider extends ProviderBase {
+            private readonly auditTypesList: AuditLogTypeInfo[];
+            private readonly graphsEntity: EntityInfo;
+            private readonly createAuditEntity: (entityName: string, writer?: UserInfo) => Promise<MJAuditLogEntity>;
+
+            constructor(
+                auditTypes: AuditLogTypeInfo[],
+                graphsEntity: EntityInfo,
+                createAuditEntity: (entityName: string, writer?: UserInfo) => Promise<MJAuditLogEntity>,
+            ) {
+                super();
+                this.auditTypesList = auditTypes;
+                this.graphsEntity = graphsEntity;
+                this.createAuditEntity = createAuditEntity;
+            }
+
+            public override get AuditLogTypes(): AuditLogTypeInfo[] {
+                return this.auditTypesList;
+            }
+
+            public override EntityByName(entityName: string): EntityInfo | undefined {
+                return entityName === 'MJ: Graphs' ? this.graphsEntity : undefined;
+            }
+
+            public override async GetEntityObject<T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T>;
+            public override async GetEntityObject<T extends BaseEntity>(entityName: string, options: GetEntityObjectOptions, contextUser?: UserInfo): Promise<T>;
+            public override async GetEntityObject<T extends BaseEntity>(entityName: string, loadKey: CompositeKey, contextUser?: UserInfo): Promise<T>;
+            public override async GetEntityObject<T extends BaseEntity>(
+                entityName: string,
+                loadKeyOrOptionsOrContextUser?: CompositeKey | GetEntityObjectOptions | UserInfo,
+                contextUser?: UserInfo,
+            ): Promise<T> {
+                const writer =
+                    loadKeyOrOptionsOrContextUser instanceof CompositeKey ||
+                    (loadKeyOrOptionsOrContextUser != null && 'SkipNewRecord' in loadKeyOrOptionsOrContextUser)
+                        ? contextUser
+                        : loadKeyOrOptionsOrContextUser;
+                const entity = await this.createAuditEntity(entityName, writer);
+                return entity as BaseEntity as T;
+            }
+
+            public get ProviderType(): ProviderType {
+                return 'Database';
+            }
+            public get DatabaseConnection(): null {
+                return null;
+            }
+            public get InstanceConnectionString(): string {
+                return '';
+            }
+            public get LocalStorageProvider(): ILocalStorageProvider {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected get AllowRefresh(): boolean {
+                return false;
+            }
+            protected get Metadata(): IMetadataProvider {
+                return this;
+            }
+            protected InternalGetEntityRecordName(): Promise<string> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public GetRecordFavoriteStatus(): Promise<boolean> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public SetRecordFavoriteStatus(): Promise<void> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected InternalRunView<T>(): Promise<RunViewResult<T>> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected InternalRunViews<T>(): Promise<RunViewResult<T>[]> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected InternalRunQuery(): Promise<RunQueryResult> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected InternalRunQueries(): Promise<RunQueryResult[]> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected InternalExecuteQueryFromSpec(): Promise<RunQueryResult> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            protected GetCurrentUser(): Promise<UserInfo> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public GetRecordDependencies(): Promise<RecordDependency[]> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public GetRecordDuplicates(): Promise<PotentialDuplicateResponse> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public MergeRecords(): Promise<RecordMergeResult> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public GetDatasetByName(): Promise<DatasetResultType> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public GetDatasetStatusByName(): Promise<DatasetStatusResultType> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+            public CreateTransactionGroup(): Promise<TransactionGroupBase> {
+                throw new Error('TestAuditMetadataProvider: not used');
+            }
+        }
+
+        function createAuditProvider(options?: {
+            auditTypes?: AuditLogTypeInfo[];
+            saveResult?: boolean;
+            saveError?: Error;
+            getEntityError?: Error;
+            completeMessage?: string;
+        }): { provider: IMetadataProvider; savedRows: CapturedAuditRow[]; getEntitySpy: ReturnType<typeof vi.spyOn> } {
+            const savedRows: CapturedAuditRow[] = [];
+            const auditTypes = options?.auditTypes ?? [
+                new AuditLogTypeInfo({ ID: noMatchTypeId, Name: GRAPH_CONTEXT_NO_MATCH_AUDIT_TYPE, Description: 'No match gap alert' }),
+                new AuditLogTypeInfo({ ID: ambiguousTypeId, Name: GRAPH_CONTEXT_AMBIGUOUS_AUDIT_TYPE, Description: 'Ambiguous concept gap alert' }),
+            ];
+            const graphsEntity = new EntityInfo({ ID: graphsEntityId, Name: 'MJ: Graphs' });
+
+            const provider = new TestAuditMetadataProvider(auditTypes, graphsEntity, async (_entityName, writer) => {
+                if (options?.getEntityError) {
+                    throw options.getEntityError;
+                }
+                const auditLog = new MJAuditLogEntity(auditLogsEntityInfo);
+                let newRecordCalled = false;
+                let saveCalled = false;
+                const origNewRecord = auditLog.NewRecord.bind(auditLog);
+                vi.spyOn(auditLog, 'NewRecord').mockImplementation(() => {
+                    newRecordCalled = true;
+                    return origNewRecord();
+                });
+                const failedSaveResult = new BaseEntityResult(false, options?.completeMessage ?? 'save failed');
+                vi.spyOn(auditLog, 'LatestResult', 'get').mockReturnValue(failedSaveResult);
+                vi.spyOn(auditLog, 'Save').mockImplementation(async () => {
+                    saveCalled = true;
+                    if (options?.saveError) {
+                        throw options.saveError;
+                    }
+                    if (options?.saveResult === false) {
+                        return false;
+                    }
+                    savedRows.push({
+                        UserID: auditLog.UserID,
+                        AuditLogTypeID: auditLog.AuditLogTypeID,
+                        Status: auditLog.Status,
+                        EntityID: auditLog.EntityID,
+                        RecordID: auditLog.RecordID,
+                        Description: auditLog.Description,
+                        Details: auditLog.Details,
+                        NewRecordCalled: newRecordCalled,
+                        SaveCalled: saveCalled,
+                        WriterUser: writer,
+                    });
+                    return true;
+                });
+                return auditLog;
+            });
+
+            const getEntitySpy = vi.spyOn(provider, 'GetEntityObject');
+            return { provider, savedRows, getEntitySpy };
+        }
+
+        function runWithProvider(
+            params: Array<{ Name: string; Value: GapAlertParamValue }>,
+            provider: IMetadataProvider | undefined,
+        ): Promise<GetGraphContextActionResult> {
+            const actionParams = new RunActionParams();
+            actionParams.ContextUser = caller;
+            actionParams.Provider = provider;
+            actionParams.Params = params.map((p) => {
+                const param = new ActionParam();
+                param.Name = p.Name;
+                param.Value = p.Value;
+                param.Type = 'Input';
+                return param;
+            });
+            return new TestableGetGraphContextAction().RunForTest(actionParams);
+        }
+
+        async function captureWarnings(fn: () => Promise<GetGraphContextActionResult>): Promise<{ result: GetGraphContextActionResult; warnings: LogEntry[] }> {
+            const warnings: LogEntry[] = [];
+            const unsubscribe = RegisterLogSink((entry) => {
+                if (entry.severity === 'warning') {
+                    warnings.push(entry);
+                }
+            });
+            try {
+                const result = await fn();
+                return { result, warnings };
+            } finally {
+                unsubscribe();
+            }
+        }
+
+        it('logs a Graph Context No Match audit row with full payload structure on NO_MATCH', async () => {
+            const systemUser = new UserInfo(null, { ID: 'sys-1', Name: 'System' });
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
+            resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
+            const { provider, savedRows } = createAuditProvider();
+
+            const result = await runWithProvider([{ Name: 'Question', Value: 'What is Net Churn Velocity?' }], provider);
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(savedRows).toHaveLength(1);
+            const row = savedRows[0];
+            expect(row.NewRecordCalled).toBe(true);
+            expect(row.SaveCalled).toBe(true);
+            expect(row.WriterUser).toBe(systemUser);
+            expect(row.UserID).toBe(caller.ID);
+            expect(row.AuditLogTypeID).toBe(noMatchTypeId);
+            expect(row.Status).toBe('Success');
+            expect(row.EntityID).toBe(graphsEntityId);
+            expect(row.RecordID).toBe(canon.ID);
+            expect(row.Description).toContain('NO_MATCH');
+            expect(row.Description).toContain('MJ Canon');
+            const details = JSON.parse(row.Details ?? '{}') as ParsedGapAlertDetails;
+            expect(details).toEqual({
+                graphName: 'MJ Canon',
+                question: 'What is Net Churn Velocity?',
+                resolution: 'NO_MATCH',
+                candidates: [],
+                userId: caller.ID,
+            });
+        });
+
+        it('logs a Graph Context Ambiguous Concept audit row with candidates on AMBIGUOUS_CONCEPT', async () => {
+            vi.spyOn(UserCache.Instance, 'UserByID').mockReturnValue(undefined);
+            const candidates = [match(concept, 0.9, 'Partial'), match(openOrders, 0.9, 'Partial')];
+            resolveSpy.mockResolvedValue({ Status: 'Ambiguous', Matches: candidates, Candidates: candidates });
+            const { provider, savedRows } = createAuditProvider();
+
+            const result = await runWithProvider([{ Name: 'Question', Value: 'open' }], provider);
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('AMBIGUOUS_CONCEPT');
+            expect(savedRows).toHaveLength(1);
+            const row = savedRows[0];
+            expect(row.WriterUser).toBe(caller);
+            expect(row.UserID).toBe(caller.ID);
+            expect(row.AuditLogTypeID).toBe(ambiguousTypeId);
+            expect(row.Status).toBe('Success');
+            expect(row.EntityID).toBe(graphsEntityId);
+            expect(row.RecordID).toBe(canon.ID);
+            const details = JSON.parse(row.Details ?? '{}') as ParsedGapAlertDetails;
+            expect(details).toEqual({
+                graphName: 'MJ Canon',
+                question: 'open',
+                resolution: 'AMBIGUOUS_CONCEPT',
+                candidates: [
+                    { Name: 'Open AR', RecordID: 'c-open-ar', Description: 'Unpaid invoices', Score: 0.9 },
+                    { Name: 'Open Orders', RecordID: 'c-open-orders', Description: null, Score: 0.9 },
+                ],
+                userId: caller.ID,
+            });
+        });
+
+        it('emits nothing to MJ: Audit Logs when the question resolves to a normal match', async () => {
+            const { provider, savedRows, getEntitySpy } = createAuditProvider();
+
+            const result = await runWithProvider([{ Name: 'Question', Value: 'What is Open AR?' }], provider);
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('SUCCESS');
+            expect(result.Resolution).toBe('Matched');
+            expect(getEntitySpy).not.toHaveBeenCalled();
+            expect(savedRows).toHaveLength(0);
+        });
+
+        it('logs question as null when NO_MATCH occurs from explicit Seeds without Question', async () => {
+            const hiddenConcept = new MJGraphConceptEntity(graphConceptsEntityInfo);
+            hiddenConcept.ID = '33333333-3333-4333-8333-333333333333';
+            hiddenConcept.GraphID = 'g-canon';
+            hiddenConcept.Name = 'Hidden';
+            hiddenConcept.Status = 'Deprecated';
+            vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([hiddenConcept]);
+            const { provider, savedRows } = createAuditProvider();
+
+            const result = await runWithProvider([{ Name: 'Seeds', Value: ['33333333-3333-4333-8333-333333333333'] }], provider);
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(savedRows).toHaveLength(1);
+            const details = JSON.parse(savedRows[0].Details ?? '{}') as ParsedGapAlertDetails;
+            expect(details.question).toBeNull();
+            expect(details.resolution).toBe('NO_MATCH');
+            expect(details.userId).toBe(caller.ID);
+        });
+
+        it('succeeds normally and logs a warning when Audit Log Save throws', async () => {
+            resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
+            const { provider, savedRows } = createAuditProvider({ saveError: new Error('DB timeout during audit write') });
+            const { result, warnings } = await captureWarnings(() => runWithProvider([{ Name: 'Question', Value: 'unknown metric' }], provider));
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(result.NodeCount).toBe(0);
+            expect(savedRows).toHaveLength(0);
+            expect(warnings.some((w) => w.message.includes('DB timeout during audit write'))).toBe(true);
+        });
+
+        it('succeeds normally and logs a warning when Audit Log Save returns false', async () => {
+            resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
+            const { provider, savedRows } = createAuditProvider({ saveResult: false, completeMessage: 'RLS permission denied' });
+            const { result, warnings } = await captureWarnings(() => runWithProvider([{ Name: 'Question', Value: 'unknown policy' }], provider));
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(savedRows).toHaveLength(0);
+            expect(warnings.some((w) => w.message.includes('RLS permission denied'))).toBe(true);
+        });
+
+        it('succeeds normally and logs a warning when AuditLogType metadata is missing', async () => {
+            resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
+            const { provider, getEntitySpy } = createAuditProvider({ auditTypes: [] });
+            const { result, warnings } = await captureWarnings(() => runWithProvider([{ Name: 'Question', Value: 'unseeded type test' }], provider));
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(getEntitySpy).not.toHaveBeenCalled();
+            expect(warnings.some((w) => w.message.includes('not seeded in metadata'))).toBe(true);
+        });
+
+        it('succeeds normally and logs a warning when GetEntityObject throws', async () => {
+            resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
+            const { provider, savedRows } = createAuditProvider({ getEntityError: new Error('metadata cache corrupt') });
+            const { result, warnings } = await captureWarnings(() => runWithProvider([{ Name: 'Question', Value: 'entity error test' }], provider));
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(savedRows).toHaveLength(0);
+            expect(warnings.some((w) => w.message.includes('metadata cache corrupt'))).toBe(true);
+        });
     });
 });

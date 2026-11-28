@@ -1,0 +1,32 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Context No Match",
+      "Description": "Logged non-blockingly when Get Graph Context resolves with NO_MATCH so knowledge stewards can review unanswered questions and missing Canon concepts. EntityID/RecordID reference the queried MJ: Graphs row; Details JSON carries graphName, question, resolution, candidates, and userId.",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "F2E5EE87-3E3D-457C-A2EB-C9A6F1159FAE"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T20:40:22.208Z",
+      "checksum": "74c67752b2fa7f64b463c720948aa0eca46eeb7b3790afe5ec2a205d60c332bc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Graph Context Ambiguous Concept",
+      "Description": "Logged non-blockingly when Get Graph Context resolves with AMBIGUOUS_CONCEPT so knowledge stewards can disambiguate overlapping Canon concepts or synonyms. EntityID/RecordID reference the queried MJ: Graphs row; Details JSON carries graphName, question, resolution, candidates, and userId.",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "92ECF642-462D-4795-B38E-73645C92F77E"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T20:40:22.222Z",
+      "checksum": "b22b530533a746543df07031e447b6423142b58919deafff89abc519d310018b"
+    }
+  }
+]
