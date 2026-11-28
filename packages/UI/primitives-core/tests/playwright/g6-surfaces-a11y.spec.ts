@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { dirname, resolve } from 'node:path';
@@ -12,6 +12,26 @@ const artifactsDir = resolve(here, '__artifacts__');
 
 let server: Server;
 let baseUrl = '';
+
+function attachPageDiagnostics(page: Page): { pageErrors: string[]; consoleErrors: string[] } {
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      consoleErrors.push(`HTTP ${res.status()} ${res.url()}`);
+    }
+  });
+  page.on('requestfailed', (req) => {
+    consoleErrors.push(`Request failed: ${req.url()} (${req.failure()?.errorText ?? 'unknown'})`);
+  });
+  return { pageErrors, consoleErrors };
+}
 
 test.describe('Gate G6 — Playwright + @axe-core/playwright across Angular, Web React, and ComponentSpec', () => {
   test.beforeAll(async () => {
@@ -44,6 +64,11 @@ test.describe('Gate G6 — Playwright + @axe-core/playwright across Angular, Web
         res.end(bundleJs);
         return;
       }
+      if (url === '/favicon.ico') {
+        res.writeHead(204, { 'content-length': '0' });
+        res.end();
+        return;
+      }
       res.writeHead(404);
       res.end('Not found');
     });
@@ -68,14 +93,7 @@ test.describe('Gate G6 — Playwright + @axe-core/playwright across Angular, Web
   test('verifies 0 pageErrors, 0 consoleErrors, 0 axe violations (light + dark), roving keyboard, Tier 3 isolation, and screenshots', async ({
     page,
   }) => {
-    const pageErrors: string[] = [];
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        consoleErrors.push(msg.text());
-      }
-    });
+    const { pageErrors, consoleErrors } = attachPageDiagnostics(page);
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
@@ -159,14 +177,7 @@ test.describe('Gate G6 — Playwright + @axe-core/playwright across Angular, Web
       viewport: { width: 390, height: 844 },
     });
     const page = await context.newPage();
-    const pageErrors: string[] = [];
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        consoleErrors.push(msg.text());
-      }
-    });
+    const { pageErrors, consoleErrors } = attachPageDiagnostics(page);
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('body[data-harness-ready="true"]');
