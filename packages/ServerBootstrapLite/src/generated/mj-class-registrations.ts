@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (542 classes)
+// @memberjunction/core-entities (543 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -245,6 +245,7 @@ import {
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
     GraphConceptProvenancePolicy,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1778,6 +1779,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
     GraphConceptProvenancePolicy,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1893,11 +1895,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJArchiveConfigurationEntityEntity,
     MJArchiveRunDetailEntity,
     MJArchiveRunEntity,
-    MJArtifactEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJArtifactEntity,
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
@@ -2097,11 +2099,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJIntegrationObjectFieldEntity,
     MJIntegrationSourceTypeEntity,
     MJIntegrationURLFormatEntity,
-    MJInteractionEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJInteractionEntity,
     MJInteractionEventEntity,
     MJInteractionLinkEntity,
     MJInteractionOfferEntity,
@@ -2301,11 +2303,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueTransportEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
-    MJvwLatestFeatureValuesEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -2505,11 +2507,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     SqlWhereClauseValidator,
     SubsetOfEntityFieldsValidator,
     RecordCloneDescribeServerOperation,
-    RecordCloneExecuteServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    RecordCloneExecuteServerOperation,
     RecordCloneGetLineageServerOperation,
     RecordClonePlanServerOperation,
     RecordComparisonCompareServerOperation,
@@ -2709,11 +2711,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJCommentEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
-    MJConversationDetailAttachmentEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
     MJConversationEntityServer,
     MJDashboardEntityServer,
@@ -2913,11 +2915,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ManageMyEmailInboxAction,
     MaterializeListFromViewAction,
     ModifyDocumentSectionAction,
-    ModifyFormContributionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ModifyFormContributionAction,
     ModifyInteractiveFormAction,
     MoveListMembersAction,
     MoveObjectAction,
@@ -3069,7 +3071,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1334;
+export const CLASS_REGISTRATIONS_COUNT = 1335;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

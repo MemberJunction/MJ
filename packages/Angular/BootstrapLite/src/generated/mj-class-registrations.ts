@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (542 classes)
+// @memberjunction/core-entities (543 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -57,6 +57,7 @@ import {
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
     GraphConceptProvenancePolicy,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -864,6 +865,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
     GraphConceptProvenancePolicy,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1031,11 +1033,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationSuppressionPolicyEntity,
     MJCompanyEntity,
     MJCompanyIntegrationEntity,
-    MJCompanyIntegrationEntityMapEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCompanyIntegrationEntityMapEntity,
     MJCompanyIntegrationFieldMapEntity,
     MJCompanyIntegrationObjectEntity,
     MJCompanyIntegrationObjectFieldEntity,
@@ -1235,11 +1237,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJOAuthAuthorizationStateEntity,
     MJOAuthClientRegistrationEntity,
     MJOAuthTokenEntity,
-    MJOpenAppDependencyEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJOpenAppDependencyEntity,
     MJOpenAppEntity,
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
@@ -1439,11 +1441,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MarkdownArtifactViewerComponent,
     PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
-    SpreadsheetArtifactViewerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    SpreadsheetArtifactViewerComponent,
     SvgArtifactViewerComponent,
     VideoArtifactViewerComponent,
     VideoProductionViewerComponent,
@@ -1586,7 +1588,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 728;
+export const CLASS_REGISTRATIONS_COUNT = 729;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
