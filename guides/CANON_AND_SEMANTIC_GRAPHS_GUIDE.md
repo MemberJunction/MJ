@@ -314,3 +314,24 @@ other surface or agent tool can call it the same way.
   (content-pipeline engine), `SharedConceptEdgeProvider.test.ts`, `RecordRelations.test.ts`,
   `GraphAccessPolicy.test.ts` (core-entities), `artifact-related-panel.test.ts`,
   `doc-record-link.util.test.ts`, `artifact-link-trigger.provider.test.ts` (ng-artifacts).
+
+---
+
+## 8. Wave 0.2 Canon Metadata (`AuthoritativeFor`, Graph Permissions, D4, D30)
+
+Wave 0.2 seeds the governance, access-control, and autonomy baseline metadata required by the Canon Unified Plan ([`plans/canon-factory-run.md`](../plans/canon-factory-run.md)):
+
+- **`AuthoritativeFor` Edge Type (D17)**:
+  - Seeded in [`metadata/graph-edge-types/.graph-edge-types.json`](../metadata/graph-edge-types/.graph-edge-types.json) (`IsDirected: true`, `AllowStored: true`, `GraphID: null`, inverse `HasAuthoritativeSource`).
+  - Endpoints in [`metadata/graph-edge-type-endpoints/.graph-edge-type-endpoints.json`](../metadata/graph-edge-type-endpoints/.graph-edge-type-endpoints.json) allow `MJ: Content Sources` and `MJ: Content Items` on `Source` targeting `MJ: Graph Concepts` on `Target`.
+- **Graph Permission Domain (D3)**:
+  - Registered in [`metadata/permission-domains/.permission-domains.json`](../metadata/permission-domains/.permission-domains.json) (`Name: "Graph Permissions"`, `ProviderClassName: "MJGraphPermissionProvider"`, `SupportedGranteeTypes: "User,Role"`, `SupportedActions: "Read,Execute,Admin"`).
+  - Implemented by [`GraphPermissionProvider`](../packages/MJCoreEntities/src/custom/PermissionProviders/GraphPermissionProvider.ts), which evaluates `MJ: Graph Permissions` grants (`None` → `[]`, `Read` → `['Read']`, `Use` → `['Read','Execute']`, `Approve` → `['Read','Execute','Admin']`) over `UserID` and `RoleID`.
+- **D4 Default Grants & Fail-Closed New Graphs**:
+  - [`metadata/graph-permissions/.graph-permissions.json`](../metadata/graph-permissions/.graph-permissions.json) grants the `UI` role `Read` on `MJ Canon`.
+  - [`metadata/row-level-security-filters/.graph-rls-filters.json`](../metadata/row-level-security-filters/.graph-rls-filters.json) defines `UI: Accessible Graphs` (bound via [`metadata/entity-permissions/.canon-graph-permissions.json`](../metadata/entity-permissions/.canon-graph-permissions.json) to `MJ: Graphs` for the `UI` role), ensuring `MJ Canon` and the 5 graph reference type tables (`MJ: Graph Types`, `MJ: Graph Concept Types`, `MJ: Graph Authority Tiers`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`) remain readable while newly created graphs grant nothing until an explicit `Read`/`Use`/`Approve` `GraphPermission` row exists.
+- **D30 Autonomy Defaults (`Knowledge Hub`)**:
+  - [`metadata/application-settings/.canon-autonomy-settings.json`](../metadata/application-settings/.canon-autonomy-settings.json) initializes `canon.autonomy.defaultMode`, `canon.autonomy.classes`, all concept classes (`canon.autonomy.class.concept.*`), and all proposal classes (`canon.autonomy.class.proposal.*`) to `Review`, while keeping all autonomous/background controls (`policyApprovalEnabled`, `aiReviewerApprovalEnabled`, `publishNonHumanApprovals`, `randomHoldoutEnabled`, `dreamingEnabled`, `harnessRefinerEnabled`, `contextResolverEnabled`, `retrospectiveProposalsEnabled`) switched `false`.
+- **Verification**:
+  - Unit: [`GraphEdgeTypeRegistry.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/GraphEdgeTypeRegistry.test.ts), [`GraphPermissionProvider.test.ts`](../packages/MJCoreEntities/src/__tests__/PermissionProviders/GraphPermissionProvider.test.ts), and [`canonWave02Metadata.test.ts`](../packages/MJCoreEntities/src/__tests__/canonWave02Metadata.test.ts).
+  - Integration: [`canon-wave02-metadata.check.mjs`](../packages/IntegrationTests/checks/canon-wave02-metadata.check.mjs) against both SQL Server and PostgreSQL.
