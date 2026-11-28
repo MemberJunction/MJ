@@ -140,12 +140,14 @@ export class MJActionEntityServer extends MJActionEntityExtended {
     /**
      * Enforces server-side code approval stamping and invalidation for both `'Generated'` and
      * `'Runtime'` actions:
-     * 1. Any edit to `Code` or `UserPrompt` (or freshly generated code) resets
-     *    `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` / `CodeApprovedAt`,
-     *    taking precedence even if the caller also set `CodeApprovalStatus = 'Approved'` in the same Save().
-     * 2. A transition to `CodeApprovalStatus = 'Approved'` without a `Code`/`UserPrompt` edit stamps
-     *    `CodeApprovedByUserID = ContextCurrentUser.ID` and `CodeApprovedAt = new Date()` server-side
-     *    (ignoring any client-supplied stamp values and requiring an authenticated `ContextCurrentUser`).
+     * 1. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
+     *    `Code` or `UserPrompt` forces `CodeApprovalStatus = 'Pending'` and clears
+     *    `CodeApprovedByUserID` / `CodeApprovedAt`, taking precedence even if the caller also set
+     *    `CodeApprovalStatus = 'Approved'` in the same Save().
+     * 2. A transition to `CodeApprovalStatus = 'Approved'` on an existing saved action without a
+     *    `Code`/`UserPrompt` edit stamps `CodeApprovedByUserID = ContextCurrentUser.ID` and
+     *    `CodeApprovedAt = new Date()` server-side (ignoring any client-supplied stamp values and
+     *    requiring an authenticated `ContextCurrentUser`).
      * 3. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
      */
     protected async applyCodeApprovalRules(newCodeGenerated: boolean): Promise<void> {
@@ -159,9 +161,12 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         const statusField = this.GetFieldByName('CodeApprovalStatus');
         const stored = this.IsSaved ? await this.readStoredCodeApproval() : null;
 
+        // Newly created Generated/Runtime actions (even with CodeLocked=true or pre-populated
+        // Code) must enter as 'Pending' rather than being self-approved in the creation Save().
         const codeOrPromptEdited =
             newCodeGenerated ||
-            Boolean(this.IsSaved && (codeField?.Dirty || userPromptField?.Dirty));
+            !this.IsSaved ||
+            Boolean(codeField?.Dirty || userPromptField?.Dirty);
 
         if (codeOrPromptEdited) {
             this.CodeApprovalStatus = 'Pending';
@@ -184,7 +189,7 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             return;
         }
 
-        if (this.CodeApprovalStatus === 'Pending') {
+        if (this.CodeApprovalStatus !== 'Approved') {
             this.CodeApprovedByUserID = null;
             this.CodeApprovedAt = null;
             return;

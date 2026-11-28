@@ -219,4 +219,62 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
         expect(action.CodeApprovedByUserID).toBe('original-approver');
         expect(action.CodeApprovedAt?.toISOString()).toBe(originalDate.toISOString());
     });
+
+    it('forces CodeApprovalStatus=Pending on brand-new Generated action with CodeLocked=true even if Approved is requested in creation Save()', async () => {
+        action.IsSaved = false;
+        action.Type = 'Generated';
+        action.CodeLocked = true;
+        action.Code = 'return { Success: true };';
+        action.UserPrompt = 'Pre-written locked code';
+        action.CodeApprovalStatus = 'Approved';
+        action.CodeApprovedByUserID = 'creator-user';
+        action.CodeApprovedAt = new Date('2026-01-01T00:00:00Z');
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('forces CodeApprovalStatus=Pending on brand-new Runtime action created with Code and CodeApprovalStatus=Approved in the same Save()', async () => {
+        action.IsSaved = false;
+        action.Type = 'Runtime';
+        action.Code = 'return { ok: true };';
+        action.CodeApprovalStatus = 'Approved';
+        action.CodeApprovedByUserID = 'creator-user';
+        action.CodeApprovedAt = new Date('2026-01-01T00:00:00Z');
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('forces CodeApprovalStatus=Pending on brand-new Generated action (CodeLocked=false) with pre-populated Code when Approved is requested in creation Save()', async () => {
+        action.IsSaved = false;
+        action.Type = 'Generated';
+        action.CodeLocked = false;
+        action.Code = 'return { cloned: true };';
+        action.CodeApprovalStatus = 'Approved';
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('clears CodeApprovedByUserID and CodeApprovedAt when an Approved action is transitioned to Rejected', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Rejected';
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Rejected');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
 });
