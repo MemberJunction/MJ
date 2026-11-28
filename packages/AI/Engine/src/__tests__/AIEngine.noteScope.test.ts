@@ -31,17 +31,7 @@ class ScopeTestAIEngine extends AIEngine {
         topK: number = 10,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): NoteMatchResult[] {
-        return (
-            this as unknown as {
-                fallbackGetNotesFromCache: (
-                    agentId?: string,
-                    userId?: string,
-                    companyId?: string,
-                    topK?: number,
-                    additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
-                ) => NoteMatchResult[];
-            }
-        ).fallbackGetNotesFromCache(agentId, userId, companyId, topK, additionalFilter);
+        return this.fallbackGetNotesFromCache(agentId, userId, companyId, topK, additionalFilter);
     }
 }
 

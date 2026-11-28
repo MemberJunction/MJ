@@ -1581,7 +1581,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * Fallback method to get notes from cache when vector service is unavailable.
      * Returns notes filtered by scope, sorted by creation date.
      */
-    private fallbackGetNotesFromCache(
+    protected fallbackGetNotesFromCache(
         agentId?: string,
         userId?: string,
         companyId?: string,

@@ -158,15 +158,17 @@ export class MJActionEntityServer extends MJActionEntityExtended {
 
         const codeField = this.GetFieldByName('Code');
         const userPromptField = this.GetFieldByName('UserPrompt');
+        const typeField = this.GetFieldByName('Type');
         const statusField = this.GetFieldByName('CodeApprovalStatus');
         const stored = this.IsSaved ? await this.readStoredCodeApproval() : null;
 
         // Newly created Generated/Runtime actions (even with CodeLocked=true or pre-populated
-        // Code) must enter as 'Pending' rather than being self-approved in the creation Save().
+        // Code) or actions transitioning into a code-bearing Type must enter as 'Pending'
+        // rather than being self-approved in the same Save().
         const codeOrPromptEdited =
             newCodeGenerated ||
             !this.IsSaved ||
-            Boolean(codeField?.Dirty || userPromptField?.Dirty);
+            Boolean(codeField?.Dirty || userPromptField?.Dirty || typeField?.Dirty);
 
         if (codeOrPromptEdited) {
             this.CodeApprovalStatus = 'Pending';
@@ -213,7 +215,10 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             },
             this.ContextCurrentUser
         );
-        if (result.Success && result.Results && result.Results.length > 0) {
+        if (!result.Success) {
+            throw new Error(`Failed to verify stored code approval state for action ${this.ID}: ${result.ErrorMessage ?? 'Unknown error'}`);
+        }
+        if (result.Results && result.Results.length > 0) {
             return result.Results[0];
         }
         return null;

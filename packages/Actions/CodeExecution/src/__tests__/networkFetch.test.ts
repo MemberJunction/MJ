@@ -104,7 +104,7 @@ describe('Sandbox Network Fetch Guard (SSRF & Host Allowlist/Denylist)', () => {
         const allowPublicDns = vi.fn(async (rawUrl: string) => new URL(rawUrl));
 
         it('blocks HTTP redirects targeting internal or cloud metadata endpoints without calling fetch on the redirect target', async () => {
-            const fetchSpy = vi.fn(async () =>
+            const fetchSpy = vi.fn<typeof globalThis.fetch>(async () =>
                 new Response(null, {
                     status: 302,
                     headers: { location: 'http://169.254.169.254/latest/meta-data/iam/security-credentials/' }
@@ -117,7 +117,7 @@ describe('Sandbox Network Fetch Guard (SSRF & Host Allowlist/Denylist)', () => {
                     undefined,
                     {
                         TimeoutMs: 5000,
-                        FetchImpl: fetchSpy as unknown as typeof globalThis.fetch,
+                        FetchImpl: fetchSpy,
                         AssertPublicUrlImpl: allowPublicDns
                     }
                 )
@@ -132,7 +132,7 @@ describe('Sandbox Network Fetch Guard (SSRF & Host Allowlist/Denylist)', () => {
 
         it('strips sensitive headers on cross-origin public redirects and returns the final response', async () => {
             const fetchSpy = vi
-                .fn()
+                .fn<typeof globalThis.fetch>()
                 .mockResolvedValueOnce(
                     new Response(null, {
                         status: 302,
@@ -158,7 +158,7 @@ describe('Sandbox Network Fetch Guard (SSRF & Host Allowlist/Denylist)', () => {
                 },
                 {
                     TimeoutMs: 5000,
-                    FetchImpl: fetchSpy as unknown as typeof globalThis.fetch,
+                    FetchImpl: fetchSpy,
                     AssertPublicUrlImpl: allowPublicDns
                 }
             );

@@ -1,12 +1,27 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { UserInfo } from '@memberjunction/core';
+import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import type { MJActionEntity } from '@memberjunction/core-entities';
+
+interface MockSystemActionRecord {
+    ID: string;
+    Name: string;
+    Description: string;
+    Category: string;
+    Status: MJActionEntity['Status'];
+    Type: MJActionEntity['Type'];
+    CodeApprovalStatus: MJActionEntity['CodeApprovalStatus'];
+    DriverClass: string;
+}
 
 const searchEntityMock = vi.fn();
-const systemActionsState: Array<Record<string, unknown>> = [];
+const systemActionsState: MockSystemActionRecord[] = [];
 
 vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-    NormalizeUUID: (v: unknown) => String(v).toLowerCase(),
-    UUIDsEqual: (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase(),
+    RegisterClass: () => <T>(target: T) => target,
+    NormalizeUUID: (v: string | null | undefined) => String(v ?? '').toLowerCase(),
+    UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
+        String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase(),
 }));
 
 vi.mock('@memberjunction/actions-base', () => ({}));
@@ -19,8 +34,14 @@ vi.mock('@memberjunction/actions', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
+    UserInfo: class MockUserInfo {
+        public ID: string;
+        constructor(_provider: null, data: { ID: string }) {
+            this.ID = data.ID;
+        }
+    },
     RunView: class RunView {
-        public async RunView(): Promise<{ Success: boolean; Results: unknown[] }> {
+        public async RunView(): Promise<{ Success: boolean; Results: MockSystemActionRecord[] }> {
             return { Success: true, Results: [] };
         }
     },
@@ -37,7 +58,21 @@ vi.mock('@memberjunction/aiengine', () => ({
 }));
 
 import { FindCandidateActionsAction } from '../custom/ai/find-candidate-actions.action';
-import type { RunActionParams } from '@memberjunction/actions-base';
+
+class TestableFindCandidateActionsAction extends FindCandidateActionsAction {
+    public RunForTest(params: RunActionParams) {
+        return this.InternalRunAction(params);
+    }
+}
+
+function buildRunActionParams(inputParams: Array<{ Name: string; Value: string; Type: ActionParam['Type'] }>): RunActionParams {
+    return {
+        Action: {} as MJActionEntity,
+        Filters: [],
+        Params: inputParams as ActionParam[],
+        ContextUser: new UserInfo(null, { ID: 'user-1' }),
+    };
+}
 
 describe('FindCandidateActionsAction CodeApprovalStatus Gate', () => {
     beforeEach(() => {
@@ -62,17 +97,13 @@ describe('FindCandidateActionsAction CodeApprovalStatus Gate', () => {
             { recordId: 'custom-act', score: 0.80, matchType: 'semantic', components: {}, entityRecordDocumentId: 'e5' },
         ]);
 
-        const action = new FindCandidateActionsAction();
-        const result = await (action as unknown as {
-            InternalRunAction: (p: RunActionParams) => Promise<{ Success: boolean; ResultCode: string; Message: string }>;
-        }).InternalRunAction({
-            Params: [
+        const action = new TestableFindCandidateActionsAction();
+        const result = await action.RunForTest(
+            buildRunActionParams([
                 { Name: 'TaskDescription', Value: 'run task', Type: 'Input' },
                 { Name: 'MaxResults', Value: '2', Type: 'Input' },
-            ],
-            ContextUser: { ID: 'user-1' } as never,
-            Provider: { SearchEntity: searchEntityMock } as never,
-        } as unknown as RunActionParams);
+            ])
+        );
 
         expect(result.Success).toBe(true);
         const parsed = JSON.parse(result.Message);
@@ -89,14 +120,10 @@ describe('FindCandidateActionsAction CodeApprovalStatus Gate', () => {
             { recordId: 'rt-pending', score: 0.95, matchType: 'semantic', components: {}, entityRecordDocumentId: 'e1' },
         ]);
 
-        const action = new FindCandidateActionsAction();
-        const result = await (action as unknown as {
-            InternalRunAction: (p: RunActionParams) => Promise<{ Success: boolean; ResultCode: string; Message: string }>;
-        }).InternalRunAction({
-            Params: [{ Name: 'TaskDescription', Value: 'run unapproved', Type: 'Input' }],
-            ContextUser: { ID: 'user-1' } as never,
-            Provider: { SearchEntity: searchEntityMock } as never,
-        } as unknown as RunActionParams);
+        const action = new TestableFindCandidateActionsAction();
+        const result = await action.RunForTest(
+            buildRunActionParams([{ Name: 'TaskDescription', Value: 'run unapproved', Type: 'Input' }])
+        );
 
         expect(result.Success).toBe(false);
         expect(result.ResultCode).toBe('NO_ACTIONS_FOUND');

@@ -6,12 +6,12 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
     return {
         ...actual,
-        RegisterClass: () => (target: unknown) => target,
+        RegisterClass: () => <T>(target: T) => target,
     };
 });
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<Record<string, unknown>>();
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class MockMetadata {
         public get ProviderType() {
             return 'Database';
@@ -23,10 +23,12 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
+type MockFieldValue = string | Date | boolean | null | undefined;
+
 interface MockFieldState {
     Name: string;
     Dirty: boolean;
-    OldValue?: unknown;
+    OldValue?: MockFieldValue;
 }
 
 const storedStateRef: {
@@ -76,7 +78,7 @@ vi.mock('@memberjunction/actions-base', () => {
             return this.fields.get(name);
         }
 
-        public SetFieldState(name: string, dirty: boolean, oldValue?: unknown): void {
+        public SetFieldState(name: string, dirty: boolean, oldValue?: MockFieldValue): void {
             this.fields.set(name, { Name: name, Dirty: dirty, OldValue: oldValue });
         }
 
@@ -110,7 +112,7 @@ function makeUser(id: string): UserInfo {
 }
 
 interface ActionTestHarness extends MJActionEntityServer {
-    SetFieldState(name: string, dirty: boolean, oldValue?: unknown): void;
+    SetFieldState(name: string, dirty: boolean, oldValue?: MockFieldValue): void;
 }
 
 describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', () => {
@@ -274,6 +276,22 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
 
         expect(await action.Save()).toBe(true);
         expect(action.CodeApprovalStatus).toBe('Rejected');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('resets CodeApprovalStatus to Pending when a saved Custom action transitions Type to Runtime with Approved status', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.SetFieldState('Type', true, 'Custom');
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
         expect(action.CodeApprovedByUserID).toBeNull();
         expect(action.CodeApprovedAt).toBeNull();
     });

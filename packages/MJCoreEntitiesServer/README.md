@@ -530,7 +530,7 @@ When contributing new server-side entities:
 For both `'Generated'` and `'Runtime'` actions (`MJ: Actions`), `MJActionEntityServer.Save()` enforces server-side approval governance:
 - Brand-new code-bearing actions (`!IsSaved`, including `CodeLocked = true` Generated actions or Runtime actions created with `Code` pre-populated) are always forced to `CodeApprovalStatus = 'Pending'` with null approval metadata so initial creation cannot self-approve in the same save.
 - Transitioning an existing saved action's `CodeApprovalStatus` to `'Approved'` without editing `Code` or `UserPrompt` requires `ContextCurrentUser` and populates `CodeApprovedByUserID` and `CodeApprovedAt` server-side (ignoring client-supplied stamp values).
-- Any edit to `Code` or `UserPrompt` (or automated code regeneration) forces `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` and `CodeApprovedAt`, taking precedence over a simultaneous `'Approved'` transition in the same save.
+- Any edit to `Code`, `UserPrompt`, or `Type` (into `'Generated'`/`'Runtime'`), or automated code regeneration, forces `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` and `CodeApprovedAt`, taking precedence over a simultaneous `'Approved'` transition in the same save.
 
 ## License
 

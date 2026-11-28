@@ -297,12 +297,12 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _agentActions: MJAIAgentActionEntity[] = [];
     private _agentPrompts: MJAIAgentPromptEntity[] = [];
     private _agentNoteTypes: MJAIAgentNoteTypeEntity[] = [];
-    private _agentNotes: MJAIAgentNoteEntity[] = [];
+    protected _agentNotes: MJAIAgentNoteEntity[] = [];
     private _scopedPromptParts: MJScopedPromptPartEntity[] = [];
     private _scopedPromptConfigs: MJScopedPromptConfigEntity[] = [];
     private _agentExamples: MJAIAgentExampleEntity[] = [];
     private _agentDataSources: MJAIAgentDataSourceEntity[] = [];
-    private _agents: MJAIAgentEntityExtended[] = [];
+    protected _agents: MJAIAgentEntityExtended[] = [];
     private _agentRelationships: MJAIAgentRelationshipEntity[] = [];
     private _agentTypes: MJAIAgentTypeEntity[] = [];
     private _agentStepTypes: MJAIAgentStepTypeEntity[] = [];
@@ -754,7 +754,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * Structured status filter limiting `_agentNotes` to injectable statuses (`Active` and `Provisional`)
      * so `BaseEngine` can both filter startup `RunView` loads and evaluate in-place immediate mutations.
      */
-    private static readonly INJECTABLE_NOTE_FILTER: CompositeFilterDescriptor = {
+    protected static readonly INJECTABLE_NOTE_FILTER: CompositeFilterDescriptor = {
         logic: 'or',
         filters: AIEngineBase.INJECTABLE_NOTE_STATUSES.map(status => ({
             field: 'Status',
@@ -782,7 +782,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
 
     protected override NotifyDataChange(
         config: BaseEnginePropertyConfig,
-        data: unknown[],
+        data: Parameters<BaseEngine<AIEngineBase>['NotifyDataChange']>[1],
         changeType: 'refresh' | 'add' | 'update' | 'delete' = 'refresh',
         affectedEntity?: BaseEntity
     ): void {

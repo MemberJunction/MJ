@@ -1,33 +1,63 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor } from '@memberjunction/core';
-import type { MJAIAgentNoteEntity } from '@memberjunction/core-entities';
-import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    EntityInfo,
+    type BaseEnginePropertyConfig,
+    type BaseEntity,
+    type BaseEntityEvent,
+    type CompositeFilterDescriptor,
+    type IMetadataProvider,
+    type UserInfo,
+} from '@memberjunction/core';
+import { MJAIAgentNoteEntity } from '@memberjunction/core-entities';
+import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '../BaseAIEngine';
+
+const NOTE_ENTITY_INFO = new EntityInfo({
+    Name: 'MJ: AI Agent Notes',
+    Fields: [
+        { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+        { Name: 'AgentID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+        { Name: 'Status', Type: 'nvarchar', AllowUpdateAPI: true },
+        { Name: 'Note', Type: 'nvarchar', AllowUpdateAPI: true },
+        { Name: 'Type', Type: 'nvarchar', AllowUpdateAPI: true },
+        { Name: 'UserID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+        { Name: 'CompanyID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+        { Name: '__mj_CreatedAt', Type: 'datetimeoffset' },
+    ],
+});
+
+const AGENT_ENTITY_INFO = new EntityInfo({
+    Name: 'MJ: AI Agents',
+    Fields: [
+        { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+        { Name: 'Name', Type: 'nvarchar', AllowUpdateAPI: true },
+    ],
+});
 
 class TestableBaseAIEngine extends AIEngineBase {
     public capturedConfigs: Array<Partial<BaseEnginePropertyConfig>> | null = null;
     public refreshTriggerCount = 0;
 
     public setLoadedCache(agents: MJAIAgentEntityExtended[], notes: MJAIAgentNoteEntity[]): void {
-        (this as unknown as { _loaded: boolean })._loaded = true;
-        (this as unknown as { _agents: MJAIAgentEntityExtended[] })._agents = agents;
-        (this as unknown as { _agentNotes: MJAIAgentNoteEntity[] })._agentNotes = notes;
-        (this as unknown as { _metadataConfigs: BaseEnginePropertyConfig[] })._metadataConfigs = [
+        this._agents = agents;
+        this._agentNotes = notes;
+        Reflect.set(this, '_loaded', true);
+        Reflect.set(this, '_metadataConfigs', [
             {
                 PropertyName: '_agentNotes',
                 EntityName: 'MJ: AI Agent Notes',
                 CacheLocal: true,
                 AutoRefresh: true,
-                Filter: AIEngineBase['INJECTABLE_NOTE_FILTER'],
+                Filter: AIEngineBase.INJECTABLE_NOTE_FILTER,
                 IncludeBinaryFields: 'DatabaseProviderOnly',
                 EntityType: undefined,
                 ResultType: 'entity_object',
             } as BaseEnginePropertyConfig,
-        ];
+        ]);
     }
 
     public getAgentNotesConfigFilter(): CompositeFilterDescriptor {
-        return (AIEngineBase as unknown as { INJECTABLE_NOTE_FILTER: CompositeFilterDescriptor }).INJECTABLE_NOTE_FILTER;
+        return AIEngineBase.INJECTABLE_NOTE_FILTER;
     }
 
     public async simulateNoteEvent(event: BaseEntityEvent): Promise<boolean> {
@@ -36,9 +66,9 @@ class TestableBaseAIEngine extends AIEngineBase {
 
     protected override async Load(
         configs: Array<Partial<BaseEnginePropertyConfig>>,
-        _provider: unknown,
+        _provider: IMetadataProvider,
         _forceRefresh?: boolean,
-        _contextUser?: unknown
+        _contextUser?: UserInfo
     ): Promise<void> {
         this.capturedConfigs = configs;
     }
@@ -62,37 +92,23 @@ function makeMockNote(
     status: MJAIAgentNoteEntity['Status'],
     noteText = `note-${id}`
 ): MJAIAgentNoteEntity {
-    const record: Record<string, unknown> = {
-        ID: id,
-        AgentID: agentId,
-        Status: status,
-        Note: noteText,
-        Type: 'Preference',
-        UserID: 'user-1',
-        CompanyID: 'company-1',
-    };
-    const mock = {
-        ...record,
-        PrimaryKey: {
-            ToString: () => id,
-            Equals: (other: { ToString: () => string }) => other.ToString() === id,
-        },
-        EntityInfo: { Name: 'MJ: AI Agent Notes' },
-        ProviderToUse: {},
-        GetAll: () => ({ ...record, Status: mock.Status, AgentID: mock.AgentID, Note: mock.Note }),
-        Clone: async () => makeMockNote(id, mock.AgentID as string, mock.Status, mock.Note),
-        BindProvider: vi.fn(),
-        __mj_CreatedAt: new Date('2026-01-01T00:00:00Z'),
-    };
-    return mock as unknown as MJAIAgentNoteEntity;
+    const note = new MJAIAgentNoteEntity(NOTE_ENTITY_INFO);
+    note.ID = id;
+    note.AgentID = agentId;
+    note.Status = status;
+    note.Note = noteText;
+    note.Type = 'Preference';
+    note.UserID = 'user-1';
+    note.CompanyID = 'company-1';
+    Reflect.set(note, '__mj_CreatedAt', new Date('2026-01-01T00:00:00Z'));
+    return note;
 }
 
 function makeMockAgent(id: string): MJAIAgentEntityExtended {
-    return {
-        ID: id,
-        Name: `Agent-${id}`,
-        Notes: [],
-    } as unknown as MJAIAgentEntityExtended;
+    const agent = new MJAIAgentEntityExtended(AGENT_ENTITY_INFO);
+    agent.ID = id;
+    agent.Name = `Agent-${id}`;
+    return agent;
 }
 
 describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () => {
@@ -126,7 +142,7 @@ describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () 
         await engine.simulateNoteEvent({
             type: 'save',
             saveSubType: 'create',
-            baseEntity: pendingNote as unknown as BaseEntity,
+            baseEntity: pendingNote,
         });
         expect(engine.AgentNotes.map(n => n.ID)).toEqual(['note-1']);
         expect(agent.Notes.map(n => n.ID)).toEqual(['note-1']);
@@ -137,7 +153,7 @@ describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () 
         await engine.simulateNoteEvent({
             type: 'save',
             saveSubType: 'update',
-            baseEntity: pendingNote as unknown as BaseEntity,
+            baseEntity: pendingNote,
         });
         expect(engine.AgentNotes.map(n => n.ID)).toEqual(['note-1', 'note-2']);
         expect(agent.Notes.map(n => n.ID)).toEqual(['note-1', 'note-2']);
@@ -148,7 +164,7 @@ describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () 
         await engine.simulateNoteEvent({
             type: 'save',
             saveSubType: 'update',
-            baseEntity: initialActive as unknown as BaseEntity,
+            baseEntity: initialActive,
         });
         expect(engine.AgentNotes.map(n => n.ID)).toEqual(['note-2']);
         expect(agent.Notes.map(n => n.ID)).toEqual(['note-2']);
@@ -157,7 +173,7 @@ describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () 
         // 4. Delete provisional note -> removed from _agentNotes and agent.Notes in place
         await engine.simulateNoteEvent({
             type: 'delete',
-            baseEntity: pendingNote as unknown as BaseEntity,
+            baseEntity: pendingNote,
         });
         expect(engine.AgentNotes).toEqual([]);
         expect(agent.Notes).toEqual([]);
