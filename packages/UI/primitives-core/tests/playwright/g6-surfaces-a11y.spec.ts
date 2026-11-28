@@ -127,7 +127,8 @@ test.describe('Gate G6 — Playwright + @axe-core/playwright across Angular, Web
     await page.keyboard.press('ArrowDown');
     await expect(specRows.nth(1)).toBeFocused();
 
-    // Light theme Axe audit + screenshot
+    // Wait for 150ms CSS transition to settle before light-mode Axe audit & screenshot
+    await page.waitForTimeout(250);
     const lightAxe = await new AxeBuilder({ page }).analyze();
     expect(lightAxe.violations).toEqual([]);
     await page.screenshot({
