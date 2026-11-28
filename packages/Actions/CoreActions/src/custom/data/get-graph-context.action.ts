@@ -306,7 +306,7 @@ export class GetGraphContextAction extends BaseAction {
                     `GetGraphContextAction gap alert save failed (${auditTypeName}): ${auditLog.LatestResult?.CompleteMessage ?? 'unknown save error'}`,
                 );
             }
-        } catch (error: unknown) {
+        } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogWarning(`GetGraphContextAction gap alert failed (${auditTypeName}): ${msg}`);
         }
