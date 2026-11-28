@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Project Lego Wave S0 — Gate G6 3-Web-Surface Harness</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/styles/tokens.css" />
+    <link rel="stylesheet" href="/styles/primitives.css" />
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--mj-bg-canvas);
+        color: var(--mj-text-primary);
+        font-family: var(--mj-font-family);
+      }
+      .g6-shell {
+        max-width: 1320px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+      }
+      .g6-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+        gap: 20px;
+      }
+      .g6-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .g6-theme-btn {
+        min-height: var(--mj-control-height-sm);
+        padding: 0 12px;
+        border-radius: var(--mj-radius-control);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        cursor: pointer;
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="g6-shell">
+      <header class="g6-header">
+        <h1>Project Lego Gate G6 — Cross-Surface Web Harness</h1>
+        <button id="toggle-theme-btn" type="button" class="g6-theme-btn">Toggle Dark Mode</button>
+      </header>
+      <main class="g6-grid">
+        <section aria-labelledby="ng-heading">
+          <h2 id="ng-heading">1. Angular 21 Binding</h2>
+          <mj-g6-angular-harness></mj-g6-angular-harness>
+        </section>
+        <section aria-labelledby="react-heading">
+          <h2 id="react-heading">2. Plain Web React Binding</h2>
+          <div id="react-root"></div>
+        </section>
+        <section aria-labelledby="spec-heading">
+          <h2 id="spec-heading">3. ComponentSpec Lego Prop Binding</h2>
+          <div id="component-spec-root"></div>
+        </section>
+      </main>
+    </div>
+    <script>
+      document.getElementById('toggle-theme-btn')?.addEventListener('click', () => {
+        const root = document.documentElement;
+        if (root.getAttribute('data-theme') === 'dark') {
+          root.removeAttribute('data-theme');
+        } else {
+          root.setAttribute('data-theme', 'dark');
+        }
+      });
+    </script>
+    <script type="module" src="/harness.bundle.js"></script>
+  </body>
+</html>
