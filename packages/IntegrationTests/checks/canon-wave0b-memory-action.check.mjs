@@ -8,6 +8,7 @@ import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
 import { AIEngine } from '../../AI/Engine/dist/index.js';
 import { MemoryManagerAgent } from '../../AI/Agents/dist/index.js';
 import { RuntimeActionExecutor } from '../../Actions/Runtime/dist/index.js';
+import { ValidateSandboxFetchUrl } from '../../Actions/CodeExecution/dist/index.js';
 import { BaseFindActionsAction } from '../../Actions/CoreActions/dist/custom/ai/base-find-actions.action.js';
 import '../../MJCoreEntitiesServer/dist/index.js';
 
@@ -334,13 +335,33 @@ export async function runCanonWave0bMemoryActionCheck(dbOverride = null) {
         runtimeAction.CategoryID = actionCat.ID;
         runtimeAction.Type = 'Runtime';
         runtimeAction.Status = 'Active';
-        runtimeAction.CodeApprovalStatus = 'Pending';
+        // Attempt self-approval during initial creation -> server must force 'Pending'
+        runtimeAction.CodeApprovalStatus = 'Approved';
+        runtimeAction.CodeApprovedByUserID = w.users.bob.ID;
         runtimeAction.Code = 'return { value: 1 };';
         runtimeAction.RuntimeActionConfiguration = JSON.stringify({
             permissions: { allowedActions: [], allowedAgents: [], allowedEntities: [] },
             limits: { maxMemoryMB: 64, networkAccess: false },
         });
         assert.equal(await runtimeAction.Save(), true);
+        assert.equal(runtimeAction.CodeApprovalStatus, 'Pending');
+        assert.equal(runtimeAction.CodeApprovedByUserID, null);
+        assert.equal(runtimeAction.CodeApprovedAt, null);
+
+        // Brand-new Generated action with CodeLocked=true and pre-populated Code must also start 'Pending'
+        const generatedAction = await provider.GetEntityObject('MJ: Actions', systemUser);
+        generatedAction.ID = w.actions.generatedActionID;
+        generatedAction.Name = 'Slice04_Generated_Action_Test';
+        generatedAction.CategoryID = actionCat.ID;
+        generatedAction.Type = 'Generated';
+        generatedAction.CodeLocked = true;
+        generatedAction.Status = 'Active';
+        generatedAction.Code = 'return { Success: true };';
+        generatedAction.CodeApprovalStatus = 'Approved';
+        assert.equal(await generatedAction.Save(), true);
+        assert.equal(generatedAction.CodeApprovalStatus, 'Pending');
+        assert.equal(generatedAction.CodeApprovedByUserID, null);
+        assert.equal(generatedAction.CodeApprovedAt, null);
 
         // Transition Pending -> Approved (with spoofed approver fields) -> server stamps systemUser.ID + Date
         runtimeAction.CodeApprovalStatus = 'Approved';
@@ -384,7 +405,16 @@ export async function runCanonWave0bMemoryActionCheck(dbOverride = null) {
         } finally {
             RuntimeActionExecutor.Instance['getCodeExecutionService'] = origGetService;
         }
-        recordAssertion('S2-AC-4: MJActionEntityServer stamped/invalidated approvals in live DB, BaseFindActionsAction enforced Approved status, and RuntimeActionExecutor wired limits');
+
+        await assert.rejects(
+            () => ValidateSandboxFetchUrl('http://169.254.169.254/latest/meta-data/'),
+            /Security Error/
+        );
+        await assert.rejects(
+            () => ValidateSandboxFetchUrl('http://127.0.0.1:4000/graphql'),
+            /Security Error/
+        );
+        recordAssertion('S2-AC-4: MJActionEntityServer stamped/invalidated approvals (including creation-time self-approval prevention) in live DB, BaseFindActionsAction enforced Approved status, RuntimeActionExecutor wired limits, and sandbox fetch blocked SSRF targets');
 
         return {
             check: 'canon-wave0b-memory-action',

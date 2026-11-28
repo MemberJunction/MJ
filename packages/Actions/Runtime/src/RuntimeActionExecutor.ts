@@ -8,6 +8,21 @@ import {
     RuntimeActionResultCode
 } from './types';
 
+interface RuntimeActionLimitFields {
+    maxMemoryMB?: number;
+    maxBridgeCalls?: number;
+    networkAccess?: boolean;
+}
+
+interface ActionWithRuntimeConfigObject {
+    RuntimeActionConfigurationObject?: {
+        limits?: RuntimeActionLimitFields;
+    } | null;
+}
+
+const DEFAULT_TIMEOUT_SECONDS = 30; // Default per-action wall-clock timeout matching CodeExecutionService baseline
+const DEFAULT_MEMORY_LIMIT_MB = 128; // Default per-isolate V8 heap limit matching CodeExecutionService baseline
+
 /**
  * Executes `Action.Type='Runtime'` records by running their JavaScript payload
  * inside the shared `CodeExecutionService` sandbox (isolated-vm + child-process
@@ -109,21 +124,6 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
                 `Execution aborted before Runtime action '${action.Name}' could start.`
             );
         }
-
-interface RuntimeActionLimitFields {
-    maxMemoryMB?: number;
-    maxBridgeCalls?: number;
-    networkAccess?: boolean;
-}
-
-interface ActionWithRuntimeConfigObject {
-    RuntimeActionConfigurationObject?: {
-        limits?: RuntimeActionLimitFields;
-    } | null;
-}
-
-const DEFAULT_TIMEOUT_SECONDS = 30;
-const DEFAULT_MEMORY_LIMIT_MB = 128;
 
         // Read optional limits from explicit execution params first, then fall back to the
         // action entity's parsed RuntimeActionConfigurationObject.limits before applying defaults.
