@@ -1,0 +1,268 @@
+@layer primitives {
+  :where(mj-surface, .mj-surface, mj-row, .mj-row)[hidden] {
+    display: none;
+  }
+
+  /* ========================================
+     mj-surface
+     ======================================== */
+  .mj-surface-sunken {
+    --_mj-surface-level-bg: var(--mj-surface-sunken-bg);
+    --_mj-surface-level-border: var(--mj-surface-sunken-border);
+    --_mj-surface-level-border-width: var(--mj-surface-sunken-border-width, var(--mj-surface-border-width, 1px));
+    --_mj-surface-level-border-style: var(--mj-surface-sunken-border-style, var(--mj-surface-border-style, solid));
+    --_mj-surface-level-shadow: var(--mj-surface-sunken-shadow);
+  }
+
+  .mj-surface-base {
+    --_mj-surface-level-bg: var(--mj-surface-base-bg);
+    --_mj-surface-level-bg-hover: var(--mj-surface-base-bg-hover);
+    --_mj-surface-level-bg-selected: var(--mj-surface-base-bg-selected);
+    --_mj-surface-level-border: var(--mj-surface-base-border);
+    --_mj-surface-level-border-selected: var(--mj-surface-base-border-selected);
+    --_mj-surface-level-border-width: var(--mj-surface-base-border-width, var(--mj-surface-border-width, 1px));
+    --_mj-surface-level-border-style: var(--mj-surface-base-border-style, var(--mj-surface-border-style, solid));
+    --_mj-surface-level-shadow: var(--mj-surface-base-shadow);
+  }
+
+  .mj-surface-elevated {
+    --_mj-surface-level-bg: var(--mj-surface-elevated-bg);
+    --_mj-surface-level-bg-hover: var(--mj-surface-elevated-bg-hover);
+    --_mj-surface-level-bg-selected: var(--mj-surface-elevated-bg-selected);
+    --_mj-surface-level-border: var(--mj-surface-elevated-border);
+    --_mj-surface-level-border-selected: var(--mj-surface-elevated-border-selected);
+    --_mj-surface-level-border-width: var(--mj-surface-elevated-border-width, var(--mj-surface-border-width, 1px));
+    --_mj-surface-level-border-style: var(--mj-surface-elevated-border-style, var(--mj-surface-border-style, solid));
+    --_mj-surface-level-shadow: var(--mj-surface-elevated-shadow);
+  }
+
+  .mj-surface-overlay {
+    --_mj-surface-level-bg: var(--mj-surface-overlay-bg);
+    --_mj-surface-level-bg-hover: var(--mj-surface-overlay-bg-hover);
+    --_mj-surface-level-bg-selected: var(--mj-surface-overlay-bg-selected);
+    --_mj-surface-level-border: var(--mj-surface-overlay-border);
+    --_mj-surface-level-border-selected: var(--mj-surface-overlay-border-selected);
+    --_mj-surface-level-border-width: var(--mj-surface-overlay-border-width, var(--mj-surface-border-width, 1px));
+    --_mj-surface-level-border-style: var(--mj-surface-overlay-border-style, var(--mj-surface-border-style, solid));
+    --_mj-surface-level-shadow: var(--mj-surface-overlay-shadow);
+  }
+
+  /* Reset Tier 3 <mj-surface> instance tokens on nested surfaces (NAMING.md & WAVE_0_SPEC.md) */
+  .mj-surface .mj-surface {
+    --mj-surface-bg: initial;
+    --mj-surface-bg-hover: initial;
+    --mj-surface-bg-selected: initial;
+    --mj-surface-bg-selected-hover: initial;
+    --mj-surface-border: initial;
+    --mj-surface-border-selected: initial;
+    --mj-surface-radius: initial;
+    --mj-surface-padding: initial;
+    --mj-surface-shadow: initial;
+    --mj-surface-shadow-focus: initial;
+  }
+
+  mj-surface,
+  .mj-surface {
+    --_mj-surface-resolved-shadow: var(
+      --mj-surface-shadow,
+      var(--_mj-surface-elevation-shadow, var(--_mj-surface-level-shadow, 0 0 transparent))
+    );
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    font-family: var(--mj-font-family);
+    color: var(--_mj-tone-text, var(--mj-text-primary));
+    background: var(
+      --_mj-visual-role-bg,
+      var(--_mj-tone-bg, var(--mj-surface-bg, var(--_mj-surface-level-bg, var(--mj-bg-surface))))
+    );
+    border-width: var(--_mj-surface-level-border-width, var(--mj-surface-border-width, 1px));
+    border-style: var(--_mj-surface-level-border-style, var(--mj-surface-border-style, solid));
+    border-color: var(
+      --_mj-visual-role-border,
+      var(
+        --_mj-tone-border,
+        var(--mj-surface-border, var(--_mj-surface-level-border, var(--mj-border-default)))
+      )
+    );
+    border-radius: var(
+      --_mj-visual-role-radius,
+      var(--_mj-surface-explicit-radius, var(--mj-surface-radius, var(--mj-radius-surface)))
+    );
+    padding: var(
+      --_mj-visual-role-padding,
+      var(--_mj-surface-explicit-padding, var(--mj-surface-padding, var(--mj-space-5)))
+    );
+    box-shadow: var(--_mj-surface-resolved-shadow);
+    gap: var(--mj-surface-gap, var(--mj-space-4));
+    transition:
+      background-color var(--mj-transition-fast),
+      border-color var(--mj-transition-fast),
+      box-shadow var(--mj-transition-fast);
+  }
+
+  .mj-surface.mj-surface-interactive:not(.mj-surface-sunken) {
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+  }
+
+  .mj-surface.mj-surface-interactive:not(.mj-surface-sunken):hover,
+  .mj-surface.mj-surface-interactive:not(.mj-surface-sunken).is-hover,
+  .mj-surface:not(.mj-surface-sunken).is-hover {
+    background: var(--mj-surface-bg-hover, var(--_mj-surface-level-bg-hover, var(--mj-bg-surface-hover)));
+  }
+
+  .mj-surface.is-selected:not(.mj-surface-sunken) {
+    background: var(--mj-surface-bg-selected, var(--_mj-surface-level-bg-selected, var(--mj-surface-base-bg-selected)));
+    border-color: var(--mj-surface-border-selected, var(--_mj-surface-level-border-selected, var(--mj-brand-primary)));
+  }
+
+  .mj-surface.is-selected.mj-surface-interactive:not(.mj-surface-sunken):hover,
+  .mj-surface.is-selected:not(.mj-surface-sunken).is-hover {
+    background: var(
+      --mj-surface-bg-selected-hover,
+      color-mix(
+        in srgb,
+        var(--mj-brand-primary) 6%,
+        var(--mj-surface-bg-selected, var(--_mj-surface-level-bg-selected, var(--mj-surface-base-bg-selected)))
+      )
+    );
+  }
+
+  .mj-surface:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-surface-shadow-focus, var(--_mj-surface-resolved-shadow), var(--mj-focus-ring));
+    transition:
+      background-color var(--mj-transition-fast),
+      border-color var(--mj-transition-fast);
+  }
+
+  :is(.mj-surface-header, [mj-surface-header], [mjsurfaceheader]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-3);
+    font-family: var(--mj-font-family-display, var(--mj-font-family));
+    font-weight: var(--mj-font-semibold);
+  }
+
+  :is(.mj-surface-body, [mj-surface-body], [mjsurfacebody]) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mj-space-2);
+    flex: 1 1 auto;
+  }
+
+  :is(.mj-surface-footer, [mj-surface-footer], [mjsurfacefooter]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-2);
+  }
+
+  :is(.mj-surface-footer, [mj-surface-footer], [mjsurfacefooter]):not(:first-child) {
+    padding-top: var(--mj-space-3);
+    border-top: 1px solid var(--mj-border-subtle);
+  }
+
+  :is(.mj-surface-footer, [mj-surface-footer], [mjsurfacefooter]):first-child:not(:last-child) {
+    padding-bottom: var(--mj-space-3);
+    border-bottom: 1px solid var(--mj-border-subtle);
+  }
+
+  /* ========================================
+     mj-row
+     ======================================== */
+  mj-row,
+  .mj-row {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    font-family: var(--mj-font-family);
+    color: var(--_mj-tone-text, var(--mj-row-text, var(--mj-text-primary)));
+    background: var(--_mj-visual-role-bg, var(--_mj-tone-bg, var(--mj-row-bg, transparent)));
+    min-height: var(--_mj-row-explicit-min-height, var(--mj-row-min-height, var(--mj-control-height-md)));
+    padding: var(
+        --_mj-visual-role-padding-block,
+        var(--_mj-row-explicit-padding-block, var(--mj-row-padding-block, var(--mj-space-2-5)))
+      )
+      var(
+        --_mj-visual-role-padding-inline,
+        var(--_mj-row-explicit-padding-inline, var(--mj-row-padding-inline, var(--mj-space-3)))
+      );
+    gap: var(--mj-row-gap, var(--mj-space-3));
+    border-radius: min(
+      var(--_mj-visual-role-radius, var(--mj-row-radius, var(--mj-radius-control))),
+      var(
+        --mj-row-radius-max,
+        calc(var(--_mj-row-explicit-min-height, var(--mj-row-min-height, var(--mj-control-height-md))) / 2)
+      )
+    );
+    border: 1px solid var(--_mj-visual-role-border, var(--_mj-tone-border, var(--mj-row-border, transparent)));
+    transition:
+      background-color var(--mj-transition-fast),
+      border-color var(--mj-transition-fast);
+  }
+
+  .mj-row.mj-row-interactive {
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+  }
+
+  .mj-row.mj-row-interactive:not(.mj-row-disabled):hover,
+  .mj-row.mj-row-interactive:not(.mj-row-disabled).is-hover,
+  .mj-row:not(.mj-row-disabled).is-hover {
+    background: var(--mj-row-bg-hover, var(--mj-bg-surface-hover));
+  }
+
+  .mj-row.is-selected {
+    background: var(--mj-row-bg-selected, var(--mj-surface-base-bg-selected));
+    border-color: var(--_mj-tone-border, var(--mj-row-border-selected, var(--mj-brand-primary)));
+  }
+
+  .mj-row.is-selected.mj-row-interactive:not(.mj-row-disabled):hover,
+  .mj-row.is-selected:not(.mj-row-disabled).is-hover {
+    background: var(
+      --mj-row-bg-selected-hover,
+      color-mix(
+        in srgb,
+        var(--mj-brand-primary) 6%,
+        var(--mj-row-bg-selected, var(--mj-surface-base-bg-selected))
+      )
+    );
+  }
+
+  .mj-row.mj-row-disabled {
+    cursor: not-allowed;
+    color: var(--mj-text-disabled);
+  }
+
+  .mj-row:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+  }
+
+  :is(.mj-row-leading, [mj-row-leading], [mjrowleading]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+
+  :is(.mj-row-content, [mj-row-content], [mjrowcontent]) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mj-space-0-5);
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  :is(.mj-row-trailing, [mj-row-trailing], [mjrowtrailing]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex: 0 0 auto;
+    gap: var(--mj-space-2);
+  }
+}

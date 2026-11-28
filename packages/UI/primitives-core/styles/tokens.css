@@ -1,0 +1,281 @@
+@layer reset, foundation, primitives;
+
+@layer foundation {
+  :root {
+    color-scheme: light;
+
+    /* Typography */
+    --mj-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    --mj-font-family-display: var(--mj-font-family);
+    --mj-font-semibold: 600;
+    --mj-leading-tight: 1.25;
+    --mj-leading-normal: 1.5;
+
+    /* Spacing scale */
+    --mj-space-0: 0px;
+    --mj-space-0-5: 2px;
+    --mj-space-1: 4px;
+    --mj-space-1-5: 6px;
+    --mj-space-2: 8px;
+    --mj-space-2-5: 10px;
+    --mj-space-3: 12px;
+    --mj-space-4: 16px;
+    --mj-space-5: 20px;
+    --mj-space-6: 24px;
+
+    /* Radius scale and roles (NAMING.md) */
+    --mj-radius-sm: 4px;
+    --mj-radius-md: 8px;
+    --mj-radius-lg: 12px;
+    --mj-radius-full: 9999px;
+    --mj-radius-control: var(--mj-radius-md);
+    --mj-radius-surface: var(--mj-radius-lg);
+    --mj-radius-overlay: var(--mj-radius-lg);
+    --mj-radius-pill: var(--mj-radius-full);
+
+    /* Control heights (xs/sm/md/lg desktop; xs/sm/md rise to 44px on coarse pointers) */
+    --mj-control-height-xs: 28px;
+    --mj-control-height-sm: 32px;
+    --mj-control-height-md: 40px;
+    --mj-control-height-lg: 52px;
+
+    /* Motion */
+    --mj-transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
+
+    /* Shadows */
+    --mj-shadow-none: 0 0 transparent;
+    --mj-shadow-sm: 0 1px 2px 0 oklch(0.18 0.02 258 / 0.06);
+    --mj-shadow-md: 0 4px 6px -1px oklch(0.18 0.02 258 / 0.08), 0 2px 4px -2px oklch(0.18 0.02 258 / 0.05);
+    --mj-shadow-lg: 0 10px 15px -3px oklch(0.18 0.02 258 / 0.10), 0 4px 6px -4px oklch(0.18 0.02 258 / 0.06);
+    --mj-shadow-xl: 0 20px 25px -5px oklch(0.18 0.02 258 / 0.12), 0 8px 10px -6px oklch(0.18 0.02 258 / 0.08);
+
+    /* Semantic surface & text roles (CSS Color 4 oklch; zero hex/rgb/hsl) */
+    --mj-bg-page: oklch(0.985 0.003 247);
+    --mj-bg-canvas: oklch(0.968 0.007 247);
+    --mj-bg-surface: oklch(1 0 0);
+    --mj-bg-surface-elevated: oklch(1 0 0);
+    --mj-bg-surface-sunken: oklch(0.962 0.007 247);
+    --mj-bg-surface-hover: oklch(0.952 0.009 247);
+
+    --mj-text-primary: oklch(0.235 0.024 258);
+    --mj-text-secondary: oklch(0.415 0.024 258);
+    --mj-text-muted: oklch(0.475 0.022 258);
+    --mj-text-disabled: oklch(0.60 0.015 258);
+    --mj-text-link: oklch(0.47 0.14 244);
+    --mj-text-link-hover: oklch(0.40 0.14 244);
+
+    --mj-border-default: oklch(0.89 0.012 247);
+    --mj-border-subtle: oklch(0.93 0.008 247);
+    --mj-border-strong: oklch(0.79 0.015 247);
+    --mj-brand-primary: oklch(0.48 0.14 244);
+    --mj-brand-primary-hover: oklch(0.42 0.14 244);
+    --mj-brand-on-primary: oklch(1 0 0);
+    --mj-border-focus: var(--mj-brand-primary);
+
+    --mj-focus-ring: 0 0 0 2px var(--mj-bg-surface), 0 0 0 4px var(--mj-border-focus);
+
+    /* Status & Tone defaults */
+    --mj-status-success-bg: oklch(0.96 0.03 150);
+    --mj-status-success-text: oklch(0.40 0.13 150);
+    --mj-status-success-border: oklch(0.74 0.10 150);
+
+    --mj-status-warning-bg: oklch(0.97 0.04 85);
+    --mj-status-warning-text: oklch(0.42 0.13 65);
+    --mj-status-warning-border: oklch(0.77 0.13 75);
+
+    --mj-status-error-bg: oklch(0.96 0.03 25);
+    --mj-status-error-text: oklch(0.45 0.17 25);
+    --mj-status-error-border: oklch(0.75 0.12 25);
+
+    --mj-status-info-bg: oklch(0.96 0.03 245);
+    --mj-status-info-text: oklch(0.43 0.14 245);
+    --mj-status-info-border: oklch(0.75 0.11 245);
+
+    --mj-tone-success-bg: var(--mj-status-success-bg);
+    --mj-tone-success-text: var(--mj-status-success-text);
+    --mj-tone-success-border: var(--mj-status-success-border);
+
+    --mj-tone-warning-bg: var(--mj-status-warning-bg);
+    --mj-tone-warning-text: var(--mj-status-warning-text);
+    --mj-tone-warning-border: var(--mj-status-warning-border);
+
+    --mj-tone-error-bg: var(--mj-status-error-bg);
+    --mj-tone-error-text: var(--mj-status-error-text);
+    --mj-tone-error-border: var(--mj-status-error-border);
+
+    --mj-tone-info-bg: var(--mj-status-info-bg);
+    --mj-tone-info-text: var(--mj-status-info-text);
+    --mj-tone-info-border: var(--mj-status-info-border);
+
+    /* Surface level role tokens (Tier 2) */
+    --mj-surface-border-width: 1px;
+    --mj-surface-border-style: solid;
+    --mj-surface-text-muted-selected: var(--mj-text-secondary);
+
+    --mj-surface-sunken-bg: var(--mj-bg-surface-sunken);
+    --mj-surface-sunken-border: var(--mj-border-subtle);
+    --mj-surface-sunken-shadow: var(--mj-shadow-none);
+    --mj-surface-sunken-text-secondary: var(--mj-text-secondary);
+    --mj-surface-sunken-text-muted: var(--mj-text-muted);
+    --mj-surface-sunken-text-link: var(--mj-text-link);
+    --mj-surface-sunken-text-link-hover: var(--mj-text-link-hover);
+
+    --mj-surface-base-bg: var(--mj-bg-surface);
+    --mj-surface-base-border: var(--mj-border-default);
+    --mj-surface-base-shadow: var(--mj-shadow-none);
+    --mj-surface-base-bg-hover: var(--mj-bg-surface-hover);
+    --mj-surface-base-bg-selected: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+    --mj-surface-base-border-selected: var(--mj-brand-primary);
+    --mj-surface-base-text-secondary: var(--mj-text-secondary);
+    --mj-surface-base-text-muted: var(--mj-text-muted);
+    --mj-surface-base-text-link: var(--mj-text-link);
+    --mj-surface-base-text-link-hover: var(--mj-text-link-hover);
+
+    --mj-surface-elevated-bg: var(--mj-bg-surface-elevated);
+    --mj-surface-elevated-border: var(--mj-border-default);
+    --mj-surface-elevated-shadow: var(--mj-shadow-md);
+    --mj-surface-elevated-bg-hover: var(--mj-bg-surface-hover);
+    --mj-surface-elevated-bg-selected: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface-elevated));
+    --mj-surface-elevated-border-selected: var(--mj-brand-primary);
+    --mj-surface-elevated-text-secondary: var(--mj-text-secondary);
+    --mj-surface-elevated-text-muted: var(--mj-text-muted);
+    --mj-surface-elevated-text-link: var(--mj-text-link);
+    --mj-surface-elevated-text-link-hover: var(--mj-text-link-hover);
+
+    --mj-surface-overlay-bg: var(--mj-bg-surface-elevated);
+    --mj-surface-overlay-border: var(--mj-border-strong);
+    --mj-surface-overlay-shadow: var(--mj-shadow-xl);
+    --mj-surface-overlay-bg-hover: var(--mj-bg-surface-hover);
+    --mj-surface-overlay-bg-selected: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface-elevated));
+    --mj-surface-overlay-border-selected: var(--mj-brand-primary);
+    --mj-surface-overlay-text-secondary: var(--mj-text-secondary);
+    --mj-surface-overlay-text-muted: var(--mj-text-muted);
+    --mj-surface-overlay-text-link: var(--mj-text-link);
+    --mj-surface-overlay-text-link-hover: var(--mj-text-link-hover);
+  }
+
+  [data-theme='dark'] {
+    color-scheme: dark;
+
+    --mj-bg-page: oklch(0.17 0.02 258);
+    --mj-bg-canvas: oklch(0.14 0.02 258);
+    --mj-bg-surface: oklch(0.24 0.025 258);
+    --mj-bg-surface-elevated: oklch(0.31 0.025 258);
+    --mj-bg-surface-sunken: oklch(0.18 0.02 258);
+    --mj-bg-surface-hover: oklch(0.35 0.025 258);
+
+    --mj-text-primary: oklch(0.97 0.005 247);
+    --mj-text-secondary: oklch(0.84 0.012 247);
+    --mj-text-muted: oklch(0.76 0.015 247);
+    --mj-text-disabled: oklch(0.55 0.015 258);
+    --mj-text-link: oklch(0.76 0.12 230);
+    --mj-text-link-hover: oklch(0.84 0.10 230);
+
+    --mj-border-default: oklch(0.39 0.022 258);
+    --mj-border-subtle: oklch(0.32 0.022 258);
+    --mj-border-strong: oklch(0.52 0.022 258);
+    --mj-brand-primary: oklch(0.68 0.13 230);
+    --mj-brand-primary-hover: oklch(0.76 0.11 230);
+    --mj-brand-on-primary: oklch(0.16 0.02 258);
+
+    --mj-shadow-sm: 0 1px 2px 0 oklch(0 0 0 / 0.35);
+    --mj-shadow-md: 0 4px 6px -1px oklch(0 0 0 / 0.45), 0 2px 4px -2px oklch(0 0 0 / 0.35);
+    --mj-shadow-lg: 0 10px 15px -3px oklch(0 0 0 / 0.45), 0 4px 6px -4px oklch(0 0 0 / 0.35);
+    --mj-shadow-xl: 0 20px 25px -5px oklch(0 0 0 / 0.55), 0 8px 10px -6px oklch(0 0 0 / 0.45);
+
+    --mj-status-success-bg: oklch(0.28 0.05 150);
+    --mj-status-success-text: oklch(0.82 0.13 150);
+    --mj-status-success-border: oklch(0.55 0.12 150);
+
+    --mj-status-warning-bg: oklch(0.30 0.06 75);
+    --mj-status-warning-text: oklch(0.85 0.14 80);
+    --mj-status-warning-border: oklch(0.58 0.13 75);
+
+    --mj-status-error-bg: oklch(0.28 0.06 25);
+    --mj-status-error-text: oklch(0.82 0.14 25);
+    --mj-status-error-border: oklch(0.56 0.14 25);
+
+    --mj-status-info-bg: oklch(0.28 0.06 245);
+    --mj-status-info-text: oklch(0.82 0.12 245);
+    --mj-status-info-border: oklch(0.56 0.12 245);
+
+    --mj-surface-text-muted-selected: oklch(0.84 0.012 247);
+    --mj-surface-sunken-bg: var(--mj-bg-surface-sunken);
+    --mj-surface-sunken-border: var(--mj-border-subtle);
+    --mj-surface-base-bg: var(--mj-bg-surface);
+    --mj-surface-base-border: var(--mj-border-default);
+    --mj-surface-base-bg-hover: var(--mj-bg-surface-hover);
+    --mj-surface-base-bg-selected: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+    --mj-surface-base-border-selected: var(--mj-brand-primary);
+    --mj-surface-elevated-bg: var(--mj-bg-surface-elevated);
+    --mj-surface-elevated-border: var(--mj-border-default);
+    --mj-surface-elevated-bg-hover: var(--mj-bg-surface-hover);
+    --mj-surface-elevated-bg-selected: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface-elevated));
+    --mj-surface-elevated-border-selected: var(--mj-brand-primary);
+    --mj-surface-overlay-bg: var(--mj-bg-surface-elevated);
+    --mj-surface-overlay-border: var(--mj-border-strong);
+    --mj-surface-overlay-bg-hover: var(--mj-bg-surface-hover);
+    --mj-surface-overlay-bg-selected: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface-elevated));
+    --mj-surface-overlay-border-selected: var(--mj-brand-primary);
+    --mj-surface-base-text-secondary: oklch(0.84 0.012 247);
+    --mj-surface-base-text-muted: oklch(0.76 0.015 247);
+    --mj-surface-base-text-link: oklch(0.76 0.12 230);
+    --mj-surface-base-text-link-hover: oklch(0.84 0.10 230);
+    --mj-surface-sunken-text-secondary: var(--mj-surface-base-text-secondary);
+    --mj-surface-sunken-text-muted: var(--mj-surface-base-text-muted);
+    --mj-surface-sunken-text-link: var(--mj-surface-base-text-link);
+    --mj-surface-sunken-text-link-hover: var(--mj-surface-base-text-link-hover);
+    --mj-surface-elevated-text-secondary: oklch(0.89 0.010 247);
+    --mj-surface-elevated-text-muted: oklch(0.82 0.012 247);
+    --mj-surface-elevated-text-link: oklch(0.82 0.10 230);
+    --mj-surface-elevated-text-link-hover: oklch(0.89 0.08 230);
+    --mj-surface-overlay-text-secondary: var(--mj-surface-elevated-text-secondary);
+    --mj-surface-overlay-text-muted: var(--mj-surface-elevated-text-muted);
+    --mj-surface-overlay-text-link: var(--mj-surface-elevated-text-link);
+    --mj-surface-overlay-text-link-hover: var(--mj-surface-elevated-text-link-hover);
+  }
+
+  /* Coarse pointer touch-target enforcement (WCAG 2.5.5) */
+  @media (pointer: coarse) {
+    :root {
+      --mj-control-height-xs: 44px;
+      --mj-control-height-sm: 44px;
+      --mj-control-height-md: 44px;
+    }
+  }
+
+  /* Surface level contrast-tier re-pointing */
+  .mj-surface-sunken {
+    --mj-text-secondary: var(--mj-surface-sunken-text-secondary);
+    --mj-text-muted: var(--mj-surface-sunken-text-muted);
+    --mj-text-link: var(--mj-surface-sunken-text-link);
+    --mj-text-link-hover: var(--mj-surface-sunken-text-link-hover);
+  }
+
+  .mj-surface-base {
+    --mj-text-secondary: var(--mj-surface-base-text-secondary);
+    --mj-text-muted: var(--mj-surface-base-text-muted);
+    --mj-text-link: var(--mj-surface-base-text-link);
+    --mj-text-link-hover: var(--mj-surface-base-text-link-hover);
+  }
+
+  .mj-surface-elevated {
+    --mj-text-secondary: var(--mj-surface-elevated-text-secondary);
+    --mj-text-muted: var(--mj-surface-elevated-text-muted);
+    --mj-text-link: var(--mj-surface-elevated-text-link);
+    --mj-text-link-hover: var(--mj-surface-elevated-text-link-hover);
+  }
+
+  .mj-surface-overlay {
+    --mj-text-secondary: var(--mj-surface-overlay-text-secondary);
+    --mj-text-muted: var(--mj-surface-overlay-text-muted);
+    --mj-text-link: var(--mj-surface-overlay-text-link);
+    --mj-text-link-hover: var(--mj-surface-overlay-text-link-hover);
+  }
+
+  .mj-surface-base.is-selected,
+  .mj-surface-elevated.is-selected,
+  .mj-surface-overlay.is-selected {
+    --mj-text-muted: var(--mj-surface-text-muted-selected);
+  }
+}
