@@ -1,0 +1,65 @@
+name: One Contract S0-Core Gates (G1-G7)
+
+on:
+  pull_request:
+    branches:
+      - next
+      - 'sf/epic-*'
+    paths:
+      - 'packages/UI/primitives-core/**'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/one-contract-s0-gates.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: one-contract-s0-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  s0-core-gates:
+    name: Build, UI-Layers, Unit/Parity Tests, and Gates G1-G7
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a8149a814913 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @memberjunction/ui-primitives-core and verify strict types
+        run: |
+          pnpm --filter @memberjunction/ui-primitives-core run build
+          pnpm --filter @memberjunction/ui-primitives-core run test:types
+
+      - name: Verify UI layers and CSS token gates
+        run: |
+          pnpm run check:ui-layers
+          ./.github/scripts/check-css-hex-tokens.sh --file packages/UI/primitives-core/styles/tokens.css
+          ./.github/scripts/check-css-hex-tokens.sh --file packages/UI/primitives-core/styles/primitives.css
+
+      - name: Run deterministic catalog and CSS/sensitivity gates (G1, G2, G4, G5, G7)
+        run: pnpm --filter @memberjunction/ui-primitives-core run gates:run
+
+      - name: Run Vitest unit, React Native, and G3 parity suites
+        run: pnpm --filter @memberjunction/ui-primitives-core run test
+
+      - name: Install Chromium for Gate G6
+        run: pnpm --filter @memberjunction/ui-primitives-core exec playwright install --with-deps chromium
+
+      - name: Run Gate G6 Playwright + axe-core Chromium suite
+        run: pnpm --filter @memberjunction/ui-primitives-core run test:e2e
