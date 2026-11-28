@@ -58,11 +58,52 @@ jobs:
       - name: Install Chromium for Gate G6
         run: |
           set -euo pipefail
-          pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium \
-            || pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium
-          if ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install-deps chromium; then
-            echo "::warning::playwright install-deps chromium failed; falling back to resilient Chromium library install"
-            sudo apt-get update -o Acquire::Retries=3 || true
+
+          can_launch_chromium() {
+            local exe="${1:-}"
+            PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$exe" node --input-type=module -e "
+              import { createRequire } from 'node:module';
+              const req = createRequire(import.meta.url);
+              const { chromium } = req('./packages/UI/primitives-core/node_modules/@playwright/test');
+              const exe = (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || '').trim();
+              try {
+                const browser = await chromium.launch({
+                  headless: true,
+                  ...(exe ? { executablePath: exe } : {}),
+                });
+                await browser.close();
+              } catch (err) {
+                console.error(err instanceof Error ? err.message : String(err));
+                process.exit(1);
+              }
+            "
+          }
+
+          if ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium --only-shell; then
+            echo "::warning::playwright install chromium --only-shell failed; retrying full chromium install"
+            pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium || true
+          fi
+
+          if can_launch_chromium ""; then
+            echo "Playwright bundled Chromium launched cleanly."
+            exit 0
+          fi
+
+          echo "::warning::Playwright Chromium launch failed; attempting system dependency install"
+          if ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install-deps chromium-headless-shell \
+            && ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install-deps chromium; then
+            echo "::warning::playwright install-deps failed; falling back to Ubuntu-only apt-get install"
+            APT_TMP="$(mktemp -d)"
+            trap 'rm -rf "$APT_TMP"' EXIT
+            if ! sudo apt-get update -o Acquire::Retries=3; then
+              echo "::warning::full apt-get update failed; retrying with Ubuntu official sources only"
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                cp /etc/apt/sources.list.d/ubuntu.sources "$APT_TMP/"
+                sudo apt-get update -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$APT_TMP" || true
+              elif [ -f /etc/apt/sources.list ]; then
+                sudo apt-get update -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=/dev/null || true
+              fi
+            fi
             PKGS="fonts-liberation"
             for pkg in \
               libasound2 \
@@ -90,12 +131,38 @@ jobs:
               libxshmfence1; do
               if apt-cache policy "${pkg}t64" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
                 PKGS="$PKGS ${pkg}t64"
-              else
+              elif apt-cache policy "$pkg" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
                 PKGS="$PKGS $pkg"
               fi
             done
-            sudo apt-get install -y -o DPkg::Lock::Timeout=60 --no-install-recommends $PKGS
+            sudo apt-get install -y -o DPkg::Lock::Timeout=60 -o Acquire::Retries=3 --no-install-recommends $PKGS || true
           fi
+
+          if can_launch_chromium ""; then
+            echo "Playwright bundled Chromium launched cleanly after system deps install."
+            exit 0
+          fi
+
+          for candidate in \
+            "${CHROME_BIN:-}" \
+            "$(command -v google-chrome || true)" \
+            "$(command -v chromium || true)" \
+            "$(command -v chromium-browser || true)" \
+            /usr/bin/google-chrome \
+            /usr/bin/chromium \
+            /usr/bin/chromium-browser; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              echo "Testing pre-installed Chromium candidate: $candidate"
+              if can_launch_chromium "$candidate"; then
+                echo "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=$candidate" >> "$GITHUB_ENV"
+                echo "Using pre-installed Chromium executable at $candidate for Gate G6."
+                exit 0
+              fi
+            fi
+          done
+
+          echo "::error::Unable to install or launch any headless Chromium binary for Gate G6"
+          exit 1
 
       - name: Run Gate G6 Playwright + axe-core Chromium suite
         run: pnpm --filter @memberjunction/ui-primitives-core run test:e2e
