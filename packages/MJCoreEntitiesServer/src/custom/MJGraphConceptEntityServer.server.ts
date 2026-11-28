@@ -13,6 +13,7 @@ import {
 import { RegisterClass } from '@memberjunction/global';
 import {
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
+    GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     IsGraphDataProvider,
     MJGraphConceptEntity,
 } from '@memberjunction/core-entities';
@@ -22,19 +23,78 @@ import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 
 /**
- * Columns whose change on an `Approved` or `Deprecated` `MJ: Graph Concepts` row alters governed
- * canon definition, classification, authority, synonyms, hierarchy, or owning graph.
+ * Columns exempt from field-edit governance on an existing `Approved`, `Deprecated`, or
+ * `Provisional` `MJ: Graph Concepts` row: only `Status` (governed by status transition rules)
+ * and `__mj*` system audit columns (plus read-only/virtual/primary-key metadata fields).
+ *
+ * Every other business column — including any newly added schema column — is governed by default.
  */
-export const CONCEPT_GOVERNED_FIELDS = [
-    'GraphID',
-    'ParentID',
-    'Name',
-    'ConceptTypeID',
-    'AuthorityTierID',
-    'Description',
-    'Specification',
-    'Synonyms',
-] as const;
+export const CONCEPT_UNGOVERNED_EXCLUSIONS = ['Status'] as const;
+
+/**
+ * Returns `true` when `fieldName` is a governed business column on `MJ: Graph Concepts`.
+ * Only `Status` and `__mj*` system audit columns are exempt; every other column is governed.
+ */
+export function IsGovernedConceptFieldName(fieldName: string): boolean {
+    const trimmed = fieldName.trim();
+    if (trimmed.length === 0) {
+        return false;
+    }
+    const lower = trimmed.toLowerCase();
+    return lower !== 'status' && !lower.startsWith('__mj');
+}
+
+/**
+ * Minimal field-state projection inspected by {@link HasGovernedConceptFieldChanges}.
+ */
+export interface ConceptFieldStateView {
+    readonly Name: string;
+    readonly Dirty: boolean;
+    readonly IsPrimaryKey?: boolean;
+    readonly ReadOnly?: boolean;
+    readonly EntityFieldInfo?: { readonly IsVirtual?: boolean } | null;
+}
+
+/**
+ * Minimal entity surface inspected by {@link HasGovernedConceptFieldChanges}.
+ */
+export interface GovernedConceptFieldTarget {
+    readonly IsSaved: boolean;
+    readonly Fields: ReadonlyArray<ConceptFieldStateView>;
+    readonly TransactionGroup?: {
+        readonly Variables: ReadonlyArray<{
+            readonly EntityObject: object;
+            readonly Type: string;
+            readonly FieldName: string;
+        }>;
+    } | null;
+}
+
+/**
+ * True when an update to an existing concept dirties any updatable non-`Status`, non-`__mj*`
+ * column, or targets one via a `'Use'` transaction variable.
+ */
+export function HasGovernedConceptFieldChanges(target: GovernedConceptFieldTarget): boolean {
+    if (!target.IsSaved) {
+        return false;
+    }
+    const dirtyFieldChanged = target.Fields.some(
+        (field) =>
+            field.Dirty === true &&
+            !field.IsPrimaryKey &&
+            !field.ReadOnly &&
+            !field.EntityFieldInfo?.IsVirtual &&
+            IsGovernedConceptFieldName(field.Name),
+    );
+    if (dirtyFieldChanged) {
+        return true;
+    }
+    return Boolean(
+        target.TransactionGroup?.Variables.some(
+            (v) => v.EntityObject === target && v.Type === 'Use' && IsGovernedConceptFieldName(v.FieldName),
+        ),
+    );
+}
 
 /**
  * Inputs to {@link EvaluateGraphConceptApproval}: what is being saved on `MJ: Graph Concepts`,
@@ -47,7 +107,7 @@ export interface GraphConceptApprovalInput {
     readonly PreviousStatus: MJGraphConceptEntity['Status'] | null | undefined;
     /** The `Status` being saved. */
     readonly NextStatus: MJGraphConceptEntity['Status'] | null | undefined;
-    /** `true` when an update dirties any column listed in {@link CONCEPT_GOVERNED_FIELDS}. */
+    /** `true` when an update dirties any governed (non-`Status`, non-`__mj*`) business column. */
     readonly GovernedFieldsChanged: boolean;
     /** `true` when `'Status'` or `'ID'` is targeted by a `'Use'` transaction variable (applied after `ValidateAsync`). */
     readonly StatusOrIdSetByVariable?: boolean;
@@ -123,17 +183,40 @@ export function EvaluateGraphConceptApproval(input: GraphConceptApprovalInput): 
 }
 
 /**
+ * Pipeline evidence-retraction context supplied to {@link GraphConceptDeleteRefusal}.
+ */
+export interface GraphConceptPipelineRetractionContext {
+    readonly InScope: boolean;
+    readonly Origin: MJGraphConceptEntity['Origin'] | null | undefined;
+}
+
+/**
  * Refusal message for deleting an `MJ: Graph Concepts` row whose stored `Status` is `storedStatus`,
- * or `null` when allowed. Only `'Draft'` and `'Proposed'` concepts may be deleted without
- * `Graph: Approve Edges` (keeping `'Deprecated'` tombstones intact so rejected names remain
- * skipped by proposers).
+ * or `null` when allowed.
+ *
+ * - `'Draft'` and `'Proposed'` concepts may be deleted without `Graph: Approve Edges`.
+ * - Pipeline-originated (`Origin === 'Inferred'`) concepts whose stored status is not `'Deprecated'`
+ *   and not unknown (`null`/`undefined`) may be deleted without `Graph: Approve Edges` only inside
+ *   {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION} (`pipelineRetraction.InScope === true`).
+ * - `'Deprecated'` tombstones and all curated (`'Declared'`) or unknown-status/unknown-origin
+ *   concepts require `Graph: Approve Edges` (keeping `'Deprecated'` tombstones intact so rejected
+ *   names remain skipped by proposers).
  */
 export function GraphConceptDeleteRefusal(
     storedStatus: MJGraphConceptEntity['Status'] | null | undefined,
     user: UserInfo | undefined,
     authorizations: AuthorizationInfo[] | undefined,
+    pipelineRetraction?: GraphConceptPipelineRetractionContext,
 ): string | null {
     if (isEditableUnapprovedStatus(storedStatus)) {
+        return null;
+    }
+    if (
+        storedStatus != null &&
+        storedStatus !== 'Deprecated' &&
+        pipelineRetraction?.InScope &&
+        pipelineRetraction.Origin === 'Inferred'
+    ) {
         return null;
     }
     const denial = ApproveEdgesDenialReason(user, authorizations);
@@ -156,15 +239,33 @@ export function IsInGraphConceptPipelineApprovalScope(user: UserInfo | undefined
 }
 
 /**
- * Server-side `MJ: Graph Concepts` entity enforcing Workstream 5a governance:
- * - Creating an `Approved` or `Deprecated` concept, approving/deprecating a concept, editing a
- *   governed field on an `Approved`/`Deprecated` concept, or deleting an `Approved`/`Deprecated`
- *   concept requires `Graph: Approve Edges` ({@link EvaluateGraphConceptApproval},
- *   {@link GraphConceptDeleteRefusal});
+ * True while the current async call chain is inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION}
+ * scoped to `'MJ: Graph Concepts'` for `user`. Client CRUD boundaries mask every outer scope.
+ */
+export function IsInGraphConceptPipelineRetractionScope(user: UserInfo | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return ServerOperationScopeManager.Instance.IsOperationActive(
+        [GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION],
+        GRAPH_CONCEPTS_ENTITY_NAME,
+        user,
+    );
+}
+
+/**
+ * Server-side `MJ: Graph Concepts` entity enforcing Workstream 5a & D18/D19 governance:
+ * - Creating an `Approved`, `Deprecated`, or `Provisional` concept, transitioning into/out of
+ *   those statuses, editing any non-`Status`, non-`__mj*` business column on an `Approved`,
+ *   `Deprecated`, or `Provisional` concept, or deleting a governed concept requires
+ *   `Graph: Approve Edges` ({@link EvaluateGraphConceptApproval}, {@link GraphConceptDeleteRefusal});
  * - The Content Pipeline `Graph` stage (`EntityGraphOverlayStore.UpsertConcept`) is permitted to
  *   create new policy-approved concepts inside {@link GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION}
  *   ({@link IsPipelinePolicyApprovedConceptCreate}), while never editing or deprecating existing
- *   governed concepts.
+ *   governed concepts;
+ * - The Content Pipeline evidence retractor (`GraphEvidenceRetractor`) is permitted to delete an
+ *   `Inferred` (non-`Deprecated`) concept inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION},
+ *   while curated (`Declared`) `Approved`/`Provisional`/`Deprecated` concepts remain protected.
  */
 @RegisterClass(BaseEntity, 'MJ: Graph Concepts')
 export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
@@ -198,15 +299,29 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
     }
 
     /**
-     * Refuses deleting an `Approved`, `Deprecated`, or unknown/unloaded stored-status concept without
-     * `Graph: Approve Edges`. Saved records read stored `Status` (`OldValue`) and never fall back to
-     * in-memory `Status`.
+     * Evaluates whether this concept record may be deleted in the current caller and operation
+     * scope without mutating or deleting anything. Saved records read persisted `Status` and
+     * `Origin` (`OldValue`) and never trust in-memory mutations.
      */
-    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+    public CheckDeleteRefusal(): string | null {
         const provider = this.ProviderToUse;
         const authorizations = IsGraphDataProvider(provider) ? provider.Authorizations : undefined;
         const storedStatus = this.IsSaved ? this.previousStatus() : this.Status;
-        const refusal = GraphConceptDeleteRefusal(storedStatus, this.ContextCurrentUser, authorizations);
+        const storedOrigin = this.IsSaved ? this.previousOrigin() : this.Origin;
+        return GraphConceptDeleteRefusal(storedStatus, this.ContextCurrentUser, authorizations, {
+            InScope: IsInGraphConceptPipelineRetractionScope(this.ContextCurrentUser),
+            Origin: storedOrigin,
+        });
+    }
+
+    /**
+     * Refuses deleting an `Approved`, `Deprecated`, `Provisional`, or unknown/unloaded stored-status
+     * concept without `Graph: Approve Edges`, except an `Inferred` non-`Deprecated` concept deleted
+     * inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION}. Saved records read stored `Status`
+     * and `Origin` (`OldValue`) and never fall back to in-memory property values.
+     */
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const refusal = this.CheckDeleteRefusal();
         if (refusal) {
             return this.refuseOperation('delete', refusal);
         }
@@ -224,10 +339,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             );
         }
 
-        const governedFieldsChanged =
-            this.IsSaved &&
-            (CONCEPT_GOVERNED_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true) ||
-                IsSetByTransactionVariable(this, CONCEPT_GOVERNED_FIELDS));
+        const governedFieldsChanged = HasGovernedConceptFieldChanges(this);
 
         return EvaluateGraphConceptApproval({
             IsSaved: this.IsSaved,
@@ -258,8 +370,21 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             return null;
         }
         const oldValue: unknown = field?.OldValue;
-        return oldValue === 'Approved' || oldValue === 'Deprecated' || oldValue === 'Draft' || oldValue === 'Proposed'
+        return oldValue === 'Approved' ||
+            oldValue === 'Deprecated' ||
+            oldValue === 'Draft' ||
+            oldValue === 'Proposed' ||
+            oldValue === 'Provisional'
             ? oldValue
             : null;
+    }
+
+    private previousOrigin(): MJGraphConceptEntity['Origin'] | null {
+        const field = this.GetFieldByName('Origin');
+        if (field?.NotLoaded) {
+            return null;
+        }
+        const oldValue: unknown = field?.OldValue;
+        return oldValue === 'Declared' || oldValue === 'Inferred' ? oldValue : null;
     }
 }

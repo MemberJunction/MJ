@@ -61,3 +61,22 @@ Every stage resolves its settings in the same precedence order:
   Extract computes the SHA-256 checksum of the extracted text: an unchanged checksum is a no-op (or promotes
   `EmbeddingStatus` to `'MetadataOnly'` when item metadata changed); a changed checksum resets downstream
   statuses. Re-segmenting mints new chunks and marks the old ones for the Delete stage.
+
+## Graph evidence retraction and concept governance (`GraphEvidenceRetractor`)
+
+When content items or chunks are deleted, `DeleteStage` / `DeleteContentItemStage` invoke `GraphEvidenceRetractor`
+to remove pipeline-inferred evidence without leaving edgeless approved concepts behind:
+
+- **Pre-validated, transactional retraction**: `GraphEvidenceRetractor` runs inside `RunInEntityTransaction` and
+  `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION` (scoped to both `'MJ: Graph Edges'` and `'MJ: Graph Concepts'`).
+  Before removing any remaining `Inferred` edges from an orphaned concept, it batches remaining-edge lookups and
+  verifies concept deletability (`Origin === 'Inferred'`, `Status !== 'Deprecated'`, `CheckDeleteRefusal()`, and
+  entity `Delete` permissions). If a concept is non-deletable (or has any `Declared` edge), its remaining edges are
+  preserved. If `concept.Delete()` fails mid-flight, the transaction rolls back so edges are never orphaned.
+- **Pipeline-originated vs. curated concepts**: `MJGraphConceptEntityServer.Delete()` allows deleting `Inferred`
+  (non-`Deprecated`) concepts inside `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION`, reading persisted `Status` and
+  `Origin` (`OldValue`). Manually curated (`Declared`) concepts and `Deprecated` tombstones remain gated behind
+  `Graph: Approve Edges`.
+- **Inverted concept field governance**: `MJGraphConceptEntityServer` governs every updatable non-`Status`,
+  non-`__mj*` column on `Approved`, `Deprecated`, and `Provisional` concepts by default (`IsGovernedConceptFieldName` /
+  `HasGovernedConceptFieldChanges`) so newly added schema columns cannot bypass governance.
