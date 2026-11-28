@@ -24,26 +24,32 @@ coreNodeProject.test = {
   ],
 };
 
-const rnProject = defineProject({
-  resolve: {
-    alias: {
-      'react-native': rnStubPath,
+const rnProject = mergeConfig(
+  sharedNodeConfig,
+  defineProject({
+    resolve: {
+      alias: {
+        'react-native': rnStubPath,
+      },
     },
-  },
-  ssr: {
-    noExternal: ['@testing-library/react-native'],
-  },
-  esbuild: { jsx: 'automatic' },
-  test: {
-    name: 'react-native',
-    environment: 'node',
-    globals: true,
-    setupFiles: ['./src/__tests__/rn-setup.ts'],
-    include: ['src/__tests__/react-native-binding.test.tsx'],
-    testTimeout: 30000,
-    hookTimeout: 30000,
-  },
-});
+    ssr: {
+      noExternal: ['@testing-library/react-native'],
+    },
+    esbuild: { jsx: 'automatic' },
+    test: {
+      name: 'react-native',
+      environment: 'node',
+      globals: true,
+      setupFiles: ['./src/__tests__/rn-setup.ts'],
+      testTimeout: 30000,
+      hookTimeout: 30000,
+    },
+  }),
+);
+rnProject.test = {
+  ...rnProject.test,
+  include: ['src/__tests__/react-native-binding.test.tsx'],
+};
 
 const parityProject = mergeConfig(
   sharedDomConfig,
