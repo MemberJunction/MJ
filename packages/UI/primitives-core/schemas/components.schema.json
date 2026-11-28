@@ -1,0 +1,132 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MemberJunction UI Primitives Catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "packageName", "layer", "grammar", "components", "tokens"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "packageName": {
+      "type": "string",
+      "const": "@memberjunction/ui-primitives-core"
+    },
+    "layer": {
+      "type": "string",
+      "const": "runtime"
+    },
+    "grammar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["components", "variants", "parts", "properties", "states"],
+      "properties": {
+        "components": { "$ref": "#/definitions/kebabArray" },
+        "variants": { "$ref": "#/definitions/kebabArray" },
+        "parts": { "$ref": "#/definitions/kebabArray" },
+        "properties": { "$ref": "#/definitions/kebabArray" },
+        "states": { "$ref": "#/definitions/kebabArray" }
+      }
+    },
+    "components": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ariaRoles",
+          "baseCssClass",
+          "cssClasses",
+          "description",
+          "name",
+          "parts",
+          "props",
+          "publicTokens",
+          "tagName"
+        ],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "tagName": { "type": "string", "pattern": "^mj-[a-z0-9-]+$" },
+          "baseCssClass": { "type": "string", "pattern": "^mj-[a-z0-9-]+$" },
+          "description": { "type": "string", "minLength": 1 },
+          "ariaRoles": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "cssClasses": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^(mj-|is-)[a-z0-9-]+$" }
+          },
+          "publicTokens": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^--mj-[a-z0-9-]+$" }
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["angularDirectiveSelector", "attributeSelector", "cssClass", "description", "name"],
+              "properties": {
+                "name": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                "cssClass": { "type": "string", "pattern": "^mj-[a-z0-9-]+$" },
+                "attributeSelector": { "type": "string", "pattern": "^\\[mj-[a-z0-9-]+\\]$" },
+                "angularDirectiveSelector": { "type": "string", "pattern": "^\\[mj[A-Za-z0-9]+\\]$" },
+                "description": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "props": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["builtInValues", "defaultValue", "description", "kind", "name", "openAxis"],
+              "properties": {
+                "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]+$" },
+                "kind": { "type": "string", "enum": ["axis", "boolean", "nullable-boolean", "enum"] },
+                "defaultValue": { "type": ["string", "boolean", "null"] },
+                "builtInValues": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                },
+                "openAxis": { "type": "boolean" },
+                "description": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "tokens": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["component", "description", "fallsBackTo", "name", "tier"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^--mj-[a-z0-9-]+$" },
+          "tier": { "type": "string", "enum": ["scale", "role", "component"] },
+          "component": { "type": ["string", "null"] },
+          "fallsBackTo": { "type": ["string", "null"] },
+          "description": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "kebabArray": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+    }
+  }
+}
