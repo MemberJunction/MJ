@@ -2919,8 +2919,11 @@ side).
 
 **Attack list**
 1. A guide-claims test (`packages/AI/PredictiveStudio/Engine/src/__tests__/guide-claims.test.ts`) reads
-   `guides/PREDICTIVE_STUDIO_GUIDE.md` and asserts: the budget paragraph says only scored iterations count and names the
-   budget halt and real compute cost; the Action list equals the agent JSON's Actions; the write-path list equals
+   `guides/PREDICTIVE_STUDIO_GUIDE.md` and asserts (D5-MZ-2): the budget paragraph says every attempt, a failed one
+   included, counts against the budget and only scored attempts rank on the leaderboard, names the budget halt (the
+   session `Paused` with `budget-maxRuns`, `budget-maxComputeCost` or `budget-maxWallclock`, dispatch stopped by
+   `shouldStop`, compute seconds reserved per in-flight attempt) and the real compute cost (`ComputeSeconds` always,
+   `ComputeCost` priced by `PS_COMPUTE_USD_PER_SECOND`), and no sentence says "no in-flight overrun"; the Action list equals the agent JSON's Actions; the write-path list equals
    `PayloadSelfWritePaths`; no sentence says the Data Scout may draft a `Pending` query; the `FeaturePipelineEngine`
    paragraph names the cap.
 2. No previously green gate regressed: the five PS gate suites and the deterministic integration tier run on the merged
@@ -2932,6 +2935,7 @@ PR 5 goes in the PS guide (a PS-side route).
 ```ownership
 guides/PREDICTIVE_STUDIO_GUIDE.md
 packages/AI/PredictiveStudio/Engine/src/__tests__/guide-claims.test.ts
+packages/AI/PredictiveStudio/Engine/turbo.json
 .changeset/ps-agent-fp-input.md
 ```
 
@@ -3809,6 +3813,19 @@ Record every decision taken in §9 and, when it changes another plan's interface
   lease, its Process Run and the `FP Gate` Record Process behind. With the step: `755BA90F` 8/8, 0 leases and 0 `FP
   Gate` Record Processes left. · Deleting the lease at release (the lease row is the single-flight record, D5-B3-1).
   Integrator ruling, wave-4 integration.
+
+- D5-MZ-1 · 2026-11-28 · Caller maintenance of MZ's own test (D-082, as D5-B1-3): the guide-claims test reads
+  `guides/PREDICTIVE_STUDIO_GUIDE.md`, so `packages/AI/PredictiveStudio/Engine/turbo.json` gains the test input
+  `$TURBO_ROOT$/guides/PREDICTIVE_STUDIO_GUIDE.md` (one additive line) and joins MZ's ownership block. ·
+  `check:guards`' `check-turbo-root-inputs.mjs` requires it: without it turbo replays a cached pass after the guide
+  changes. · Leaving the input out. Controller ruling.
+- D5-MZ-2 · 2026-11-28 · The guide states shipped behaviour: attack 1's budget claim is that every attempt, a failed one
+  included, counts against the budget (`experiment-orchestrator.ts` `foldOutcome`), only scored attempts rank on the
+  leaderboard, the budget halt (session `Paused` with `budget-maxRuns` / `budget-maxComputeCost` /
+  `budget-maxWallclock`, dispatch stopped by `shouldStop`, seconds reserved per in-flight attempt) and the real compute
+  cost (`ComputeSeconds` always, `ComputeCost` priced by `PS_COMPUTE_USD_PER_SECOND`), with no "no in-flight overrun"
+  sentence. · "Only scored iterations count" was R-DOC-3's interim wording (F-DOC-9), valid only until the budget halt
+  and real compute cost shipped, and they have. · Asserting the interim wording. Controller ruling.
 
 **Owner batch (D-091; non-PS items with no PS-side route).** Work proceeds on each item's default; only the milestone
 named waits, and only if the owner rejects it (then that milestone is re-planned and the others continue). An approved
