@@ -1,0 +1,443 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.defaultMode",
+      "Value": "Review",
+      "Comments": "D30 global default autonomy mode for Canon promotion classes. Every decision class starts in Review; only a human administrator may switch a class to 'Auto with audit' or 'Auto'. The system never raises a threshold or promotes a class automatically."
+    },
+    "primaryKey": {
+      "ID": "E6978AD0-54D9-431D-ADF0-4103AEDBD922"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.112Z",
+      "checksum": "841a30c7a5ff69b83e54d6c2dd8d2ece299a2126f97dc39dfd7123f0e3896383"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.classes",
+      "Value": {
+        "defaultMode": "Review",
+        "allowedModes": [
+          "Review",
+          "Auto with audit",
+          "Auto"
+        ],
+        "systemMayAutoPromote": false,
+        "conceptTypes": {
+          "Policy": "Review",
+          "Metric": "Review",
+          "Process": "Review",
+          "Role": "Review",
+          "Domain": "Review",
+          "Term": "Review",
+          "Custom": "Review"
+        },
+        "proposalTypes": {
+          "Create Note": "Review",
+          "Supersede Notes": "Review",
+          "Promote To Canon": "Review",
+          "Draft Skill": "Review",
+          "Create Graph Edge": "Review",
+          "Create Canon Concept": "Review",
+          "Promote Workflow": "Review",
+          "Evolve Workflow": "Review",
+          "Resolve Graph Contradiction": "Review",
+          "Prompt Revision": "Review"
+        },
+        "neverAutomatic": [
+          "Policy",
+          "Process",
+          "ContradictsApprovedCanon",
+          "UntrustedExternalSource",
+          "ExternalUserGraph"
+        ]
+      },
+      "Comments": "D30/D32 structured Canon autonomy registry under Knowledge Hub. Initializes all concept-type and proposal-type decision classes to Review and records D32 never-automatic classes."
+    },
+    "primaryKey": {
+      "ID": "A19CCA4A-BDEC-4F13-A90B-83161C6A2BB4"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.127Z",
+      "checksum": "5e5296716e3f5e95b3d92f3603af5bb561076192bb625ae016f71e83f825184e"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Policy",
+      "Value": "Review",
+      "Comments": "D30/D32 autonomy setting for Policy concepts. Initialized to Review; per D32 Policy concepts are never automatically approved."
+    },
+    "primaryKey": {
+      "ID": "FA1F4169-CD15-4F25-95C8-A08B8EA2EC87"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.142Z",
+      "checksum": "a190fa94e489b76009ceed52161448c499c16ba7fe3ab07e5c76c804797409d5"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Metric",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for Metric concepts. Initialized to Review until explicitly changed by a person."
+    },
+    "primaryKey": {
+      "ID": "5EB3CD1D-CA9A-4E19-BCB5-25A5D8FF09D6"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.158Z",
+      "checksum": "9890eb5bb7454194bc5a1fa815fd5f8235f3aaa604acf803982c5116387fcacc"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Process",
+      "Value": "Review",
+      "Comments": "D30/D32 autonomy setting for Process concepts. Initialized to Review; per D32 Process concepts are never automatically approved."
+    },
+    "primaryKey": {
+      "ID": "379F9F5D-12DD-4CEE-8A0C-5AD9B62EF355"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.176Z",
+      "checksum": "d30c8f2cc1e6444ffb5b48c330de5bc99bc086c62b82c6adff234f8b3d432305"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Role",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for Role concepts. Initialized to Review until explicitly changed by a person."
+    },
+    "primaryKey": {
+      "ID": "8CBFFC41-3CF8-4B70-96DE-96A89079D800"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.197Z",
+      "checksum": "ee581c240051f0d1f704edaa0258890de163bf61e19bf6e22c25a06bd52e097d"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Domain",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for Domain concepts. Initialized to Review until explicitly changed by a person."
+    },
+    "primaryKey": {
+      "ID": "72307D2D-1507-43EE-BF09-85D8500E5A77"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.209Z",
+      "checksum": "078adebc1cb606d43269102a974433a08f11d8aa18eff51f4d044a04ab6d1a97"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Term",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for Term concepts. Initialized to Review until explicitly changed by a person."
+    },
+    "primaryKey": {
+      "ID": "DC526C32-9A9A-4C26-9736-BE61F65D4393"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.221Z",
+      "checksum": "e0bdccb586edf4a919a9d87dc2eb4df0ded9cced12375acc62d009f6c494df19"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.concept.Custom",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for Custom concepts. Initialized to Review until explicitly changed by a person."
+    },
+    "primaryKey": {
+      "ID": "A21847B0-0BA5-4E1A-9E7B-D0BD2DD8A1C4"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.233Z",
+      "checksum": "8aff396244bf4694fe87594422ce48f9849b67926aa7116e0ef0f082e213f0e0"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.CreateNote",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Create Note' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "3DBD26EC-B6E0-4204-9681-B23DC2413DF8"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.244Z",
+      "checksum": "9bc5a81abc2c0ee0e603551360274faa61ff7db4c9b85d0791dc36b9dbdad95d"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.SupersedeNotes",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Supersede Notes' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "08B833F3-205D-477F-8CBB-D713D662D7CE"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.257Z",
+      "checksum": "ae3beacf3850f7fbac5adc7a7a1a0bb65171fcf461856d9ccb7959e459171483"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.PromoteToCanon",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Promote To Canon' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "DBFB3BCE-63A1-4478-B245-070F3BF81DBF"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.269Z",
+      "checksum": "e0262c0be31f2f0ee37cb3ed79c31023a6a99de577c014a78ec610a96d57a028"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.DraftSkill",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Draft Skill' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "AC240CF0-3C91-4B7D-8F40-6D2830A8CB52"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.280Z",
+      "checksum": "f48ac68d8020a23aab0a2bbe26a6d1fe5628138850b2e54b3e7bd622252455f0"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.CreateGraphEdge",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Create Graph Edge' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "F5208EAA-60DB-4938-8E4F-5E329262E00A"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.291Z",
+      "checksum": "1fedd7cf9b016254bb4892591a5d835a9a39bce8e64640955271533d9fbfd627"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.CreateCanonConcept",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Create Canon Concept' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "87A3C374-10DF-4C23-97D2-84B0719D5A3A"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.303Z",
+      "checksum": "2ebb1edfd6d397bfcd08d48ed2fc4b566857174ed5f480e02bad2652f1bfb46b"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.PromoteWorkflow",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Promote Workflow' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "95DC673B-4E49-4A58-BBE7-9A8B071C9DCE"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.314Z",
+      "checksum": "82f5d378f6783eb814d929395a960b7f7b797a503e5c23dce508d7661add7a30"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.EvolveWorkflow",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Evolve Workflow' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "8A1B2A74-B48C-4D7E-B01D-A9276E8BF7EE"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.325Z",
+      "checksum": "a5930d228a37b2a418f52dc22dc88b86bba90b5df5078fe2ed9e334024ed0b7c"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.ResolveGraphContradiction",
+      "Value": "Review",
+      "Comments": "D30/D32 autonomy setting for 'Resolve Graph Contradiction' learning cycle proposals. Initialized to Review; contradictions always go to human review."
+    },
+    "primaryKey": {
+      "ID": "D7C45A50-729B-4CEA-936E-8785E9C3F6A7"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.337Z",
+      "checksum": "e490edb5d10af54ae07c96875772264689712810cc8fd2c4f9e6e382c2a0d75f"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.class.proposal.PromptRevision",
+      "Value": "Review",
+      "Comments": "D30 autonomy setting for 'Prompt Revision' learning cycle proposals. Initialized to Review."
+    },
+    "primaryKey": {
+      "ID": "CAF38308-5692-485F-A26B-F6AADE5D0868"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.349Z",
+      "checksum": "34713b3365a4ba641ffb486d4e487f27cf5fa713b78fde26ec9cea151104a9f0"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.policyApprovalEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D30): policy-based automatic approval across all classes is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "7D45A1AD-C60C-432C-87D0-988066555058"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.365Z",
+      "checksum": "eb886dfd8c20033bb4e9436f5375d26e6df4f564d38026d41fa32ddbdf9ade68"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.aiReviewerApprovalEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D30): AI-reviewer automatic approval is OFF by default; AI reviewer records advisory decisions only while classes remain in Review."
+    },
+    "primaryKey": {
+      "ID": "FD567220-FF70-482C-84CB-7B50749F03F6"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.376Z",
+      "checksum": "867a994b1134541c0f3273574904b7926296e8a7d220f58362ffc6351b0396e1"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.publishNonHumanApprovals",
+      "Value": "false",
+      "Comments": "What ships switched off (D31): non-human approvals do not publish past source permissions by default (must be explicitly enabled per graph)."
+    },
+    "primaryKey": {
+      "ID": "EF5F2AA3-1A5F-4BD2-B2AF-117580B1DC3C"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.388Z",
+      "checksum": "31dea29f296d6444ec417a6d3cf71b591a6dfb27a1125066c440f52b2900d2e6"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.randomHoldoutEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D34): random holdout evaluation across Canon classes is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "9238E961-32F4-44DE-879F-B577EF5CB9A1"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.400Z",
+      "checksum": "572e9dcaad921e3f54b0be68bed4b58b248e8d832605411c8bf4a50bcd29c2e1"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.dreamingEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D27): REM dreaming recombination pass in MemoryManagerAgent is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "30138C1F-E1AC-489C-992F-860840423B1D"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.411Z",
+      "checksum": "de5e133a4d3750ab8d56d8fa516c85dfbef224256f02f0efe18bc8554b075789"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.harnessRefinerEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D27): offline Harness Refiner optimization pass is OFF by default."
+    },
+    "primaryKey": {
+      "ID": "6128734F-2C3C-4960-89BD-95D99874B1FB"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.423Z",
+      "checksum": "acf7bac0d196e69f5f3a171ab6b078d24b5b8326a2f5b3b8f8f80940b9ea1dfe"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.contextResolverEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (U5): CanonContextResolver routing replacement flag is OFF by default; existing routes stay active until compared."
+    },
+    "primaryKey": {
+      "ID": "DE990CEA-E5A2-474C-8810-C5C136C3056F"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.434Z",
+      "checksum": "6f56f9020270a0bac1d1a9d887acfd10d47566ac8ab907e5a73067159969441a"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.autonomy.retrospectiveProposalsEnabled",
+      "Value": "false",
+      "Comments": "What ships switched off (D36): scheduled retrospective self-proposals from Canon usage traces are OFF by default."
+    },
+    "primaryKey": {
+      "ID": "CEFA6D69-F066-4CB4-9CEA-31BDEFE3291E"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:18.446Z",
+      "checksum": "a3cbc55fa68812724e1d316830c1427814062a9125b8ddd598dd69b8371490ed"
+    }
+  }
+]

@@ -180,5 +180,47 @@
       "lastModified": "2026-11-24T20:26:48.176Z",
       "checksum": "3d789127dfb78949e096ce5e4b808f6006403578c060d3dfbc0cfd19456e31f2"
     }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Sources"
+    },
+    "primaryKey": {
+      "ID": "C4CFC1A9-E767-4B7B-84ED-41562A3F8E4B"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:13.683Z",
+      "checksum": "1ea1a0d06e97ad2b0fb67314bc335d46e0e9f99b5a3f764198aca042e10505f5"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Items"
+    },
+    "primaryKey": {
+      "ID": "2865DF55-C1A4-4E9F-9B68-439DA76913E3"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:13.699Z",
+      "checksum": "407ddb49df81cc5d49000cdbe8f3a9c646b7b839d70faad5c56a6543c260528d"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5",
+      "Side": "Target",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
+    },
+    "primaryKey": {
+      "ID": "0E9BD2AA-A6D1-4B4F-9388-150755633A6B"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:13.714Z",
+      "checksum": "b0db991175b57847abf07dcceaebc4e8f06b4d4a3ff1fdf223dcbb7420f1269c"
+    }
   }
 ]
