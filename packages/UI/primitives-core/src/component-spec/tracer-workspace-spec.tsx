@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
 import type { PrimitiveDensity, PrimitiveTone, RowItemRole, SurfaceLevel } from '../core/index.js';
-import type { ComponentSpecLegoHostProps } from './types.js';
+import type { ComponentSpecPrimitiveHostProps } from './types.js';
 
 /** Multi-entity organization record in the ComponentSpec tracer fixture. */
 export interface TracerOrganizationRecord {
@@ -32,10 +32,10 @@ export interface WorkspaceOrgDirectoryData {
   OnSelectMember?: (memberId: string) => void;
 }
 
-/** User-authored sub-components map demonstrating `components` isolation from `props.lego`. */
+/** User-authored sub-components map demonstrating `components` isolation from `props.primitives`. */
 export type WorkspaceDirectoryUserComponents = {
   RoleBadge: ComponentType<{ RoleName: string; Tone?: string }>;
-  /** Deliberately named `Surface` to prove `props.lego.Surface` cannot be shadowed by `props.components`. */
+  /** Deliberately named `Surface` to prove `props.primitives.Surface` cannot be shadowed by `props.components`. */
   Surface?: ComponentType<{ label?: string }>;
 };
 
@@ -60,15 +60,15 @@ export function DefaultUserRoleBadge({ RoleName }: { RoleName: string }) {
 }
 
 /**
- * Multi-entity TSX ComponentSpec tracer component consuming host-supplied Lego primitives
- * exclusively via `props.lego` while rendering user sub-components via `props.components`.
+ * Multi-entity TSX ComponentSpec tracer component consuming host-supplied MJ UI Primitives
+ * exclusively via `props.primitives` while rendering user sub-components via `props.components`.
  */
 export function WorkspaceOrgDirectorySpecComponent(
-  props: ComponentSpecLegoHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>,
+  props: ComponentSpecPrimitiveHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>,
 ) {
-  const { lego, components, data, callbacks } = props;
+  const { primitives, components, data, callbacks } = props;
   const { Surface, SurfaceHeader, SurfaceBody, SurfaceFooter, Row, RowLeading, RowContent, RowTrailing, RovingGroup } =
-    lego;
+    primitives;
   const RoleBadge = components.RoleBadge;
   const itemRole = data.ItemRole ?? 'option';
 
