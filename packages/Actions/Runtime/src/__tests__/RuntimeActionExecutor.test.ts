@@ -305,4 +305,60 @@ describe('RuntimeActionExecutor', () => {
             expect(result.message).toBe('boom');
         });
     });
+
+    describe('limits wiring (maxMemoryMB & networkAccess)', () => {
+        it('defaults memoryLimitMB to 128 and networkAccess to false when omitted', async () => {
+            executeMock.mockResolvedValue({ success: true, output: { ok: true } });
+            const action = buildAction();
+
+            await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never
+            });
+
+            expect(capturedParams.value?.memoryLimitMB).toBe(128);
+            expect(capturedParams.value?.networkAccess).toBe(false);
+        });
+
+        it('forwards explicit maxMemoryMB and networkAccess to CodeExecutionService', async () => {
+            executeMock.mockResolvedValue({ success: true, output: { ok: true } });
+            const action = buildAction();
+
+            await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never,
+                maxMemoryMB: 256,
+                networkAccess: true
+            });
+
+            expect(capturedParams.value?.memoryLimitMB).toBe(256);
+            expect(capturedParams.value?.networkAccess).toBe(true);
+        });
+
+        it('reads limits.maxMemoryMB and limits.networkAccess from action.RuntimeActionConfigurationObject when params omit them', async () => {
+            executeMock.mockResolvedValue({ success: true, output: { ok: true } });
+            const action = {
+                ...buildAction(),
+                RuntimeActionConfigurationObject: {
+                    limits: {
+                        maxMemoryMB: 64,
+                        maxBridgeCalls: 12,
+                        networkAccess: true
+                    }
+                }
+            };
+
+            await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never
+            });
+
+            expect(capturedParams.value?.memoryLimitMB).toBe(64);
+            expect(capturedParams.value?.maxBridgeCalls).toBe(12);
+            expect(capturedParams.value?.networkAccess).toBe(true);
+        });
+    });
 });

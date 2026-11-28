@@ -1,0 +1,222 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { UserInfo } from '@memberjunction/core';
+import type { MJActionEntity } from '@memberjunction/core-entities';
+
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+    };
+});
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<Record<string, unknown>>();
+    class MockMetadata {
+        public get ProviderType() {
+            return 'Database';
+        }
+    }
+    return {
+        ...actual,
+        Metadata: MockMetadata,
+    };
+});
+
+interface MockFieldState {
+    Name: string;
+    Dirty: boolean;
+    OldValue?: unknown;
+}
+
+const storedStateRef: {
+    current: {
+        CodeApprovalStatus: MJActionEntity['CodeApprovalStatus'] | null;
+        CodeApprovedByUserID: string | null;
+        CodeApprovedAt: Date | null;
+    } | null;
+} = { current: null };
+
+vi.mock('@memberjunction/actions-base', () => {
+    class MockActionEntityExtended {
+        public ID = 'act-1';
+        public Name = 'Test Action';
+        public Type: MJActionEntity['Type'] = 'Generated';
+        public CodeLocked = false;
+        public ForceCodeGeneration = false;
+        public IsSaved = false;
+        public Code: string | null = 'return { Success: true };';
+        public UserPrompt: string | null = 'Do thing';
+        public CodeComments: string | null = null;
+        public CodeApprovalStatus: MJActionEntity['CodeApprovalStatus'] = 'Pending';
+        public CodeApprovedAt: Date | null = null;
+        public CodeApprovedByUserID: string | null = null;
+        public ContextCurrentUser: UserInfo | null = null;
+        public EntityInfo = { Name: 'MJ: Actions' };
+        public PrimaryKey = { ToWhereClause: () => `ID='act-1'` };
+        public ProviderToUse = {
+            BeginTransaction: vi.fn().mockResolvedValue(true),
+            CommitTransaction: vi.fn().mockResolvedValue(true),
+            RollbackTransaction: vi.fn().mockResolvedValue(true),
+        };
+        public RunViewProviderToUse = {
+            RunView: vi.fn().mockImplementation(async () => ({
+                Success: true,
+                Results: storedStateRef.current ? [storedStateRef.current] : [],
+            })),
+        };
+
+        protected fields = new Map<string, MockFieldState>([
+            ['Code', { Name: 'Code', Dirty: false }],
+            ['UserPrompt', { Name: 'UserPrompt', Dirty: false }],
+            ['CodeApprovalStatus', { Name: 'CodeApprovalStatus', Dirty: false, OldValue: 'Pending' }],
+        ]);
+
+        public GetFieldByName(name: string): MockFieldState | undefined {
+            return this.fields.get(name);
+        }
+
+        public SetFieldState(name: string, dirty: boolean, oldValue?: unknown): void {
+            this.fields.set(name, { Name: name, Dirty: dirty, OldValue: oldValue });
+        }
+
+        public async Save(): Promise<boolean> {
+            return true;
+        }
+    }
+
+    return {
+        MJActionEntityExtended: MockActionEntityExtended,
+        ActionEngineBase: {
+            Instance: {
+                Config: vi.fn().mockResolvedValue(true),
+            },
+        },
+    };
+});
+
+vi.mock('@memberjunction/doc-utils', () => ({
+    DocumentationEngine: {
+        Instance: {
+            Config: vi.fn().mockResolvedValue(true),
+        },
+    },
+}));
+
+import { MJActionEntityServer } from '../custom/MJActionEntityServer.server';
+
+function makeUser(id: string): UserInfo {
+    return new UserInfo(null, { ID: id, Name: 'Approver', Email: 'approver@example.com', Type: 'Owner' });
+}
+
+interface ActionTestHarness extends MJActionEntityServer {
+    SetFieldState(name: string, dirty: boolean, oldValue?: unknown): void;
+}
+
+describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', () => {
+    let action: ActionTestHarness;
+
+    beforeEach(() => {
+        storedStateRef.current = null;
+        action = new MJActionEntityServer({} as never, null) as ActionTestHarness;
+        action.Type = 'Generated';
+        action.CodeLocked = true;
+        action.IsSaved = true;
+        action.ContextCurrentUser = makeUser('approver-user-1');
+    });
+
+    it('stamps CodeApprovedByUserID and CodeApprovedAt server-side on transition to Approved (ignoring client-spoofed values)', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        action.CodeApprovalStatus = 'Approved';
+        action.CodeApprovedByUserID = 'spoofed-attacker-id';
+        action.CodeApprovedAt = new Date('2020-01-01T00:00:00Z');
+
+        const saved = await action.Save();
+        expect(saved).toBe(true);
+        expect(action.CodeApprovedByUserID).toBe('approver-user-1');
+        expect(action.CodeApprovedAt).toBeInstanceOf(Date);
+        expect(action.CodeApprovedAt!.getFullYear()).toBeGreaterThanOrEqual(2026);
+    });
+
+    it('rejects transition to Approved without ContextCurrentUser', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        action.Type = 'Runtime';
+        action.ContextCurrentUser = null;
+        action.CodeApprovalStatus = 'Approved';
+
+        await expect(action.Save()).rejects.toThrow(/ContextCurrentUser/);
+    });
+
+    it('resets CodeApprovalStatus to Pending and clears approval metadata when Code changes on Generated action', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Generated';
+        action.CodeApprovalStatus = 'Approved';
+        action.SetFieldState('Code', true);
+
+        const saved = await action.Save();
+        expect(saved).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('resets CodeApprovalStatus to Pending and clears approval metadata when Code or UserPrompt changes on Runtime action — even if Approved is also sent', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved'; // self-approval attempt in same Save()
+        action.SetFieldState('Code', true);
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+
+        // Also when UserPrompt changes on Runtime action
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.CodeApprovalStatus = 'Approved';
+        action.SetFieldState('Code', false);
+        action.SetFieldState('UserPrompt', true);
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('preserves stored approver when saving already-Approved Runtime action without Code/UserPrompt changes', async () => {
+        const originalDate = new Date('2026-05-01T12:00:00Z');
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'original-approver',
+            CodeApprovedAt: originalDate,
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.CodeApprovedByUserID = 'tampered-user';
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Approved');
+        expect(action.CodeApprovedByUserID).toBe('original-approver');
+        expect(action.CodeApprovedAt?.toISOString()).toBe(originalDate.toISOString());
+    });
+});

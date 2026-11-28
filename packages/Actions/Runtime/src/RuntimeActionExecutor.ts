@@ -110,11 +110,28 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
             );
         }
 
-        // Default timeout/memory while we wait for RuntimeActionConfiguration to
-        // feed per-action overrides in 1e+. 30s + 128MB matches the CodeExecution
-        // package defaults and the Jan 2026 plan's suggested baseline.
-        const timeoutSeconds = 30;
-        const memoryLimitMB = 128;
+interface RuntimeActionLimitFields {
+    maxMemoryMB?: number;
+    maxBridgeCalls?: number;
+    networkAccess?: boolean;
+}
+
+interface ActionWithRuntimeConfigObject {
+    RuntimeActionConfigurationObject?: {
+        limits?: RuntimeActionLimitFields;
+    } | null;
+}
+
+const DEFAULT_TIMEOUT_SECONDS = 30;
+const DEFAULT_MEMORY_LIMIT_MB = 128;
+
+        // Read optional limits from explicit execution params first, then fall back to the
+        // action entity's parsed RuntimeActionConfigurationObject.limits before applying defaults.
+        const actionLimits = (action as ActionWithRuntimeConfigObject).RuntimeActionConfigurationObject?.limits;
+        const timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
+        const memoryLimitMB = params.maxMemoryMB ?? actionLimits?.maxMemoryMB ?? DEFAULT_MEMORY_LIMIT_MB;
+        const maxBridgeCalls = params.maxBridgeCalls ?? actionLimits?.maxBridgeCalls;
+        const networkAccess = params.networkAccess ?? actionLimits?.networkAccess ?? false;
 
         const input = this.buildInput(params.params);
 
@@ -132,8 +149,9 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
                 inputData: input,
                 timeoutSeconds,
                 memoryLimitMB,
+                networkAccess,
                 bridgeHandlers: params.bridgeHandlers,
-                maxBridgeCalls: params.maxBridgeCalls,
+                maxBridgeCalls,
                 abortSignal: params.abortSignal
             });
         } catch (err) {

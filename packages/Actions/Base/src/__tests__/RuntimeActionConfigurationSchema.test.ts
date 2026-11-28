@@ -252,6 +252,24 @@ describe('RuntimeActionConfigurationSchema', () => {
             expect(result.success).toBe(false);
         });
 
+        it('accepts optional limits.networkAccess boolean flag', () => {
+            const allowed = RuntimeActionConfigurationSchema.safeParse({
+                ...minimalInstance,
+                limits: { networkAccess: true, maxMemoryMB: 256 }
+            });
+            const denied = RuntimeActionConfigurationSchema.safeParse({
+                ...minimalInstance,
+                limits: { networkAccess: false }
+            });
+            const invalid = RuntimeActionConfigurationSchema.safeParse({
+                ...minimalInstance,
+                limits: { networkAccess: 'yes' }
+            });
+            expect(allowed.success).toBe(true);
+            expect(denied.success).toBe(true);
+            expect(invalid.success).toBe(false);
+        });
+
         it('rejects a non-UUID previousVersionId', () => {
             const result = RuntimeActionConfigurationSchema.safeParse({
                 ...minimalInstance,

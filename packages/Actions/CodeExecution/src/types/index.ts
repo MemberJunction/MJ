@@ -52,9 +52,17 @@ export interface CodeExecutionParams {
 
     /**
      * Memory limit in MB (default: 128)
-     * Note: Memory limiting requires Node.js flags, enforced at process level
+     * Enforced on each V8 isolate created inside the worker.
      */
     memoryLimitMB?: number;
+
+    /**
+     * Whether outbound network access via `fetch()` is permitted inside the sandbox
+     * (default: `false` — fail-closed). When enabled, `globalThis.fetch` inside the
+     * isolate delegates safely through the worker host with JSON serialization and
+     * execution-timeout enforcement; direct Node sockets remain blocked.
+     */
+    networkAccess?: boolean;
 
     /**
      * Optional map of bridge handlers to expose to sandbox code as

@@ -204,13 +204,83 @@ async function executeInIsolate(
             globalThis.SyntaxError = SyntaxError;
         `);
 
-        // SECURITY: Block network access via fetch() API (available in Node.js 18+)
-        // This is a global in modern Node.js and must be explicitly disabled
-        await context.eval(`
-            globalThis.fetch = () => {
-                throw new Error('Security Error: Network access via fetch() is not allowed in sandboxed code');
-            };
-        `);
+        // SECURITY: Network access is disabled by default (`networkAccess !== true`).
+        // Only when `params.networkAccess === true` do we expose a host-mediated
+        // `fetch()` wrapper bounded by `timeoutMs`; otherwise `globalThis.fetch` throws
+        // a Security Error synchronously.
+        if (params.networkAccess === true) {
+            const hostFetchRef = new ivm.Reference(
+                async (url: string, initJson?: string): Promise<string> => {
+                    try {
+                        let parsedInit: RequestInit | undefined;
+                        if (initJson) {
+                            const rawInit = JSON.parse(initJson) as {
+                                method?: string;
+                                headers?: Record<string, string>;
+                                body?: string;
+                            };
+                            parsedInit = {
+                                method: rawInit.method,
+                                headers: rawInit.headers,
+                                body: rawInit.body
+                            };
+                        }
+                        const response = await globalThis.fetch(url, {
+                            ...parsedInit,
+                            signal: AbortSignal.timeout(timeoutMs)
+                        });
+                        const bodyText = await response.text();
+                        const headers: Record<string, string> = {};
+                        response.headers.forEach((value, key) => {
+                            headers[key] = value;
+                        });
+                        return JSON.stringify({
+                            ok: response.ok,
+                            status: response.status,
+                            statusText: response.statusText,
+                            headers,
+                            bodyText
+                        });
+                    } catch (err) {
+                        const message = err instanceof Error ? err.message : String(err);
+                        return JSON.stringify({ __fetchError: message });
+                    }
+                }
+            );
+            await jail.set('_hostFetch', hostFetchRef);
+            await context.eval(`
+                globalThis.fetch = async (url, init) => {
+                    const serializedInit = init ? JSON.stringify({
+                        method: init.method,
+                        headers: init.headers,
+                        body: init.body
+                    }) : undefined;
+                    const envelope = await _hostFetch.apply(
+                        undefined,
+                        [String(url), serializedInit],
+                        { result: { promise: true } }
+                    );
+                    const res = envelope ? JSON.parse(envelope) : null;
+                    if (!res || res.__fetchError) {
+                        throw new Error(res?.__fetchError || 'Network request failed');
+                    }
+                    return {
+                        ok: res.ok,
+                        status: res.status,
+                        statusText: res.statusText,
+                        headers: res.headers,
+                        text: async () => res.bodyText,
+                        json: async () => JSON.parse(res.bodyText)
+                    };
+                };
+            `);
+        } else {
+            await context.eval(`
+                globalThis.fetch = () => {
+                    throw new Error('Security Error: Network access via fetch() is not allowed in sandboxed code');
+                };
+            `);
+        }
 
         // ===================================================================
         // BRIDGE SETUP
