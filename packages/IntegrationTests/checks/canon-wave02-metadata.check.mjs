@@ -27,6 +27,13 @@ function sqlLit(val) {
 }
 
 function createDbClient() {
+    const preDotenv = {
+        DB_HOST: process.env.DB_HOST,
+        DB_PORT: process.env.DB_PORT,
+        DB_DATABASE: process.env.DB_DATABASE,
+        DB_USERNAME: process.env.DB_USERNAME,
+        DB_PASSWORD: process.env.DB_PASSWORD,
+    };
     require(path.join(REPO_ROOT, 'packages/MJCLI/node_modules/dotenv')).config({
         path: path.join(REPO_ROOT, '.env'),
         quiet: true,
@@ -35,11 +42,11 @@ function createDbClient() {
     const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
     if (platform === 'postgresql') {
         const pg = require(path.join(REPO_ROOT, 'packages/PostgreSQLDataProvider/node_modules/pg'));
-        const host = process.env.PG_HOST ?? process.env.DB_HOST ?? 'localhost';
-        const port = Number(process.env.PG_PORT ?? process.env.DB_PORT ?? 5432);
-        const database = process.env.PG_DATABASE ?? process.env.DB_DATABASE ?? 'mj_sf_canon_pg';
-        const user = process.env.PG_USERNAME ?? process.env.DB_USERNAME ?? 'mj_admin';
-        const password = process.env.PG_PASSWORD ?? process.env.DB_PASSWORD ?? '';
+        const host = process.env.PG_HOST ?? preDotenv.DB_HOST ?? 'localhost';
+        const port = Number(process.env.PG_PORT ?? preDotenv.DB_PORT ?? 5432);
+        const database = process.env.PG_DATABASE ?? preDotenv.DB_DATABASE ?? 'mj_sf_canon_pg';
+        const user = process.env.PG_USERNAME ?? preDotenv.DB_USERNAME ?? 'mj_admin';
+        const password = process.env.PG_PASSWORD ?? preDotenv.DB_PASSWORD ?? '';
         const pool = new pg.Pool({ host, port, database, user, password });
         return {
             platform: 'postgresql',
