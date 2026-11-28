@@ -52,11 +52,58 @@ jobs:
       - name: Run deterministic catalog and CSS/sensitivity gates (G1, G2, G4, G5, G7)
         run: pnpm --filter @memberjunction/ui-primitives-core run gates:run
 
-      - name: Run Vitest unit, React Native, and G3 parity suites
-        run: pnpm --filter @memberjunction/ui-primitives-core run test
+      - name: Run Vitest unit, React Native, G3 parity, and 100% core coverage suites
+        run: pnpm --filter @memberjunction/ui-primitives-core run test:coverage
 
       - name: Install Chromium for Gate G6
-        run: pnpm --filter @memberjunction/ui-primitives-core exec playwright install --with-deps chromium
+        run: |
+          set -euo pipefail
+          pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium \
+            || pnpm --filter @memberjunction/ui-primitives-core exec playwright install chromium
+          if ! pnpm --filter @memberjunction/ui-primitives-core exec playwright install-deps chromium; then
+            echo "::warning::playwright install-deps chromium failed; falling back to resilient Chromium library install"
+            sudo apt-get update -o Acquire::Retries=3 || true
+            PKGS="fonts-liberation"
+            for pkg in \
+              libasound2 \
+              libatk-bridge2.0-0 \
+              libatk1.0-0 \
+              libatspi2.0-0 \
+              libcairo2 \
+              libcups2 \
+              libdbus-1-3 \
+              libdrm2 \
+              libgbm1 \
+              libglib2.0-0 \
+              libnspr4 \
+              libnss3 \
+              libpango-1.0-0 \
+              libx11-6 \
+              libx11-xcb1 \
+              libxcb1 \
+              libxcomposite1 \
+              libxdamage1 \
+              libxext6 \
+              libxfixes3 \
+              libxkbcommon0 \
+              libxrandr2 \
+              libxshmfence1; do
+              if apt-cache policy "${pkg}t64" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+                PKGS="$PKGS ${pkg}t64"
+              else
+                PKGS="$PKGS $pkg"
+              fi
+            done
+            sudo apt-get install -y -o DPkg::Lock::Timeout=60 --no-install-recommends $PKGS
+          fi
 
       - name: Run Gate G6 Playwright + axe-core Chromium suite
         run: pnpm --filter @memberjunction/ui-primitives-core run test:e2e
+
+      - name: Upload Gate G6 Playwright screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: one-contract-s0-g6-screenshots
+          path: packages/UI/primitives-core/tests/playwright/__artifacts__/*.png
+          if-no-files-found: warn

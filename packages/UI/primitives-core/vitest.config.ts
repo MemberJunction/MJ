@@ -1,3 +1,4 @@
+import angular from '@analogjs/vite-plugin-angular';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, defineProject, mergeConfig } from 'vitest/config';
 import sharedNodeConfig from '../../../vitest.shared';
@@ -51,8 +52,24 @@ rnProject.test = {
   include: ['src/__tests__/react-native-binding.test.tsx'],
 };
 
+const specTsconfigPath = fileURLToPath(new URL('./tsconfig.spec.json', import.meta.url));
+const baseDomPlugins = (sharedDomConfig.plugins ?? []).flat().filter((p) => {
+  if (!p || typeof p !== 'object' || !('name' in p)) return true;
+  return !String(p.name).includes('analogjs');
+});
+
 const parityProject = mergeConfig(
-  sharedDomConfig,
+  {
+    ...sharedDomConfig,
+    plugins: [
+      angular({
+        jit: false,
+        tsconfig: specTsconfigPath,
+        transformFilter: (_code, id) => id.includes('/src/angular/') || id.includes('bindings-parity-g3'),
+      }),
+      ...baseDomPlugins,
+    ],
+  },
   defineProject({
     resolve: {
       alias: {
@@ -77,6 +94,12 @@ export default defineConfig({
       include: ['src/core/**/*.ts'],
       exclude: ['src/core/index.ts'],
       reporter: ['text', 'json-summary'],
+      thresholds: {
+        lines: 100,
+        functions: 100,
+        branches: 100,
+        statements: 100,
+      },
     },
     projects: [coreNodeProject, rnProject, parityProject],
   },
