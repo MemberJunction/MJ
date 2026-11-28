@@ -18,6 +18,8 @@ import {
 import {
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
+    GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    MJGraphConceptSchema,
     type MJGraphConceptEntity,
 } from '@memberjunction/core-entities';
 
@@ -36,12 +38,38 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public Description = '';
         public Specification: string | null = null;
         public Synonyms: string | null = null;
+        public Origin: MJGraphConceptEntity['Origin'] = 'Declared';
+        public EffectiveFrom: Date | null = null;
+        public EffectiveTo: Date | null = null;
         public Status: MJGraphConceptEntity['Status'] = 'Draft';
         public IsSaved = false;
         public ContextCurrentUser: UserInfo | undefined;
         public ProviderToUse: object | undefined;
         public TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> };
         public FieldState: Record<string, { Dirty: boolean; OldValue: unknown; NotLoaded?: boolean }> = {};
+        public ExtraFields: Array<{
+            Name: string;
+            Dirty: boolean;
+            IsPrimaryKey?: boolean;
+            ReadOnly?: boolean;
+            EntityFieldInfo?: { IsVirtual?: boolean } | null;
+        }> = [];
+        public get Fields(): Array<{
+            Name: string;
+            Dirty: boolean;
+            IsPrimaryKey?: boolean;
+            ReadOnly?: boolean;
+            EntityFieldInfo?: { IsVirtual?: boolean } | null;
+        }> {
+            const stateFields = Object.entries(this.FieldState).map(([Name, state]) => ({
+                Name,
+                Dirty: state.Dirty,
+                IsPrimaryKey: Name === 'ID',
+                ReadOnly: Name === 'ID' || Name.startsWith('__mj'),
+                EntityFieldInfo: { IsVirtual: false },
+            }));
+            return [...stateFields, ...this.ExtraFields];
+        }
         public GetFieldByName(name: string): { Dirty: boolean; OldValue: unknown; NotLoaded?: boolean } | undefined {
             return this.FieldState[name];
         }
@@ -76,12 +104,15 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 });
 
 import {
-    CONCEPT_GOVERNED_FIELDS,
+    CONCEPT_UNGOVERNED_EXCLUSIONS,
     EvaluateGraphConceptApproval,
     GraphConceptDeleteRefusal,
     GraphConceptSaveNeedsApproval,
+    HasGovernedConceptFieldChanges,
+    IsGovernedConceptFieldName,
     IsPipelinePolicyApprovedConceptCreate,
     MJGraphConceptEntityServer,
+    type ConceptFieldStateView,
     type GraphConceptApprovalInput,
 } from '../custom/MJGraphConceptEntityServer.server';
 
@@ -158,8 +189,8 @@ describe('MJGraphConceptEntityServer governance rules', () => {
         }
     });
 
-    it('gates creating Approved or Deprecated concepts behind Graph: Approve Edges', () => {
-        for (const NextStatus of ['Approved', 'Deprecated'] as const) {
+    it('gates creating Approved, Deprecated, or Provisional concepts behind Graph: Approve Edges', () => {
+        for (const NextStatus of ['Approved', 'Deprecated', 'Provisional'] as const) {
             const byStaff = approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus, User: staff });
             expect(GraphConceptSaveNeedsApproval(byStaff)).toBe(true);
             const error = EvaluateGraphConceptApproval(byStaff);
@@ -176,18 +207,26 @@ describe('MJGraphConceptEntityServer governance rules', () => {
         expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Proposed', NextStatus: 'Draft' }))).toBe(false);
     });
 
-    it('gates every transition to or from Approved or Deprecated', () => {
+    it('gates every transition to or from Approved, Deprecated, or Provisional', () => {
         const gatedPairs: Array<[MJGraphConceptEntity['Status'], MJGraphConceptEntity['Status']]> = [
             ['Draft', 'Approved'],
             ['Proposed', 'Approved'],
             ['Draft', 'Deprecated'],
             ['Proposed', 'Deprecated'],
+            ['Draft', 'Provisional'],
+            ['Proposed', 'Provisional'],
             ['Approved', 'Proposed'],
             ['Approved', 'Draft'],
             ['Approved', 'Deprecated'],
+            ['Approved', 'Provisional'],
             ['Deprecated', 'Proposed'],
             ['Deprecated', 'Draft'],
             ['Deprecated', 'Approved'],
+            ['Deprecated', 'Provisional'],
+            ['Provisional', 'Proposed'],
+            ['Provisional', 'Draft'],
+            ['Provisional', 'Approved'],
+            ['Provisional', 'Deprecated'],
         ];
         for (const [PreviousStatus, NextStatus] of gatedPairs) {
             const byStaff = approvalInput({ PreviousStatus, NextStatus, User: staff });
@@ -197,10 +236,12 @@ describe('MJGraphConceptEntityServer governance rules', () => {
         }
     });
 
-    it('gates editing governed fields on Approved or Deprecated concepts, while permitting Draft/Proposed edits', () => {
+    it('gates editing governed fields on Approved, Deprecated, or Provisional concepts, while permitting Draft/Proposed edits', () => {
         expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Approved', NextStatus: 'Approved', GovernedFieldsChanged: true }))).toBe(true);
         expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Deprecated', NextStatus: 'Deprecated', GovernedFieldsChanged: true }))).toBe(true);
+        expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Provisional', NextStatus: 'Provisional', GovernedFieldsChanged: true }))).toBe(true);
         expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Approved', NextStatus: 'Approved', GovernedFieldsChanged: false }))).toBe(false);
+        expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Provisional', NextStatus: 'Provisional', GovernedFieldsChanged: false }))).toBe(false);
         expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Draft', NextStatus: 'Draft', GovernedFieldsChanged: true }))).toBe(false);
         expect(GraphConceptSaveNeedsApproval(approvalInput({ PreviousStatus: 'Proposed', NextStatus: 'Proposed', GovernedFieldsChanged: true }))).toBe(false);
     });
@@ -215,51 +256,106 @@ describe('MJGraphConceptEntityServer governance rules', () => {
         expect(IsPipelinePolicyApprovedConceptCreate(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Approved', InPipelineApprovalScope: true }))).toBe(true);
         expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Approved', InPipelineApprovalScope: true, User: staff }))).toBeNull();
 
-        // Pipeline scope must NEVER allow status changes, deprecations, or edits to existing concepts
+        // Pipeline scope must NEVER allow status changes, deprecations, Provisional creates, or edits to existing concepts
         expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: true, PreviousStatus: 'Proposed', NextStatus: 'Approved', InPipelineApprovalScope: true, User: staff }))).not.toBeNull();
         expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: true, PreviousStatus: 'Approved', NextStatus: 'Approved', GovernedFieldsChanged: true, InPipelineApprovalScope: true, User: staff }))).not.toBeNull();
         expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Deprecated', InPipelineApprovalScope: true, User: staff }))).not.toBeNull();
+        expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Provisional', InPipelineApprovalScope: true, User: staff }))).not.toBeNull();
 
         // Pipeline scope must NEVER exempt variable-driven Status or ID mutations
         expect(IsPipelinePolicyApprovedConceptCreate(approvalInput({ IsSaved: false, NextStatus: 'Approved', InPipelineApprovalScope: true, StatusOrIdSetByVariable: true }))).toBe(false);
         expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: false, NextStatus: 'Approved', InPipelineApprovalScope: true, StatusOrIdSetByVariable: true, User: staff }))).not.toBeNull();
     });
 
-    it('gates deleting Approved, Deprecated, or unknown-status concepts behind Graph: Approve Edges', () => {
+    it('inverts field governance so only Status and __mj* are exempt by name', () => {
+        expect(CONCEPT_UNGOVERNED_EXCLUSIONS).toEqual(['Status']);
+        expect(IsGovernedConceptFieldName('Status')).toBe(false);
+        expect(IsGovernedConceptFieldName('status')).toBe(false);
+        expect(IsGovernedConceptFieldName('__mj_CreatedAt')).toBe(false);
+        expect(IsGovernedConceptFieldName('__mj_UpdatedAt')).toBe(false);
+        expect(IsGovernedConceptFieldName('Origin')).toBe(true);
+        expect(IsGovernedConceptFieldName('EffectiveFrom')).toBe(true);
+        expect(IsGovernedConceptFieldName('EffectiveTo')).toBe(true);
+        expect(IsGovernedConceptFieldName('HypotheticalNewDomainColumn')).toBe(true);
+    });
+
+    it('gates deleting Approved, Deprecated, Provisional, or unknown-status concepts behind Graph: Approve Edges unless Inferred in retraction scope', () => {
         const auths = makeApproveAuthorizations();
         expect(GraphConceptDeleteRefusal('Draft', staff, auths)).toBeNull();
         expect(GraphConceptDeleteRefusal('Proposed', staff, auths)).toBeNull();
         expect(GraphConceptDeleteRefusal('Approved', staff, auths)).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
         expect(GraphConceptDeleteRefusal('Deprecated', staff, auths)).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        expect(GraphConceptDeleteRefusal('Provisional', staff, auths)).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
         expect(GraphConceptDeleteRefusal(null, staff, auths)).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
         expect(GraphConceptDeleteRefusal('Approved', curator, auths)).toBeNull();
         expect(GraphConceptDeleteRefusal('Deprecated', curator, auths)).toBeNull();
+        expect(GraphConceptDeleteRefusal('Provisional', curator, auths)).toBeNull();
+
+        // Pipeline retraction allows Inferred Approved/Provisional only inside retraction scope, never Declared/Deprecated/null
+        expect(GraphConceptDeleteRefusal('Approved', staff, auths, { InScope: true, Origin: 'Inferred' })).toBeNull();
+        expect(GraphConceptDeleteRefusal('Provisional', staff, auths, { InScope: true, Origin: 'Inferred' })).toBeNull();
+        expect(GraphConceptDeleteRefusal('Approved', staff, auths, { InScope: false, Origin: 'Inferred' })).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        expect(GraphConceptDeleteRefusal('Approved', staff, auths, { InScope: true, Origin: 'Declared' })).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        expect(GraphConceptDeleteRefusal('Provisional', staff, auths, { InScope: true, Origin: 'Declared' })).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        expect(GraphConceptDeleteRefusal('Deprecated', staff, auths, { InScope: true, Origin: 'Inferred' })).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        expect(GraphConceptDeleteRefusal('Approved', staff, auths, { InScope: true, Origin: null })).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        expect(GraphConceptDeleteRefusal(null, staff, auths, { InScope: true, Origin: 'Inferred' })).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
     });
 });
 
 describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
-    function makeConcept(status: MJGraphConceptEntity['Status'], user: UserInfo, authorizations: AuthorizationInfo[] = makeApproveAuthorizations()): MJGraphConceptEntityServer {
+    interface MockConceptInternal {
+        IsSaved: boolean;
+        ContextCurrentUser: UserInfo;
+        ProviderToUse: object;
+        FieldState: Record<string, { Dirty: boolean; OldValue: unknown; NotLoaded?: boolean }>;
+        ExtraFields: ConceptFieldStateView[];
+        TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> };
+        SaveCalls: number;
+        DeleteCalls: number;
+    }
+
+    function asInternal(concept: MJGraphConceptEntityServer): MockConceptInternal {
+        return concept as unknown as MockConceptInternal;
+    }
+
+    function makeConcept(
+        status: MJGraphConceptEntity['Status'],
+        user: UserInfo,
+        authorizations: AuthorizationInfo[] = makeApproveAuthorizations(),
+        origin: MJGraphConceptEntity['Origin'] = 'Declared',
+    ): MJGraphConceptEntityServer {
         const concept = new MJGraphConceptEntityServer();
         concept.GraphID = 'E0000001-0000-0000-0000-000000000001';
         concept.Name = 'Test Concept';
         concept.ConceptTypeID = 'C0000001-0000-0000-0000-000000000001';
         concept.Description = 'Concise description.';
+        concept.Origin = origin;
         concept.Status = status;
-        const internal = concept as unknown as { IsSaved: boolean; ContextCurrentUser: UserInfo; ProviderToUse: object };
+        const internal = asInternal(concept);
         internal.IsSaved = false;
         internal.ContextCurrentUser = user;
         internal.ProviderToUse = makeProvider(authorizations);
         return concept;
     }
 
-    function markSaved(concept: MJGraphConceptEntityServer, previousStatus: MJGraphConceptEntity['Status'], dirty: string[] = []): void {
-        const internal = concept as unknown as { IsSaved: boolean; FieldState: Record<string, { Dirty: boolean; OldValue: unknown }> };
+    function markSaved(
+        concept: MJGraphConceptEntityServer,
+        previousStatus: MJGraphConceptEntity['Status'],
+        dirty: string[] = [],
+        previousOrigin: MJGraphConceptEntity['Origin'] = concept.Origin,
+    ): void {
+        const internal = asInternal(concept);
         internal.IsSaved = true;
         internal.FieldState = {
             Status: { Dirty: previousStatus !== concept.Status, OldValue: previousStatus },
+            Origin: { Dirty: previousOrigin !== concept.Origin, OldValue: previousOrigin },
         };
         for (const f of dirty) {
-            internal.FieldState[f] = { Dirty: true, OldValue: 'old' };
+            internal.FieldState[f] = {
+                Dirty: true,
+                OldValue: f === 'Origin' ? previousOrigin : 'old',
+            };
         }
     }
 
@@ -270,24 +366,34 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         );
     }
 
-    function deleteCalls(concept: MJGraphConceptEntityServer): number {
-        return (concept as unknown as { DeleteCalls: number }).DeleteCalls;
+    function inConceptRetractionScope<T>(user: UserInfo, work: () => Promise<T>): Promise<T> {
+        return ServerOperationScopeManager.Instance.RunWithAuthority(
+            { operationKey: GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: Graph Concepts'], userId: user.ID },
+            work,
+        );
     }
 
     beforeEach(() => {
         vi.clearAllMocks();
     });
 
-    it('refuses creating Approved/Deprecated concepts without authorization and allows Proposed', async () => {
-        const approved = await makeConcept('Approved', staff).ValidateAsync();
-        expect(approved.Success).toBe(false);
-        expect(approved.Errors.some((e) => e.Source === 'Status' && e.Message.includes(GRAPH_APPROVE_EDGES_AUTHORIZATION))).toBe(true);
+    it('refuses creating Approved, Deprecated, or Provisional concepts without authorization and allows Draft/Proposed with populated dirty fields', async () => {
+        for (const gatedStatus of ['Approved', 'Deprecated', 'Provisional'] as const) {
+            const denied = await makeConcept(gatedStatus, staff).ValidateAsync();
+            expect(denied.Success).toBe(false);
+            expect(denied.Errors.some((e) => e.Source === 'Status' && e.Message.includes(GRAPH_APPROVE_EDGES_AUTHORIZATION))).toBe(true);
 
-        const deprecated = await makeConcept('Deprecated', staff).ValidateAsync();
-        expect(deprecated.Success).toBe(false);
+            const allowed = await makeConcept(gatedStatus, curator).ValidateAsync();
+            expect(allowed.Success).toBe(true);
+        }
 
-        const proposed = await makeConcept('Proposed', staff).ValidateAsync();
-        expect(proposed.Success).toBe(true);
+        const draft = makeConcept('Draft', staff);
+        asInternal(draft).ExtraFields = [{ Name: 'HypotheticalNewColumn', Dirty: true, IsPrimaryKey: false, ReadOnly: false, EntityFieldInfo: { IsVirtual: false } }];
+        expect((await draft.ValidateAsync()).Success).toBe(true);
+
+        const proposed = makeConcept('Proposed', staff);
+        asInternal(proposed).ExtraFields = [{ Name: 'HypotheticalNewColumn', Dirty: true, IsPrimaryKey: false, ReadOnly: false, EntityFieldInfo: { IsVirtual: false } }];
+        expect((await proposed.ValidateAsync()).Success).toBe(true);
     });
 
     it('accepts new Approved concepts inside the pipeline scope and masks it inside ClientCrudBoundary', async () => {
@@ -309,17 +415,96 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         expect(maskedApi.Success).toBe(false);
     });
 
-    it('gates editing every CONCEPT_GOVERNED_FIELDS column on Approved concepts without authorization', async () => {
-        for (const field of CONCEPT_GOVERNED_FIELDS) {
-            const byStaff = makeConcept('Approved', staff);
-            markSaved(byStaff, 'Approved', [field]);
+    it('governs every non-Status, non-__mj, non-PK, non-virtual schema column on MJGraphConceptEntity across Approved, Deprecated, and Provisional', async () => {
+        const nonEditableSchemaColumns = new Set(['ID', 'Status', '__mj_CreatedAt', '__mj_UpdatedAt', 'Graph', 'Parent', 'ConceptType', 'AuthorityTier']);
+        const updatableColumns = Object.keys(MJGraphConceptSchema.shape).filter((col) => !nonEditableSchemaColumns.has(col));
+
+        expect(updatableColumns).toEqual(
+            expect.arrayContaining(['GraphID', 'ParentID', 'Name', 'ConceptTypeID', 'AuthorityTierID', 'Description', 'Specification', 'Synonyms', 'Origin', 'EffectiveFrom', 'EffectiveTo']),
+        );
+
+        for (const governedStatus of ['Approved', 'Deprecated', 'Provisional'] as const) {
+            for (const field of updatableColumns) {
+                const byStaff = makeConcept(governedStatus, staff);
+                markSaved(byStaff, governedStatus, [field]);
+                const denied = await byStaff.ValidateAsync();
+                expect(denied.Success, `Expected ${governedStatus}.${field} edit to be denied for staff`).toBe(false);
+
+                const byCurator = makeConcept(governedStatus, curator);
+                markSaved(byCurator, governedStatus, [field]);
+                const allowed = await byCurator.ValidateAsync();
+                expect(allowed.Success, `Expected ${governedStatus}.${field} edit to be allowed for curator`).toBe(true);
+            }
+        }
+    });
+
+    it('governs any newly added updatable column on MJGraphConceptEntity by default on Approved, Deprecated, and Provisional concepts', async () => {
+        const newColumnName = 'NewDomainGovernanceColumn';
+        for (const governedStatus of ['Approved', 'Deprecated', 'Provisional'] as const) {
+            const byStaff = makeConcept(governedStatus, staff);
+            markSaved(byStaff, governedStatus);
+            asInternal(byStaff).ExtraFields = [
+                {
+                    Name: newColumnName,
+                    Dirty: true,
+                    IsPrimaryKey: false,
+                    ReadOnly: false,
+                    EntityFieldInfo: { IsVirtual: false },
+                },
+            ];
             const denied = await byStaff.ValidateAsync();
             expect(denied.Success).toBe(false);
+            expect(denied.Errors.some((e) => e.Message.includes(GRAPH_APPROVE_EDGES_AUTHORIZATION))).toBe(true);
 
-            const byCurator = makeConcept('Approved', curator);
-            markSaved(byCurator, 'Approved', [field]);
-            const allowed = await byCurator.ValidateAsync();
-            expect(allowed.Success).toBe(true);
+            const byCurator = makeConcept(governedStatus, curator);
+            markSaved(byCurator, governedStatus);
+            asInternal(byCurator).ExtraFields = [
+                {
+                    Name: newColumnName,
+                    Dirty: true,
+                    IsPrimaryKey: false,
+                    ReadOnly: false,
+                    EntityFieldInfo: { IsVirtual: false },
+                },
+            ];
+            expect((await byCurator.ValidateAsync()).Success).toBe(true);
+        }
+    });
+
+    it('does not trigger false-positive governance errors for Status-only clean saves, __mj* columns, primary keys, or ReadOnly/virtual view fields', async () => {
+        for (const governedStatus of ['Approved', 'Deprecated', 'Provisional'] as const) {
+            const concept = makeConcept(governedStatus, staff);
+            markSaved(concept, governedStatus);
+            asInternal(concept).ExtraFields = [
+                { Name: 'ID', Dirty: true, IsPrimaryKey: true, ReadOnly: true, EntityFieldInfo: { IsVirtual: false } },
+                { Name: '__mj_UpdatedAt', Dirty: true, IsPrimaryKey: false, ReadOnly: false, EntityFieldInfo: { IsVirtual: false } },
+                { Name: 'Graph', Dirty: true, IsPrimaryKey: false, ReadOnly: true, EntityFieldInfo: { IsVirtual: true } },
+                { Name: 'ReadOnlyProjection', Dirty: true, IsPrimaryKey: false, ReadOnly: true, EntityFieldInfo: { IsVirtual: false } },
+            ];
+            expect(HasGovernedConceptFieldChanges(concept)).toBe(false);
+            expect((await concept.ValidateAsync()).Success).toBe(true);
+        }
+    });
+
+    it('rejects combined Status + dirty business column edits for unauthorized callers while allowing curator Status-only transitions across Approved, Deprecated, and Provisional', async () => {
+        const transitions: Array<[MJGraphConceptEntity['Status'], MJGraphConceptEntity['Status']]> = [
+            ['Provisional', 'Approved'],
+            ['Approved', 'Deprecated'],
+            ['Deprecated', 'Provisional'],
+            ['Approved', 'Provisional'],
+        ];
+        for (const [fromStatus, toStatus] of transitions) {
+            const combinedByStaff = makeConcept(toStatus, staff);
+            markSaved(combinedByStaff, fromStatus, ['Description']);
+            expect((await combinedByStaff.ValidateAsync()).Success).toBe(false);
+
+            const statusOnlyByStaff = makeConcept(toStatus, staff);
+            markSaved(statusOnlyByStaff, fromStatus);
+            expect((await statusOnlyByStaff.ValidateAsync()).Success).toBe(false);
+
+            const statusOnlyByCurator = makeConcept(toStatus, curator);
+            markSaved(statusOnlyByCurator, fromStatus);
+            expect((await statusOnlyByCurator.ValidateAsync()).Success).toBe(true);
         }
     });
 
@@ -335,52 +520,116 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
 
     it('fails closed when provider is not a GraphDataProvider', async () => {
         const concept = makeConcept('Proposed', staff);
-        (concept as unknown as { ProviderToUse: object }).ProviderToUse = { Entities: [] };
+        asInternal(concept).ProviderToUse = { Entities: [] };
         const res = await concept.ValidateAsync();
         expect(res.Success).toBe(false);
         expect(res.Errors[0].Type).toBe(ValidationErrorType.Failure);
     });
 
-    it('refuses deleting Approved or Deprecated concepts without authorization; Proposed or curator succeeds', async () => {
-        const approvedByStaff = makeConcept('Approved', staff);
-        markSaved(approvedByStaff, 'Approved');
-        expect(await approvedByStaff.Delete()).toBe(false);
-        expect(deleteCalls(approvedByStaff)).toBe(0);
-        expect(approvedByStaff.LatestResult?.Message).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
-
-        const deprecatedByStaff = makeConcept('Deprecated', staff);
-        markSaved(deprecatedByStaff, 'Deprecated');
-        expect(await deprecatedByStaff.Delete()).toBe(false);
-        expect(deleteCalls(deprecatedByStaff)).toBe(0);
+    it('refuses deleting Approved, Deprecated, or Provisional concepts without authorization; Proposed or curator succeeds', async () => {
+        for (const status of ['Approved', 'Deprecated', 'Provisional'] as const) {
+            const byStaff = makeConcept(status, staff);
+            markSaved(byStaff, status);
+            expect(byStaff.CheckDeleteRefusal()).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+            expect(await byStaff.Delete()).toBe(false);
+            expect(asInternal(byStaff).DeleteCalls).toBe(0);
+            expect(byStaff.LatestResult?.Message).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+        }
 
         const proposedByStaff = makeConcept('Proposed', staff);
         markSaved(proposedByStaff, 'Proposed');
+        expect(proposedByStaff.CheckDeleteRefusal()).toBeNull();
         expect(await proposedByStaff.Delete()).toBe(true);
-        expect(deleteCalls(proposedByStaff)).toBe(1);
+        expect(asInternal(proposedByStaff).DeleteCalls).toBe(1);
 
-        const approvedByCurator = makeConcept('Approved', curator);
-        markSaved(approvedByCurator, 'Approved');
-        expect(await approvedByCurator.Delete()).toBe(true);
-        expect(deleteCalls(approvedByCurator)).toBe(1);
+        for (const status of ['Approved', 'Deprecated', 'Provisional'] as const) {
+            const byCurator = makeConcept(status, curator);
+            markSaved(byCurator, status);
+            expect(byCurator.CheckDeleteRefusal()).toBeNull();
+            expect(await byCurator.Delete()).toBe(true);
+            expect(asInternal(byCurator).DeleteCalls).toBe(1);
+        }
     });
 
-    it('gates TransactionGroup Use variables on Status, ID, or governed fields of governed concepts while allowing FK bindings on new Proposed concepts', async () => {
+    it('allows deleting Inferred Approved/Provisional concepts only inside GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION and protects Declared/Deprecated/tampered records', async () => {
+        for (const status of ['Approved', 'Provisional'] as const) {
+            const inferredOutsideScope = makeConcept(status, staff, makeApproveAuthorizations(), 'Inferred');
+            markSaved(inferredOutsideScope, status, [], 'Inferred');
+            expect(inferredOutsideScope.CheckDeleteRefusal()).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+            expect(await inferredOutsideScope.Delete()).toBe(false);
+            expect(asInternal(inferredOutsideScope).DeleteCalls).toBe(0);
+
+            const inferredInScope = makeConcept(status, staff, makeApproveAuthorizations(), 'Inferred');
+            markSaved(inferredInScope, status, [], 'Inferred');
+            const deletedInScope = await inConceptRetractionScope(staff, async () => {
+                expect(inferredInScope.CheckDeleteRefusal()).toBeNull();
+                return inferredInScope.Delete();
+            });
+            expect(deletedInScope).toBe(true);
+            expect(asInternal(inferredInScope).DeleteCalls).toBe(1);
+
+            // Wrong acting user, wrong entity scope, or masked inside ClientCrudBoundary must refuse
+            const wrongUser = await inConceptRetractionScope(curator, () => inferredOutsideScope.Delete());
+            expect(wrongUser).toBe(false);
+
+            const edgeOnlyScope = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                { operationKey: GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: Graph Edges'], userId: staff.ID },
+                () => inferredOutsideScope.Delete(),
+            );
+            expect(edgeOnlyScope).toBe(false);
+
+            const masked = await inConceptRetractionScope(staff, () =>
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => inferredOutsideScope.Delete()),
+            );
+            expect(masked).toBe(false);
+        }
+
+        // Curated (Declared) concepts remain protected even inside retraction scope and even if Origin is mutated in memory
+        const curatedApproved = makeConcept('Approved', staff, makeApproveAuthorizations(), 'Declared');
+        markSaved(curatedApproved, 'Approved', [], 'Declared');
+        curatedApproved.Origin = 'Inferred'; // In-memory tampering without saving must not fool Delete()
+        const curatedResult = await inConceptRetractionScope(staff, async () => {
+            expect(curatedApproved.CheckDeleteRefusal()).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+            return curatedApproved.Delete();
+        });
+        expect(curatedResult).toBe(false);
+        expect(asInternal(curatedApproved).DeleteCalls).toBe(0);
+
+        // Deprecated tombstones remain protected even if Origin is Inferred
+        const deprecatedInferred = makeConcept('Deprecated', staff, makeApproveAuthorizations(), 'Inferred');
+        markSaved(deprecatedInferred, 'Deprecated', [], 'Inferred');
+        const deprecatedResult = await inConceptRetractionScope(staff, () => deprecatedInferred.Delete());
+        expect(deprecatedResult).toBe(false);
+        expect(asInternal(deprecatedInferred).DeleteCalls).toBe(0);
+
+        // Missing or NotLoaded Origin fails closed inside retraction scope
+        const notLoadedOrigin = makeConcept('Approved', staff, makeApproveAuthorizations(), 'Inferred');
+        asInternal(notLoadedOrigin).IsSaved = true;
+        asInternal(notLoadedOrigin).FieldState = {
+            Status: { Dirty: false, OldValue: 'Approved' },
+            Origin: { Dirty: false, OldValue: undefined, NotLoaded: true },
+        };
+        expect(await inConceptRetractionScope(staff, () => notLoadedOrigin.Delete())).toBe(false);
+        expect(asInternal(notLoadedOrigin).DeleteCalls).toBe(0);
+    });
+
+    it('gates TransactionGroup Use variables on Status, ID, or any governed field (including new columns) while allowing FK bindings on new Proposed concepts', async () => {
         for (const varField of ['Status', 'ID'] as const) {
             const createProposedWithVar = makeConcept('Proposed', staff);
-            (createProposedWithVar as unknown as { TransactionGroup: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+            asInternal(createProposedWithVar).TransactionGroup = {
                 Variables: [{ EntityObject: createProposedWithVar, Type: 'Use', FieldName: varField }],
             };
             expect((await createProposedWithVar.ValidateAsync()).Success).toBe(false);
 
             const scopedCreateWithVar = makeConcept('Approved', staff);
-            (scopedCreateWithVar as unknown as { TransactionGroup: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+            asInternal(scopedCreateWithVar).TransactionGroup = {
                 Variables: [{ EntityObject: scopedCreateWithVar, Type: 'Use', FieldName: varField }],
             };
             const inScopeRes = await inConceptPipelineScope(staff, () => scopedCreateWithVar.ValidateAsync());
             expect(inScopeRes.Success).toBe(false);
 
             const curatorWithVar = makeConcept('Proposed', curator);
-            (curatorWithVar as unknown as { TransactionGroup: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+            asInternal(curatorWithVar).TransactionGroup = {
                 Variables: [{ EntityObject: curatorWithVar, Type: 'Use', FieldName: varField }],
             };
             expect((await curatorWithVar.ValidateAsync()).Success).toBe(true);
@@ -388,56 +637,55 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
 
         // Creating a Proposed concept whose GraphID/ParentID comes from a TransactionVariable remains allowed
         const newProposedWithFkVar = makeConcept('Proposed', staff);
-        (newProposedWithFkVar as unknown as { TransactionGroup: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+        asInternal(newProposedWithFkVar).TransactionGroup = {
             Variables: [{ EntityObject: newProposedWithFkVar, Type: 'Use', FieldName: 'GraphID' }],
         };
         expect((await newProposedWithFkVar.ValidateAsync()).Success).toBe(true);
 
-        // Updating an Approved concept via a TransactionVariable on a governed field is gated even when Dirty is false
-        const approvedWithDescVar = makeConcept('Approved', staff);
-        markSaved(approvedWithDescVar, 'Approved');
-        (approvedWithDescVar as unknown as { TransactionGroup: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
-            Variables: [{ EntityObject: approvedWithDescVar, Type: 'Use', FieldName: 'Description' }],
-        };
-        expect((await approvedWithDescVar.ValidateAsync()).Success).toBe(false);
+        // Updating an Approved or Provisional concept via a TransactionVariable on any governed column (including a new one) is gated
+        for (const fieldName of ['Description', 'Origin', 'HypotheticalNewColumn'] as const) {
+            const approvedWithVar = makeConcept('Approved', staff);
+            markSaved(approvedWithVar, 'Approved');
+            asInternal(approvedWithVar).TransactionGroup = {
+                Variables: [{ EntityObject: approvedWithVar, Type: 'Use', FieldName: fieldName }],
+            };
+            expect((await approvedWithVar.ValidateAsync()).Success).toBe(false);
+        }
     });
 
     it('enforces approval on Save when ReplayOnly or SkipAsyncValidation is passed', async () => {
         for (const opts of [{ ReplayOnly: true }, { SkipAsyncValidation: true }] as const) {
             const unauthorized = makeConcept('Approved', staff);
             expect(await unauthorized.Save(opts)).toBe(false);
-            expect((unauthorized as unknown as { SaveCalls: number }).SaveCalls).toBe(0);
+            expect(asInternal(unauthorized).SaveCalls).toBe(0);
             expect(unauthorized.LatestResult?.Message).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
 
             const authorized = makeConcept('Approved', curator);
             expect(await authorized.Save(opts)).toBe(true);
-            expect((authorized as unknown as { SaveCalls: number }).SaveCalls).toBe(1);
+            expect(asInternal(authorized).SaveCalls).toBe(1);
         }
     });
 
     it('fails closed on Delete for saved records when Status is NotLoaded or OldValue is missing', async () => {
         const notLoadedConcept = makeConcept('Draft', staff);
-        const internalNotLoaded = notLoadedConcept as unknown as { IsSaved: boolean; FieldState: Record<string, { Dirty: boolean; OldValue: unknown; NotLoaded?: boolean }> };
-        internalNotLoaded.IsSaved = true;
-        internalNotLoaded.FieldState = { Status: { Dirty: false, OldValue: undefined, NotLoaded: true } };
+        asInternal(notLoadedConcept).IsSaved = true;
+        asInternal(notLoadedConcept).FieldState = { Status: { Dirty: false, OldValue: undefined, NotLoaded: true } };
         expect(await notLoadedConcept.Delete()).toBe(false);
-        expect(deleteCalls(notLoadedConcept)).toBe(0);
+        expect(asInternal(notLoadedConcept).DeleteCalls).toBe(0);
         expect(notLoadedConcept.LatestResult?.Message).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
 
         const missingOldValueConcept = makeConcept('Proposed', staff);
-        const internalMissing = missingOldValueConcept as unknown as { IsSaved: boolean; FieldState: Record<string, { Dirty: boolean; OldValue: unknown }> };
-        internalMissing.IsSaved = true;
-        internalMissing.FieldState = {};
+        asInternal(missingOldValueConcept).IsSaved = true;
+        asInternal(missingOldValueConcept).FieldState = {};
         expect(await missingOldValueConcept.Delete()).toBe(false);
-        expect(deleteCalls(missingOldValueConcept)).toBe(0);
+        expect(asInternal(missingOldValueConcept).DeleteCalls).toBe(0);
 
         // Curator is allowed to delete even when stored Status is unknown/NotLoaded
         const curatorMissing = makeConcept('Draft', curator);
-        const internalCurator = curatorMissing as unknown as { IsSaved: boolean; FieldState: Record<string, { Dirty: boolean; OldValue: unknown; NotLoaded?: boolean }> };
-        internalCurator.IsSaved = true;
-        internalCurator.FieldState = { Status: { Dirty: false, OldValue: undefined, NotLoaded: true } };
+        asInternal(curatorMissing).IsSaved = true;
+        asInternal(curatorMissing).FieldState = { Status: { Dirty: false, OldValue: undefined, NotLoaded: true } };
         expect(await curatorMissing.Delete()).toBe(true);
-        expect(deleteCalls(curatorMissing)).toBe(1);
+        expect(asInternal(curatorMissing).DeleteCalls).toBe(1);
     });
 });
 

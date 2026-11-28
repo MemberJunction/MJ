@@ -532,6 +532,12 @@ For both `'Generated'` and `'Runtime'` actions (`MJ: Actions`), `MJActionEntityS
 - Transitioning an existing saved action's `CodeApprovalStatus` to `'Approved'` without editing `Code` or `UserPrompt` requires `ContextCurrentUser` and populates `CodeApprovedByUserID` and `CodeApprovedAt` server-side (ignoring client-supplied stamp values).
 - Any edit to `Code`, `UserPrompt`, or `Type` (into `'Generated'`/`'Runtime'`), or automated code regeneration, forces `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` and `CodeApprovedAt`, taking precedence over a simultaneous `'Approved'` transition in the same save.
 
+### Graph Concept Governance & Evidence Retraction (`MJGraphConceptEntityServer`)
+
+`MJGraphConceptEntityServer` enforces default-deny field governance and provenance-aware deletion on `MJ: Graph Concepts`:
+- **Inverted Field Governance (`IsGovernedConceptFieldName` / `HasGovernedConceptFieldChanges`)**: On saved `Approved`, `Deprecated`, or `Provisional` concepts, every dirty updatable column (and `'Use'` transaction variable) except `Status` and `__mj*` system audit columns requires `Graph: Approve Edges`. Any newly added business column is automatically governed without maintaining an allowlist.
+- **Pipeline Evidence Retraction (`CheckDeleteRefusal` / `Delete`)**: Deleting `Approved`, `Deprecated`, or `Provisional` concepts requires `Graph: Approve Edges`, except pipeline-originated (`Origin === 'Inferred'`, non-`Deprecated`) concepts deleted inside `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION`. Persisted `Status` and `Origin` (`OldValue`) are checked so in-memory tampering cannot bypass governance.
+
 ## License
 
 This package is part of the MemberJunction project.
