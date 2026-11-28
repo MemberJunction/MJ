@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
+    BaseEnginePropertyConfig,
+    BaseEntityEvent,
     EntityInfo,
-    type BaseEnginePropertyConfig,
     type BaseEntity,
-    type BaseEntityEvent,
     type CompositeFilterDescriptor,
     type IMetadataProvider,
     type UserInfo,
@@ -43,16 +43,16 @@ class TestableBaseAIEngine extends AIEngineBase {
         this._agentNotes = notes;
         Reflect.set(this, '_loaded', true);
         Reflect.set(this, '_metadataConfigs', [
-            {
+            new BaseEnginePropertyConfig({
+                Type: 'entity',
                 PropertyName: '_agentNotes',
                 EntityName: 'MJ: AI Agent Notes',
                 CacheLocal: true,
                 AutoRefresh: true,
                 Filter: AIEngineBase.INJECTABLE_NOTE_FILTER,
                 IncludeBinaryFields: 'DatabaseProviderOnly',
-                EntityType: undefined,
                 ResultType: 'entity_object',
-            } as BaseEnginePropertyConfig,
+            }),
         ]);
     }
 
@@ -77,8 +77,9 @@ class TestableBaseAIEngine extends AIEngineBase {
         return source;
     }
 
-    protected override triggerDebouncedRefresh(): void {
+    protected override DebounceIndividualBaseEntityEvent(_event: BaseEntityEvent): Promise<boolean> {
         this.refreshTriggerCount += 1;
+        return Promise.resolve(true);
     }
 
     protected override savedRowIsComplete(_event: BaseEntityEvent): boolean {
@@ -111,6 +112,19 @@ function makeMockAgent(id: string): MJAIAgentEntityExtended {
     return agent;
 }
 
+function makeNoteEvent(
+    type: 'save' | 'delete',
+    baseEntity: MJAIAgentNoteEntity,
+    saveSubType?: 'create' | 'update'
+): BaseEntityEvent {
+    const event = new BaseEntityEvent();
+    event.type = type;
+    event.saveSubType = saveSubType;
+    event.baseEntity = baseEntity;
+    event.payload = null;
+    return event;
+}
+
 describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () => {
     let engine: TestableBaseAIEngine;
 
@@ -139,42 +153,27 @@ describe('AIEngineBase _agentNotes startup filter & in-place cache updates', () 
 
         // 1. Save a Pending note -> ignored (not added to cache), no full reload
         const pendingNote = makeMockNote('note-2', 'agent-1', 'Pending', 'Tainted pending note');
-        await engine.simulateNoteEvent({
-            type: 'save',
-            saveSubType: 'create',
-            baseEntity: pendingNote,
-        });
+        await engine.simulateNoteEvent(makeNoteEvent('save', pendingNote, 'create'));
         expect(engine.AgentNotes.map(n => n.ID)).toEqual(['note-1']);
         expect(agent.Notes.map(n => n.ID)).toEqual(['note-1']);
         expect(engine.refreshTriggerCount).toBe(0);
 
         // 2. Promote Pending note -> Provisional -> inserted into _agentNotes and agent.Notes in place
         pendingNote.Status = 'Provisional';
-        await engine.simulateNoteEvent({
-            type: 'save',
-            saveSubType: 'update',
-            baseEntity: pendingNote,
-        });
+        await engine.simulateNoteEvent(makeNoteEvent('save', pendingNote, 'update'));
         expect(engine.AgentNotes.map(n => n.ID)).toEqual(['note-1', 'note-2']);
         expect(agent.Notes.map(n => n.ID)).toEqual(['note-1', 'note-2']);
         expect(engine.refreshTriggerCount).toBe(0);
 
         // 3. Archive active note -> evicted from _agentNotes and agent.Notes in place
         initialActive.Status = 'Archived';
-        await engine.simulateNoteEvent({
-            type: 'save',
-            saveSubType: 'update',
-            baseEntity: initialActive,
-        });
+        await engine.simulateNoteEvent(makeNoteEvent('save', initialActive, 'update'));
         expect(engine.AgentNotes.map(n => n.ID)).toEqual(['note-2']);
         expect(agent.Notes.map(n => n.ID)).toEqual(['note-2']);
         expect(engine.refreshTriggerCount).toBe(0);
 
         // 4. Delete provisional note -> removed from _agentNotes and agent.Notes in place
-        await engine.simulateNoteEvent({
-            type: 'delete',
-            baseEntity: pendingNote,
-        });
+        await engine.simulateNoteEvent(makeNoteEvent('delete', pendingNote));
         expect(engine.AgentNotes).toEqual([]);
         expect(agent.Notes).toEqual([]);
         expect(engine.refreshTriggerCount).toBe(0);
