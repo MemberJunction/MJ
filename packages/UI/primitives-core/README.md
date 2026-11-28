@@ -1,6 +1,6 @@
 # `@memberjunction/ui-primitives-core`
 
-Framework-agnostic Project Lego Wave S0 primitive core (`surface` and `row`), publishable semantic CSS artifacts (`tokens.css` and `primitives.css`), 4-surface tracer bindings (Angular 21, plain Web React, ComponentSpec dedicated `lego` prop, and DOM-free React Native), deterministic catalog generator, and CI Gates G1–G7.
+Framework-agnostic MJ UI Primitives Wave S0 core (`surface` and `row`), publishable semantic CSS artifacts (`tokens.css` and `primitives.css`), 4-surface tracer bindings (Angular 21, plain Web React, ComponentSpec dedicated `primitives` prop, and DOM-free React Native), deterministic catalog generator, and CI Gates G1–G7.
 
 - **Layer declaration:** `"mjUILayer": "runtime"` (L0 pure TypeScript core)
 - **Naming grammar:** See [NAMING.md](./NAMING.md)
@@ -14,7 +14,7 @@ Framework-agnostic Project Lego Wave S0 primitive core (`surface` and `row`), pu
 | `@memberjunction/ui-primitives-core/core` | `ComputeSurfaceProps`, `ComputeRowProps`, `SanitizeAxisSlug`, roving tabindex model, `DOCUMENT` seam, descriptors | None (`lib: ["ES2022"]`) |
 | `@memberjunction/ui-primitives-core/angular` | Angular 21 standalone components (`mj-surface`, `mj-row`, `mj-workspace-member-surface`) + named part directives (`[mjSurfaceHeader]`, `[mjRowLeading]`, etc.) | Optional `@angular/core` |
 | `@memberjunction/ui-primitives-core/react` | Plain Web React `Surface`, `Row`, `RovingGroup`, named parts, React Aria hover/focus-ring hooks | Optional `react`, `react-dom`, `react-aria` |
-| `@memberjunction/ui-primitives-core/component-spec` | P12 dedicated host `lego` prop registry isolated from user `components`, plus multi-entity `WorkspaceOrgDirectorySpecComponent` | Optional `react` |
+| `@memberjunction/ui-primitives-core/component-spec` | P12 dedicated host `primitives` prop registry (`UIPrimitiveRegistry`, `CreateUIPrimitiveRegistry`, `CreateComponentSpecPrimitiveHostProps`) isolated from user `components`, plus multi-entity `WorkspaceOrgDirectorySpecComponent` | Optional `react` |
 | `@memberjunction/ui-primitives-core/react-native` | DOM-free React Native `MJSurface`, `MJRow`, named parts, token style resolvers (`ResolveNativeSurfaceStyle`, `ResolveNativeRowStyle`) | Optional `react`, `react-native` |
 | `@memberjunction/ui-primitives-core/catalog` | Deterministic `components.json` + AI declaration generator and Gates G1, G2, G4, G5, G7 | Node (`ajv`, `css-tree`) |
 | `@memberjunction/ui-primitives-core/tokens.css` | Layer order (`@layer reset, foundation, primitives;`), light/dark semantic tokens (`oklch()`), `xs`/`sm`/`md`/`lg` + coarse-pointer `44px` tokens | Plain CSS |
