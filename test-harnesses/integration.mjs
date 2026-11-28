@@ -12,6 +12,7 @@ import { runPromoteAndRecordDocsCheck } from '../packages/IntegrationTests/check
 import { runDelegatedSearchAndCitationsCheck } from '../packages/IntegrationTests/checks/delegated-search-and-citations.check.mjs';
 import { runCanonWave01SchemaCheck } from '../packages/IntegrationTests/checks/canon-wave01-schema.check.mjs';
 import { runCanonWave02MetadataCheck } from '../packages/IntegrationTests/checks/canon-wave02-metadata.check.mjs';
+import { runCanonWave0bGapAlertsCheck } from '../packages/IntegrationTests/checks/canon-wave0b-gap-alerts.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -19,6 +20,7 @@ const CHECKS = {
     'delegated-search-and-citations': runDelegatedSearchAndCitationsCheck,
     'canon-wave01-schema': runCanonWave01SchemaCheck,
     'canon-wave02-metadata': runCanonWave02MetadataCheck,
+    'canon-wave0b-gap-alerts': runCanonWave0bGapAlertsCheck,
 };
 
 function parseArgs(argv) {
