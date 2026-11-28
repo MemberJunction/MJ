@@ -1,5 +1,5 @@
 import { BaseAgent } from './base-agent';
-import { RegisterClass, CleanAndParseJSON, IsPlainObject } from '@memberjunction/global';
+import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
@@ -10,6 +10,16 @@ import {
     MJAIAgentRunStepEntity,
     IsInjectableNoteStatus
 } from '@memberjunction/core-entities';
+import {
+    BuildScopedContradictionCandidatePairs,
+    FindScopedConsolidationClusters,
+    GetLastMaintenanceRunTime,
+    HasCachedScopeContentDuplicate,
+    LoadExpiredPendingNotes,
+    ReconcileConversationDetailRatings,
+    RoutePendingNotes,
+    WithExtractionWriteLock,
+} from './memory-manager-hardening';
 import {
     AIPromptRunner,
     AIDecisionRunResult,
@@ -34,7 +44,6 @@ import {
     type AIPromptExecutionScope
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
-import { UUIDsEqual } from '@memberjunction/global';
 import type { DecisionAnswer } from '@memberjunction/ai';
 import { AgentDecisionService } from './AgentDecisionService';
 import {
@@ -435,13 +444,8 @@ interface SourceRunScope {
     SecondaryScopes: string | null;
 }
 
-/** Fields fetched for a SourceRunScope projection. */
 const SOURCE_RUN_SCOPE_FIELDS = ['AgentID', 'CompanyID', 'UserID', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'SecondaryScopes'] as const;
 
-
-/**
- * Message with rating data for extraction
- */
 interface MessageWithRating {
     id: string;
     role: string;
@@ -451,17 +455,14 @@ interface MessageWithRating {
     ratingComment: string | null;
 }
 
-/**
- * Conversation thread with rating data per message
- */
 interface ConversationWithRatings {
     conversationId: string;
-    userId: string | null;        // User who owns the conversation
-    agentRunId: string | null;    // Linked agent run (for scope inheritance)
+    userId: string | null;
+    agentRunId: string | null;
     messages: MessageWithRating[];
-    hasPositiveRating: boolean;  // Any message rated 8-10
-    hasNegativeRating: boolean;  // Any message rated 1-3
-    isUnrated: boolean;          // No ratings at all
+    hasPositiveRating: boolean;
+    hasNegativeRating: boolean;
+    isUnrated: boolean;
 }
 
 /**
@@ -518,28 +519,12 @@ interface ExtractedNote {
     sourceConversationId?: string;
     sourceConversationDetailId?: string;
     sourceAgentRunId?: string;
-    mergeWithExistingIds?: string[]; // IDs of existing notes to revoke and replace (contradiction merge)
-    mergeWithExistingId?: string; // Legacy singular form from LLM — normalized to plural below
-    /**
-     * Scope level hint from LLM analysis.
-     * - 'global': Applies to all users (e.g., "Always greet politely")
-     * - 'company': Applies to all users in a company (e.g., "This company uses metric units")
-     * - 'user': Specific to one user (e.g., "John prefers email")
-     */
+    mergeWithExistingIds?: string[];
+    mergeWithExistingId?: string;
     scopeLevel?: 'global' | 'company' | 'user';
-    /**
-     * Protection tier override applied at creation. Failure-mined corrective notes set this
-     * to 'Ephemeral' so they decay fast unless reinforced by recurrence. Undefined falls back
-     * to the default tier in CreateNoteRecords.
-     */
     protectionTierHint?: 'Immutable' | 'Protected' | 'Standard' | 'Ephemeral';
 }
 
-/**
- * Minimal projection of a failed/cancelled agent run mined for corrective ("avoid this")
- * memory. ID-only-plus-error shape mirrors LoadHighValueAgentRuns' lightweight projection
- * to avoid per-run secondary RunViews.
- */
 interface InstructiveFailedRun {
     ID: string;
     AgentID: string | null;
@@ -745,6 +730,16 @@ export class MemoryManagerAgent extends BaseAgent {
     }
 
     /**
+     * Returns the `StartedAt` timestamp of the most recent completed run of this Memory Manager agent
+     * that actually executed maintenance phases (`maintenanceRan: true` in `FinalPayload` or a
+     * completed `'Consolidate Related Notes'` run step), so `'daily'` maintenance windows are not
+     * starved by frequent extraction-only runs.
+     */
+    protected async getLastMaintenanceRunTime(agentId: string, contextUser: UserInfo): Promise<Date | null> {
+        return GetLastMaintenanceRunTime(agentId, contextUser);
+    }
+
+    /**
      * Load a source agent run's scope fields (read-only) for scope inheritance, memoized in
      * the supplied per-cycle cache. Uses a 'simple' projection so it does not trigger the
      * agent-run entity's LoadRelatedData steps sub-query.
@@ -886,12 +881,26 @@ export class MemoryManagerAgent extends BaseAgent {
             });
         }
 
+        await this.reconcileConversationDetailRatings(conversations, contextUser);
+
         const totalMessages = conversations.reduce((sum, c) => sum + c.messages.length, 0);
         if (this._verbose) {
             LogStatus(`Memory Manager: Loaded ${conversations.length} conversations with ${totalMessages} total messages (positive: ${conversations.filter(c => c.hasPositiveRating).length}, negative: ${conversations.filter(c => c.hasNegativeRating).length}, unrated: ${conversations.filter(c => c.isUnrated).length})`);
         }
 
         return conversations;
+    }
+
+    /**
+     * Reconciles direct `ConversationDetail.UserRating` / `UserFeedback` fields into loaded
+     * conversations when `GetConversationsForMemoryManager` only returned ratings joined from
+     * `ConversationDetailRating`, recomputing summary rating flags accordingly.
+     */
+    protected async reconcileConversationDetailRatings(
+        conversations: ConversationWithRatings[],
+        contextUser: UserInfo
+    ): Promise<void> {
+        return ReconcileConversationDetailRatings(conversations, contextUser);
     }
 
     /**
@@ -1994,89 +2003,71 @@ export class MemoryManagerAgent extends BaseAgent {
             await Promise.all(uniqueRunIds.map(id => this.loadSourceRunScope(id, runCache, contextUser)));
         }
 
-        await Promise.all(extractedNotes.map(async (extracted) => {
-            try {
-                // Load source agent run for scope inheritance (if available)
-                let sourceRun: SourceRunScope | null = null;
-                if (extracted.sourceAgentRunId) {
-                    sourceRun = await this.loadSourceRunScope(extracted.sourceAgentRunId, runCache, contextUser);
-                }
+        await WithExtractionWriteLock(async () => {
+            const seenBatchKeys = new Set<string>();
+            const revokedTargetIds = new Set<string>();
 
-                // Check if we should merge with existing (revoke all targets, create one replacement)
-                let createNewNote = !extracted.mergeWithExistingIds?.length;
-
-                if (extracted.mergeWithExistingIds?.length) {
-                    await Promise.all(extracted.mergeWithExistingIds.map(async (mergeTargetId) => {
-                        const existingNote = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-                        if (await existingNote.Load(mergeTargetId)) {
-                            // Honor protection tiers — Immutable and Protected notes must NEVER be
-                            // auto-revoked even when the extraction LLM flags them as merge targets.
-                            // The contradiction-detection phase enforces the same rule via tier-based
-                            // filtering, but this earlier merge path bypassed it. Skip the revocation
-                            // and just annotate the existing note so the conflict is observable.
-                            const tier = existingNote.ProtectionTier || 'Standard';
-                            if (tier === 'Immutable' || tier === 'Protected') {
-                                const flagComment = `[Merge-target conflict: extraction LLM flagged this ${tier} note for merge from conversation ${extracted.sourceConversationId || 'unknown'} but tier prevents auto-revocation]`;
-                                existingNote.Comments = `${existingNote.Comments || ''} ${flagComment}`.trim();
-                                if (!await existingNote.Save()) {
-                                    LogError(`Memory Manager: Failed to annotate ${tier} merge target ${existingNote.ID}`);
-                                }
-                                if (this._verbose) {
-                                    LogStatus(`Memory Manager: Skipped revocation of ${tier} note ${existingNote.ID} flagged as merge target`);
-                                }
-                                return;
-                            }
-                            existingNote.Status = 'Revoked';
-                            existingNote.Comments = `Superseded: contradiction detected, replaced by new note from conversation ${extracted.sourceConversationId || 'unknown'}`;
-                            if (await existingNote.Save()) {
-                                merged++;
-                            } else {
-                                LogError(`Memory Manager: Failed to revoke note ${existingNote.ID} during merge`);
-                                failed++;
-                            }
-                        } else {
-                            LogStatus(`Memory Manager: Merge target ${mergeTargetId} not found, skipping revocation`);
-                        }
-                    }));
-                    createNewNote = true;
-                }
-
-                if (createNewNote) {
-                    // Create new note
-                    const note = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-                    // Determine AgentID - prefer extracted, then inherit from source run
+            for (const extracted of extractedNotes) {
+                try {
+                    const sourceRun = extracted.sourceAgentRunId
+                        ? await this.loadSourceRunScope(extracted.sourceAgentRunId, runCache, contextUser)
+                        : null;
                     let agentId: string | null = MemoryManagerAgent.isValidUUID(extracted.agentId) ? extracted.agentId! : null;
                     if (!agentId && sourceRun?.AgentID) {
                         agentId = sourceRun.AgentID;
                     }
+                    const companyId: string | null = sourceRun?.CompanyID || extracted.companyId || null;
+                    const scopeLevel = extracted.scopeLevel || 'user';
+                    const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID || extracted.userId || null) : null;
+                    const normalizedContent = (extracted.content || '').trim().toLowerCase();
+                    const dedupeKey = `${agentId ? NormalizeUUID(agentId) : ''}|${userId ? NormalizeUUID(userId) : ''}|${companyId ? NormalizeUUID(companyId) : ''}|${normalizedContent}`;
+
+                    if (!extracted.mergeWithExistingIds?.length && (seenBatchKeys.has(dedupeKey) || HasCachedScopeContentDuplicate(normalizedContent, agentId, userId, companyId))) {
+                        continue;
+                    }
+                    seenBatchKeys.add(dedupeKey);
+
+                    if (extracted.mergeWithExistingIds?.length) {
+                        for (const mergeTargetId of extracted.mergeWithExistingIds) {
+                            const normalizedTarget = NormalizeUUID(mergeTargetId);
+                            if (revokedTargetIds.has(normalizedTarget)) continue;
+                            const existingNote = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
+                            if (await existingNote.Load(mergeTargetId)) {
+                                const tier = existingNote.ProtectionTier || 'Standard';
+                                if (tier === 'Immutable' || tier === 'Protected') {
+                                    existingNote.Comments = `${existingNote.Comments || ''} [Merge-target conflict: extraction LLM flagged this ${tier} note for merge from conversation ${extracted.sourceConversationId || 'unknown'} but tier prevents auto-revocation]`.trim();
+                                    if (!await existingNote.Save()) {
+                                        LogError(`Memory Manager: Failed to annotate ${tier} merge target ${existingNote.ID}`);
+                                    }
+                                    continue;
+                                }
+                                existingNote.Status = 'Revoked';
+                                existingNote.Comments = `Superseded: contradiction detected, replaced by new note from conversation ${extracted.sourceConversationId || 'unknown'}`;
+                                if (await existingNote.Save()) {
+                                    merged++;
+                                    revokedTargetIds.add(normalizedTarget);
+                                } else {
+                                    failed++;
+                                }
+                            }
+                        }
+                    }
+
+                    const note = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
                     note.AgentID = agentId;
-                    note.CompanyID = sourceRun?.CompanyID || null;
-                    note.AgentNoteTypeID = aiNoteTypeId;  // "AI" type for AI-generated notes
-                    note.Type = extracted.type;  // Category: Preference, Constraint, Context, Issue, Example
+                    note.CompanyID = companyId;
+                    note.AgentNoteTypeID = aiNoteTypeId;
+                    note.Type = extracted.type;
                     note.Note = extracted.content;
                     note.IsAutoGenerated = true;
-                    note.Status = 'Active'; // Auto-approve high-confidence notes
-                    note.AccessCount = 1; // Required field
-
-                    // Consolidation tracking fields
-                    note.ConsolidationCount = 0; // Raw extraction, never consolidated
-                    // Failure-mined corrective notes carry an explicit tier hint (Ephemeral) so
-                    // they decay fast unless reinforced; otherwise apply the default tier.
-                    note.ProtectionTier = extracted.protectionTierHint || (note.IsAutoGenerated ? 'Standard' : 'Protected');
-
+                    note.Status = 'Active';
+                    note.AccessCount = 1;
+                    note.ConsolidationCount = 0;
+                    note.ProtectionTier = extracted.protectionTierHint || 'Standard';
                     note.SourceConversationID = extracted.sourceConversationId || null;
-                    // Only use if it's a valid UUID (LLM now sees message IDs in the prompt)
                     note.SourceConversationDetailID = MemoryManagerAgent.isValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
                     note.SourceAIAgentRunID = extracted.sourceAgentRunId || null;
-
-                    // Apply scope: Lean towards user-specific memories by default.
-                    // A company or global note is read by every user in that scope, yet its content
-                    // was extracted from ONE user's conversation, which may hold values field-level
-                    // or row-level security keeps from the others. Nothing here re-checks the content
-                    // against the other readers' permissions, so promoting a note past user scope
-                    // shares what its source user could see.
-                    const scopeLevel = extracted.scopeLevel || 'user';
-
+                    note.UserID = userId;
                     if (scopeLevel === 'global') {
                         note.PrimaryScopeEntityID = null;
                         note.PrimaryScopeRecordID = null;
@@ -2090,25 +2081,18 @@ export class MemoryManagerAgent extends BaseAgent {
                         note.PrimaryScopeRecordID = sourceRun.PrimaryScopeRecordID;
                         note.SecondaryScopes = sourceRun.SecondaryScopes;
                     }
-
-                    // UserID: Only set for user-scoped notes. Company/global notes belong to the
-                    // company, not a specific user. This also enables cross-user dedup — FindSimilarAgentNotes
-                    // filters by userId, so null UserID makes company notes visible to all users.
-                    note.UserID = scopeLevel === 'user' ? (sourceRun?.UserID || null) : null;
-
-                    const saveResult = await note.Save();
-                    if (saveResult) {
+                    if (await note.Save()) {
                         created++;
                     } else {
                         failed++;
                         LogError(`Memory Manager: Failed to save note - Validation errors: ${JSON.stringify(note.LatestResult)}`);
                     }
+                } catch (error) {
+                    failed++;
+                    LogError('Memory Manager: Exception creating note:', error);
                 }
-            } catch (error) {
-                failed++;
-                LogError('Memory Manager: Exception creating note:', error);
             }
-        }));
+        });
 
         // Finalize Step 7
         await this.finalizeRunStep(step7, failed === 0 || created > 0 || merged > 0, {
@@ -2243,7 +2227,14 @@ export class MemoryManagerAgent extends BaseAgent {
                 map.set(note.ID, { value: 0.5, available: false });
                 return;
             }
-            const similar = await AIEngine.Instance.FindSimilarAgentNotes(note.Note, note.AgentID, undefined, undefined, 1, 0.0);
+            const similar = await AIEngine.Instance.FindSimilarAgentNotes(
+                note.Note,
+                note.AgentID || undefined,
+                note.UserID || undefined,
+                note.CompanyID || undefined,
+                1,
+                0.0
+            );
             const uniqueness = similar.length > 0 ? 1.0 - similar[0].similarity : 1.0;
             map.set(note.ID, { value: uniqueness, available: true });
         }));
@@ -2551,60 +2542,14 @@ export class MemoryManagerAgent extends BaseAgent {
      * Find clusters of semantically similar notes suitable for consolidation.
      * Each cluster contains notes that exceed the similarity threshold and meet the minimum cluster size.
      */
-    private async findConsolidationClusters(activeNotes: MJAIAgentNoteEntity[]): Promise<MJAIAgentNoteEntity[][]> {
-        const clusters: MJAIAgentNoteEntity[][] = [];
-        const processedIds = new Set<string>();
-
-        // Protection tier filtering: exclude Immutable and Protected notes from consolidation clustering
-        const eligibleNotes = activeNotes.filter(n => {
-            const tier = n.ProtectionTier || 'Standard';
-            return tier !== 'Immutable' && tier !== 'Protected';
-        });
-
-        for (const note of eligibleNotes) {
-            if (processedIds.has(note.ID)) {
-                continue;
-            }
-
-            const similarNotes = await AIEngine.Instance.FindSimilarAgentNotes(
-                note.Note || '',
-                note.AgentID,
-                note.UserID,
-                note.CompanyID,
-                10,
-                CONSOLIDATION_CONFIG.similarityThreshold
-            );
-
-            const cluster: MJAIAgentNoteEntity[] = [note];
-            processedIds.add(note.ID);
-
-            for (const similar of similarNotes) {
-                if (!processedIds.has(similar.note.ID)) {
-                    // Also check that similar notes pass protection tier filter
-                    const similarTier = similar.note.ProtectionTier || 'Standard';
-                    if (similarTier !== 'Immutable' && similarTier !== 'Protected') {
-                        cluster.push(similar.note);
-                        processedIds.add(similar.note.ID);
-                    }
-                }
-            }
-
-            // Determine minClusterSize based on tier: Ephemeral uses relaxed threshold of 2
-            const noteTier = note.ProtectionTier || 'Standard';
-            const minSize = noteTier === 'Ephemeral' ? 2 : CONSOLIDATION_CONFIG.minClusterSize;
-
-            if (cluster.length >= minSize) {
-                // Enforce maxClusterSize by splitting oversized clusters
-                if (cluster.length > CONSOLIDATION_CONFIG.maxClusterSize) {
-                    const splitClusters = this.splitOversizedCluster(cluster);
-                    clusters.push(...splitClusters);
-                } else {
-                    clusters.push(cluster);
-                }
-            }
-        }
-
-        return clusters;
+    protected async findConsolidationClusters(activeNotes: MJAIAgentNoteEntity[]): Promise<MJAIAgentNoteEntity[][]> {
+        return FindScopedConsolidationClusters(
+            activeNotes,
+            CONSOLIDATION_CONFIG.similarityThreshold,
+            CONSOLIDATION_CONFIG.minClusterSize,
+            CONSOLIDATION_CONFIG.maxClusterSize,
+            (cluster) => this.splitOversizedCluster(cluster)
+        );
     }
 
     /**
@@ -2857,36 +2802,15 @@ export class MemoryManagerAgent extends BaseAgent {
         return result;
     }
 
-    /** Build unique candidate pairs of semantically similar notes for contradiction analysis. */
-    private async buildContradictionCandidatePairs(
+    /** Build unique candidate pairs of semantically similar notes within strict `(UserID, CompanyID)` boundaries for contradiction analysis. */
+    protected async buildContradictionCandidatePairs(
         consolidatedNoteIds: Set<string>
     ): Promise<[MJAIAgentNoteEntity, MJAIAgentNoteEntity][]> {
-        const allNotes = AIEngine.Instance.AgentNotes.filter(n =>
-            n.Status === 'Active' && n.IsAutoGenerated && (n.ProtectionTier || 'Standard') !== 'Immutable'
+        return BuildScopedContradictionCandidatePairs(
+            consolidatedNoteIds,
+            CONTRADICTION_CONFIG.similarityThreshold,
+            CONTRADICTION_CONFIG.maxPairsPerRun
         );
-
-        const processedPairs = new Set<string>();
-        const pairs: [MJAIAgentNoteEntity, MJAIAgentNoteEntity][] = [];
-
-        for (const note of allNotes) {
-            if (!note.Note || pairs.length >= CONTRADICTION_CONFIG.maxPairsPerRun) break;
-
-            const similarNotes = await AIEngine.Instance.FindSimilarAgentNotes(
-                note.Note, note.AgentID, undefined, undefined, 5, CONTRADICTION_CONFIG.similarityThreshold
-            );
-
-            for (const similar of similarNotes) {
-                const pairKey = [note.ID, similar.note.ID].sort().join('|');
-                if (processedPairs.has(pairKey)) continue;
-                processedPairs.add(pairKey);
-                if (consolidatedNoteIds.has(note.ID) && consolidatedNoteIds.has(similar.note.ID)) continue;
-
-                pairs.push([note, similar.note]);
-                if (pairs.length >= CONTRADICTION_CONFIG.maxPairsPerRun) break;
-            }
-        }
-
-        return pairs;
     }
 
     /**
@@ -3592,13 +3516,28 @@ export class MemoryManagerAgent extends BaseAgent {
     }
 
     /** Archive notes and examples past their explicit ExpiresAt timestamp, regardless of decay score. */
-    private async archiveExpiredItems(contextUser: UserInfo): Promise<{ notesExpired: number; examplesExpired: number }> {
+    protected async archiveExpiredItems(contextUser: UserInfo): Promise<{ notesExpired: number; examplesExpired: number }> {
         const result = { notesExpired: 0, examplesExpired: 0 };
         const md = this.ProviderToUse;
         const nowISO = new Date().toISOString();
 
-        const [expiredNotes, expiredExamples] = this.loadExpiredItems(nowISO);
-        const eligibleNotes = expiredNotes.filter(n => (n.ProtectionTier || 'Standard') !== 'Immutable');
+        const [cachedExpiredNotes, expiredExamples] = this.loadExpiredItems(nowISO);
+        const expiredPendingNotes = await this.loadExpiredPendingNotes(nowISO, contextUser);
+
+        // Merge cached Active/Provisional expirations with DB Pending expirations (deduped by normalized ID)
+        const mergedNotesMap = new Map<string, { ID: string; ExpiresAt: Date; ProtectionTier: string }>();
+        for (const note of cachedExpiredNotes) {
+            mergedNotesMap.set(NormalizeUUID(note.ID), note);
+        }
+        for (const pending of expiredPendingNotes) {
+            const key = NormalizeUUID(pending.ID);
+            if (!mergedNotesMap.has(key)) {
+                mergedNotesMap.set(key, pending);
+            }
+        }
+        const eligibleNotes = Array.from(mergedNotesMap.values()).filter(
+            n => (n.ProtectionTier || 'Standard') !== 'Immutable'
+        );
 
         const [noteResults, exampleResults] = await Promise.all([
             Promise.all(eligibleNotes.map(note => this.archiveExpiredNote(note, md, contextUser))),
@@ -3609,6 +3548,25 @@ export class MemoryManagerAgent extends BaseAgent {
         result.examplesExpired = exampleResults.filter(Boolean).length;
 
         return result;
+    }
+
+    /**
+     * Queries the database for `Pending` notes whose explicit `ExpiresAt` deadline has passed.
+     * `AIEngine.Instance.AgentNotes` only preloads injectable statuses (`Active`, `Provisional`), so
+     * expired `Pending` notes must be fetched directly from persistent storage.
+     */
+    protected async loadExpiredPendingNotes(
+        nowISO: string,
+        contextUser: UserInfo
+    ): Promise<Array<{ ID: string; ExpiresAt: Date; ProtectionTier: string }>> {
+        return LoadExpiredPendingNotes(nowISO, contextUser);
+    }
+
+    protected async routePendingNotes(
+        contextUser: UserInfo,
+        defaultAgentId?: string
+    ): Promise<{ routed: number; expired: number; skipped: number; failed: number }> {
+        return RoutePendingNotes(this.ProviderToUse, contextUser, defaultAgentId || this.AgentRun?.AgentID || undefined);
     }
 
     /**
@@ -4291,10 +4249,11 @@ export class MemoryManagerAgent extends BaseAgent {
             // mark that this run began/ended. On routine no-op runs this internal trace is just noise.
             LogStatusEx({ message: 'Memory Manager: Starting analysis cycle', verboseOnly: true });
 
-            // Phase 1: the last-run-time and the memory-enabled agent set are independent — load in
-            // parallel (avoids two back-to-back sequential RunViews flagged by the parallelization telemetry).
-            const [lastRunTime, agentsUsingMemory] = await Promise.all([
+            // Phase 1: the last-run-time, last-maintenance-run-time, and the memory-enabled agent set
+            // are independent — load in parallel (avoids sequential RunView round-trips).
+            const [lastRunTime, lastMaintenanceRunTime, agentsUsingMemory] = await Promise.all([
                 this.getLastRunTime(params.agent.ID, params.contextUser!),
+                this.getLastMaintenanceRunTime(params.agent.ID, params.contextUser!),
                 this.loadAgentsUsingMemory(params.contextUser!)
             ]);
 
@@ -4439,12 +4398,13 @@ export class MemoryManagerAgent extends BaseAgent {
             // become Active and participate in this same cycle's maintenance phases
             // (importance, consolidation, contradiction, decay) when those fire.
             const hardening = await this.runHardeningPhase(params.contextUser!);
+            const pendingRouting = await this.routePendingNotes(params.contextUser!, params.agent.ID);
             const hardeningSummary = hardening.hardened + hardening.deduped + hardening.failed > 0
                 ? ` Hardened ${hardening.hardened} provisional notes (${hardening.deduped} deduped, ${hardening.failed} failed).`
                 : '';
 
             const forceMaintenance = params.data?.forceMaintenance === true;
-            const triggerDecision = await this.shouldRunConsolidation(params.agent.ID, params.contextUser!, forceMaintenance, lastRunTime);
+            const triggerDecision = await this.shouldRunConsolidation(params.agent.ID, params.contextUser!, forceMaintenance, lastMaintenanceRunTime);
             const maintenance = triggerDecision.shouldRun
                 ? await this.runMaintenancePhases(params.contextUser!, forceMaintenance, triggerDecision.triggerType)
                 : { consolidatedCount: 0, consolidationArchived: 0, contradictionsFound: 0, contradictionsResolved: 0, contradictionsFlagged: 0, staleNotesArchived: 0, decayNotesArchived: 0, decayExamplesArchived: 0, importanceScored: 0, tierPromotions: 0 } satisfies MaintenancePhaseResults;
@@ -4461,6 +4421,9 @@ export class MemoryManagerAgent extends BaseAgent {
                     conversationsProcessed: conversations.length,
                     messagesProcessed: totalMessages,
                     agentRunsProcessed: agentRuns.length,
+                    pendingNotesRouted: pendingRouting.routed,
+                    pendingNotesExpired: pendingRouting.expired,
+                    maintenanceRan: triggerDecision.shouldRun,
                     ...maintenance
                 } as unknown as P
             };

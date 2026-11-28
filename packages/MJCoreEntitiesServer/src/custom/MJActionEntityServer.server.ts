@@ -1,5 +1,5 @@
 import { BaseEntity, DatabaseProviderBase, EntityInfo, EntitySaveOptions, IEntityDataProvider, LogError, Metadata, RunView, IMetadataProvider } from "@memberjunction/core";
-import { MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
+import { MJActionEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
 import { MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { AIEngine } from "@memberjunction/aiengine";
 
@@ -7,6 +7,14 @@ import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { DocumentationEngine, MJLibraryEntityExtended, MJLibraryItemEntityExtended } from "@memberjunction/doc-utils";
 import { ActionEngineBase, MJActionEntityExtended, ActionLibrary, GeneratedCode } from "@memberjunction/actions-base";
+
+type ActionCodeApprovalStatus = MJActionEntity['CodeApprovalStatus'];
+
+interface StoredActionCodeApproval {
+    CodeApprovalStatus: ActionCodeApprovalStatus | null;
+    CodeApprovedByUserID: string | null;
+    CodeApprovedAt: Date | string | null;
+}
 
 /**
  * Extended GeneratedCode interface to include parameters and result codes
@@ -65,12 +73,12 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         try {
             let newCodeGenerated: boolean = false;
             let codeLibraries: ActionLibrary[] = [];
-            let generatedParameters: Array<any> = [];
-            let generatedResultCodes: Array<any> = [];
+            let generatedParameters: NonNullable<MJGeneratedCodeExtended['Parameters']> = [];
+            let generatedResultCodes: NonNullable<MJGeneratedCodeExtended['ResultCodes']> = [];
             
             if ( this.Type === 'Generated' && // only generate when the type is Generated
                  !this.CodeLocked && // only generate when the code is not locked
-                 (this.GetFieldByName('UserPrompt').Dirty || (!this.IsSaved && !this.Code) || this.ForceCodeGeneration)  // only generate when the UserPrompt field is dirty or this is a new record without code or we are being asked to FORCE code generation
+                 (this.GetFieldByName('UserPrompt')?.Dirty || (!this.IsSaved && !this.Code) || this.ForceCodeGeneration)  // only generate when the UserPrompt field is dirty or this is a new record without code or we are being asked to FORCE code generation
                ) {
                 // UserPrompt field is dirty, or this is a new record, either way, this is the condition where we want to generate the Code.
                 const result = await this.GenerateCode();
@@ -92,6 +100,7 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             }
 
             this.ForceCodeGeneration = false; // make sure to reset this flag every time we save, it should never live past one run of the Save method
+            await this.applyCodeApprovalRules(newCodeGenerated);
             const wasNewRecord = !this.IsSaved;
             
             if (await super.Save(options)) {
@@ -126,6 +135,93 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             await provider.RollbackTransaction();
             throw e;
         }
+    }
+
+    /**
+     * Enforces server-side code approval stamping and invalidation for both `'Generated'` and
+     * `'Runtime'` actions:
+     * 1. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
+     *    `Code` or `UserPrompt` forces `CodeApprovalStatus = 'Pending'` and clears
+     *    `CodeApprovedByUserID` / `CodeApprovedAt`, taking precedence even if the caller also set
+     *    `CodeApprovalStatus = 'Approved'` in the same Save().
+     * 2. A transition to `CodeApprovalStatus = 'Approved'` on an existing saved action without a
+     *    `Code`/`UserPrompt` edit stamps `CodeApprovedByUserID = ContextCurrentUser.ID` and
+     *    `CodeApprovedAt = new Date()` server-side (ignoring any client-supplied stamp values and
+     *    requiring an authenticated `ContextCurrentUser`).
+     * 3. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
+     */
+    protected async applyCodeApprovalRules(newCodeGenerated: boolean): Promise<void> {
+        const isCodeBearing = this.Type === 'Generated' || this.Type === 'Runtime';
+        if (!isCodeBearing) {
+            return;
+        }
+
+        const codeField = this.GetFieldByName('Code');
+        const userPromptField = this.GetFieldByName('UserPrompt');
+        const typeField = this.GetFieldByName('Type');
+        const statusField = this.GetFieldByName('CodeApprovalStatus');
+        const stored = this.IsSaved ? await this.readStoredCodeApproval() : null;
+
+        // Newly created Generated/Runtime actions (even with CodeLocked=true or pre-populated
+        // Code) or actions transitioning into a code-bearing Type must enter as 'Pending'
+        // rather than being self-approved in the same Save().
+        const codeOrPromptEdited =
+            newCodeGenerated ||
+            !this.IsSaved ||
+            Boolean(codeField?.Dirty || userPromptField?.Dirty || typeField?.Dirty);
+
+        if (codeOrPromptEdited) {
+            this.CodeApprovalStatus = 'Pending';
+            this.CodeApprovedByUserID = null;
+            this.CodeApprovedAt = null;
+            return;
+        }
+
+        const storedStatus =
+            stored?.CodeApprovalStatus ??
+            (statusField && 'OldValue' in statusField ? (statusField.OldValue as ActionCodeApprovalStatus | null | undefined) : null) ??
+            null;
+
+        if (this.CodeApprovalStatus === 'Approved' && storedStatus !== 'Approved') {
+            if (!this.ContextCurrentUser?.ID) {
+                throw new Error('Approving action code requires a ContextCurrentUser to record CodeApprovedByUserID.');
+            }
+            this.CodeApprovedByUserID = this.ContextCurrentUser.ID;
+            this.CodeApprovedAt = new Date();
+            return;
+        }
+
+        if (this.CodeApprovalStatus !== 'Approved') {
+            this.CodeApprovedByUserID = null;
+            this.CodeApprovedAt = null;
+            return;
+        }
+
+        this.CodeApprovedByUserID = stored?.CodeApprovedByUserID ?? null;
+        this.CodeApprovedAt = stored?.CodeApprovedAt ? new Date(stored.CodeApprovedAt) : null;
+    }
+
+    /** Reads the authoritative pre-save approval columns directly from the provider, bypassing cache. */
+    private async readStoredCodeApproval(): Promise<StoredActionCodeApproval | null> {
+        const whereClause = this.PrimaryKey ? this.PrimaryKey.ToWhereClause() : `ID='${this.ID}'`;
+        const entityName = this.EntityInfo?.Name || 'MJ: Actions';
+        const result = await this.RunViewProviderToUse.RunView<StoredActionCodeApproval>(
+            {
+                EntityName: entityName,
+                ExtraFilter: whereClause,
+                Fields: ['CodeApprovalStatus', 'CodeApprovedByUserID', 'CodeApprovedAt'],
+                ResultType: 'simple',
+                BypassCache: true
+            },
+            this.ContextCurrentUser
+        );
+        if (!result.Success) {
+            throw new Error(`Failed to verify stored code approval state for action ${this.ID}: ${result.ErrorMessage ?? 'Unknown error'}`);
+        }
+        if (result.Results && result.Results.length > 0) {
+            return result.Results[0];
+        }
+        return null;
     }
 
     protected async manageLibraries(codeLibraries: ActionLibrary[], wasNewRecord: boolean): Promise<void> {

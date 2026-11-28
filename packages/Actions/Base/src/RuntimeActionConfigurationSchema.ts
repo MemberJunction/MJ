@@ -75,7 +75,9 @@ const RuntimeActionLimitsSchema = z
         maxMemoryMB: z.number().int().positive().optional(),
         // maxBridgeCalls=0 is legitimate ("pure compute, no bridge access
         // allowed") so we use .nonnegative() rather than .positive().
-        maxBridgeCalls: z.number().int().nonnegative().optional()
+        maxBridgeCalls: z.number().int().nonnegative().optional(),
+        // Fail closed: outbound fetch() is blocked unless explicitly enabled.
+        networkAccess: z.boolean().optional()
     })
     .strict();
 

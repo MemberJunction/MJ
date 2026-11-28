@@ -852,3 +852,10 @@ Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../g
 - `@memberjunction/core-entities` -- Generated entity classes
 - `@memberjunction/global` -- Class factory (`@RegisterClass`), `BaseSingleton`, and global utilities
 - `lodash` -- Utility functions
+
+## MemoryManagerAgent Reliability & Scope Guarantees
+
+- **Maintenance Window Accounting**: Daily/hourly maintenance cadence keys off the most recent completed run that actually performed maintenance (`maintenanceRan: true` in `FinalPayload` or completed `'Consolidate Related Notes'` step), preventing frequent extraction runs from starving daily maintenance.
+- **Strict `(UserID, CompanyID)` Boundaries**: Consolidation clusters and contradiction pairs group notes within strict nullable `UserID` and `CompanyID` equality buckets and short-circuit singleton buckets prior to vector similarity calls.
+- **Pending Note Routing & Expiration**: Tainted `Pending` notes (excluded from `AIEngine.AgentNotes`) are queried from storage directly to archive expired entries and idempotently route unreviewed entries to `MJ: AI Agent Requests` without auto-promoting them.
+- **Concurrent Extraction Guard & Rating Reconciliation**: `createNoteRecords` serializes writes under an in-process async lock with intra-batch/cache dedupe, and `loadConversationsWithNewActivity` reconciles direct `ConversationDetail.UserRating` / `UserFeedback` values alongside `ConversationDetailRating`.
