@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { LogError } from '@memberjunction/core';
+import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
     GraphEngine,
@@ -10,7 +10,10 @@ import {
     type GraphNodeRef,
     type GraphSubgraph,
     type GraphTraversalOptions,
+    type MJAuditLogEntity,
+    type MJGraphEntity,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     DescribeConceptCandidates,
@@ -24,6 +27,11 @@ import {
     ParseGraphRecordRef,
     SetGraphActionOutput,
 } from './graph-action-params';
+
+/** Audit Log Type name recorded when `Get Graph Context` resolves to `NO_MATCH`. */
+export const GRAPH_CONTEXT_NO_MATCH_AUDIT_TYPE = 'Graph Context No Match';
+/** Audit Log Type name recorded when `Get Graph Context` resolves to `AMBIGUOUS_CONCEPT`. */
+export const GRAPH_CONTEXT_AMBIGUOUS_AUDIT_TYPE = 'Graph Context Ambiguous Concept';
 
 /**
  * Result returned by {@link GetGraphContextAction}.
@@ -43,6 +51,23 @@ export interface GetGraphContextActionResult extends ActionResultSimple {
 interface ResolvedSeeds {
     Seeds: GraphNodeRef[];
     Ambiguous: ConceptMatch[];
+}
+
+type GapAlertResolution = 'NO_MATCH' | 'AMBIGUOUS_CONCEPT';
+
+interface GraphGapAlertCandidate {
+    Name: string;
+    RecordID: string;
+    Description: string | null;
+    Score: number;
+}
+
+interface GraphGapAlertDetails {
+    graphName: string;
+    question: string | null;
+    resolution: GapAlertResolution;
+    candidates: GraphGapAlertCandidate[];
+    userId: string;
 }
 
 /**
@@ -65,6 +90,7 @@ export class GetGraphContextAction extends BaseAction {
     private static readonly MAX_NODES_CAP = 200;
     private static readonly QUESTION_SEEDS = 5;
     private static readonly SEED_TEXT_MATCHES = 3;
+    private static readonly MAX_AUDIT_DESCRIPTION_LENGTH = 1000; // Caps summary length in AuditLog.Description while full question lives in Details JSON
 
     protected async InternalRunAction(params: RunActionParams): Promise<GetGraphContextActionResult> {
         try {
@@ -94,7 +120,9 @@ export class GetGraphContextAction extends BaseAction {
                 resolved.Seeds.length > 0
                     ? await GraphEngine.Instance.Subgraph(graph.Name, resolved.Seeds, options, params.ContextUser, params.Provider)
                     : { Nodes: [], Edges: [] };
-            return this.buildResult(params, graph.Name, question, subgraph, resolved);
+            const result = this.buildResult(params, graph.Name, question, subgraph, resolved);
+            await this.logGapAlertIfNeeded(result, graph, question, params.ContextUser, params.Provider);
+            return result;
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`GetGraphContextAction failed: ${msg}`);
@@ -221,5 +249,96 @@ export class GetGraphContextAction extends BaseAction {
         for (const match of chosen) {
             pushSeed({ EntityName: match.Node.EntityName, EntityID: match.Node.EntityID, RecordID: match.Node.RecordID });
         }
+    }
+
+    /**
+     * Emits a fault-isolated `MJ: Audit Logs` gap alert when `Get Graph Context` returns `NO_MATCH`
+     * or `AMBIGUOUS_CONCEPT`. Failures in metadata lookup or persistence log a warning and never
+     * fail or alter the action result.
+     */
+    private async logGapAlertIfNeeded(
+        result: GetGraphContextActionResult,
+        graph: MJGraphEntity,
+        question: string | undefined,
+        contextUser: UserInfo,
+        actionProvider: IMetadataProvider | undefined,
+    ): Promise<void> {
+        if (result.ResultCode !== 'NO_MATCH' && result.ResultCode !== 'AMBIGUOUS_CONCEPT') {
+            return;
+        }
+        const gapResolution: GapAlertResolution = result.ResultCode;
+        const auditTypeName = gapResolution === 'NO_MATCH' ? GRAPH_CONTEXT_NO_MATCH_AUDIT_TYPE : GRAPH_CONTEXT_AMBIGUOUS_AUDIT_TYPE;
+
+        try {
+            const provider = actionProvider ?? Metadata.Provider;
+            if (!provider) {
+                LogWarning(`GetGraphContextAction gap alert skipped (${auditTypeName}): no metadata provider available.`);
+                return;
+            }
+
+            const normalizedTypeName = auditTypeName.trim().toLowerCase();
+            const auditType = provider.AuditLogTypes?.find((t) => (t.Name ?? '').trim().toLowerCase() === normalizedTypeName);
+            if (!auditType) {
+                LogWarning(`GetGraphContextAction gap alert skipped: AuditLogType '${auditTypeName}' is not seeded in metadata.`);
+                return;
+            }
+
+            const writer = UserCache.Instance.GetSystemUser() ?? contextUser;
+            const auditLog = await provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', writer);
+            if (!auditLog) {
+                LogWarning(`GetGraphContextAction gap alert skipped (${auditTypeName}): GetEntityObject returned null.`);
+                return;
+            }
+
+            const candidates = result.Candidates ?? [];
+            auditLog.NewRecord();
+            auditLog.UserID = contextUser.ID;
+            auditLog.AuditLogTypeID = auditType.ID;
+            auditLog.Status = 'Success';
+            auditLog.EntityID = provider.EntityByName('MJ: Graphs')?.ID ?? null;
+            auditLog.RecordID = graph.ID;
+            auditLog.Description = this.buildGapAlertDescription(gapResolution, graph.Name, question, candidates.length);
+            auditLog.Details = JSON.stringify(this.buildGapAlertDetails(graph.Name, question, gapResolution, candidates, contextUser.ID));
+
+            const saved = await auditLog.Save();
+            if (!saved) {
+                LogWarning(
+                    `GetGraphContextAction gap alert save failed (${auditTypeName}): ${auditLog.LatestResult?.CompleteMessage ?? 'unknown save error'}`,
+                );
+            }
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogWarning(`GetGraphContextAction gap alert failed (${auditTypeName}): ${msg}`);
+        }
+    }
+
+    private buildGapAlertDetails(
+        graphName: string,
+        question: string | undefined,
+        resolution: GapAlertResolution,
+        candidates: readonly ConceptMatch[],
+        userId: string,
+    ): GraphGapAlertDetails {
+        return {
+            graphName,
+            question: question ?? null,
+            resolution,
+            candidates: DescribeConceptCandidates(candidates),
+            userId,
+        };
+    }
+
+    private buildGapAlertDescription(
+        resolution: GapAlertResolution,
+        graphName: string,
+        question: string | undefined,
+        candidateCount: number,
+    ): string {
+        const subject = question ? `question "${question}"` : 'explicit seeds';
+        const candidateSuffix = resolution === 'AMBIGUOUS_CONCEPT' ? ` (${candidateCount} candidates)` : '';
+        return `Canon gap alert (${resolution}) in '${graphName}'${candidateSuffix} for ${subject}`.slice(
+            0,
+            GetGraphContextAction.MAX_AUDIT_DESCRIPTION_LENGTH,
+        );
     }
 }
