@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (542 classes)
+// @memberjunction/core-entities (543 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -268,6 +268,7 @@ import {
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
     GraphConceptProvenancePolicy,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -2175,6 +2176,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
     GraphConceptProvenancePolicy,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -2279,11 +2281,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJActionFilterEntity,
     MJActionLibraryEntity,
     MJActionParamEntity,
-    MJActionResultCodeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJActionResultCodeEntity,
     MJAgentChannelEntity,
     MJAgentChannelParticipantEntity,
     MJApplicationEntity,
@@ -2483,11 +2485,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
-    MJGraphEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJGraphEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2687,11 +2689,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
     MJVersionLabelRestoreEntity,
-    MJVideoArchetypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
     MJWorkQueueDeduplicationEntity,
@@ -2891,11 +2893,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ExcelAddinGetEntityViewsServerOperation,
     ExcelAddinGetStatusServerOperation,
     ExcelAddinResolveSourceServerOperation,
-    ExcelAddinServerExtension,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ExcelAddinServerExtension,
     ExternalDataSourceReadRouterImpl,
     DatabricksExternalDataSourceDriver,
     MongoExternalDataSourceDriver,
@@ -3095,11 +3097,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SearchResultSetToolLibrary,
     SkillStepHandler,
     SlideDeckToolLibrary,
-    SpreadsheetToolLibrary,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    SpreadsheetToolLibrary,
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
@@ -3299,11 +3301,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     QueryRefreshExtractionServerOperation,
     EntityDataGridRelatedEntityGenerator,
     JoinGridRelatedEntityGenerator,
-    PostgreSQLCodeGenProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    PostgreSQLCodeGenProvider,
     SQLServerCodeGenProvider,
     TimelineRelatedEntityGenerator,
     MLModelInferenceProcessor,
@@ -3503,11 +3505,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ManageMyCalendarEventAction,
     ManageMyEmailInboxAction,
     MaterializeListFromViewAction,
-    ModifyDocumentSectionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ModifyDocumentSectionAction,
     ModifyFormContributionAction,
     ModifyInteractiveFormAction,
     MoveListMembersAction,
@@ -3646,7 +3648,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1520;
+export const CLASS_REGISTRATIONS_COUNT = 1521;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

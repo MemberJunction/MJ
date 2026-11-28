@@ -218,5 +218,27 @@
       "lastModified": "2026-04-22T03:17:13.672Z",
       "checksum": "32f5b4a0e61369636016c14af7f2af13b568f7bde7a83f094b10860d942f1e77"
     }
+  },
+  {
+    "fields": {
+      "Name": "Graph Permissions",
+      "Description": "User- or role-level permissions on semantic graphs (MJ: Graph Permissions). Hierarchical levels: None, Read (Read), Use (Read, Execute), and Approve (Read, Execute, Admin). Closed by default for new graphs until granted; MJ Canon ships with Read for the UI role.",
+      "ProviderClassName": "MJGraphPermissionProvider",
+      "SupportedGranteeTypes": "User,Role",
+      "SupportedActions": "Read,Execute,Admin",
+      "SupportsDeny": false,
+      "SupportsExpiration": false,
+      "SupportsHierarchyInheritance": false,
+      "IsActive": true,
+      "DisplayOrder": 85,
+      "Icon": "fa-solid fa-diagram-project"
+    },
+    "primaryKey": {
+      "ID": "96F66B7D-20FB-4C44-8FD5-FD5870F79E42"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:13.448Z",
+      "checksum": "bdcbad729d61be44bca29b13d2977b220c907111e05c2cc80a9ce823e6566009"
+    }
   }
 ]

@@ -412,5 +412,23 @@
       "lastModified": "2026-11-24T20:26:47.900Z",
       "checksum": "7264ef55098b6eea99a6f7b7ec8dc2cb162eec681ba8c96e768f991966552748"
     }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "AuthoritativeFor",
+      "Description": "Connects a Content Source or Content Item to a Graph Concept for which it is an authoritative source (per-concept authority override per D17). Direction is source to concept: the source is the Content Source or Content Item, the target is the Graph Concept.",
+      "IsDirected": true,
+      "InverseName": "HasAuthoritativeSource",
+      "DefaultWeight": 1,
+      "AllowStored": true
+    },
+    "primaryKey": {
+      "ID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5"
+    },
+    "sync": {
+      "lastModified": "2026-11-28T19:31:13.620Z",
+      "checksum": "39f5ca3be08a078f2cf3be8bbe1aa6eaf3ce9703ebe25cc9d78f3ab54c0ec43d"
+    }
   }
 ]

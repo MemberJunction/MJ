@@ -113,6 +113,12 @@ Migrations `V202611281150__v6.3.x__Canon_Full_Run_Schema.sql` and `migrations-pg
 
 Polymorphic `EntityIDFieldName` metadata declarations are registered in [`metadata/entities/.polymorphic-fk-entity-fields.json`](../../metadata/entities/.polymorphic-fk-entity-fields.json) for `ItemRecordID`, `PrimaryScopeRecordID`, `AppliedRecordID`, and `SourceRecordID`, and entity-delete cascade/cleanup rules are registered in `spDeleteEntityWithCoreDependencies` and `packages/CodeGenLib/src/__tests__/fixtures/entity-delete-fk-policy.json`.
 
+#### Wave 0.2 Canon Metadata (`AuthoritativeFor`, Graph Permissions, D4, D30)
+
+- **Permission Provider (`GraphPermissionProvider`)**: Registered via `@RegisterClass(PermissionProviderBase, 'MJGraphPermissionProvider')` in `src/custom/PermissionProviders/GraphPermissionProvider.ts` and loaded automatically by `LoadPermissionProviders()`. Evaluates `MJ: Graph Permissions` grants for users and roles, mapping `PermissionLevel` (`None` / `Read` / `Use` / `Approve`) to normalized permission actions (`Read`, `Execute`, `Admin`) for the `Graph Permissions` permission domain (`DisplayOrder: 85`, `SupportedGranteeTypes: 'User,Role'`).
+- **`PermissionEngine` Integration**: `DOMAIN_TO_AUDIT_ENTITIES` and `PERMISSION_DOMAIN_ICONS` include `'Graph Permissions'`, enabling cross-domain permission audits and UI icon resolution without skipping the domain.
+- **Seeded Canon Metadata Contracts**: `AuthoritativeFor` edge type + Content Sources / Content Items → Graph Concepts endpoints (`metadata/graph-edge-types/`, `metadata/graph-edge-type-endpoints/`), D4 `UI: Accessible Graphs` RLS filter + `MJ Canon` UI Read grant (`metadata/graph-permissions/`, `metadata/row-level-security-filters/`, `metadata/entity-permissions/`), and D30 `Knowledge Hub` autonomy settings defaulting every decision class to `Review` with switched-off capabilities disabled (`metadata/application-settings/.canon-autonomy-settings.json`).
+
 ### Extended Entity Classes
 
 Several entities require custom business logic beyond what CodeGen can generate. Extended classes use `@RegisterClass` to override the generated base class in MJ's class factory:

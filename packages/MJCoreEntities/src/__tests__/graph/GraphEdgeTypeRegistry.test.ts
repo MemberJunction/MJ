@@ -106,6 +106,17 @@ describe('graph edge type registry (seed metadata vs. code)', () => {
         expect(seededByName.has(NormalizeGraphEdgeTypeName('Preferred Over'))).toBe(true);
     });
 
+    it('seeds AuthoritativeFor as a directed storable global edge type (D17)', () => {
+        const authFor = seededByName.get(NormalizeGraphEdgeTypeName('AuthoritativeFor'));
+        expect(authFor).toBeDefined();
+        expect(authFor?.fields.Name).toBe('AuthoritativeFor');
+        expect(authFor?.fields.GraphID).toBeNull();
+        expect(authFor?.fields.IsDirected).toBe(true);
+        expect(authFor?.fields.AllowStored).toBe(true);
+        expect(authFor?.fields.InverseName).toBeTruthy();
+        expect(seededByName.has(NormalizeGraphEdgeTypeName(authFor?.fields.InverseName))).toBe(false);
+    });
+
     it('has one seeded row per name, whatever its spacing or case', () => {
         expect(seededByName.size).toBe(seededTypes.length);
     });
@@ -144,6 +155,42 @@ describe('graph edge type endpoint rows', () => {
             expect(sources.length, name).toBeGreaterThan(0);
             expect(sources, name).not.toContain('@lookup:MJ: Entities.Name=MJ: Graph Concepts');
         }
+    });
+
+    it('point AuthoritativeFor from Content Sources and Content Items to Graph Concepts (D17)', () => {
+        const rows = seededEndpoints.filter((ep) => typeNameById.get(ep.fields.EdgeTypeID.toUpperCase()) === 'AuthoritativeFor');
+        const sources = rows.filter((ep) => ep.fields.Side === 'Source').map((ep) => ep.fields.EntityID);
+        const targets = rows.filter((ep) => ep.fields.Side === 'Target').map((ep) => ep.fields.EntityID);
+        expect(sources).toEqual(
+            expect.arrayContaining([
+                '@lookup:MJ: Entities.Name=MJ: Content Sources',
+                '@lookup:MJ: Entities.Name=MJ: Content Items',
+            ]),
+        );
+        expect(sources).toHaveLength(2);
+        expect(targets).toEqual(['@lookup:MJ: Entities.Name=MJ: Graph Concepts']);
+
+        const authTypeId = seededByName.get(NormalizeGraphEdgeTypeName('AuthoritativeFor'))!.primaryKey.ID;
+        const resolvedRules = rows.map((ep) => ({
+            EdgeTypeID: ep.fields.EdgeTypeID,
+            Side: ep.fields.Side,
+            EntityID: ep.fields.EntityID,
+        }));
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Source', '@lookup:MJ: Entities.Name=MJ: Content Sources'),
+        ).toBe(true);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Source', '@lookup:MJ: Entities.Name=MJ: Content Items'),
+        ).toBe(true);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Target', '@lookup:MJ: Entities.Name=MJ: Graph Concepts'),
+        ).toBe(true);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Source', '@lookup:MJ: Entities.Name=MJ: Graph Concepts'),
+        ).toBe(false);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Target', '@lookup:MJ: Entities.Name=MJ: Content Sources'),
+        ).toBe(false);
     });
 
     it('allow the entity each grounding edge type is suggested for as its source', () => {
