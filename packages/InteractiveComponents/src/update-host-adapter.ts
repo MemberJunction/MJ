@@ -5,7 +5,7 @@
  * Framework-free contract and deterministic state-machine transition validators.
  */
 
-import { IsNonEmptyString, IsPlainObject } from './json-types';
+import { IsNonEmptyString, IsPlainObject, RuntimeValue } from './json-types';
 
 /**
  * Lifecycle states of the unified host update state machine.
@@ -157,21 +157,21 @@ export const UPDATE_STATE_TRANSITIONS: Readonly<Record<UpdateStatus, readonly Up
 /**
  * Runtime type guard for {@link UpdateStatus}.
  */
-export function IsUpdateStatus(value: unknown): value is UpdateStatus {
+export function IsUpdateStatus(value: RuntimeValue): value is UpdateStatus {
     return typeof value === 'string' && (UPDATE_STATUSES as readonly string[]).includes(value);
 }
 
 /**
  * Runtime type guard for {@link UpdatePlatform}.
  */
-export function IsUpdatePlatform(value: unknown): value is UpdatePlatform {
+export function IsUpdatePlatform(value: RuntimeValue): value is UpdatePlatform {
     return typeof value === 'string' && (UPDATE_PLATFORMS as readonly string[]).includes(value);
 }
 
 /**
  * Runtime type guard for {@link UpdateErrorDescriptor}.
  */
-export function IsUpdateErrorDescriptor(value: unknown): value is UpdateErrorDescriptor {
+export function IsUpdateErrorDescriptor(value: RuntimeValue): value is UpdateErrorDescriptor {
     if (!IsPlainObject(value)) {
         return false;
     }
@@ -198,7 +198,7 @@ export function IsUpdateErrorDescriptor(value: unknown): value is UpdateErrorDes
 /**
  * Runtime type guard for {@link UpdateStateSnapshot}.
  */
-export function IsUpdateStateSnapshot(value: unknown): value is UpdateStateSnapshot {
+export function IsUpdateStateSnapshot(value: RuntimeValue): value is UpdateStateSnapshot {
     if (!IsPlainObject(value)) {
         return false;
     }
@@ -304,7 +304,7 @@ export function ValidateUpdateTransition(
 /**
  * Runtime type guard for {@link UpdateHostAdapter}.
  */
-export function IsUpdateHostAdapter(value: unknown): value is UpdateHostAdapter {
+export function IsUpdateHostAdapter(value: RuntimeValue): value is UpdateHostAdapter {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         return false;
     }

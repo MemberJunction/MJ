@@ -1,5 +1,5 @@
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
-import { IsJsonObject, IsNonEmptyString, IsPlainObject, JsonObject } from './json-types';
+import { IsJsonObject, IsNonEmptyString, IsPlainObject, JsonObject, RuntimeValue } from './json-types';
 
 /**
  * Execution mode mirrored from `@memberjunction/core` `RemoteOpExecMode` for
@@ -60,7 +60,7 @@ const VALID_OPERATION_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
  * Runtime type guard validating a single `BaseRemotableOperation` key in an allowlist.
  * Rejects empty strings, whitespace, wildcards (`*`, `?`), and control characters.
  */
-export function IsValidOperationKey(value: unknown): value is string {
+export function IsValidOperationKey(value: RuntimeValue): value is string {
     if (!IsNonEmptyString(value)) {
         return false;
     }
@@ -76,38 +76,39 @@ export function IsValidOperationKey(value: unknown): value is string {
 /**
  * Runtime type guard for {@link ComponentOperationDataRequirement}.
  */
-export function IsComponentOperationDataRequirement(value: unknown): value is ComponentOperationDataRequirement {
+export function IsComponentOperationDataRequirement(value: RuntimeValue): value is ComponentOperationDataRequirement {
     if (!IsPlainObject(value)) {
         return false;
     }
-    if (!('operationKey' in value) || !IsValidOperationKey(value.operationKey)) {
+    const operationKey = Reflect.get(value, 'operationKey');
+    if (!IsValidOperationKey(operationKey)) {
         return false;
     }
-    if ('description' in value && value.description !== undefined && typeof value.description !== 'string') {
+    const description = Reflect.get(value, 'description');
+    if (description !== undefined && typeof description !== 'string') {
         return false;
     }
+    const executionMode = Reflect.get(value, 'executionMode');
+    if (executionMode !== undefined && executionMode !== 'Sync' && executionMode !== 'LongRunning') {
+        return false;
+    }
+    const requiredScope = Reflect.get(value, 'requiredScope');
+    if (requiredScope !== undefined && !IsNonEmptyString(requiredScope)) {
+        return false;
+    }
+    const inputSchema = Reflect.get(value, 'inputSchema');
+    if (inputSchema !== undefined && !IsJsonObject(inputSchema)) {
+        return false;
+    }
+    const maxCallsPerMinute = Reflect.get(value, 'maxCallsPerMinute');
     if (
-        'executionMode' in value &&
-        value.executionMode !== undefined &&
-        value.executionMode !== 'Sync' &&
-        value.executionMode !== 'LongRunning'
+        maxCallsPerMinute !== undefined &&
+        (typeof maxCallsPerMinute !== 'number' || !Number.isFinite(maxCallsPerMinute) || maxCallsPerMinute <= 0)
     ) {
         return false;
     }
-    if ('requiredScope' in value && value.requiredScope !== undefined && !IsNonEmptyString(value.requiredScope)) {
-        return false;
-    }
-    if ('inputSchema' in value && value.inputSchema !== undefined && !IsJsonObject(value.inputSchema)) {
-        return false;
-    }
-    if (
-        'maxCallsPerMinute' in value &&
-        value.maxCallsPerMinute !== undefined &&
-        (typeof value.maxCallsPerMinute !== 'number' || !Number.isFinite(value.maxCallsPerMinute) || value.maxCallsPerMinute <= 0)
-    ) {
-        return false;
-    }
-    if ('optional' in value && value.optional !== undefined && typeof value.optional !== 'boolean') {
+    const optional = Reflect.get(value, 'optional');
+    if (optional !== undefined && typeof optional !== 'boolean') {
         return false;
     }
     return true;
@@ -118,7 +119,7 @@ export function IsComponentOperationDataRequirement(value: unknown): value is Co
  * empty or wildcard operation keys, and duplicate `operationKey` declarations.
  */
 export function ValidateOperationAllowlist(
-    operations: unknown
+    operations: RuntimeValue
 ): { valid: boolean; errors: string[]; allowlist: ComponentOperationDataRequirement[] } {
     if (operations === undefined || operations === null) {
         return { valid: true, errors: [], allowlist: [] };
@@ -136,7 +137,7 @@ export function ValidateOperationAllowlist(
     const seenKeys = new Set<string>();
 
     for (let i = 0; i < operations.length; i++) {
-        const entry: unknown = operations[i];
+        const entry: RuntimeValue = operations[i];
         if (!IsComponentOperationDataRequirement(entry)) {
             errors.push(`operations[${i}] is invalid: operationKey must be a non-empty exact key without wildcards.`);
             continue;

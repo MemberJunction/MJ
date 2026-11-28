@@ -17,6 +17,7 @@ import {
     JsonObject,
     JsonPrimitive,
     JsonValue,
+    RuntimeValue,
 } from './json-types';
 
 /**
@@ -309,7 +310,7 @@ export function IsWidgetRole(spec: Pick<ComponentSpec, 'componentRole'> | null |
 /**
  * Runtime type guard for {@link WidgetSurface}.
  */
-export function IsWidgetSurface(value: unknown): value is WidgetSurface {
+export function IsWidgetSurface(value: RuntimeValue): value is WidgetSurface {
     return typeof value === 'string' && (WIDGET_SURFACES as readonly string[]).includes(value);
 }
 
@@ -317,7 +318,7 @@ export function IsWidgetSurface(value: unknown): value is WidgetSurface {
  * Runtime type guard for {@link WidgetSizeClass}.
  * Accepts any non-empty trimmed string (including all {@link WIDGET_STANDARD_SIZE_CLASSES}).
  */
-export function IsWidgetSizeClass(value: unknown): value is WidgetSizeClass {
+export function IsWidgetSizeClass(value: RuntimeValue): value is WidgetSizeClass {
     return IsNonEmptyString(value);
 }
 
@@ -350,7 +351,7 @@ function checkOptionalBooleanField(obj: object, field: string): boolean {
 /**
  * Runtime type guard for {@link WidgetHostContext}.
  */
-export function IsWidgetHostContext(value: unknown): value is WidgetHostContext {
+export function IsWidgetHostContext(value: RuntimeValue): value is WidgetHostContext {
     if (!IsPlainObject(value)) {
         return false;
     }
@@ -363,18 +364,20 @@ export function IsWidgetHostContext(value: unknown): value is WidgetHostContext 
     if (!checkOptionalBooleanField(value, 'isReadOnly') || !checkOptionalBooleanField(value, 'isCompact')) {
         return false;
     }
-    if ('themeMode' in value && value.themeMode !== undefined) {
-        if (typeof value.themeMode !== 'string' || !VALID_THEME_MODES.includes(value.themeMode)) {
+    const themeMode = Reflect.get(value, 'themeMode');
+    if (themeMode !== undefined) {
+        if (typeof themeMode !== 'string' || !VALID_THEME_MODES.includes(themeMode)) {
             return false;
         }
     }
-    if ('metadata' in value && value.metadata !== undefined && !IsJsonObject(value.metadata)) {
+    const metadata = Reflect.get(value, 'metadata');
+    if (metadata !== undefined && !IsJsonObject(metadata)) {
         return false;
     }
     return true;
 }
 
-function isStringArrayOrUndefined(value: unknown): boolean {
+function isStringArrayOrUndefined(value: RuntimeValue): boolean {
     if (value === undefined) {
         return true;
     }
@@ -382,7 +385,7 @@ function isStringArrayOrUndefined(value: unknown): boolean {
 }
 
 function isWidgetSettingsSchemaProperty(
-    value: unknown,
+    value: RuntimeValue,
     seen: WeakSet<object> = new WeakSet<object>()
 ): value is WidgetSettingsSchemaProperty {
     if (!IsPlainObject(value) || seen.has(value)) {
@@ -413,11 +416,13 @@ function checkSchemaPropertyScalars(value: object): boolean {
     if (!checkOptionalStringField(value, 'pattern') || !checkOptionalStringField(value, 'format')) {
         return false;
     }
-    if ('default' in value && value.default !== undefined && !IsJsonValue(value.default)) {
+    const defaultVal = Reflect.get(value, 'default');
+    if (defaultVal !== undefined && !IsJsonValue(defaultVal)) {
         return false;
     }
-    if ('enum' in value && value.enum !== undefined) {
-        if (!Array.isArray(value.enum) || !value.enum.every((entry) => IsJsonPrimitive(entry))) {
+    const enumVal = Reflect.get(value, 'enum');
+    if (enumVal !== undefined) {
+        if (!Array.isArray(enumVal) || !enumVal.every((entry) => IsJsonPrimitive(entry))) {
             return false;
         }
     }
@@ -434,21 +439,23 @@ function checkSchemaPropertyScalars(value: object): boolean {
 }
 
 function checkSchemaPropertyNested(value: object, seen: WeakSet<object>): boolean {
-    if ('items' in value && value.items !== undefined && !isWidgetSettingsSchemaProperty(value.items, seen)) {
+    const itemsVal = Reflect.get(value, 'items');
+    if (itemsVal !== undefined && !isWidgetSettingsSchemaProperty(itemsVal, seen)) {
         return false;
     }
-    if ('properties' in value && value.properties !== undefined) {
-        if (!IsPlainObject(value.properties)) {
+    const propsVal = Reflect.get(value, 'properties');
+    if (propsVal !== undefined) {
+        if (!IsPlainObject(propsVal)) {
             return false;
         }
-        for (const propVal of Object.values(value.properties)) {
+        for (const propVal of Object.values(propsVal)) {
             if (!isWidgetSettingsSchemaProperty(propVal, seen)) {
                 return false;
             }
         }
     }
-    if ('additionalProperties' in value && value.additionalProperties !== undefined) {
-        const ap = value.additionalProperties;
+    const ap = Reflect.get(value, 'additionalProperties');
+    if (ap !== undefined) {
         if (typeof ap !== 'boolean' && !isWidgetSettingsSchemaProperty(ap, seen)) {
             return false;
         }
@@ -459,7 +466,7 @@ function checkSchemaPropertyNested(value: object, seen: WeakSet<object>): boolea
 /**
  * Runtime type guard for {@link WidgetSettingsSchema}.
  */
-export function IsWidgetSettingsSchema(value: unknown): value is WidgetSettingsSchema {
+export function IsWidgetSettingsSchema(value: RuntimeValue): value is WidgetSettingsSchema {
     if (!IsPlainObject(value)) {
         return false;
     }
@@ -491,7 +498,7 @@ export function IsWidgetSettingsSchema(value: unknown): value is WidgetSettingsS
  * Validates a candidate {@link WidgetHostProps} object and collects detailed
  * diagnostic errors for any missing or malformed field.
  */
-export function ValidateWidgetHostProps(value: unknown): { valid: boolean; errors: string[] } {
+export function ValidateWidgetHostProps(value: RuntimeValue): { valid: boolean; errors: string[] } {
     if (!IsPlainObject(value)) {
         return { valid: false, errors: ['WidgetHostProps must be a non-null plain object.'] };
     }
@@ -542,7 +549,7 @@ function validateWidgetCallbacks(value: object, errors: string[]): void {
 /**
  * Runtime type guard for {@link WidgetHostProps}.
  */
-export function IsWidgetHostProps(value: unknown): value is WidgetHostProps {
+export function IsWidgetHostProps(value: RuntimeValue): value is WidgetHostProps {
     return ValidateWidgetHostProps(value).valid;
 }
 
@@ -550,7 +557,7 @@ export function IsWidgetHostProps(value: unknown): value is WidgetHostProps {
  * Validates a concrete `userSettings` payload against a {@link WidgetSettingsSchema}.
  */
 export function ValidateWidgetSettingsAgainstSchema(
-    settings: unknown,
+    settings: RuntimeValue,
     schema: WidgetSettingsSchema
 ): { valid: boolean; errors: string[] } {
     if (!IsJsonObject(settings)) {

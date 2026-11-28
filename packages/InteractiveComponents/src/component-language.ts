@@ -6,6 +6,8 @@
  * without modification (G9 backward compatibility).
  */
 
+import { IsPlainObject, RuntimeValue } from './json-types';
+
 /**
  * Supported source languages for interactive component `code`.
  */
@@ -93,39 +95,37 @@ export interface ComponentLanguageSpecProjection {
 /**
  * Runtime type guard for {@link ComponentLanguage}.
  */
-export function IsComponentLanguage(value: unknown): value is ComponentLanguage {
+export function IsComponentLanguage(value: RuntimeValue): value is ComponentLanguage {
     return value === 'jsx' || value === 'tsx';
 }
 
 /**
  * Runtime type guard for {@link ComponentTsxMetadata}.
  */
-export function IsComponentTsxMetadata(value: unknown): value is ComponentTsxMetadata {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+export function IsComponentTsxMetadata(value: RuntimeValue): value is ComponentTsxMetadata {
+    if (!IsPlainObject(value)) {
         return false;
     }
-    if (!('erasableSyntaxOnly' in value) || typeof value.erasableSyntaxOnly !== 'boolean') {
+    const erasable = Reflect.get(value, 'erasableSyntaxOnly');
+    if (typeof erasable !== 'boolean') {
         return false;
     }
-    if ('jsxTransform' in value && value.jsxTransform !== undefined) {
-        if (value.jsxTransform !== 'react' && value.jsxTransform !== 'react-jsx') {
-            return false;
-        }
+    const jsxTransform = Reflect.get(value, 'jsxTransform');
+    if (jsxTransform !== undefined && jsxTransform !== 'react' && jsxTransform !== 'react-jsx') {
+        return false;
     }
-    if ('targetTypeScriptVersion' in value && value.targetTypeScriptVersion !== undefined) {
-        if (typeof value.targetTypeScriptVersion !== 'string' || value.targetTypeScriptVersion.trim().length === 0) {
-            return false;
-        }
+    const targetVersion = Reflect.get(value, 'targetTypeScriptVersion');
+    if (targetVersion !== undefined && (typeof targetVersion !== 'string' || targetVersion.trim().length === 0)) {
+        return false;
     }
-    if ('disallowedSyntax' in value && value.disallowedSyntax !== undefined) {
-        if (!isValidDisallowedSyntaxList(value.disallowedSyntax)) {
-            return false;
-        }
+    const disallowedSyntax = Reflect.get(value, 'disallowedSyntax');
+    if (disallowedSyntax !== undefined && !isValidDisallowedSyntaxList(disallowedSyntax)) {
+        return false;
     }
     return true;
 }
 
-function isValidDisallowedSyntaxList(value: unknown): value is readonly ComponentTsxDisallowedSyntax[] {
+function isValidDisallowedSyntaxList(value: RuntimeValue): value is readonly ComponentTsxDisallowedSyntax[] {
     if (!Array.isArray(value)) {
         return false;
     }
@@ -197,28 +197,30 @@ export function ResolveComponentLanguageInfo(
  * are supplied. Omitted fields are valid and default to legacy `'jsx'` behavior.
  */
 export function ValidateComponentLanguageSpec(
-    value: unknown
+    value: RuntimeValue
 ): { valid: boolean; errors: string[]; resolved?: ResolvedComponentLanguageInfo } {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    if (!IsPlainObject(value)) {
         return { valid: false, errors: ['Component spec must be a non-null object.'] };
     }
 
     const errors: string[] = [];
-    if ('language' in value && value.language !== undefined && !IsComponentLanguage(value.language)) {
-        errors.push(`Unsupported component language "${String(value.language)}". Expected "jsx" or "tsx".`);
+    const languageVal = Reflect.get(value, 'language');
+    const erasableVal = Reflect.get(value, 'erasableSyntaxOnly');
+    const tsxMetaVal = Reflect.get(value, 'tsxMetadata');
+
+    if (languageVal !== undefined && !IsComponentLanguage(languageVal)) {
+        errors.push(`Unsupported component language "${String(languageVal)}". Expected "jsx" or "tsx".`);
     }
-    if ('erasableSyntaxOnly' in value && value.erasableSyntaxOnly !== undefined && typeof value.erasableSyntaxOnly !== 'boolean') {
+    if (erasableVal !== undefined && typeof erasableVal !== 'boolean') {
         errors.push('erasableSyntaxOnly must be a boolean when provided.');
     }
-    if ('tsxMetadata' in value && value.tsxMetadata !== undefined && !IsComponentTsxMetadata(value.tsxMetadata)) {
+    if (tsxMetaVal !== undefined && !IsComponentTsxMetadata(tsxMetaVal)) {
         errors.push('tsxMetadata is malformed; expected { erasableSyntaxOnly: boolean, ... }.');
     }
     if (
-        'erasableSyntaxOnly' in value &&
-        typeof value.erasableSyntaxOnly === 'boolean' &&
-        'tsxMetadata' in value &&
-        IsComponentTsxMetadata(value.tsxMetadata) &&
-        value.erasableSyntaxOnly !== value.tsxMetadata.erasableSyntaxOnly
+        typeof erasableVal === 'boolean' &&
+        IsComponentTsxMetadata(tsxMetaVal) &&
+        erasableVal !== tsxMetaVal.erasableSyntaxOnly
     ) {
         errors.push('Conflicting erasableSyntaxOnly values between spec.erasableSyntaxOnly and spec.tsxMetadata.erasableSyntaxOnly.');
     }
@@ -228,15 +230,9 @@ export function ValidateComponentLanguageSpec(
     }
 
     const projection: ComponentLanguageSpecProjection = {
-        language: 'language' in value && IsComponentLanguage(value.language) ? value.language : undefined,
-        erasableSyntaxOnly:
-            'erasableSyntaxOnly' in value && typeof value.erasableSyntaxOnly === 'boolean'
-                ? value.erasableSyntaxOnly
-                : undefined,
-        tsxMetadata:
-            'tsxMetadata' in value && IsComponentTsxMetadata(value.tsxMetadata)
-                ? value.tsxMetadata
-                : undefined,
+        language: IsComponentLanguage(languageVal) ? languageVal : undefined,
+        erasableSyntaxOnly: typeof erasableVal === 'boolean' ? erasableVal : undefined,
+        tsxMetadata: IsComponentTsxMetadata(tsxMetaVal) ? tsxMetaVal : undefined,
     };
     return {
         valid: true,

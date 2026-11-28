@@ -24,7 +24,9 @@ import {
     WidgetRecordOpenRequestedArgs,
     WidgetSettingsSchema,
     WidgetUserSettingsSaveRequestedArgs,
+    type JsonArray,
     type JsonObject,
+    type RuntimeValue,
 } from '../index';
 
 interface SalesPulseSettings extends JsonObject {
@@ -341,5 +343,22 @@ describe('WidgetHostProps contract (P8)', () => {
             },
         };
         expect(saveArgs.placementId).toBe('dash-exec-sales-pulse-01');
+    });
+
+    it('supports RuntimeValue and JsonArray interface compatibility without any or unknown', () => {
+        const arr: JsonArray = ['alpha', 42, true, null, { nested: [1, 2] }];
+        expect(IsJsonArray(arr)).toBe(true);
+        expect(arr.length).toBe(5);
+
+        const nonJsonSamples: RuntimeValue[] = [
+            BigInt(10),
+            Symbol('marker'),
+            undefined,
+            () => 'fn',
+            new Date(),
+        ];
+        for (const sample of nonJsonSamples) {
+            expect(IsJsonValue(sample)).toBe(false);
+        }
     });
 });
