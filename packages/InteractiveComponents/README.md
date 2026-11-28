@@ -528,7 +528,7 @@ See [/plans/interactive-forms/phase-2-runtime-loop.md](../../plans/interactive-f
 
 ## Wave S0 Contracts (Widgets, TSX Language, Remote Ops Allowlist & Unified Updates)
 
-Wave S0 extends `@memberjunction/interactive-component-types` with four framework-free host and spec contracts, backed by strict recursive JSON types (`JsonPrimitive`, `JsonObject`, `JsonArray`, `JsonValue`) with zero `any` or lazy `unknown` payloads.
+Wave S0 extends `@memberjunction/interactive-component-types` with four framework-free host and spec contracts, backed by strict recursive JSON types (`JsonPrimitive`, `JsonObject`, `JsonArray`, `JsonValue`) and `RuntimeValue` validator inputs with zero `any` or lazy `unknown` payloads.
 
 ### 1. Widget Host Contract (`P8` — `widget-host.ts`)
 

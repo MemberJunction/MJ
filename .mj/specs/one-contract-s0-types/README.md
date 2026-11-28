@@ -29,10 +29,11 @@ Wave S0 establishes the shared, framework-free TypeScript contract seam consumed
 | Export | Description |
 |---|---|
 | `JsonPrimitive` | `string \| number \| boolean \| null` |
-| `JsonArray` | `JsonValue[]` |
+| `JsonArray` | `interface JsonArray extends Array<JsonValue> {}` |
 | `JsonObject` | `{ [key: string]: JsonValue }` |
 | `JsonValue` | `JsonPrimitive \| JsonObject \| JsonArray` |
 | `ReadonlyJsonObject` | `Readonly<Record<string, JsonValue>>` |
+| `RuntimeValue` | `string \| number \| boolean \| bigint \| symbol \| null \| undefined \| object` (runtime validator input replacing `any`/`unknown`) |
 | Guards | `IsPlainObject`, `IsJsonPrimitive`, `IsJsonArray`, `IsJsonObject`, `IsJsonValue`, `IsNonEmptyString` |
 
 `IsJsonPrimitive` rejects `NaN`, `Infinity`, and `-Infinity`. `IsJsonObject` / `IsJsonArray` detect circular references via a `WeakSet<object>`.
