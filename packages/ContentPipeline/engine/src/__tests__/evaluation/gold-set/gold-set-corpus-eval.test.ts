@@ -6,6 +6,7 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
     type ContentChunkSeedInput,
+    type ContentSourceGraphOverlayConfig,
     type ExistingGraphConceptSeed,
     type GraphAuthorityTierDescriptor,
     type GraphConceptTypeDescriptor,
@@ -121,7 +122,11 @@ class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
     }
 }
 
-function buildWorldStageContext(store: WorldSeedGraphOverlayStore, graphID: string, overrides: Record<string, unknown> = {}): StageContext {
+function buildWorldStageContext(
+    store: WorldSeedGraphOverlayStore,
+    graphID: string,
+    overrides: ContentSourceGraphOverlayConfig = {},
+): StageContext {
     return {
         ContextUser: {} as never,
         Provider: {
