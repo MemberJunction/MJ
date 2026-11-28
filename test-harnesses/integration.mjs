@@ -14,6 +14,7 @@ import { runCanonWave01SchemaCheck } from '../packages/IntegrationTests/checks/c
 import { runCanonWave02MetadataCheck } from '../packages/IntegrationTests/checks/canon-wave02-metadata.check.mjs';
 import { runCanonWave0bGapAlertsCheck } from '../packages/IntegrationTests/checks/canon-wave0b-gap-alerts.check.mjs';
 import { runCanonWave0bMemoryActionCheck } from '../packages/IntegrationTests/checks/canon-wave0b-memory-action.check.mjs';
+import { runCanonWave0bConceptRetractionCheck } from '../packages/IntegrationTests/checks/canon-wave0b-concept-retraction.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -23,6 +24,7 @@ const CHECKS = {
     'canon-wave02-metadata': runCanonWave02MetadataCheck,
     'canon-wave0b-gap-alerts': runCanonWave0bGapAlertsCheck,
     'canon-wave0b-memory-action': runCanonWave0bMemoryActionCheck,
+    'canon-wave0b-concept-retraction': runCanonWave0bConceptRetractionCheck,
 };
 
 function parseArgs(argv) {
