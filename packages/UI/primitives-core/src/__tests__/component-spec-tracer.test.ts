@@ -65,7 +65,14 @@ describe('ComponentSpec MJ UI Primitives Host Registry & Tracer Wiring', () => {
     expect(hostProps.themeMode).toBe('dark');
     expect(hostProps.utilities?.OpenEntityRecord).toBe(openEntityRecord);
     expect(hostProps.primitives.Surface).not.toBe(collidingSurface);
-    expect('lego' in hostProps).toBe(false);
+    expect(Object.keys(hostProps).sort()).toEqual([
+      'callbacks',
+      'components',
+      'data',
+      'primitives',
+      'themeMode',
+      'utilities',
+    ]);
 
     const view = render(createElement(WorkspaceOrgDirectorySpecComponent, hostProps));
     expect(view.queryByTestId('colliding-surface')).toBeNull();
