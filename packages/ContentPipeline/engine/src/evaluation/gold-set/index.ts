@@ -1,0 +1,9 @@
+/**
+ * @fileoverview Public entrypoint for the Canon Gold-Set Extraction Scorer (MJ 6997 / Slice 0.5).
+ *
+ * @module @memberjunction/content-pipeline
+ */
+
+export * from './GoldSetTypes.js';
+export * from './EquivalenceResolver.js';
+export * from './GoldSetScorer.js';
