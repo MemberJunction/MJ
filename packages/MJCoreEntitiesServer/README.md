@@ -525,6 +525,12 @@ When contributing new server-side entities:
 4. Ensure no client-side dependencies
 5. Update this README with new entities
 
+### Action Code Approval Enforcement (`MJActionEntityServer`)
+
+For both `'Generated'` and `'Runtime'` actions (`MJ: Actions`), `MJActionEntityServer.Save()` enforces server-side approval governance:
+- Transitioning `CodeApprovalStatus` to `'Approved'` without editing `Code` or `UserPrompt` requires `ContextCurrentUser` and populates `CodeApprovedByUserID` and `CodeApprovedAt` server-side (ignoring client-supplied stamp values).
+- Any edit to `Code` or `UserPrompt` (or automated code regeneration) forces `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` and `CodeApprovedAt`, taking precedence over a simultaneous `'Approved'` transition in the same save.
+
 ## License
 
 This package is part of the MemberJunction project.

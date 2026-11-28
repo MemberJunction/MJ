@@ -503,6 +503,11 @@ const result = await service.execute({
 - [@memberjunction/actions-base](../Base) - Base classes for the Actions framework
 - [@memberjunction/actions](../Engine) - Server-side action execution engine
 
+## Sandbox Resource & Network Controls
+
+- `memoryLimitMB` (default `128`): enforces V8 isolate heap sizing inside each worker.
+- `networkAccess` (default `false`, fail-closed): blocks `globalThis.fetch` with a `Security Error` unless explicitly set to `true`, in which case calls are host-mediated with serialized headers/body and execution timeout enforcement while Node socket modules remain blocked.
+
 ## Limitations
 
 - **Language Support**: Currently only JavaScript. Python support may be added in the future.
