@@ -1193,17 +1193,8 @@ jobs:
       # here on purpose, because the one that used to be (371) was stale by 250 within a
       # month and a number nobody re-measures is worse than no number. The cost claim is the
       # part a reader acts on, and `vitest` prints both on every run.
-      # Ensure @memberjunction/sql-dialect (and its @memberjunction/global dependency)
-      # are built when TURBO_FILTER excluded them, since plan-test-shards.test.mjs runs
-      # Vitest sharding against packages/SQLDialect.
       - name: Guard-script unit tests
-        env:
-          TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
-        run: |
-          if [ -n "$TURBO_FILTER" ]; then
-            npx turbo run build --filter=@memberjunction/sql-dialect
-          fi
-          npx vitest run --config .github/scripts/vitest.config.mts
+        run: npx vitest run --config .github/scripts/vitest.config.mts
 
       - name: Native-ESM import guard
         env:
