@@ -4936,6 +4936,15 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
     }
 
     /**
+    * * Field Name: Proposal
+    * * Display Name: Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Proposal(): string | null {
+        return this.Get('Proposal');
+    }
+
+    /**
     * * Field Name: SourceNote
     * * Display Name: Source Note Text
     * * SQL Data Type: nvarchar(20)
@@ -5906,7 +5915,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     /**
     * * Field Name: LearningCycle
     * * Display Name: Learning Cycle Name
-    * * SQL Data Type: nvarchar(255)
+    * * SQL Data Type: nvarchar(30)
     */
     get LearningCycle(): string | null {
         return this.Get('LearningCycle');
@@ -5946,6 +5955,15 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     */
     get PrimaryScopeEntity(): string | null {
         return this.Get('PrimaryScopeEntity');
+    }
+
+    /**
+    * * Field Name: SupersedesProposal
+    * * Display Name: Supersedes Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SupersedesProposal(): string | null {
+        return this.Get('SupersedesProposal');
     }
 
     /**
@@ -7501,6 +7519,15 @@ export class MJAIAgentNoteEntity extends BaseEntity<MJAIAgentNoteEntityType> {
     */
     get CanonApprovedByUser(): string | null {
         return this.Get('CanonApprovedByUser');
+    }
+
+    /**
+    * * Field Name: OriginProposal
+    * * Display Name: Origin Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get OriginProposal(): string | null {
+        return this.Get('OriginProposal');
     }
 }
 
@@ -32012,6 +32039,15 @@ export class MJAISkillEntity extends BaseEntity<MJAISkillEntityType> {
     */
     get CanonApprovedByUser(): string | null {
         return this.Get('CanonApprovedByUser');
+    }
+
+    /**
+    * * Field Name: OriginProposal
+    * * Display Name: Origin Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get OriginProposal(): string | null {
+        return this.Get('OriginProposal');
     }
 }
 

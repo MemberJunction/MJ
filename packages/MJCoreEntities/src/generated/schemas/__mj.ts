@@ -1350,6 +1350,10 @@ export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Proposal: z.string().nullable().describe(`
+        * * Field Name: Proposal
+        * * Display Name: Proposal
+        * * SQL Data Type: nvarchar(255)`),
     SourceNote: z.string().nullable().describe(`
         * * Field Name: SourceNote
         * * Display Name: Source Note Text
@@ -1774,7 +1778,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     LearningCycle: z.string().nullable().describe(`
         * * Field Name: LearningCycle
         * * Display Name: Learning Cycle Name
-        * * SQL Data Type: nvarchar(255)`),
+        * * SQL Data Type: nvarchar(30)`),
     TargetAgent: z.string().nullable().describe(`
         * * Field Name: TargetAgent
         * * Display Name: Target Agent Name
@@ -1790,6 +1794,10 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     PrimaryScopeEntity: z.string().nullable().describe(`
         * * Field Name: PrimaryScopeEntity
         * * Display Name: Primary Scope Entity Name
+        * * SQL Data Type: nvarchar(255)`),
+    SupersedesProposal: z.string().nullable().describe(`
+        * * Field Name: SupersedesProposal
+        * * Display Name: Supersedes Proposal
         * * SQL Data Type: nvarchar(255)`),
     ProposingModel: z.string().nullable().describe(`
         * * Field Name: ProposingModel
@@ -2421,6 +2429,10 @@ export const MJAIAgentNoteSchema = z.object({
         * * Field Name: CanonApprovedByUser
         * * Display Name: Canon Approved By User Name
         * * SQL Data Type: nvarchar(100)`),
+    OriginProposal: z.string().nullable().describe(`
+        * * Field Name: OriginProposal
+        * * Display Name: Origin Proposal
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAIAgentNoteEntityType = z.infer<typeof MJAIAgentNoteSchema>;
@@ -9714,6 +9726,10 @@ export const MJAISkillSchema = z.object({
         * * Field Name: CanonApprovedByUser
         * * Display Name: Canon Approved By User
         * * SQL Data Type: nvarchar(100)`),
+    OriginProposal: z.string().nullable().describe(`
+        * * Field Name: OriginProposal
+        * * Display Name: Origin Proposal
+        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAISkillEntityType = z.infer<typeof MJAISkillSchema>;

@@ -3225,6 +3225,10 @@ export class MJAIAgentLearningCycleProposalSource_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    Proposal?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(20)
     SourceNote?: string;
         
@@ -3648,7 +3652,7 @@ export class MJAIAgentLearningCycleProposal_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
-    @MaxLength(255)
+    @MaxLength(30)
     LearningCycle?: string;
         
     @Field({nullable: true}) 
@@ -3666,6 +3670,10 @@ export class MJAIAgentLearningCycleProposal_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     PrimaryScopeEntity?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    SupersedesProposal?: string;
         
     @Field({nullable: true}) 
     @MaxLength(50)
@@ -5329,6 +5337,10 @@ export class MJAIAgentNote_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     CanonApprovedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    OriginProposal?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -21978,6 +21990,10 @@ export class MJAISkill_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     CanonApprovedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    OriginProposal?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
