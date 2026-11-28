@@ -87,10 +87,10 @@ const SHARED_MEMBERS = [
         </mj-surface>
         <mj-workspace-member-surface
           OrganizationName="Acme Enterprise (Angular)"
-          [Members]="members"
-          [SelectedMemberId]="selectedId()"
+          [Members]="Members"
+          [SelectedMemberId]="SelectedId()"
           FooterSummary="3 workspace members"
-          (MemberSelected)="selectedId.set($event)"
+          (MemberSelected)="SelectedId.set($event)"
         />
       </div>
       <div mjSurfaceFooter>
@@ -100,8 +100,8 @@ const SHARED_MEMBERS = [
   `,
 })
 class AngularHarnessAppComponent {
-  public readonly selectedId = signal<string>('mem-101');
-  public readonly members: readonly AngularWorkspaceMemberItem[] = SHARED_MEMBERS.map((m) => ({
+  public readonly SelectedId = signal<string>('mem-101');
+  public readonly Members: readonly AngularWorkspaceMemberItem[] = SHARED_MEMBERS.map((m) => ({
     Id: m.ID,
     FullName: m.FullName,
     RoleTitle: m.RoleName,
