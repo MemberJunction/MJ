@@ -29,26 +29,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a8149a814913 # v6.1.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - name: Setup workspace, pnpm, and Node.js
+        uses: ./.github/actions/mj-setup
         with:
-          node-version: 22
-          cache: 'pnpm'
-
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+          create-explorer-env: 'false'
 
       - name: Build @memberjunction/ui-primitives-core and verify strict types
         run: |
           pnpm --filter @memberjunction/ui-primitives-core run build
           pnpm --filter @memberjunction/ui-primitives-core run test:types
 
-      - name: Verify UI layers and CSS token gates
+      - name: Verify UI layers, ESM imports, and CSS token gates
         run: |
-          pnpm run check:ui-layers
+          # Build @memberjunction/standards directly (zero workspace runtime deps) instead of
+          # invoking packages/MJCLI, which requires building the full monorepo before running.
+          pnpm --filter @memberjunction/standards run build
+          node --input-type=module -e "import { LoadConfig, RunStandards, FormatSummary, ExitCodeFor } from './packages/Standards/dist/index.js'; const cfg = LoadConfig('.'); cfg.Checks = { 'ui-layers': { ...cfg.Checks['ui-layers'], Roots: ['packages/UI'] } }; const s = await RunStandards('.', cfg); console.log(FormatSummary(s, cfg)); process.exit(ExitCodeFor(s));"
+          node .github/scripts/check-esm-imports.mjs packages/UI
           ./.github/scripts/check-css-hex-tokens.sh --file packages/UI/primitives-core/styles/tokens.css
           ./.github/scripts/check-css-hex-tokens.sh --file packages/UI/primitives-core/styles/primitives.css
 
