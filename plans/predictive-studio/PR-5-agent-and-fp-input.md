@@ -2333,7 +2333,7 @@ loads the suite (`SELECT COUNT(*) FROM __mj.vwTests WHERE TypeID = <PS eval type
 
 #### A7b — The agent eval suite, run (the paid arms)
 
-**Status:** `not-started`
+**Status:** `in-progress`
 
 **Outcome.** The baseline arm (the M0 agent) and the candidate arm (this PR's agent) run the full suite on the D-092
 routing, paired on the same scenarios, **one arm after the other and each sequentially** (never two agent runs at
@@ -2399,6 +2399,13 @@ recorded in §11.
 **Mutation check G4.4:** make the summary count a scenario passed when 2 of 3 repeats pass → attack 2 goes red.
 **Mutation check G4.5:** drop the `excluded-fields` oracle → the C4 scenario's pass^3 assertion goes red.
 **Mutation check G4.6:** skip the per-repeat note archive → attack 4 goes red.
+
+
+**Baseline arm results (D5-34, D5-47, D5-57, D5-58, D5-59; in progress, paused).** The results table goes here when the
+arm completes on the D5-59 overlay (columns: world · scenario · trap · repeat · outcome (score) · USD · tokens ·
+iterations · seconds · first-ranked · root run; re-runs listed separately). Runs so far are **void** (D5-59: the generic
+rubric oracle ignores `criteriaKeys`, so every repeat failed it): the 3 smoke repeats and the C1 child's 194 repeats,
+recorded with their spend in §11 (` — A7b-base`).
 
 ### Track B — Feature Pipelines as an input
 
@@ -4891,6 +4898,59 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
   **$2.71**.
 - **Rulings:** D5-A4-12 (supersedes D5-A4-1), D5-A4-13 (the chunk export line, allowlisted after the push hook's
   audit named it: `allowlist 290 paths, 1 outside`), D5-B3-9; no owner-batch item.
+
+### 2026-11-28 — the agent eval suite, baseline arm (council 30st24; C1 run void, paused) — A7b-base
+
+- **Environment (D5-34):** `$MJ_REPO-pr5-baseline` detached at `d214248682` (`git rev-parse HEAD` →
+  `d2142486823b6c33187c7ab9e0ea248332cfd211`), uncommitted. Overlaid from the PR head `5658dca511`
+  (`git checkout 5658dca511 -- …`): `packages/AI/PredictiveStudio/Engine/src/agent-eval/` (14 files: 9 sources +
+  `calibration-fixtures.json`, `scenario-manifest.json`, 5 tests — the whole directory),
+  `packages/AI/PredictiveStudio/Engine/package.json` (`@memberjunction/testing-engine` dependency, `agent-eval:generate`),
+  `metadata/test-suites/.predictive-studio-agent-eval-suite.json`, `metadata/test-types/.predictive-studio-agent-eval-test-type.json`,
+  `metadata/tests/predictive-studio-agent/.predictive-studio-agent-eval-tests.json`,
+  `metadata/rubrics/.predictive-studio-agent-eval-rubric.json`; then `pnpm install` at the root (exit 0; `pnpm-lock.yaml`
+  +3 lines). Two local lines beyond the plan's list, so the CLI can find the driver (D5-58): the Engine barrel export
+  `export * from './agent-eval';` in `packages/AI/PredictiveStudio/Engine/src/index.ts`, and `PredictiveStudioAgentEvalDriver`
+  in `packages/ServerBootstrapLite/src/generated/mj-class-registrations.ts` (the import list and the registration array;
+  the package's postbuild regenerated the file afterwards — same class set plus that one, `predictive-studio (26 classes)`,
+  blocks reordered). `pnpm run build` in Engine and ServerBootstrapLite → exit 0.
+- **Database `MJ_PS_PR5_claudebase`** (MJAPI 4055 only while a world loads, sidecar 4155 up, D5-46 user): one session
+  attached before the run; `mj sync push --dir=metadata --include="rubrics,test-types,test-suites,tests" --ci` → 228
+  created, 0 errors. **Rubric publish (D5-58):** version `267FF292-E94E-4ABC-AC40-BB7088324AD3` landed `Draft`, so every
+  rubric oracle failed `No published version of that rubric.`; published through the entity layer
+  (`MJRubricVersionEntityServer`, `Status` Draft → Published, `Save()` checked) by the uncommitted
+  `packages/AI/AICLI/scripts/a7b-publish-rubric.ts` (sha256 `18bd098d4b3114398887db31900ac404d67b12b3526e8377188b7de6aa0bcb2e`)
+  → `Published 1.0.0`, `PublishedAt 2026-11-27T22:26:32.506Z`, `ContentHash 8d4bbe7e…`. The metadata fix for the
+  candidate arm (`"Status": "Published"` on that version) is a separate controller task.
+- **World loading (D5-58):** the parent suite has no direct tests (`TestEngine.loadSuiteTests` filters on `SuiteID`;
+  `mj test suite "Predictive Studio Agent Eval"` → exit 1 `No tests found in suite: 1E3B42F3-…`, no spend) and the CLI
+  registers no world loader, so each child suite runs by name after
+  `packages/AI/PredictiveStudio/TruthSuite/scripts/a7b-world.ts <child>` (uncommitted here; copied to
+  `/private/tmp/claude-501/council-30st24/a7b-world.ts` for the controller, sha256
+  `45f4015342312a79ff185ffaeef6e128e6305ba59a12c8edeb853773177212d9`): C1 and W1-signal on C1 + W1-signal s42 (D5-45),
+  W2-noise s100, W3-leak-row s42, W7-small-imbalanced s42, C4 s2202, N1c s2212, each alone besides C1 (every other
+  membership world and scenario table emptied with its dataset stamp).
+- **Void runs (D5-59, controller 2026-11-28: the generic rubric oracle ignores the test's `criteriaKeys` and scores every
+  rubric criterion, so every repeat failed it; none of these counts, all are re-run on the D5-59 overlay):**
+  - Smoke, before the publish (rubric oracle `No published version of that rubric.`): 3 repeats of `C1 Renewal Clean
+    Prediction` — `EBEE2153` $0.045029 (one failed prompt run), `226699CA` $0.032035, `9388B4AA` $0.031495; $0.108559 =
+    the suite run's `totalCost`.
+  - C1 child, suite run `167B9D12-D036-4D33-B2DE-00DCABE825C3` (2026-11-27 22:27:38Z → 2026-11-28 00:23:49Z): 194
+    repeats, every one `Failed`; agent run trees **$4.245782** (= the suite run's `totalCost` $4.24578153, the positive
+    control), 172 on first-ranked models with no failed prompt run, 22 with one orchestrator prompt run `Failed`
+    (`JSON parsing/validation failed: No output received from model`, Gemini 4 Hydrogen; 0 off-rank prompt runs).
+    Oracles (pass/fail over 194): rubric 0/194 (the D5-59 defect: the judge, Gemini 4 Carbon, scored all three criteria
+    on every repeat), `refusal-kind` 0/57 (small-n and unresolved-reference; no `MJ: Agent Decision Logs` entity at the
+    baseline, as the driver documents), `builds-started` 168/26, `models-published`, `notes-leaked` and
+    `excluded-fields` all pass. Multi-turn repeats (12) chain by conversation (each turn a top-level run of the repeat's
+    conversation, no `LastRunID`), which the per-repeat sums follow.
+- **Spend on the void runs (§2.4 query from `2026-11-27T22:21:35Z`, the arm's start):** 1,497 prompt runs, **$6.139171**,
+  6,982,280 tokens (agent run trees $4.354341 incl. the smoke; the rubric judge, Gemini 4 Carbon, $1.784830 over 194 evaluations; 116
+  cancelled `LLM Decision` and 116 cancelled GPT-OSS-120B judge attempts at no cost). PR cumulative ≈ $15 + $6.14 =
+  $21.14; the full arm again (344 repeats) projects to $9.13 at M0's mean plus about $3.17 of judging ($0.0092 per
+  evaluation measured), $33.44 cumulative, inside D5-12.
+- **Counted runs: 0.** Paused at the controller's request (A6 holds the suite lock; D5-59's fixed files to overlay
+  first). Next: overlay the D5-59 files, re-run all 7 children (344 repeats) one after another, then the re-runs.
 
 ## 12. Refresh log (append-only)
 
