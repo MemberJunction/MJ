@@ -62,7 +62,7 @@ interface DirectReportRow {
             [Form]="FormComponent"
             [FormContext]="FormContext"
             [DefaultExpanded]="true">
-            <mj-surface Level="bare" [Frameless]="true" Padding="none">
+            <mj-surface class="mj-overview-frameless" Level="base" Padding="none" Radius="none">
                 <div class="mj-emp-overview-stats">
                     <mj-stat-tile
                         Label="Direct Reports"
@@ -148,6 +148,7 @@ interface DirectReportRow {
         </mj-collapsible-panel>
     `,
     styles: [`
+        .mj-overview-frameless { background: transparent; border: none; box-shadow: none; padding: 0; }
         :host { display: contents; }
         .mj-emp-overview-stats {
             display: grid;

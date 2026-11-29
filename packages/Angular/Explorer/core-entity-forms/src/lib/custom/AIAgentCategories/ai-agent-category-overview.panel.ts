@@ -61,7 +61,7 @@ interface AgentRow {
             [Form]="FormComponent"
             [FormContext]="FormContext"
             [DefaultExpanded]="true">
-            <mj-surface Level="bare" [Frameless]="true" Padding="none">
+            <mj-surface class="mj-overview-frameless" Level="base" Padding="none" Radius="none">
                 <div class="mj-category-overview-stats">
                     <mj-stat-tile
                         Label="Registered Agents"
@@ -147,6 +147,7 @@ interface AgentRow {
         </mj-collapsible-panel>
     `,
     styles: [`
+        .mj-overview-frameless { background: transparent; border: none; box-shadow: none; padding: 0; }
         :host { display: contents; }
         .mj-category-overview-stats {
             display: grid;

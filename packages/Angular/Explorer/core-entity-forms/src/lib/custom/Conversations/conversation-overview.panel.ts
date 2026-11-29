@@ -65,7 +65,7 @@ const RECENT_MESSAGE_COUNT = 4;
             [Form]="FormComponent"
             [FormContext]="FormContext"
             [DefaultExpanded]="true">
-            <mj-surface Level="bare" [Frameless]="true" Padding="none">
+            <mj-surface class="mj-overview-frameless" Level="base" Padding="none" Radius="none">
                 <div class="mj-convo-overview-stats">
                     <mj-stat-tile
                         Label="Total Messages"
@@ -169,6 +169,7 @@ const RECENT_MESSAGE_COUNT = 4;
         </mj-collapsible-panel>
     `,
     styles: [`
+        .mj-overview-frameless { background: transparent; border: none; box-shadow: none; padding: 0; }
         :host { display: contents; }
         .mj-convo-overview-stats {
             display: grid;
