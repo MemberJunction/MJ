@@ -60,14 +60,14 @@ const MOCK_PROVIDER = {
     LocalMetadataStore: null,
 } as unknown as IMetadataProvider;
 
-function makeGroup(Key: string, Label: string): FormChromeGroup {
+function makeGroup(Key: string, Title: string): FormChromeGroup {
     return {
         Key,
-        Label,
+        Title,
         Icon: 'fa-solid fa-folder',
+        IsMore: false,
         IsLead: false,
         SectionKeys: [Key],
-        BadgeCount: undefined,
     };
 }
 
@@ -89,8 +89,8 @@ describe('MJListFormPolicy & registration', () => {
         const policy = new MJListFormPolicy();
         const spec: FormChromeSpec = {
             Layout: 'accordion',
-            Density: 'comfortable',
-            ShowRail: true,
+            RelatedRoles: new Map(),
+            MoreSectionKeys: [],
             Groups: [
                 makeGroup('customExtra', 'Extra'),
                 makeGroup('settings', 'Settings'),

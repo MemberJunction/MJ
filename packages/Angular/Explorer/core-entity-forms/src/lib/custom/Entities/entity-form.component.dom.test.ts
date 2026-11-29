@@ -100,14 +100,14 @@ async function makeEntityRecord(): Promise<MJEntityEntity> {
     return record;
 }
 
-function makeGroup(Key: string, Label: string): FormChromeGroup {
+function makeGroup(Key: string, Title: string): FormChromeGroup {
     return {
         Key,
-        Label,
+        Title,
         Icon: 'fa-solid fa-folder',
+        IsMore: false,
         IsLead: false,
         SectionKeys: [Key],
-        BadgeCount: undefined,
     };
 }
 
@@ -129,8 +129,8 @@ describe('MJEntityFormPolicy & ClassFactory registration', () => {
         const policy = new MJEntityFormPolicy();
         const spec: FormChromeSpec = {
             Layout: 'accordion',
-            Density: 'comfortable',
-            ShowRail: true,
+            RelatedRoles: new Map(),
+            MoreSectionKeys: [],
             Groups: [
                 makeGroup('extraPanel', 'Extra'),
                 makeGroup('settings', 'Settings'),

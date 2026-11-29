@@ -165,9 +165,6 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
 
     /** Defers heavy live data grid mount until the Data section is activated. */
     public HasVisitedData = false;
-    public get hasVisitedData(): boolean {
-        return this.HasVisitedData;
-    }
 
     /** The Entity record being displayed */
     public record!: MJEntityEntity;

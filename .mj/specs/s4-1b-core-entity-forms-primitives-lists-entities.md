@@ -7,7 +7,7 @@
 ## Architecture Summary
 
 ### 1. `@memberjunction/ui-primitives-core` Workspace Dependency (`S2-AC-1`)
-- Added `"@memberjunction/ui-primitives-core": "6.3.0-edge.2"` to `packages/Angular/Explorer/core-entity-forms/package.json` matching `@memberjunction/ng-base-forms` with zero edits to `pnpm-lock.yaml`.
+- Added `"@memberjunction/ui-primitives-core": "6.3.0-edge.2"` to `packages/Angular/Explorer/core-entity-forms/package.json` matching `@memberjunction/ng-base-forms` and regenerated `pnpm-lock.yaml`'s importer entry for `@memberjunction/ng-core-entity-forms`.
 - Imported `@memberjunction/ui-primitives-core/angular` standalone primitives (`MJSurfaceComponent`, `MJCardComponent`, `MJStatTileComponent`, `MJBadgeComponent`, `MJRowComponent`, `MJIconComponent`, `MJMetricComponent`, and part directives) into `MemberJunctionCoreEntityFormsModule`.
 
 ### 2. Primary Lead Overview Panels (`S2-AC-2`)
