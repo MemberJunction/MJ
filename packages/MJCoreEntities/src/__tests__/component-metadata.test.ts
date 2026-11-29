@@ -296,4 +296,22 @@ describe('ComponentMetadataEngine.FindComponent (options + backward compatibilit
       ComponentMetadataEngine.Instance.FindComponent('WidgetE', badOptions)
     ).rejects.toThrow(/Invalid FindComponentOptions.approvalStatus/);
   });
+
+  it('returns undefined for empty/whitespace component names and ignores whitespace-only filters', async () => {
+    expect(await ComponentMetadataEngine.Instance.FindComponent('   ')).toBeUndefined();
+    expect(calls).toHaveLength(0);
+
+    await ComponentMetadataEngine.Instance.FindComponent('WidgetF', {
+      namespace: '   ',
+      registry: '   ',
+      version: '   ',
+      approvalStatus: 'Approved',
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].ExtraFilter).toEqual({
+      default: "Name='WidgetF' AND ApprovalStatus='Approved'",
+      sqlserver: "Name=N'WidgetF' AND ApprovalStatus='Approved'",
+    });
+    expect(calls[0].OrderBy).toBe('VersionSequence DESC');
+  });
 });

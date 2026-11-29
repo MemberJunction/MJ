@@ -74,11 +74,14 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       expect(IsAllowedAssetBaseUrl('https://assets.example.com/mj-libs?token=1')).toBe(false);
       expect(IsAllowedAssetBaseUrl('https://assets.example.com/mj-libs#frag')).toBe(false);
       expect(IsAllowedAssetBaseUrl('app:///missing-host')).toBe(false);
+      expect(IsAllowedAssetBaseUrl('app://.')).toBe(false);
+      expect(IsAllowedAssetBaseUrl('app://..')).toBe(false);
     });
 
     it('rejects public CDN hosts by default per P7', () => {
       expect(IsPublicCdnUrl('https://unpkg.com/react@18.2.0/umd/react.production.min.js')).toBe(true);
       expect(IsPublicCdnUrl('https://cdn.jsdelivr.net/npm/apexcharts@3.45.1/dist/apexcharts.min.js')).toBe(true);
+      expect(IsPublicCdnUrl('//unpkg.com/react@18.2.0/umd/react.production.min.js')).toBe(true);
       expect(() =>
         NormalizeAssetBaseUrl('https://unpkg.com/mj-libs')
       ).toThrow(/P7 policy violation/);
@@ -87,11 +90,18 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       ).toThrow(/P7 policy violation/);
     });
 
-    it('sanitizes relative asset paths and rejects traversal, backslashes, and scheme injection', () => {
+    it('sanitizes relative asset paths and rejects traversal, double-encoding, backslashes, and scheme injection', () => {
       expect(SanitizeRelativeAssetPath('/vendor/lib/1.0.0/./lib.min.js/')).toBe('vendor/lib/1.0.0/lib.min.js');
+      // Regression test for linear-time slash trimming (no polynomial regex backtracking)
+      const manyTrailingSlashes = `/vendor/lib/1.0.0/./lib.min.js${'/'.repeat(5000)}`;
+      expect(SanitizeRelativeAssetPath(manyTrailingSlashes)).toBe('vendor/lib/1.0.0/lib.min.js');
+      expect(NormalizeAssetBaseUrl(`https://assets.example.com/mj-libs${'/'.repeat(5000)}`)).toBe(
+        'https://assets.example.com/mj-libs'
+      );
 
       expect(() => SanitizeRelativeAssetPath('../secret.js')).toThrow(/path traversal/);
       expect(() => SanitizeRelativeAssetPath('pkg/%2e%2e/secret.js')).toThrow(/path traversal/);
+      expect(() => SanitizeRelativeAssetPath('pkg/%252e%252e/secret.js')).toThrow(/path traversal/);
       expect(() => SanitizeRelativeAssetPath('pkg\\secret.js')).toThrow(/backslashes/);
       expect(() => SanitizeRelativeAssetPath('pkg/secret.js\0.js')).toThrow(/null bytes/);
       expect(() => SanitizeRelativeAssetPath('https://evil.com/x.js')).toThrow(/absolute or scheme-relative/);
@@ -355,12 +365,42 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       expect(react18Https[0].fallbackCdnUrls).toEqual([]);
     });
 
-    it('rejects floating pinnedVersions in GetCoreRuntimeLibrariesForHost', () => {
+    it('rejects floating pinnedVersions, explicit empty assetBaseUrl, and unsupported reactVersion in GetCoreRuntimeLibrariesForHost', () => {
       expect(() =>
         GetCoreRuntimeLibrariesForHost({
           pinnedVersions: { react: '^19.1.0' },
         })
       ).toThrow(/Gate G10 violation/);
+
+      expect(() =>
+        GetCoreRuntimeLibrariesForHost({
+          assetBaseUrl: '',
+        })
+      ).toThrow(/Invalid P7 assetBaseUrl/);
+
+      expect(() =>
+        GetCoreRuntimeLibrariesForHost({
+          reactVersion: '18',
+          assetBaseUrl: '',
+        })
+      ).toThrow(/Invalid P7 assetBaseUrl/);
+
+      expect(() => GetDeprecatedAxiosLibraryConfig({ assetBaseUrl: '' })).toThrow(/Invalid P7 assetBaseUrl/);
+
+      expect(() =>
+        GetCoreRuntimeLibrariesForHost({
+          reactVersion: '17' as '18',
+        })
+      ).toThrow(/Unsupported reactVersion/);
+
+      const react18Pinned = GetCoreRuntimeLibrariesForHost({
+        reactVersion: '18',
+        pinnedVersions: { react: '18.3.1', reactDom: '18.3.1', babelStandalone: '7.25.0' },
+      });
+      expect(react18Pinned[0].version).toBe('18.3.1');
+      expect(react18Pinned[0].cdnUrl).toBe('https://unpkg.com/react@18.3.1/umd/react.production.min.js');
+      expect(react18Pinned[1].cdnUrl).toBe('https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js');
+      expect(react18Pinned[2].cdnUrl).toBe('https://unpkg.com/@babel/standalone@7.25.0/babel.min.js');
     });
 
     it('marks axios deprecated without breaking legacy callers and keeps GetCoreRuntimeLibraries(debug) 100% compatible', () => {

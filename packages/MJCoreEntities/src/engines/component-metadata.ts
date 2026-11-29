@@ -124,7 +124,7 @@ export class ComponentMetadataEngine extends BaseEngine<ComponentMetadataEngine>
      * Performs a targeted RunView query instead of searching a bulk-loaded cache.
      */
     public async FindComponentByID(id: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<MJComponentEntityExtended | undefined> {
-        const md = provider ?? new Metadata(); // global-provider-ok: fallback when no provider passed
+        const md = provider ?? this.ProviderToUse ?? new Metadata(); // global-provider-ok: fallback when no provider passed
         const entity = await md.GetEntityObject<MJComponentEntityExtended>('MJ: Components', contextUser);
         if (await entity.Load(id)) {
             return entity;
@@ -156,8 +156,12 @@ export class ComponentMetadataEngine extends BaseEngine<ComponentMetadataEngine>
         registry?: string,
         contextUser?: UserInfo
     ): Promise<MJComponentEntityExtended | undefined> {
+        if (typeof name !== 'string' || !name.trim()) {
+            return undefined;
+        }
         const resolved = this.resolveFindComponentArgs(namespaceOrOptions, registry, contextUser);
-        const rv = resolved.provider ? RunView.FromMetadataProvider(resolved.provider) : new RunView();
+        const effectiveProvider = resolved.provider ?? this.ProviderToUse;
+        const rv = effectiveProvider ? RunView.FromMetadataProvider(effectiveProvider) : new RunView();
         const extraFilter = this.buildFindComponentExtraFilter(name, resolved);
 
         const result = await rv.RunView<MJComponentEntityExtended>({
@@ -233,10 +237,10 @@ export class ComponentMetadataEngine extends BaseEngine<ComponentMetadataEngine>
         const nameLiteral = EscapeSQLString(name.trim());
         const otherParts: string[] = [];
 
-        if (args.namespace) {
+        if (args.namespace?.trim()) {
             otherParts.push(`Namespace='${EscapeSQLString(args.namespace.trim())}'`);
         }
-        if (args.registry) {
+        if (args.registry?.trim()) {
             otherParts.push(`SourceRegistry='${EscapeSQLString(args.registry.trim())}'`);
         }
         if (args.version?.trim()) {

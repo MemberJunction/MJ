@@ -384,11 +384,12 @@ export function IsPublicCdnUrl(url: string): boolean {
     return false;
   }
   const trimmed = url.trim();
-  if (!trimmed || trimmed.startsWith('/')) {
+  if (!trimmed || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
     return false;
   }
+  const urlToParse = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(urlToParse);
     const hostname = parsed.hostname.toLowerCase();
     return PUBLIC_CDN_HOSTS.some((cdnHost) => hostname === cdnHost || hostname.endsWith(`.${cdnHost}`));
   } catch {
@@ -455,11 +456,11 @@ export function NormalizeAssetBaseUrl(assetBaseUrl: string, allowPublicCdn: bool
       `P7 policy violation: assetBaseUrl "${trimmed}" must not point to a public CDN host`
     );
   }
-  // Preserve root '/' if passed, otherwise strip trailing slashes for deterministic joining
+  // Preserve root '/' if passed, otherwise strip trailing slashes in O(n) for deterministic joining
   if (trimmed === '/') {
     return '';
   }
-  return trimmed.replace(/\/+$/, '');
+  return trimTrailingSlashes(trimmed);
 }
 
 /**
@@ -487,7 +488,7 @@ export function SanitizeRelativeAssetPath(relativePath: string): string {
     throw new Error(`Invalid asset path "${relativePath}": path traversal segments are prohibited`);
   }
 
-  const stripped = trimmed.replace(/^\/+/, '').replace(/\/+$/, '');
+  const stripped = trimTrailingSlashes(trimLeadingSlashes(trimmed));
   const segments = stripped.split('/').filter((segment) => segment.length > 0 && segment !== '.');
   if (segments.length === 0) {
     throw new Error(`Invalid asset path "${relativePath}": no valid path segments remain`);
@@ -574,40 +575,37 @@ export function ValidateSriHash(integrity: string, assetLabel?: string): ParsedS
     throw new Error(`Gate G10 violation${context}: SRI integrity hash must be a non-empty string`);
   }
 
-  const tokens = integrity.trim().split(/\s+/);
-  const parsed: ParsedSriDigest[] = [];
+  return integrity.trim().split(/\s+/).map((token) => parseSingleSriToken(token, context));
+}
 
-  for (const token of tokens) {
-    const dashIndex = token.indexOf('-');
-    if (dashIndex <= 0) {
-      throw new Error(
-        `Gate G10 violation${context}: invalid SRI token "${token}" (expected <sha256|sha384|sha512>-<base64>)`
-      );
-    }
-
-    const algorithmRaw = token.slice(0, dashIndex).toLowerCase();
-    const digest = token.slice(dashIndex + 1);
-    if (!isSupportedSriAlgorithm(algorithmRaw)) {
-      throw new Error(
-        `Gate G10 violation${context}: unsupported SRI algorithm "${algorithmRaw}"; allowed: sha256, sha384, sha512`
-      );
-    }
-
-    const expectedByteLen = SRI_DIGEST_BYTE_LENGTHS[algorithmRaw];
-    if (!isValidBase64ForByteLength(digest, expectedByteLen)) {
-      throw new Error(
-        `Gate G10 violation${context}: invalid base64 digest length or encoding for ${algorithmRaw} in "${token}"`
-      );
-    }
-
-    parsed.push({
-      algorithm: algorithmRaw,
-      digest,
-      token: `${algorithmRaw}-${digest}`,
-    });
+function parseSingleSriToken(token: string, context: string): ParsedSriDigest {
+  const dashIndex = token.indexOf('-');
+  if (dashIndex <= 0) {
+    throw new Error(
+      `Gate G10 violation${context}: invalid SRI token "${token}" (expected <sha256|sha384|sha512>-<base64>)`
+    );
   }
 
-  return parsed;
+  const algorithmRaw = token.slice(0, dashIndex).toLowerCase();
+  const digest = token.slice(dashIndex + 1);
+  if (!isSupportedSriAlgorithm(algorithmRaw)) {
+    throw new Error(
+      `Gate G10 violation${context}: unsupported SRI algorithm "${algorithmRaw}"; allowed: sha256, sha384, sha512`
+    );
+  }
+
+  const expectedByteLen = SRI_DIGEST_BYTE_LENGTHS[algorithmRaw];
+  if (!isValidBase64ForByteLength(digest, expectedByteLen)) {
+    throw new Error(
+      `Gate G10 violation${context}: invalid base64 digest length or encoding for ${algorithmRaw} in "${token}"`
+    );
+  }
+
+  return {
+    algorithm: algorithmRaw,
+    digest,
+    token: `${algorithmRaw}-${digest}`,
+  };
 }
 
 /**
@@ -727,43 +725,21 @@ export function ResolveLibraryManifest(
 ): ResolvedLibraryManifest {
   ValidatePinnedLibraryVersion(manifest.version, manifest.name);
   const normalizedBase = NormalizeAssetBaseUrl(options.assetBaseUrl, options.allowPublicCdn ?? false);
+  const effectiveBase = normalizedBase || '/';
   const requireIntegrity = options.requireIntegrity ?? true;
+  const allowPublicCdn = options.allowPublicCdn;
 
-  const resolveEntries = (entries: LibraryAssetEntry[] | undefined): ResolvedLibraryAsset[] => {
-    if (!entries || entries.length === 0) {
-      return [];
-    }
-    return entries.map((entry) => {
-      if (requireIntegrity || entry.integrity) {
-        ValidateSriHash(entry.integrity, `${manifest.name}:${entry.relativePath}`);
-      }
-      const url = ResolveLibraryAssetUrl(entry.relativePath, {
-        assetBaseUrl: normalizedBase || '/',
-        allowPublicCdn: options.allowPublicCdn,
-      });
-      return {
-        kind: entry.kind,
-        relativePath: SanitizeRelativeAssetPath(entry.relativePath),
-        url,
-        integrity: entry.integrity,
-        mimeType: entry.mimeType,
-        crossOrigin: entry.crossOrigin ?? 'anonymous',
-        optional: entry.optional,
-      };
-    });
-  };
-
-  const scripts = resolveEntries(manifest.scripts);
-  const styles = resolveEntries(manifest.styles);
-  const workers = resolveEntries(manifest.workers);
-  const assets = resolveEntries(manifest.assets);
+  const scripts = resolveManifestEntries(manifest.scripts, manifest.name, effectiveBase, requireIntegrity, allowPublicCdn);
+  const styles = resolveManifestEntries(manifest.styles, manifest.name, effectiveBase, requireIntegrity, allowPublicCdn);
+  const workers = resolveManifestEntries(manifest.workers, manifest.name, effectiveBase, requireIntegrity, allowPublicCdn);
+  const assets = resolveManifestEntries(manifest.assets, manifest.name, effectiveBase, requireIntegrity, allowPublicCdn);
 
   return {
     id: manifest.id,
     name: manifest.name,
     displayName: manifest.displayName,
     version: manifest.version.trim(),
-    assetBaseUrl: normalizedBase || '/',
+    assetBaseUrl: effectiveBase,
     globalVariable: manifest.globalVariable,
     category: manifest.category,
     deprecated: manifest.deprecated,
@@ -776,17 +752,67 @@ export function ResolveLibraryManifest(
   };
 }
 
-function hasTraversalSegment(input: string): boolean {
-  let decoded = input;
-  try {
-    decoded = decodeURIComponent(input);
-  } catch {
-    // Malformed percent-encoding is unsafe for asset paths
-    return true;
+function resolveManifestEntries(
+  entries: LibraryAssetEntry[] | undefined,
+  manifestName: string,
+  assetBaseUrl: string,
+  requireIntegrity: boolean,
+  allowPublicCdn: boolean | undefined
+): ResolvedLibraryAsset[] {
+  if (!entries || entries.length === 0) {
+    return [];
   }
-  const combined = `${input}/${decoded}`;
-  const rawSegments = combined.split(/[\\/]/);
-  return rawSegments.some((segment) => segment === '..');
+  return entries.map((entry) => {
+    if (requireIntegrity || entry.integrity) {
+      ValidateSriHash(entry.integrity, `${manifestName}:${entry.relativePath}`);
+    }
+    return {
+      kind: entry.kind,
+      relativePath: SanitizeRelativeAssetPath(entry.relativePath),
+      url: ResolveLibraryAssetUrl(entry.relativePath, { assetBaseUrl, allowPublicCdn }),
+      integrity: entry.integrity,
+      mimeType: entry.mimeType,
+      crossOrigin: entry.crossOrigin ?? 'anonymous',
+      optional: entry.optional,
+    };
+  });
+}
+
+function trimLeadingSlashes(value: string): string {
+  let start = 0;
+  while (start < value.length && value.charCodeAt(start) === 47) {
+    start++;
+  }
+  return start === 0 ? value : value.slice(start);
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function hasTraversalSegment(input: string): boolean {
+  let current = input;
+  const variants = [input];
+  // Iteratively decode percent-encoding so double-encoded traversal (%252e%252e) cannot slip through.
+  for (let pass = 0; pass <= input.length; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      // Malformed percent-encoding is unsafe for asset paths
+      return true;
+    }
+    if (next === current) {
+      break;
+    }
+    variants.push(next);
+    current = next;
+  }
+  return variants.some((variant) => variant.split(/[\\/]/).some((segment) => segment === '..'));
 }
 
 function isValidAppSchemeUrl(url: string): boolean {
@@ -795,6 +821,9 @@ function isValidAppSchemeUrl(url: string): boolean {
     return false;
   }
   const authority = afterScheme.split('/')[0];
+  if (authority === '.' || authority === '..') {
+    return false;
+  }
   return /^[A-Za-z0-9._-]+$/.test(authority);
 }
 

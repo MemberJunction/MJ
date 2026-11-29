@@ -179,14 +179,15 @@ export function GetDeprecatedAxiosLibraryConfig(options?: {
   if (integrity) {
     ValidateSriHash(integrity, 'axios');
   }
-  const cdnUrl = options?.assetBaseUrl
-    ? ResolveLibraryAssetUrl('axios/1.6.5/dist/axios.min.js', { assetBaseUrl: options.assetBaseUrl })
+  const hasExplicitBase = options?.assetBaseUrl !== undefined;
+  const cdnUrl = hasExplicitBase
+    ? ResolveLibraryAssetUrl('axios/1.6.5/dist/axios.min.js', { assetBaseUrl: options!.assetBaseUrl! })
     : DEPRECATED_AXIOS_LIBRARY_CONFIG.cdnUrl;
 
   return {
     ...DEPRECATED_AXIOS_LIBRARY_CONFIG,
     cdnUrl,
-    fallbackCdnUrls: options?.assetBaseUrl ? [] : undefined,
+    fallbackCdnUrls: hasExplicitBase ? [] : undefined,
     isEnabled: true,
     integrity,
     crossOrigin: integrity ? 'anonymous' : undefined,
@@ -206,6 +207,9 @@ export function GetCoreRuntimeLibrariesForHost(
   options: CoreLibraryHostOptions = {}
 ): ExternalLibraryConfig[] {
   const reactVersion: CoreReactVersion = options.reactVersion ?? '19';
+  if (reactVersion !== '19' && reactVersion !== '18') {
+    throw new Error(`Unsupported reactVersion "${String(reactVersion)}": expected '19' or '18'`);
+  }
   const debug = options.debug ?? false;
   const defaultReactSemVer =
     reactVersion === '19' ? DEFAULT_REACT_19_VERSION : DEFAULT_REACT_18_VERSION;
@@ -222,18 +226,29 @@ export function GetCoreRuntimeLibrariesForHost(
   validateConfiguredIntegrities(integrityMap);
 
   const resolvedBaseUrl =
-    options.assetBaseUrl ?? (reactVersion === '19' ? DEFAULT_HOST_ASSET_BASE_URL : undefined);
+    options.assetBaseUrl !== undefined
+      ? options.assetBaseUrl
+      : reactVersion === '19'
+        ? DEFAULT_HOST_ASSET_BASE_URL
+        : undefined;
 
-  const libs: ExternalLibraryConfig[] = resolvedBaseUrl
-    ? buildHostResolvedCoreLibraries({
-        assetBaseUrl: resolvedBaseUrl,
-        debug,
-        pinnedReact,
-        pinnedReactDom,
-        pinnedBabel,
-        integrityMap,
-      })
-    : applyIntegrityOverrides(GetCoreRuntimeLibraries(debug), integrityMap);
+  const libs: ExternalLibraryConfig[] =
+    resolvedBaseUrl !== undefined
+      ? buildHostResolvedCoreLibraries({
+          assetBaseUrl: resolvedBaseUrl,
+          debug,
+          pinnedReact,
+          pinnedReactDom,
+          pinnedBabel,
+          integrityMap,
+        })
+      : buildLegacyCdnCoreLibraries({
+          debug,
+          pinnedReact,
+          pinnedReactDom,
+          pinnedBabel,
+          integrityMap,
+        });
 
   if (options.includeDeprecatedAxios) {
     libs.push(
@@ -350,19 +365,40 @@ function buildHostResolvedCoreLibraries(params: {
   ];
 }
 
-function applyIntegrityOverrides(
-  libraries: ExternalLibraryConfig[],
-  integrityMap: Readonly<Record<string, string>>
-): ExternalLibraryConfig[] {
-  return libraries.map((lib) => {
-    const integrity = integrityMap[lib.id];
-    if (!integrity) {
-      return lib;
-    }
+function buildLegacyCdnCoreLibraries(params: {
+  debug: boolean;
+  pinnedReact: string;
+  pinnedReactDom: string;
+  pinnedBabel: string;
+  integrityMap: Readonly<Record<string, string>>;
+}): ExternalLibraryConfig[] {
+  const modeSuffix = params.debug ? 'development' : 'production.min';
+  const baseLibs = GetCoreRuntimeLibraries(params.debug);
+  const pinnedVersionsById: Readonly<Record<string, { version: string; cdnUrl: string; fallbackCdnUrls: string[] }>> = {
+    react: {
+      version: params.pinnedReact,
+      cdnUrl: `https://unpkg.com/react@${params.pinnedReact}/umd/react.${modeSuffix}.js`,
+      fallbackCdnUrls: [`https://cdn.jsdelivr.net/npm/react@${params.pinnedReact}/umd/react.${modeSuffix}.js`],
+    },
+    'react-dom': {
+      version: params.pinnedReactDom,
+      cdnUrl: `https://unpkg.com/react-dom@${params.pinnedReactDom}/umd/react-dom.${modeSuffix}.js`,
+      fallbackCdnUrls: [`https://cdn.jsdelivr.net/npm/react-dom@${params.pinnedReactDom}/umd/react-dom.${modeSuffix}.js`],
+    },
+    'babel-standalone': {
+      version: params.pinnedBabel,
+      cdnUrl: `https://unpkg.com/@babel/standalone@${params.pinnedBabel}/babel.min.js`,
+      fallbackCdnUrls: [`https://cdn.jsdelivr.net/npm/@babel/standalone@${params.pinnedBabel}/babel.min.js`],
+    },
+  };
+
+  return baseLibs.map((lib) => {
+    const pinned = pinnedVersionsById[lib.id];
+    const integrity = params.integrityMap[lib.id];
     return {
       ...lib,
-      integrity,
-      crossOrigin: 'anonymous',
+      ...(pinned ?? {}),
+      ...(integrity ? { integrity, crossOrigin: 'anonymous' as const } : {}),
     };
   });
 }
