@@ -42,9 +42,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
-    AnswerEvalHarness,
-    ANSWER_EVAL_SCHEMA_VERSION,
-    DeterministicFixtureAnswerDriver,
     GraphEngine,
     GraphPermissionProvider,
     MJActionEntity,
@@ -65,8 +62,13 @@ import {
     MJSearchScopeGraphEntity,
     MJUserEntity,
     MJUserRoleEntity,
-    type AnswerEvalCorpus,
 } from '@memberjunction/core-entities';
+import {
+    AnswerEvalHarness,
+    ANSWER_EVAL_SCHEMA_VERSION,
+    DeterministicFixtureAnswerDriver,
+    type AnswerEvalCorpus,
+} from '@memberjunction/core-entities/dist/graph/evaluation/answer-eval/index.js';
 import { GRAPH_APPROVE_EDGES_AUTHORIZATION } from '@memberjunction/core-entities-server';
 import {
     GraphEvidenceRetractor,

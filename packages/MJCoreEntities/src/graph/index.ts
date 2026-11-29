@@ -15,7 +15,6 @@ export * from './providers/EntityMetadataEdgeProvider';
 export * from './providers/QueryMetadataEdgeProvider';
 export * from './providers/AlternateBaseViewEdgeProvider';
 export * from './providers/SharedConceptEdgeProvider';
-export * from './evaluation/answer-eval/index';
 
 import { LoadForeignKeyEdgeProvider } from './providers/ForeignKeyEdgeProvider';
 import { LoadJoinEntityEdgeProvider } from './providers/JoinEntityEdgeProvider';
