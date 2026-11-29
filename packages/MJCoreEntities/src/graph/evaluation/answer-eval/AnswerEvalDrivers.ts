@@ -241,7 +241,7 @@ export class LiveModelWeeklyAnswerDriver implements IAnswerEvaluationDriver {
         mode: AnswerEvalMode,
         canonContextMarkdown: string | null,
     ): Promise<AnswerCandidate> {
-        let lastError: unknown;
+        let lastErrorMessage = 'Unknown invocation error';
         for (let attempt = 1; attempt <= this.maxRetries + 1; attempt++) {
             this.assertTokenBudgetAvailable();
             try {
@@ -270,15 +270,14 @@ export class LiveModelWeeklyAnswerDriver implements IAnswerEvaluationDriver {
                 if (error instanceof LiveModelBudgetExceededError) {
                     throw error;
                 }
-                lastError = error;
+                lastErrorMessage = error instanceof Error ? error.message : String(error);
                 if (attempt <= this.maxRetries && this.retryBaseDelayMs > 0) {
                     const backoffMs = this.retryBaseDelayMs * Math.pow(2, attempt - 1);
                     await this.delayFn(backoffMs);
                 }
             }
         }
-        const message = lastError instanceof Error ? lastError.message : String(lastError);
-        throw new LiveModelInvocationError(question.QuestionID, question.GraphID, mode, message);
+        throw new LiveModelInvocationError(question.QuestionID, question.GraphID, mode, lastErrorMessage);
     }
 
     private assertTokenBudgetAvailable(): void {

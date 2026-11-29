@@ -6,8 +6,36 @@
  * governed queries, stored edges, and confidential provenance records.
  */
 
-import type { UserInfo } from '@memberjunction/core';
-import type { MJQueryEntityExtended } from '../../../../../custom/MJQueryEntityExtended';
+import {
+    EntityInfo,
+    InMemoryLocalStorageProvider,
+    PotentialDuplicateResponse,
+    ProviderBase,
+    RecordMergeResult,
+    type CompositeKey,
+    type DatasetItemFilterType,
+    type DatasetResultType,
+    type DatasetStatusResultType,
+    type EntityMergeOptions,
+    type EntityRecordNameInput,
+    type EntityRecordNameResult,
+    type GetRecordDependenciesOptions,
+    type ILocalStorageProvider,
+    type IMetadataProvider,
+    type PotentialDuplicateRequest,
+    type ProviderType,
+    type QueryExecutionSpec,
+    type RecordDependency,
+    type RecordMergeRequest,
+    type RunQueryParams,
+    type RunQueryResult,
+    type RunViewParams,
+    type RunViewResult,
+    type TransactionGroupBase,
+    type UserInfo,
+} from '@memberjunction/core';
+import { MJQueryEntityExtended } from '../../../../../custom/MJQueryEntityExtended';
+import { MJQueryEntityEntity } from '../../../../../generated/entity_subclasses';
 import {
     CanonMetadataRows,
     FakeGraphProvider,
@@ -162,8 +190,174 @@ export function BuildWorldEntitySpecs(): FakeEntitySpec[] {
     });
 }
 
-/** Populates {@link FakeGraphProvider} with all 3 active Canon graphs, concepts, edges, and confidential rows. */
-export function PopulateWorldGraphProvider(provider: FakeGraphProvider): void {
+/**
+ * Strongly-typed {@link ProviderBase} wrapper around {@link FakeGraphProvider} so tests pass a true
+ * {@link IMetadataProvider} instance without type assertions or `unknown` casts.
+ */
+export class WorldGraphMetadataProvider extends ProviderBase {
+    private readonly fake = new FakeGraphProvider();
+
+    public get Fake(): FakeGraphProvider {
+        return this.fake;
+    }
+
+    public get HiddenFor(): Record<string, string[]> {
+        return this.fake.HiddenFor;
+    }
+
+    public Reset(rows: Record<string, FakeRow[]>, specs: FakeEntitySpec[] = StandardEntitySpecs()): this {
+        this.fake.Reset(rows, specs);
+        return this;
+    }
+
+    protected get AllowRefresh(): boolean {
+        return false;
+    }
+
+    public get ProviderType(): ProviderType {
+        return 'Database';
+    }
+
+    public get DatabaseConnection(): object {
+        return {};
+    }
+
+    public get InstanceConnectionString(): string {
+        return 'world://answer-eval-fixture';
+    }
+
+    public override get Entities(): EntityInfo[] {
+        return this.fake.Entities;
+    }
+
+    public override EntityByName(name: string): EntityInfo | undefined {
+        return this.fake.EntityByName(name);
+    }
+
+    public override EntityByID(id: string): EntityInfo | undefined {
+        return this.fake.EntityByID(id);
+    }
+
+    public override get CurrentUser(): UserInfo {
+        return WORLD_USERS.Steward;
+    }
+
+    public override async RunView<T = FakeRow>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
+        return this.fake.RunView<T>(params, contextUser);
+    }
+
+    public override async RunViews<T = FakeRow>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
+        return this.fake.RunViews<T>(params, contextUser);
+    }
+
+    public override async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+        return this.fake.RunQuery(params, contextUser);
+    }
+
+    protected async InternalGetEntityRecordName(): Promise<string> {
+        return '';
+    }
+
+    protected async InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> {
+        return [];
+    }
+
+    public async GetRecordFavoriteStatus(): Promise<boolean> {
+        return false;
+    }
+
+    public async SetRecordFavoriteStatus(): Promise<void> {
+        // no-op for in-memory world fixture
+    }
+
+    protected async InternalRunView<T = FakeRow>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
+        return this.fake.RunView<T>(params, contextUser);
+    }
+
+    protected async InternalRunViews<T = FakeRow>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
+        return this.fake.RunViews<T>(params, contextUser);
+    }
+
+    protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+        return this.fake.RunQuery(params, contextUser);
+    }
+
+    protected async InternalRunQueries(params: RunQueryParams[], contextUser?: UserInfo): Promise<RunQueryResult[]> {
+        return Promise.all(params.map((p) => this.fake.RunQuery(p, contextUser)));
+    }
+
+    protected async searchEntitiesSemanticPass(): Promise<never[]> {
+        return [];
+    }
+
+    protected async InternalExecuteQueryFromSpec(_spec: QueryExecutionSpec, contextUser?: UserInfo): Promise<RunQueryResult> {
+        return this.fake.RunQuery({ QueryName: '' }, contextUser);
+    }
+
+    protected async GetCurrentUser(): Promise<UserInfo> {
+        return WORLD_USERS.Steward;
+    }
+
+    public async GetRecordDependencies(): Promise<RecordDependency[]> {
+        return [];
+    }
+
+    public async GetRecordDuplicates(): Promise<PotentialDuplicateResponse> {
+        const response = new PotentialDuplicateResponse();
+        response.Status = 'Success';
+        response.PotentialDuplicateResult = [];
+        return response;
+    }
+
+    public async MergeRecords(request: RecordMergeRequest): Promise<RecordMergeResult> {
+        const result = new RecordMergeResult();
+        result.Success = true;
+        result.OverallStatus = 'Success';
+        result.RecordStatus = [];
+        result.RecordMergeLogID = null;
+        result.Request = request;
+        return result;
+    }
+
+    public async GetDatasetByName(datasetName: string): Promise<DatasetResultType> {
+        return {
+            DatasetID: 'world-dataset',
+            DatasetName: datasetName,
+            Success: true,
+            Status: 'Success',
+            LatestUpdateDate: new Date(),
+            Results: [],
+        };
+    }
+
+    public async GetDatasetStatusByName(datasetName: string): Promise<DatasetStatusResultType> {
+        return {
+            DatasetID: 'world-dataset',
+            DatasetName: datasetName,
+            Success: true,
+            Status: 'Ready',
+            LatestUpdateDate: new Date(),
+            EntityUpdateDates: [],
+        };
+    }
+
+    public async CreateTransactionGroup(): Promise<TransactionGroupBase> {
+        throw new Error('TransactionGroup is not supported by WorldGraphMetadataProvider.');
+    }
+
+    private readonly localStorage = new InMemoryLocalStorageProvider();
+
+    public get LocalStorageProvider(): ILocalStorageProvider {
+        return this.localStorage;
+    }
+
+    protected get Metadata(): IMetadataProvider {
+        return this;
+    }
+}
+
+/** Populates {@link WorldGraphMetadataProvider} or {@link FakeGraphProvider} with all 3 active Canon graphs, concepts, edges, and confidential rows. */
+export function PopulateWorldGraphProvider(provider: WorldGraphMetadataProvider | FakeGraphProvider): void {
     const base = CanonMetadataRows();
 
     const graphs: FakeRow[] = [
@@ -467,36 +661,133 @@ export function PopulateWorldGraphProvider(provider: FakeGraphProvider): void {
     provider.HiddenFor[WORLD_USERS.Contractor.ID] = [`MJ: Graph Concepts|${WORLD_CONCEPT_IDS.RestrictedExecComp}`];
 }
 
-/** Builds typed query entities matching {@link WORLD_QUERY_IDS} for `QueryEngine` stubs. */
-export function BuildWorldQueryRecords(): MJQueryEntityExtended[] {
-    const make = (
+const WORLD_QUERIES_ENTITY_INFO = new EntityInfo({
+    ID: IDS.QueryMeta,
+    Name: 'MJ: Queries',
+    Status: 'Active',
+    Fields: [],
+});
+
+const WORLD_QUERY_ENTITIES_INFO = new EntityInfo({
+    ID: '22222222-2222-4222-8222-222222222299',
+    Name: 'MJ: Query Entities',
+    Status: 'Active',
+    Fields: [],
+});
+
+class WorldQueryEntityStub extends MJQueryEntityExtended {
+    private readonly stubID: string;
+    private readonly stubName: string;
+    private readonly stubCategoryPath: string;
+    private readonly stubDescription: string;
+    private readonly stubStatus: MJQueryEntityExtended['Status'];
+    private readonly canRunFor: (u: UserInfo) => boolean;
+
+    public constructor(
         id: string,
         name: string,
         categoryPath: string,
         canRunFor: (u: UserInfo) => boolean,
-    ): MJQueryEntityExtended =>
-        ({
-            ID: id,
-            Name: name,
-            CategoryPath: categoryPath,
-            Description: `Governed query ${name}`,
-            Status: 'Approved',
-            UserCanRun: (u: UserInfo) => ({ canRun: canRunFor(u), deniedEntities: [] }),
-        }) as unknown as MJQueryEntityExtended;
+    ) {
+        super(WORLD_QUERIES_ENTITY_INFO);
+        this.stubID = id;
+        this.stubName = name;
+        this.stubCategoryPath = categoryPath;
+        this.stubDescription = `Governed query ${name}`;
+        this.stubStatus = 'Approved';
+        this.canRunFor = canRunFor;
+    }
 
+    public override get ID(): string {
+        return this.stubID;
+    }
+
+    public override get Name(): string {
+        return this.stubName;
+    }
+
+    public override get CategoryPath(): string {
+        return this.stubCategoryPath;
+    }
+
+    public override get Description(): string {
+        return this.stubDescription;
+    }
+
+    public override get Status(): MJQueryEntityExtended['Status'] {
+        return this.stubStatus;
+    }
+
+    public override UserCanRun(user: UserInfo): { canRun: boolean; deniedEntities: string[] } {
+        return { canRun: this.canRunFor(user), deniedEntities: [] };
+    }
+}
+
+class WorldQueryEntityLinkStub extends MJQueryEntityEntity {
+    private readonly stubQueryID: string;
+    private readonly stubEntityID: string;
+    private readonly stubEntityName: string;
+    private readonly stubAlternateBaseView: string | null;
+
+    public constructor(
+        queryId: string,
+        entityId: string,
+        entityName: string,
+        alternateBaseView: string | null,
+    ) {
+        super(WORLD_QUERY_ENTITIES_INFO);
+        this.stubQueryID = queryId;
+        this.stubEntityID = entityId;
+        this.stubEntityName = entityName;
+        this.stubAlternateBaseView = alternateBaseView;
+    }
+
+    public override get QueryID(): string {
+        return this.stubQueryID;
+    }
+
+    public override get EntityID(): string {
+        return this.stubEntityID;
+    }
+
+    public override get Entity(): string {
+        return this.stubEntityName;
+    }
+
+    public override get AlternateBaseView(): string | null {
+        return this.stubAlternateBaseView;
+    }
+}
+
+/** Builds typed query entities matching {@link WORLD_QUERY_IDS} for `QueryEngine` stubs. */
+export function BuildWorldQueryRecords(): MJQueryEntityExtended[] {
     return [
-        make(WORLD_QUERY_IDS.ArAging, 'AR Aging', 'Finance/AR', (u) => u.ID !== WORLD_USERS.Contractor.ID),
-        make(
+        new WorldQueryEntityStub(
+            WORLD_QUERY_IDS.ArAging,
+            'AR Aging',
+            'Finance/AR',
+            (u) => u.ID !== WORLD_USERS.Contractor.ID,
+        ),
+        new WorldQueryEntityStub(
             WORLD_QUERY_IDS.RecognizedNetRevenue,
             'Recognized Net Revenue',
             'Finance',
             (u) => u.ID !== WORLD_USERS.Contractor.ID,
         ),
-        make(
+        new WorldQueryEntityStub(
             WORLD_QUERY_IDS.ExecutiveCompQuery,
             'Executive Bonus Pool',
             'Executive',
             (u) => u.ID === WORLD_USERS.Steward.ID,
         ),
+    ];
+}
+
+/** Builds typed {@link MJQueryEntityEntity} links matching {@link BuildWorldQueryRecords}. */
+export function BuildWorldQueryEntityLinks(queries: readonly MJQueryEntityExtended[]): MJQueryEntityEntity[] {
+    return [
+        new WorldQueryEntityLinkStub(queries[0].ID, IDS.Invoices, 'Invoices', 'Open Invoices'),
+        new WorldQueryEntityLinkStub(queries[1].ID, IDS.Invoices, 'Invoices', null),
+        new WorldQueryEntityLinkStub(queries[2].ID, IDS.Accounts, 'Accounts', null),
     ];
 }

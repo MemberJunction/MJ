@@ -16,7 +16,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider } from '@memberjunction/core';
 import { CanonGraphEngine } from '../../../../engines/CanonGraphEngine';
 import { QueryEngine } from '../../../../engines/QueryEngine';
 import { GraphEngine } from '../../../../graph/GraphEngine';
@@ -31,8 +30,8 @@ import {
     type PerGraphAnswerEvalSet,
     type Wave0AnswerEvalBaselineSnapshot,
 } from '../../../../graph/evaluation/answer-eval/index';
-import { FakeGraphProvider, IDS } from '../../graphTestFixtures';
 import {
+    BuildWorldQueryEntityLinks,
     BuildWorldQueryRecords,
     CANON_WAVE0_ANSWER_EVAL_CORPUS,
     GRAPH_FINANCE_CANON_ID,
@@ -47,9 +46,10 @@ import {
     WORLD_ORGANIZATIONS,
     WORLD_PEOPLE,
     WORLD_USERS,
+    WorldGraphMetadataProvider,
 } from './fixtures/index';
 
-const provider = new FakeGraphProvider();
+const provider = new WorldGraphMetadataProvider();
 
 function stubWorldQueries(): void {
     const queries = BuildWorldQueryRecords();
@@ -57,27 +57,10 @@ function stubWorldQueries(): void {
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) =>
         queries.find((q) => q.ID === id),
     );
-    vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue([
-        {
-            QueryID: queries[0].ID,
-            EntityID: IDS.Invoices,
-            Entity: 'Invoices',
-            AlternateBaseView: 'Open Invoices',
-        },
-        {
-            QueryID: queries[1].ID,
-            EntityID: IDS.Invoices,
-            Entity: 'Invoices',
-            AlternateBaseView: null,
-        },
-        {
-            QueryID: queries[2].ID,
-            EntityID: IDS.Accounts,
-            Entity: 'Accounts',
-            AlternateBaseView: null,
-        },
-    ] as unknown as typeof QueryEngine.Instance.QueryEntities);
-    vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue([] as unknown as typeof QueryEngine.Instance.QueryDependencies);
+    vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue(
+        BuildWorldQueryEntityLinks(queries),
+    );
+    vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue([]);
 }
 
 describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0.6)', () => {
@@ -88,7 +71,7 @@ describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0
         await GraphEngine.Instance.Config(
             true,
             WORLD_USERS.Steward,
-            provider as unknown as IMetadataProvider,
+            provider,
         );
     });
 
@@ -184,7 +167,7 @@ describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0
                 const md = await CanonGraphEngine.Instance.RenderCanonDocument(WORLD_USERS.Analyst, {
                     GraphName: evalSet.GraphName,
                     Question: question.QuestionText,
-                    Provider: provider as unknown as IMetadataProvider,
+                    Provider: provider,
                 });
                 renderedByQuestion.set(question.QuestionID, md);
                 return md;
@@ -205,14 +188,14 @@ describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0
         const analystHiddenCheck = await CanonGraphEngine.Instance.ResolveConcepts(
             'Executive Compensation Pool',
             WORLD_USERS.Analyst,
-            { GraphNames: [GRAPH_FINANCE_CANON_NAME], provider: provider as unknown as IMetadataProvider },
+            { GraphNames: [GRAPH_FINANCE_CANON_NAME], provider },
         );
         expect(analystHiddenCheck.Status).toBe('NoMatch');
 
         const stewardVisibleCheck = await CanonGraphEngine.Instance.ResolveConcepts(
             'Executive Compensation Pool',
             WORLD_USERS.Steward,
-            { GraphNames: [GRAPH_FINANCE_CANON_NAME], provider: provider as unknown as IMetadataProvider },
+            { GraphNames: [GRAPH_FINANCE_CANON_NAME], provider },
         );
         expect(stewardVisibleCheck.Status).toBe('Matched');
 
@@ -220,7 +203,7 @@ describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0
         const sharedRoomDoc = await CanonGraphEngine.Instance.RenderCanonDocument(WORLD_USERS.Steward, {
             GraphName: GRAPH_FINANCE_CANON_NAME,
             AudienceReaders: [WORLD_USERS.Contractor],
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(sharedRoomDoc).not.toContain('Executive Compensation Pool');
         expect(sharedRoomDoc).not.toContain('Draft Sandbox Ratio');
@@ -229,7 +212,7 @@ describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0
         const ambigFinance = await CanonGraphEngine.Instance.ResolveConcepts(
             'Quarterly Ratio',
             WORLD_USERS.Analyst,
-            { GraphNames: [GRAPH_FINANCE_CANON_NAME], provider: provider as unknown as IMetadataProvider },
+            { GraphNames: [GRAPH_FINANCE_CANON_NAME], provider },
         );
         expect(ambigFinance.Status).toBe('Ambiguous');
         expect(ambigFinance.Candidates.map((c) => c.Node.Label)).toEqual(
@@ -239,7 +222,7 @@ describe('Multi-Graph Answer Evaluation & World Canon Integration (D35 / Slice 0
         const noMatchOps = await CanonGraphEngine.Instance.ResolveConcepts(
             'warehouse electric forklifts',
             WORLD_USERS.Analyst,
-            { GraphNames: [GRAPH_PLATFORM_OPS_NAME], provider: provider as unknown as IMetadataProvider },
+            { GraphNames: [GRAPH_PLATFORM_OPS_NAME], provider },
         );
         expect(noMatchOps.Status).toBe('NoMatch');
 
