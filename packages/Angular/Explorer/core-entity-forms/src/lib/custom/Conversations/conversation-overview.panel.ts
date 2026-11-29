@@ -2,8 +2,19 @@ import { Component, ChangeDetectionStrategy, OnInit, inject, ChangeDetectorRef }
 import { CommonModule } from '@angular/common';
 import { IMetadataProvider, LogError, Metadata, RunView } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClassEx } from '@memberjunction/global';
-import { BaseFormPanel } from '@memberjunction/ng-base-forms';
+import { BaseFormPanel, BaseFormsModule } from '@memberjunction/ng-base-forms';
 import { ConversationEngine, MJConversationDetailEntity, MJConversationEntity } from '@memberjunction/core-entities';
+import {
+    MJBadgeComponent,
+    MJCardBodyDirective,
+    MJCardComponent,
+    MJCardHeaderDirective,
+    MJRowComponent,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJStatTileComponent,
+    MJSurfaceComponent,
+} from '@memberjunction/ui-primitives-core/angular';
 
 interface ConversationDetailRow {
     ID: string;
@@ -17,121 +28,184 @@ const RECENT_MESSAGE_COUNT = 4;
 
 @RegisterClassEx(BaseFormPanel, {
     key: 'form-panel:MJ: Conversations:overview',
+    skipNullKeyWarning: true,
     metadata: {
         entity: 'MJ: Conversations',
         slot: 'before-fields',
-        sortKey: 10,
+        sortKey: 250,
+        contributionKey: 'overview',
+        sectionKey: 'overview',
+        inclusion: 'Primary',
+        count: false,
     },
 })
 @Component({
     selector: 'mj-conversation-overview-panel',
     standalone: true,
-    imports: [CommonModule],
+    imports: [
+        CommonModule,
+        BaseFormsModule,
+        MJSurfaceComponent,
+        MJCardComponent,
+        MJCardHeaderDirective,
+        MJCardBodyDirective,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
+    ],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <div class="mj-convo-overview-grid">
-            <!-- Card 1: Message Flow Metrics -->
-            <div class="mj-overview-card">
-                <div class="mj-card-header">
-                    <div class="mj-card-title"><i class="fa-solid fa-comments" style="color: var(--mj-brand-primary, #38bdf8);"></i> Turn Summary</div>
-                    @if (!LoadError) {
-                        <span class="mj-card-badge">{{ TotalMessageCount }} Turns</span>
-                    }
+        <mj-collapsible-panel
+            SectionKey="overview"
+            SectionName="Overview"
+            Icon="fa-solid fa-gauge-high"
+            [Order]="DisplayOrder"
+            [Form]="FormComponent"
+            [FormContext]="FormContext"
+            [DefaultExpanded]="true">
+            <mj-surface Level="base" Padding="md" Radius="surface">
+                <div class="mj-convo-overview-stats">
+                    <mj-stat-tile
+                        Label="Total Messages"
+                        [Value]="LoadError ? '—' : TotalMessageCount"
+                        IconName="activity"
+                        IconTone="info"
+                        Size="sm"
+                        Level="elevated"
+                        Elevation="sm" />
+                    <mj-stat-tile
+                        Label="User Prompts"
+                        [Value]="LoadError ? '—' : UserMessageCount"
+                        IconName="user"
+                        IconTone="info"
+                        Size="sm"
+                        Level="elevated"
+                        Elevation="sm" />
+                    <mj-stat-tile
+                        Label="Agent Responses"
+                        [Value]="LoadError ? '—' : AgentMessageCount"
+                        IconName="check"
+                        IconTone="success"
+                        Size="sm"
+                        Level="elevated"
+                        Elevation="sm" />
                 </div>
-                <div class="mj-card-body">
-                    @if (LoadError) {
-                        <span class="mj-load-error">{{ LoadError }}</span>
-                    } @else {
-                        <div class="mj-metric-row">
-                            <span class="mj-metric-label">Total Messages</span>
-                            <span class="mj-metric-val">{{ TotalMessageCount }}</span>
-                        </div>
-                        @if (ForkCount > 0) {
-                            <div class="mj-fork-note">plus {{ ForkCount }} {{ ForkCount === 1 ? 'fork' : 'forks' }}</div>
-                        }
-                        <div class="mj-metric-row">
-                            <span class="mj-metric-label">User Prompts</span>
-                            <span class="mj-metric-val">{{ UserMessageCount }}</span>
-                        </div>
-                        <div class="mj-metric-row">
-                            <span class="mj-metric-label">Agent Responses</span>
-                            <span class="mj-metric-val">{{ AgentMessageCount }}</span>
-                        </div>
-                    }
-                </div>
-            </div>
 
-            <!-- Card 2: Recent Activity Stream -->
-            <div class="mj-overview-card">
-                <div class="mj-card-header">
-                    <div class="mj-card-title"><i class="fa-solid fa-clock-rotate-left" style="color: #10b981;"></i> Recent Turns</div>
-                    <span class="mj-card-badge">History</span>
-                </div>
-                <div class="mj-card-body">
-                    @if (LoadError) {
-                        <span class="mj-load-error">{{ LoadError }}</span>
-                    } @else if (Messages.length === 0) {
-                        <span style="font-size: 12px; color: var(--mj-text-muted);">No messages in this conversation yet.</span>
-                    } @else {
-                        @for (msg of RecentMessages; track msg.ID) {
-                            <div class="mj-metric-row">
-                                <span class="mj-metric-label" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 200px;">
-                                    <strong>{{ msg.Role }}:</strong> {{ msg.Message }}
-                                </span>
-                                <span class="mj-pill" [class.mj-pill-blue]="IsUserTurn(msg)" [class.mj-pill-green]="IsAgentTurn(msg)">
-                                    {{ msg.Role }}
-                                </span>
+                <div class="mj-convo-overview-grid">
+                    <!-- Card 1: Message Flow Metrics -->
+                    <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                        <div mjCardHeader class="mj-card-header">
+                            <div class="mj-card-title">
+                                <i class="fa-solid fa-comments mj-title-icon--brand" aria-hidden="true"></i>
+                                <span>Turn Summary</span>
                             </div>
-                        }
-                    }
+                            @if (!LoadError) {
+                                <span class="mj-card-badge">
+                                    <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ TotalMessageCount }} Turns</mj-badge>
+                                </span>
+                            }
+                        </div>
+                        <div mjCardBody class="mj-card-body">
+                            @if (LoadError) {
+                                <span class="mj-load-error">{{ LoadError }}</span>
+                            } @else {
+                                <mj-row Density="sm" class="mj-metric-row">
+                                    <span mjRowContent class="mj-metric-label">Total Messages</span>
+                                    <span mjRowTrailing class="mj-metric-val">{{ TotalMessageCount }}</span>
+                                </mj-row>
+                                @if (ForkCount > 0) {
+                                    <div class="mj-fork-note">plus {{ ForkCount }} {{ ForkCount === 1 ? 'fork' : 'forks' }}</div>
+                                }
+                                <mj-row Density="sm" class="mj-metric-row">
+                                    <span mjRowContent class="mj-metric-label">User Prompts</span>
+                                    <span mjRowTrailing class="mj-metric-val">{{ UserMessageCount }}</span>
+                                </mj-row>
+                                <mj-row Density="sm" class="mj-metric-row">
+                                    <span mjRowContent class="mj-metric-label">Agent Responses</span>
+                                    <span mjRowTrailing class="mj-metric-val">{{ AgentMessageCount }}</span>
+                                </mj-row>
+                            }
+                        </div>
+                    </mj-card>
+
+                    <!-- Card 2: Recent Activity Stream -->
+                    <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                        <div mjCardHeader class="mj-card-header">
+                            <div class="mj-card-title">
+                                <i class="fa-solid fa-clock-rotate-left mj-title-icon--success" aria-hidden="true"></i>
+                                <span>Recent Turns</span>
+                            </div>
+                            <span class="mj-card-badge">
+                                <mj-badge Tone="neutral" Variant="outline" Size="xs" Pill>History</mj-badge>
+                            </span>
+                        </div>
+                        <div mjCardBody class="mj-card-body">
+                            @if (LoadError) {
+                                <span class="mj-load-error">{{ LoadError }}</span>
+                            } @else if (Messages.length === 0) {
+                                <span class="mj-empty-note">No messages in this conversation yet.</span>
+                            } @else {
+                                @for (msg of RecentMessages; track msg.ID) {
+                                    <mj-row Density="sm" class="mj-metric-row">
+                                        <span mjRowContent class="mj-metric-label mj-msg-preview">
+                                            <strong>{{ msg.Role }}:</strong> {{ msg.Message }}
+                                        </span>
+                                        <span mjRowTrailing>
+                                            <span class="mj-pill" [class.mj-pill-blue]="IsUserTurn(msg)" [class.mj-pill-green]="IsAgentTurn(msg)">
+                                                <mj-badge [Tone]="IsUserTurn(msg) ? 'info' : IsAgentTurn(msg) ? 'success' : 'error'" Variant="subtle" Size="xs" Pill>
+                                                    {{ msg.Role }}
+                                                </mj-badge>
+                                            </span>
+                                        </span>
+                                    </mj-row>
+                                }
+                            }
+                        </div>
+                    </mj-card>
                 </div>
-            </div>
-        </div>
+            </mj-surface>
+        </mj-collapsible-panel>
     `,
     styles: [`
-        :host { display: block; width: 100%; margin-bottom: 20px; }
+        :host { display: contents; }
+        .mj-convo-overview-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
         .mj-convo-overview-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
             gap: 16px;
         }
-        .mj-overview-card {
-            background: var(--mj-bg-surface-card, #141f36);
-            border: 1px solid var(--mj-border-default, #223254);
-            border-radius: 10px;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-        }
         .mj-card-header {
             padding: 10px 14px;
-            background: var(--mj-bg-surface, #111a2e);
-            border-bottom: 1px solid var(--mj-border-default, #223254);
+            background: var(--mj-bg-surface);
+            border-bottom: 1px solid var(--mj-border-default);
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 8px;
         }
         .mj-card-title {
             font-size: 12.5px;
             font-weight: 700;
-            color: var(--mj-text-primary, #f8fafc);
+            color: var(--mj-text-primary);
             display: flex;
             align-items: center;
             gap: 8px;
         }
-        .mj-card-badge {
-            font-size: 11px;
-            padding: 2px 7px;
-            border-radius: 9999px;
-            background: var(--mj-bg-surface-elevated, #1a2744);
-            color: var(--mj-text-secondary, #94a3b8);
-            border: 1px solid var(--mj-border-default, #223254);
-        }
+        .mj-title-icon--brand { color: var(--mj-brand-primary); }
+        .mj-title-icon--success { color: var(--mj-status-success); }
+        .mj-card-badge { display: contents; }
         .mj-card-body {
-            padding: 14px;
+            padding: 12px 14px;
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 6px;
         }
         .mj-metric-row {
             display: flex;
@@ -139,13 +213,18 @@ const RECENT_MESSAGE_COUNT = 4;
             justify-content: space-between;
             font-size: 12px;
         }
-        .mj-metric-label { color: var(--mj-text-secondary, #94a3b8); }
-        .mj-fork-note { font-size: 11px; color: var(--mj-text-muted); margin-top: -6px; }
-        .mj-metric-val { font-weight: 600; color: var(--mj-text-primary, #f8fafc); font-family: monospace; }
+        .mj-metric-label { color: var(--mj-text-secondary); }
+        .mj-msg-preview {
+            text-overflow: ellipsis;
+            overflow: hidden;
+            white-space: nowrap;
+            max-width: 200px;
+        }
+        .mj-fork-note { font-size: 11px; color: var(--mj-text-muted); padding: 0 4px; }
+        .mj-metric-val { font-weight: 600; color: var(--mj-text-primary); font-family: monospace; }
+        .mj-empty-note { font-size: 12px; color: var(--mj-text-muted); }
         .mj-load-error { font-size: 12px; color: var(--mj-status-error); }
-        .mj-pill { font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 4px; }
-        .mj-pill-green { background: rgba(16, 185, 129, 0.15); color: #10b981; }
-        .mj-pill-blue { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
+        .mj-pill { display: contents; }
     `]
 })
 export class ConversationOverviewPanel extends BaseFormPanel<MJConversationEntity> implements OnInit {
