@@ -29,6 +29,17 @@ import {
   MJAlertComponent,
   MJAccordionModule
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
@@ -212,6 +223,15 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
     ContainerDirectivesModule,
     SharedGenericModule,
     RecordProcessStudioComponent,

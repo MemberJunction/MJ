@@ -320,13 +320,13 @@ The viewer's Golden Layout wrapper. In edit mode, `OnStackAction` emits a `Stack
 
 ### DashboardBrowserComponent
 
-Grid/list browser for navigating available dashboards with category tree sidebar. Each dashboard in the grid is an `mj-dashboard-card`; see [Dashboard Browser](#dashboard-browser) for the inputs that fill the cards.
+Grid/list browser for navigating available dashboards with category tree sidebar. Each dashboard in the grid is an `mj-dashboard-card` backed by `<mj-card>` and `<mj-badge>` from `@memberjunction/ui-primitives-core/angular`; category folder cards, library count badges, selection count badges, and shared indicators likewise compose `<mj-card>` and `<mj-badge>` with semantic `--mj-*` CSS design tokens. See [Dashboard Browser](#dashboard-browser) for the inputs that fill the cards.
 
 Delete asks the user to confirm through `MJConfirmService` (from `@memberjunction/ng-ui-components`), then emits `DashboardDelete`. The host deletes the dashboards and does not ask again.
 
 ### DashboardCardComponent
 
-One dashboard as a card (`<mj-dashboard-card>`); see [Dashboard Card](#dashboard-card).
+One dashboard as a card (`<mj-dashboard-card>`) composing `<mj-card>` and `<mj-badge>` (`Shared`, category path); see [Dashboard Card](#dashboard-card).
 
 ### DashboardBreadcrumbComponent
 
@@ -355,6 +355,7 @@ Breadcrumb navigation showing the current dashboard path.
 | `@memberjunction/ng-shared-generic` | Shared generic components |
 | `@memberjunction/ng-trees` | Tree view components |
 | `@memberjunction/ng-ui-components` | Dialogs, buttons, empty state, and `MJConfirmService` |
+| `@memberjunction/ui-primitives-core` | Standalone `<mj-card>` and `<mj-badge>` UI primitives |
 
 ### Peer Dependencies
 

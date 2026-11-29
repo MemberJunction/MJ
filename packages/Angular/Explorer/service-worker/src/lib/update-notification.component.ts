@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import type { UpdateStateSnapshot } from '@memberjunction/interactive-component-types';
+import { MJBadgeComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { SHELL_DEEP_LINK_HOST_ADAPTER } from './shell-host-adapters';
 import { UpdateNotificationService } from './update-notification.service';
 
@@ -11,19 +12,25 @@ import { UpdateNotificationService } from './update-notification.service';
  * - For `'ready-to-apply'`: offers **Reload now** and session-scoped **Later** / dismiss actions.
  * - For `'store-upgrade-required'`: renders a non-dismissible upgrade banner (no Later / close button).
  * - Interactive controls set `-webkit-app-region: no-drag` for frameless desktop titlebar safety.
- * - Uses semantic `--mj-*` design tokens exclusively (no hardcoded colors).
+ * - Composes `<mj-surface>` and `<mj-badge>` from `@memberjunction/ui-primitives-core/angular`
+ *   with semantic `--mj-*` design tokens exclusively (no hardcoded colors).
  */
 @Component({
     standalone: true,
     selector: 'mj-update-notification',
-    imports: [CommonModule],
+    imports: [CommonModule, MJSurfaceComponent, MJBadgeComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
         @if (UpdateService.UpdateAvailable$ | async) {
             @if (UpdateService.UpdateState$ | async; as state) {
                 @if (state.status === 'store-upgrade-required') {
-                    <div
+                    <mj-surface
                         class="mj-sw-update-toast mj-sw-update-toast--required"
+                        Level="overlay"
+                        Elevation="lg"
+                        Tone="neutral"
+                        Padding="md"
+                        Radius="overlay"
                         role="alert"
                         aria-live="assertive"
                     >
@@ -32,7 +39,10 @@ import { UpdateNotificationService } from './update-notification.service';
                         </div>
                         <div class="mj-sw-update-toast__content">
                             <div class="mj-sw-update-toast__title">
-                                Update required
+                                <span>Update required</span>
+                                <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>
+                                    {{ state.minSupportedClientVersion || state.targetVersion || 'Required' }}
+                                </mj-badge>
                             </div>
                             <div class="mj-sw-update-toast__subtitle">
                                 Version {{ state.currentVersion }} is no longer supported. Please upgrade to {{ state.minSupportedClientVersion || state.targetVersion || 'the latest version' }} to continue.
@@ -48,10 +58,15 @@ import { UpdateNotificationService } from './update-notification.service';
                                 </button>
                             </div>
                         </div>
-                    </div>
+                    </mj-surface>
                 } @else {
-                    <div
+                    <mj-surface
                         class="mj-sw-update-toast"
+                        Level="overlay"
+                        Elevation="lg"
+                        Tone="neutral"
+                        Padding="md"
+                        Radius="overlay"
                         role="status"
                         aria-live="polite"
                     >
@@ -60,7 +75,10 @@ import { UpdateNotificationService } from './update-notification.service';
                         </div>
                         <div class="mj-sw-update-toast__content">
                             <div class="mj-sw-update-toast__title">
-                                Update available
+                                <span>Update available</span>
+                                <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
+                                    {{ state.targetVersion ? 'v' + state.targetVersion : 'Ready' }}
+                                </mj-badge>
                             </div>
                             <div class="mj-sw-update-toast__subtitle">
                                 @if (state.targetVersion) {
@@ -95,7 +113,7 @@ import { UpdateNotificationService } from './update-notification.service';
                         >
                             <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                         </button>
-                    </div>
+                    </mj-surface>
                 }
             }
         }
@@ -132,6 +150,7 @@ import { UpdateNotificationService } from './update-notification.service';
 
         .mj-sw-update-toast {
             display: flex;
+            flex-direction: row;
             align-items: flex-start;
             gap: 14px;
             position: relative;
@@ -184,10 +203,15 @@ import { UpdateNotificationService } from './update-notification.service';
         }
 
         .mj-sw-update-toast__title {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
             color: var(--mj-text-primary);
             font-weight: 600;
             font-size: 14px;
             letter-spacing: -0.005em;
+            padding-right: 22px;
         }
 
         .mj-sw-update-toast__subtitle {

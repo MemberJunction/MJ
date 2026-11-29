@@ -2,34 +2,48 @@
   <div class="qa-section">
     <div class="qa-section-header">
       <span class="qa-section-title">Applications</span>
-      <span class="qa-count-pill">{{ Apps.length }}</span>
+      <mj-badge class="qa-count-pill" Tone="info" Variant="subtle" Size="sm" Pill>{{ Apps.length }}</mj-badge>
     </div>
 
     @if (Apps.length > 0) {
       <div class="qa-apps-grid">
         @for (app of Apps; track app.ID) {
-          <button
-            type="button"
+          <mj-card
             class="qa-app-card"
+            Level="elevated"
+            Elevation="sm"
+            Padding="sm"
+            Gap="none"
+            [Interactive]="true"
+            [AriaLabel]="'Open ' + app.Name"
             [style.--qa-app-color]="app.AccentColor"
-            (click)="OnAppClick(app)">
-            <span class="qa-app-icon" aria-hidden="true">
-              <i [class]="app.Icon"></i>
-            </span>
-            <span class="qa-app-body">
-              <span class="qa-app-name">{{ app.Name }}</span>
-              @if (app.Description) {
-                <span class="qa-app-desc">{{ app.Description }}</span>
-              }
-            </span>
-          </button>
+            (AfterActivate)="OnAppClick(app)">
+            <mj-row Density="sm" VisualRole="row">
+              <span mjRowLeading class="qa-app-icon" aria-hidden="true">
+                <i [class]="app.Icon"></i>
+              </span>
+              <span mjRowContent class="qa-app-body">
+                <span class="qa-app-name">{{ app.Name }}</span>
+                @if (app.Description) {
+                  <span class="qa-app-desc">{{ app.Description }}</span>
+                }
+              </span>
+              <span mjRowTrailing class="qa-app-trailing" aria-hidden="true">
+                <mj-icon Name="arrow-up" Size="xs" Tone="neutral" [Decorative]="true" />
+              </span>
+            </mj-row>
+          </mj-card>
         }
       </div>
     } @else {
-      <div class="qa-empty">
-        <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
-        <span>No accessible applications available.</span>
-      </div>
+      <mj-card class="qa-empty" Level="sunken" Padding="md" Gap="none">
+        <mj-row Density="sm">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+          </span>
+          <span mjRowContent>No accessible applications available.</span>
+        </mj-row>
+      </mj-card>
     }
   </div>
 
@@ -45,18 +59,24 @@
         </button>
       </div>
       @if (EffectiveShowRecents) {
-        <div class="qa-recents-list">
+        <mj-card class="qa-recents-list" Level="base" Padding="xs" Gap="xs">
           @for (item of Recents; track item.Id) {
-            <button
-              type="button"
+            <mj-row
               class="qa-recent-item"
-              (click)="OnRecentClick(item)">
-              <i [class]="item.Icon" aria-hidden="true"></i>
-              <span class="qa-recent-title">{{ item.Title }}</span>
-              <span class="qa-recent-kind">{{ item.ResourceType }}</span>
-            </button>
+              Density="sm"
+              [Interactive]="true"
+              (AfterSelect)="OnRecentClick(item)">
+              <span mjRowLeading class="qa-recent-icon" aria-hidden="true">
+                <i [class]="item.Icon"></i>
+              </span>
+              <span mjRowContent class="qa-recent-title">{{ item.Title }}</span>
+              <span mjRowTrailing class="qa-recent-trailing">
+                <mj-badge class="qa-recent-kind" Tone="neutral" Variant="outline" Size="xs" Pill>{{ item.ResourceType }}</mj-badge>
+                <mj-icon Name="arrow-up" Size="xs" Tone="neutral" [Decorative]="true" />
+              </span>
+            </mj-row>
           }
-        </div>
+        </mj-card>
       }
     </div>
   }

@@ -1,11 +1,19 @@
 <div class="ns-widget">
   <div class="ns-header-bar">
     <div class="ns-metrics">
-      <span class="ns-unread-pill" [class.has-unread]="UnreadCount > 0">
-        <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+      <mj-badge
+        class="ns-unread-pill"
+        [class.has-unread]="UnreadCount > 0"
+        [Tone]="UnreadCount > 0 ? 'info' : 'neutral'"
+        Variant="subtle"
+        Size="sm"
+        Pill
+        [Dot]="UnreadCount > 0">
         {{ UnreadCount }} unread
-      </span>
-      <span class="ns-total-pill">{{ TotalCount }} recent</span>
+      </mj-badge>
+      <mj-badge class="ns-total-pill" Tone="neutral" Variant="outline" Size="sm" Pill>
+        {{ TotalCount }} recent
+      </mj-badge>
     </div>
     <div class="ns-filter-tabs" role="tablist" aria-label="Filter notifications">
       <button
@@ -26,30 +34,46 @@
   </div>
 
   @if (Notifications.length > 0) {
-    <div class="ns-list">
+    <mj-card class="ns-list" Level="base" Padding="xs" Gap="xs">
       @for (item of Notifications; track item.ID) {
-        <button
-          type="button"
+        <mj-row
           class="ns-row"
           [class.unread]="item.Unread"
-          (click)="OnNotificationClick(item)">
-          <span class="ns-status-dot" [class.unread]="item.Unread" aria-hidden="true"></span>
-          <span class="ns-row-body">
+          Density="md"
+          [Interactive]="true"
+          [Tone]="item.Unread ? 'info' : 'neutral'"
+          (AfterSelect)="OnNotificationClick(item)">
+          <span mjRowLeading class="ns-row-icon" aria-hidden="true">
+            <mj-icon
+              [Name]="item.Unread ? 'info' : 'check'"
+              Size="sm"
+              [Tone]="item.Unread ? 'info' : 'neutral'"
+              [Decorative]="true" />
+          </span>
+          <span mjRowContent class="ns-row-body">
             <span class="ns-row-title">{{ item.Title }}</span>
             @if (item.Preview) {
               <span class="ns-row-preview">{{ item.Preview }}</span>
             }
           </span>
-          @if (item.Unread) {
-            <span class="ns-unread-tag">Unread</span>
-          }
-        </button>
+          <span mjRowTrailing>
+            @if (item.Unread) {
+              <mj-badge class="ns-unread-tag" Tone="info" Variant="subtle" Size="xs" Pill>Unread</mj-badge>
+            }
+          </span>
+        </mj-row>
       }
-    </div>
+    </mj-card>
   } @else {
-    <div class="ns-empty">
-      <i class="fa-solid fa-bell-slash" aria-hidden="true"></i>
-      <span>{{ EffectiveUnreadOnly ? 'No unread notifications.' : 'You are all caught up.' }}</span>
-    </div>
+    <mj-card class="ns-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="check" Size="md" Tone="success" [Decorative]="true" />
+        </span>
+        <span mjRowContent>
+          {{ EffectiveUnreadOnly ? 'No unread notifications.' : 'You are all caught up.' }}
+        </span>
+      </mj-row>
+    </mj-card>
   }
 </div>
