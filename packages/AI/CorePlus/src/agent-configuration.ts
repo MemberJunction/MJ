@@ -327,14 +327,29 @@ function parseJsonStringArray(raw: string | null | undefined): string[] | null {
             return parsed.filter((v): v is string => typeof v === 'string');
         }
     } catch {
-        // Fallback: comma-separated path list
-        const split = raw
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s.length > 0);
-        return split.length > 0 ? split : null;
+        // Malformed legacy JSON must return null (never comma-split into bogus path tokens)
+        // so callers and sub-agent payload path resolvers preserve fail-open ['*'] semantics.
+        return null;
     }
     return null;
+}
+
+function assignLegacyJsonStringArray<K extends 'downstreamPaths' | 'upstreamPaths' | 'selfReadPaths' | 'selfWritePaths'>(
+    target: NonNullable<IAgentConfiguration['payload']>,
+    key: K,
+    raw: string | null | undefined
+): void {
+    if (raw === undefined) {
+        return;
+    }
+    if (raw === null || raw.trim().length === 0) {
+        target[key] = null;
+        return;
+    }
+    const parsed = parseJsonStringArray(raw);
+    if (parsed !== null) {
+        target[key] = parsed;
+    }
 }
 
 function parseJsonRecord(raw: string | null | undefined): { [key: string]: unknown } | null {
@@ -512,10 +527,10 @@ export function BuildAgentConfigurationFromLegacyFields(
     if (Object.keys(memory).length > 0) cfg.memory = memory;
 
     const payload: NonNullable<IAgentConfiguration['payload']> = {};
-    if (row.PayloadDownstreamPaths !== undefined) payload.downstreamPaths = parseJsonStringArray(row.PayloadDownstreamPaths);
-    if (row.PayloadUpstreamPaths !== undefined) payload.upstreamPaths = parseJsonStringArray(row.PayloadUpstreamPaths);
-    if (row.PayloadSelfReadPaths !== undefined) payload.selfReadPaths = parseJsonStringArray(row.PayloadSelfReadPaths);
-    if (row.PayloadSelfWritePaths !== undefined) payload.selfWritePaths = parseJsonStringArray(row.PayloadSelfWritePaths);
+    assignLegacyJsonStringArray(payload, 'downstreamPaths', row.PayloadDownstreamPaths);
+    assignLegacyJsonStringArray(payload, 'upstreamPaths', row.PayloadUpstreamPaths);
+    assignLegacyJsonStringArray(payload, 'selfReadPaths', row.PayloadSelfReadPaths);
+    assignLegacyJsonStringArray(payload, 'selfWritePaths', row.PayloadSelfWritePaths);
     if (row.PayloadScope !== undefined) payload.scope = row.PayloadScope;
     if (row.StartingPayloadValidation !== undefined) payload.startingValidationSchema = row.StartingPayloadValidation;
     if (row.StartingPayloadValidationMode !== undefined) payload.startingValidationMode = row.StartingPayloadValidationMode;
