@@ -8,7 +8,7 @@ import type {
     UpdateUnsubscribe,
 } from '@memberjunction/interactive-component-types';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
-import { DEFAULT_CLIENT_VERSION, SwUpdateHostAdapter } from './sw-update-host-adapter';
+import { DEFAULT_CLIENT_VERSION, IsVersionBelowMinimum, SwUpdateHostAdapter } from './sw-update-host-adapter';
 import { UPDATE_HOST_ADAPTER_CONFIG } from './update-host-adapter.config';
 import { UPDATE_HOST_ADAPTER } from './update-host-adapter.tokens';
 
@@ -58,11 +58,15 @@ export class UpdateNotificationService implements OnDestroy {
         const initialSnapshot = this.resolveInitialSnapshot();
         this._updateState$ = new BehaviorSubject<UpdateStateSnapshot>(initialSnapshot);
 
+        let receivedFirstSnapshot = false;
         this.adapterUnsubscribe = this.adapter.subscribe((snapshot: UpdateStateSnapshot) => {
+            receivedFirstSnapshot = true;
             this.handleAdapterSnapshot(snapshot);
         });
 
-        this.handleAdapterSnapshot(initialSnapshot);
+        if (!receivedFirstSnapshot) {
+            this.handleAdapterSnapshot(initialSnapshot);
+        }
 
         if (this.isAdapterActive()) {
             this.StartAutoCheck(DEFAULT_POLL_INTERVAL_MS);
@@ -208,9 +212,9 @@ export class UpdateNotificationService implements OnDestroy {
             return;
         }
 
-        this._updateAvailable$.next(false);
         try {
             await this.adapter.applyUpdate();
+            this.emitAvailabilityIfChanged(false);
         } catch (err) {
             // eslint-disable-next-line no-console
             console.warn('[UpdateNotificationService] applyUpdate failed:', err);
@@ -311,10 +315,17 @@ export class UpdateNotificationService implements OnDestroy {
             return this.adapter.CurrentSnapshot;
         }
         const configuredVersion = this.config?.currentVersion?.trim();
+        const currentVersion =
+            configuredVersion && configuredVersion.length > 0 ? configuredVersion : DEFAULT_CLIENT_VERSION;
+        const minVersion = this.config?.minSupportedClientVersion?.trim();
+        const normalizedMinVersion = minVersion && minVersion.length > 0 ? minVersion : undefined;
+        const status: UpdateStateSnapshot['status'] = IsVersionBelowMinimum(currentVersion, normalizedMinVersion)
+            ? 'store-upgrade-required'
+            : 'idle';
         return {
-            status: 'idle',
-            currentVersion: configuredVersion && configuredVersion.length > 0 ? configuredVersion : DEFAULT_CLIENT_VERSION,
-            minSupportedClientVersion: this.config?.minSupportedClientVersion,
+            status,
+            currentVersion,
+            minSupportedClientVersion: normalizedMinVersion,
             releaseNotesUrl: this.config?.releaseNotesUrl,
             platform: this.adapter.platform,
         };

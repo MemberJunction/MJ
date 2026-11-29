@@ -216,10 +216,18 @@ describe('SwUpdateHostAdapter', () => {
             },
         });
 
+        // CR-1: Immediately starts in store-upgrade-required at construction time
+        expect(adapter.CurrentSnapshot.status).toBe('store-upgrade-required');
+        expect(adapter.CurrentSnapshot.minSupportedClientVersion).toBe('6.4.0');
+
+        const emitted: UpdateStateSnapshot[] = [];
+        adapter.subscribe((snap) => emitted.push(snap));
+
         const snapshot = await adapter.checkForUpdates();
         expect(snapshot.status).toBe('store-upgrade-required');
         expect(snapshot.minSupportedClientVersion).toBe('6.4.0');
         expect(sw.checkForUpdate).not.toHaveBeenCalled();
+        expect(emitted).toHaveLength(0);
 
         // OTA VERSION_READY cannot override store-upgrade-required
         sw.versionUpdates.next({

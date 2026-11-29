@@ -276,6 +276,8 @@ export class SwUpdateHostAdapter implements OnDestroy {
             }
         }
 
+        this.PerformReload();
+
         if (this.snapshot.status === 'ready-to-apply') {
             this.publishTransition(
                 this.buildSnapshot('idle', {
@@ -286,8 +288,6 @@ export class SwUpdateHostAdapter implements OnDestroy {
                 })
             );
         }
-
-        this.PerformReload();
     };
 
     // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
@@ -343,12 +343,16 @@ export class SwUpdateHostAdapter implements OnDestroy {
         const rawVersion = this.config?.currentVersion?.trim();
         const currentVersion = rawVersion && rawVersion.length > 0 ? rawVersion : DEFAULT_CLIENT_VERSION;
         const minVersion = this.config?.minSupportedClientVersion?.trim();
+        const normalizedMinVersion = minVersion && minVersion.length > 0 ? minVersion : undefined;
         const releaseNotesUrl = this.config?.releaseNotesUrl?.trim();
+        const status: UpdateStateSnapshot['status'] = IsVersionBelowMinimum(currentVersion, normalizedMinVersion)
+            ? 'store-upgrade-required'
+            : 'idle';
 
         return {
-            status: 'idle',
+            status,
             currentVersion,
-            minSupportedClientVersion: minVersion && minVersion.length > 0 ? minVersion : undefined,
+            minSupportedClientVersion: normalizedMinVersion,
             releaseNotesUrl: releaseNotesUrl && releaseNotesUrl.length > 0 ? releaseNotesUrl : undefined,
             platform: this.platform,
         };
@@ -465,18 +469,16 @@ export class SwUpdateHostAdapter implements OnDestroy {
     }
 
     private async executeCheckForUpdates(): Promise<UpdateStateSnapshot> {
-        if (this.snapshot.status === 'ready-to-apply') {
-            if (this.isStoreUpgradeEnforced()) {
-                this.enforceStoreUpgradeState();
-            }
-            return this.snapshot;
-        }
-
-        this.transitionToChecking();
         if (this.isStoreUpgradeEnforced()) {
             this.enforceStoreUpgradeState();
             return this.snapshot;
         }
+
+        if (this.snapshot.status === 'ready-to-apply') {
+            return this.snapshot;
+        }
+
+        this.transitionToChecking();
 
         if (!this.swUpdate?.isEnabled) {
             this.lastCheckFoundUpdate = false;

@@ -283,4 +283,99 @@ describe('UpdateNotificationService', () => {
         expect(service.IsUpdateAvailable).toBe(false);
         expect(docHandle.mockWindow.__mjUpdateNotificationService__).toBeUndefined();
     });
+
+    it('immediately enters store-upgrade-required on construction when currentVersion < minSupportedClientVersion', () => {
+        const sw = createMockSw(true);
+        const reloadSpy = vi.fn();
+        const docHandle = createDocWithWindow(reloadSpy);
+
+        TestBed.configureTestingModule({
+            providers: [
+                UpdateNotificationService,
+                { provide: SwUpdate, useValue: sw },
+                { provide: DOCUMENT, useValue: docHandle.doc },
+                {
+                    provide: UPDATE_HOST_ADAPTER_CONFIG,
+                    useValue: {
+                        currentVersion: '6.3.0-edge.2',
+                        minSupportedClientVersion: '6.4.0',
+                        releaseNotesUrl: 'https://releases.memberjunction.org/v6.4.0',
+                        reloadHandler: reloadSpy,
+                    },
+                },
+            ],
+        });
+
+        const service = TestBed.inject(UpdateNotificationService);
+        expect(service.CurrentUpdateState.status).toBe('store-upgrade-required');
+        expect(service.IsStoreUpgradeRequired).toBe(true);
+        expect(service.IsUpdateAvailable).toBe(true);
+    });
+
+    it('preserves synchronous snapshot replay from a custom adapter subscribe() without clobbering with idle', () => {
+        const replayedSnapshot: UpdateStateSnapshot = {
+            status: 'ready-to-apply',
+            currentVersion: '6.3.0',
+            targetVersion: '6.4.0',
+            downloadProgress: 100,
+            platform: 'desktop',
+        };
+        const replayAdapter: UpdateHostAdapter = {
+            platform: 'desktop',
+            checkForUpdates: vi.fn().mockResolvedValue(replayedSnapshot),
+            applyUpdate: vi.fn().mockResolvedValue(undefined),
+            subscribe: (listener: UpdateStateListener) => {
+                listener(replayedSnapshot);
+                return () => undefined;
+            },
+        };
+        const docHandle = createDocWithWindow(vi.fn());
+
+        TestBed.configureTestingModule({
+            providers: [
+                UpdateNotificationService,
+                { provide: UPDATE_HOST_ADAPTER, useValue: replayAdapter },
+                { provide: DOCUMENT, useValue: docHandle.doc },
+            ],
+        });
+
+        const service = TestBed.inject(UpdateNotificationService);
+        expect(service.CurrentUpdateState.status).toBe('ready-to-apply');
+        expect(service.CurrentUpdateState.targetVersion).toBe('6.4.0');
+        expect(service.IsUpdateAvailable).toBe(true);
+    });
+
+    it('keeps UpdateAvailable$ true for retry when adapter.applyUpdate() rejects, then clears on retry success', async () => {
+        const custom = createCustomAdapter('desktop', '6.3.0');
+        custom.applySpy.mockRejectedValueOnce(new Error('Reload blocked'));
+        const docHandle = createDocWithWindow(vi.fn());
+
+        TestBed.configureTestingModule({
+            providers: [
+                UpdateNotificationService,
+                { provide: UPDATE_HOST_ADAPTER, useValue: custom.adapter },
+                { provide: DOCUMENT, useValue: docHandle.doc },
+            ],
+        });
+
+        const service = TestBed.inject(UpdateNotificationService);
+        custom.emit({
+            status: 'ready-to-apply',
+            currentVersion: '6.3.0',
+            targetVersion: '6.3.1',
+            downloadProgress: 100,
+            platform: 'desktop',
+        });
+        expect(service.IsUpdateAvailable).toBe(true);
+
+        // First attempt rejects -> toast must remain visible so user can retry
+        await service.ApplyUpdate();
+        expect(custom.applySpy).toHaveBeenCalledTimes(1);
+        expect(service.IsUpdateAvailable).toBe(true);
+
+        // Retry succeeds -> toast clears
+        await service.ApplyUpdate();
+        expect(custom.applySpy).toHaveBeenCalledTimes(2);
+        expect(service.IsUpdateAvailable).toBe(false);
+    });
 });
