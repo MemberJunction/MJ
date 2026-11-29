@@ -1,0 +1,1222 @@
+/**
+ * @fileoverview Launchable Electron main-process bootstrap for `@memberjunction/desktop-app`.
+ *
+ * Dynamically binds Electron's runtime modules (`app`, `BrowserWindow`, `protocol`,
+ * `safeStorage`, `ipcMain`, `Tray`, `Notification`, `globalShortcut`, `screen`, `shell`)
+ * and optional `electron-updater` behind typed `Electron*Host` interfaces, registers offline
+ * `app://mj-libs` and `app://mj-shell` P7 SRI asset protocols, wires
+ * {@link RegisterDesktopIpcHandlers}, launches a context-isolated sandboxed BrowserWindow,
+ * and supports `--url`, `--preview`, and `--capture-screenshot`.
+ */
+
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { JsonValue, RuntimeValue } from '@memberjunction/interactive-component-types';
+import {
+    ElectronUpdateHostAdapter,
+    type DesktopWorkspaceSnapshot,
+} from '../adapters/electron-update-host-adapter.js';
+import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
+import {
+    NodeFsDesktopStateStore,
+    type DesktopPlatform,
+    type DisplayBounds,
+    type ElectronAppEventName,
+    type ElectronAppEventPayload,
+    type ElectronAppHost,
+    type ElectronAppPathName,
+    type ElectronAutoUpdaterCheckResult,
+    type ElectronAutoUpdaterEventName,
+    type ElectronAutoUpdaterEventPayload,
+    type ElectronAutoUpdaterHost,
+    type ElectronBrowserWindow,
+    type ElectronBrowserWindowFactory,
+    type ElectronBrowserWindowOptions,
+    type ElectronDisplay,
+    type ElectronGlobalShortcutHost,
+    type ElectronIpcMainHost,
+    type ElectronNotificationFactory,
+    type ElectronNotificationInstance,
+    type ElectronNotificationOptions,
+    type ElectronProtocolHost,
+    type ElectronProtocolRequest,
+    type ElectronProtocolResponse,
+    type ElectronRelaunchOptions,
+    type ElectronSafeStorageHost,
+    type ElectronScreenHost,
+    type ElectronShellExternalHost,
+    type ElectronTrayHost,
+    type ElectronTrayMenuItem,
+    type ElectronWindowEventName,
+} from '../contracts/electron-host.js';
+import {
+    ALLOWED_SHELL_ORIGINS,
+    DesktopSecurityError,
+    ValidateIpcChannel,
+} from '../preload/desktop-preload-bridge.js';
+import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
+import { RegisterDesktopIpcHandlers, type DesktopIpcRouterHandle } from './ipc-router.js';
+import {
+    APP_PROTOCOL_SCHEME,
+    CreateUiPrimitivesAssetEntries,
+    DESKTOP_ASSET_BASE_URL,
+    LocalAssetProtocolHandler,
+} from './local-asset-protocol.js';
+import { DesktopDeepLinkRouter, DesktopNotificationManager } from './notifications-and-deeplinks.js';
+import { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
+
+const ELECTRON_MODULE_SPECIFIER = 'electron';
+const ELECTRON_UPDATER_SPECIFIER = 'electron-updater';
+
+/** Default `app://` URL loaded when `--preview` or no `--url` argument is passed. */
+export const DEFAULT_PREVIEW_SHELL_URL = 'app://mj-shell/desktop-preview.html';
+
+/** Parsed CLI launch options controlling Electron shell startup and smoke capture. */
+export interface DesktopLaunchOptions {
+    readonly PreviewMode: boolean;
+    readonly TargetUrl: string;
+    readonly CaptureScreenshotPath?: string;
+}
+
+/** Minimal raw Electron `nativeImage` result returned by `webContents.capturePage()`. */
+export interface RawElectronNativeImage {
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    toPNG(): Uint8Array;
+}
+
+/** Minimal raw Electron `webContents` surface used for IPC sends and screenshots. */
+export interface RawElectronWebContents {
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    send(channel: string, payload?: JsonValue): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    capturePage(): Promise<RawElectronNativeImage>;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    getURL?(): string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    setWindowOpenHandler?(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    on?(event: string, listener: (event: { preventDefault(): void }, url: string) => void): void;
+}
+
+/** Minimal raw Electron `BrowserWindow` instance surface. */
+export interface RawElectronBrowserWindow {
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    readonly id: number;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    readonly webContents: RawElectronWebContents;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    loadURL(url: string): Promise<void>;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    show(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    hide(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    focus(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    close(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    destroy(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isDestroyed(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isVisible(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    getBounds(): { x: number; y: number; width: number; height: number };
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setAlwaysOnTop(flag: boolean, level?: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    on(event: string, listener: () => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    removeListener?(event: string, listener: () => void): void;
+}
+
+/** Minimal raw Electron `BrowserWindow` constructor signature. */
+export type RawElectronBrowserWindowConstructor = new (options: object) => RawElectronBrowserWindow;
+
+/** Minimal raw Electron `app` surface. */
+export interface RawElectronApp {
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    getVersion(): string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    getPath(name: ElectronAppPathName): string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    readonly isPackaged: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    getLocale(): string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    setAsDefaultProtocolClient(protocol: string): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    requestSingleInstanceLock?(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    setBadgeCount?(count: number): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    getBadgeCount?(): number;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    quit(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    relaunch(options?: { args?: readonly string[]; execPath?: string }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    whenReady(): Promise<void>;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    on(event: string, listener: (...args: RuntimeValue[]) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron app API
+    removeListener?(event: string, listener: (...args: RuntimeValue[]) => void): void;
+}
+
+/** Minimal raw Electron display descriptor. */
+export interface RawElectronDisplay {
+    // case-violation-ok-legacy-back-compat: mirrors Electron Display API
+    readonly id: number;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Display API
+    readonly bounds: { x: number; y: number; width: number; height: number };
+    // case-violation-ok-legacy-back-compat: mirrors Electron Display API
+    readonly workArea: { x: number; y: number; width: number; height: number };
+    // case-violation-ok-legacy-back-compat: mirrors Electron Display API
+    readonly scaleFactor: number;
+}
+
+/** Minimal raw Electron `screen` surface. */
+export interface RawElectronScreen {
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    getAllDisplays(): readonly RawElectronDisplay[];
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    getPrimaryDisplay(): RawElectronDisplay;
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    getDisplayMatching(rect: { x: number; y: number; width: number; height: number }): RawElectronDisplay;
+}
+
+/** Minimal raw Electron `protocol` surface. */
+export interface RawElectronProtocol {
+    // case-violation-ok-legacy-back-compat: mirrors Electron protocol API
+    registerSchemesAsPrivileged?(schemes: readonly { scheme: string; privileges: object }[]): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron protocol API
+    handle(scheme: string, handler: (request: Request) => Promise<Response>): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron protocol API
+    isProtocolHandled?(scheme: string): boolean;
+}
+
+/** Minimal raw Electron `safeStorage` surface. */
+export interface RawElectronSafeStorage {
+    // case-violation-ok-legacy-back-compat: mirrors Electron safeStorage API
+    isEncryptionAvailable(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron safeStorage API
+    encryptString(plainText: string): Uint8Array;
+    // case-violation-ok-legacy-back-compat: mirrors Electron safeStorage API
+    decryptString(encrypted: Uint8Array): string;
+}
+
+/** Minimal raw Electron `globalShortcut` surface. */
+export interface RawElectronGlobalShortcut {
+    // case-violation-ok-legacy-back-compat: mirrors Electron globalShortcut API
+    register(accelerator: string, callback: () => void): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron globalShortcut API
+    unregister(accelerator: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron globalShortcut API
+    unregisterAll(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron globalShortcut API
+    isRegistered(accelerator: string): boolean;
+}
+
+/** Minimal raw Electron `Tray` instance surface. */
+export interface RawElectronTray {
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    setToolTip(text: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    setTitle?(title: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    setContextMenu(menu: object): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    getBounds?(): { x: number; y: number; width: number; height: number };
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    on(event: string, listener: (...args: RuntimeValue[]) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    removeListener?(event: string, listener: (...args: RuntimeValue[]) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Tray API
+    destroy(): void;
+}
+
+/** Minimal raw Electron `Menu` static surface. */
+export interface RawElectronMenu {
+    // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
+    buildFromTemplate(template: readonly object[]): object;
+}
+
+/** Minimal raw Electron `nativeImage` static surface. */
+export interface RawElectronNativeImageStatic {
+    // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
+    createEmpty(): object;
+}
+
+/** Minimal raw Electron `Notification` instance surface. */
+export interface RawElectronNotification {
+    // case-violation-ok-legacy-back-compat: mirrors Electron Notification API
+    show(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Notification API
+    close(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Notification API
+    on(event: string, listener: (...args: RuntimeValue[]) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Notification API
+    removeListener?(event: string, listener: (...args: RuntimeValue[]) => void): void;
+}
+
+/** Minimal raw Electron `Notification` constructor + static check. */
+export interface RawElectronNotificationConstructor {
+    new (options: object): RawElectronNotification;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Notification API
+    isSupported(): boolean;
+}
+
+/** Minimal raw Electron `ipcMain` invoke event surface. */
+export interface RawElectronIpcMainEvent {
+    // case-violation-ok-legacy-back-compat: mirrors Electron IpcMainInvokeEvent API
+    readonly senderFrame?: { readonly origin?: string; readonly url?: string } | null;
+    // case-violation-ok-legacy-back-compat: mirrors Electron IpcMainInvokeEvent API
+    readonly sender?: { readonly mainFrame?: object | null; getURL?(): string };
+}
+
+/** Minimal raw Electron `ipcMain` surface. */
+export interface RawElectronIpcMain {
+    // case-violation-ok-legacy-back-compat: mirrors Electron ipcMain API
+    handle(
+        channel: string,
+        listener: (event: RawElectronIpcMainEvent, payload?: JsonValue) => Promise<JsonValue | void> | JsonValue | void
+    ): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron ipcMain API
+    removeHandler(channel: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron ipcMain API
+    on(channel: string, listener: (event: RawElectronIpcMainEvent, payload?: JsonValue) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron ipcMain API
+    removeListener?(channel: string, listener: (event: RawElectronIpcMainEvent, payload?: JsonValue) => void): void;
+}
+
+/** Minimal raw Electron `shell` surface. */
+export interface RawElectronShell {
+    // case-violation-ok-legacy-back-compat: mirrors Electron shell API
+    openExternal(url: string): Promise<void>;
+}
+
+/** Complete typed surface of the dynamically loaded `electron` module. */
+export interface RawElectronMainModule {
+    readonly App: RawElectronApp;
+    readonly BrowserWindow: RawElectronBrowserWindowConstructor;
+    readonly Screen: RawElectronScreen;
+    readonly Protocol: RawElectronProtocol;
+    readonly SafeStorage: RawElectronSafeStorage;
+    readonly GlobalShortcut: RawElectronGlobalShortcut;
+    readonly Tray?: new (icon: string | object) => RawElectronTray;
+    readonly Menu?: RawElectronMenu;
+    readonly NativeImage?: RawElectronNativeImageStatic;
+    readonly Notification: RawElectronNotificationConstructor;
+    readonly IpcMain: RawElectronIpcMain;
+    readonly Shell: RawElectronShell;
+}
+
+/** Minimal raw `electron-updater` `autoUpdater` surface. */
+export interface RawElectronAutoUpdater {
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    checkForUpdates(): Promise<{ updateInfo?: { version?: string } } | null>;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    downloadUpdate(): Promise<unknown>;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    on(event: string, listener: (payload?: object) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    removeListener?(event: string, listener: (payload?: object) => void): void;
+}
+
+/** Complete set of typed Electron host adapters constructed by {@link BuildElectronHostAdapters}. */
+export interface ElectronHostAdapterBundle {
+    readonly AppHost: ElectronAppHost;
+    readonly WindowFactory: ElectronBrowserWindowFactory;
+    readonly ScreenHost: ElectronScreenHost;
+    readonly ProtocolHost: ElectronProtocolHost;
+    readonly SafeStorageHost: ElectronSafeStorageHost;
+    readonly GlobalShortcutHost: ElectronGlobalShortcutHost;
+    readonly TrayHost: ElectronTrayHost;
+    readonly NotificationFactory: ElectronNotificationFactory;
+    readonly IpcMainHost: ElectronIpcMainHost;
+    readonly ShellExternalHost: ElectronShellExternalHost;
+    readonly AutoUpdaterHost: ElectronAutoUpdaterHost;
+    CaptureWindowScreenshot(window: ElectronBrowserWindow): Promise<Uint8Array>;
+}
+
+/** Options configuring {@link StartDesktopElectronApp}. */
+export interface DesktopElectronBootstrapOptions {
+    readonly Argv?: readonly string[];
+    readonly ElectronModule?: RawElectronMainModule;
+    readonly AutoUpdaterModule?: RawElectronAutoUpdater;
+    readonly PreloadScriptPath?: string;
+    readonly PreviewHtmlPath?: string;
+    readonly UiPrimitivesStylesDir?: string;
+    readonly UserDataDir?: string;
+}
+
+/** Running desktop shell bootstrap handle returned by {@link StartDesktopElectronApp}. */
+export interface DesktopElectronBootstrapResult {
+    readonly LaunchOptions: DesktopLaunchOptions;
+    readonly Adapters: ElectronHostAdapterBundle;
+    readonly AssetProtocol: LocalAssetProtocolHandler;
+    readonly AppShell: DesktopAppShell;
+    readonly IpcRouter: DesktopIpcRouterHandle;
+    readonly ScreenshotWrittenPath?: string;
+    Dispose(): void;
+}
+
+/**
+ * Parses CLI launch flags (`--url`, `--preview`, `--capture-screenshot`) and enforces
+ * strict URL protocol validation for external `--url` targets.
+ */
+export function ParseDesktopLaunchArgs(argv: readonly string[]): DesktopLaunchOptions {
+    let rawUrl: string | undefined;
+    let previewFlag = false;
+    let screenshotPath: string | undefined;
+
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        if (arg === '--preview') {
+            previewFlag = true;
+        } else if (arg.startsWith('--url=')) {
+            rawUrl = arg.slice('--url='.length);
+        } else if (arg === '--url' && i + 1 < argv.length) {
+            rawUrl = argv[++i];
+        } else if (arg.startsWith('--capture-screenshot=')) {
+            screenshotPath = arg.slice('--capture-screenshot='.length);
+        } else if (arg === '--capture-screenshot' && i + 1 < argv.length) {
+            screenshotPath = argv[++i];
+        }
+    }
+
+    const previewMode = previewFlag || !rawUrl || rawUrl.trim().length === 0;
+    const targetUrl = previewMode
+        ? DEFAULT_PREVIEW_SHELL_URL
+        : validateAllowedShellTargetUrl(rawUrl as string);
+
+    const normalizedScreenshot = screenshotPath?.trim();
+    if (screenshotPath !== undefined && (!normalizedScreenshot || normalizedScreenshot.length === 0)) {
+        throw new DesktopSecurityError('Invalid --capture-screenshot path; expected a non-empty file path.');
+    }
+
+    return {
+        PreviewMode: previewMode,
+        TargetUrl: targetUrl,
+        ...(normalizedScreenshot ? { CaptureScreenshotPath: resolve(normalizedScreenshot) } : {}),
+    };
+}
+
+/** Constructs all typed `Electron*Host` adapters from a {@link RawElectronMainModule}. */
+export function BuildElectronHostAdapters(
+    electronMod: RawElectronMainModule,
+    options: {
+        readonly AllowedIpcOrigins?: ReadonlySet<string>;
+        readonly AutoUpdaterModule?: RawElectronAutoUpdater;
+    } = {}
+): ElectronHostAdapterBundle {
+    const windowMap = new WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow>();
+    const allowedOrigins = options.AllowedIpcOrigins ?? ALLOWED_SHELL_ORIGINS;
+
+    return {
+        AppHost: CreateElectronAppHost(electronMod.App),
+        WindowFactory: CreateElectronBrowserWindowFactory(electronMod.BrowserWindow, windowMap, allowedOrigins),
+        ScreenHost: CreateElectronScreenHost(electronMod.Screen),
+        ProtocolHost: CreateElectronProtocolHost(electronMod.Protocol),
+        SafeStorageHost: CreateElectronSafeStorageHost(electronMod.SafeStorage),
+        GlobalShortcutHost: CreateElectronGlobalShortcutHost(electronMod.GlobalShortcut),
+        TrayHost: CreateElectronTrayHost(electronMod.Tray, electronMod.Menu, electronMod.NativeImage),
+        NotificationFactory: CreateElectronNotificationFactory(electronMod.Notification),
+        IpcMainHost: CreateElectronIpcMainHost(electronMod.IpcMain, allowedOrigins),
+        ShellExternalHost: CreateElectronShellExternalHost(electronMod.Shell),
+        AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule),
+        CaptureWindowScreenshot: async (win: ElectronBrowserWindow): Promise<Uint8Array> => {
+            const rawWin = windowMap.get(win);
+            if (!rawWin) {
+                throw new Error('Cannot capture screenshot: unknown ElectronBrowserWindow handle.');
+            }
+            const img = await rawWin.webContents.capturePage();
+            return img.toPNG();
+        },
+    };
+}
+
+/** Wraps Electron's `app` singleton behind {@link ElectronAppHost}. */
+export function CreateElectronAppHost(rawApp: RawElectronApp): ElectronAppHost {
+    return {
+        GetVersion: () => rawApp.getVersion(),
+        GetPlatform: () => resolveNodePlatform(),
+        GetPath: (name) => rawApp.getPath(name),
+        IsPackaged: () => rawApp.isPackaged,
+        GetLocale: () => rawApp.getLocale(),
+        SetAsDefaultProtocolClient: (scheme) => rawApp.setAsDefaultProtocolClient(scheme),
+        RequestSingleInstanceLock: rawApp.requestSingleInstanceLock
+            ? () => rawApp.requestSingleInstanceLock!()
+            : undefined,
+        SetBadgeCount: rawApp.setBadgeCount ? (count) => rawApp.setBadgeCount!(count) : undefined,
+        GetBadgeCount: rawApp.getBadgeCount ? () => rawApp.getBadgeCount!() : undefined,
+        Quit: () => rawApp.quit(),
+        Relaunch: (opts?: ElectronRelaunchOptions) =>
+            rawApp.relaunch(opts ? { args: opts.Args, execPath: opts.ExecPath } : undefined),
+        WhenReady: () => rawApp.whenReady(),
+        On: (event: ElectronAppEventName, listener: (payload?: ElectronAppEventPayload) => void) => {
+            const wrapped = (...args: RuntimeValue[]): void => {
+                listener(extractAppEventPayload(event, args));
+            };
+            rawApp.on(event, wrapped);
+            return () => rawApp.removeListener?.(event, wrapped);
+        },
+    };
+}
+
+/** Wraps Electron's `BrowserWindow` constructor behind {@link ElectronBrowserWindowFactory}. */
+export function CreateElectronBrowserWindowFactory(
+    BrowserWindowCtor: RawElectronBrowserWindowConstructor,
+    windowMap: WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow> = new WeakMap(),
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+): ElectronBrowserWindowFactory {
+    return {
+        CreateWindow: (options: ElectronBrowserWindowOptions): ElectronBrowserWindow => {
+            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options));
+            hardenWebContentsNavigation(rawWin.webContents, allowedOrigins);
+            const wrapped = wrapRawBrowserWindow(rawWin);
+            windowMap.set(wrapped, rawWin);
+            return wrapped;
+        },
+    };
+}
+
+/** Wraps Electron's `screen` module behind {@link ElectronScreenHost}. */
+export function CreateElectronScreenHost(rawScreen: RawElectronScreen): ElectronScreenHost {
+    return {
+        GetAllDisplays: () => rawScreen.getAllDisplays().map(mapRawDisplay),
+        GetPrimaryDisplay: () => mapRawDisplay(rawScreen.getPrimaryDisplay()),
+        GetDisplayMatching: (bounds: DisplayBounds) =>
+            mapRawDisplay(
+                rawScreen.getDisplayMatching({
+                    x: Math.round(bounds.X),
+                    y: Math.round(bounds.Y),
+                    width: Math.max(1, Math.round(bounds.Width)),
+                    height: Math.max(1, Math.round(bounds.Height)),
+                })
+            ),
+    };
+}
+
+/** Wraps Electron's `protocol` module behind {@link ElectronProtocolHost}. */
+export function CreateElectronProtocolHost(rawProtocol: RawElectronProtocol): ElectronProtocolHost {
+    const registered = new Set<string>();
+    return {
+        Handle: (scheme: string, handler: (request: ElectronProtocolRequest) => Promise<ElectronProtocolResponse>) => {
+            registered.add(scheme);
+            rawProtocol.handle(scheme, async (webRequest: Request): Promise<Response> => {
+                const headers: Record<string, string> = {};
+                webRequest.headers.forEach((value, key) => {
+                    headers[key] = value;
+                });
+                const result = await handler({
+                    Url: webRequest.url,
+                    Method: webRequest.method,
+                    Headers: headers,
+                });
+                return new Response(Buffer.from(result.Body), {
+                    status: result.StatusCode,
+                    headers: { ...result.Headers },
+                });
+            });
+        },
+        IsSchemeRegistered: (scheme: string) =>
+            rawProtocol.isProtocolHandled ? rawProtocol.isProtocolHandled(scheme) : registered.has(scheme),
+    };
+}
+
+/** Wraps Electron's `safeStorage` module behind {@link ElectronSafeStorageHost}. */
+export function CreateElectronSafeStorageHost(rawSafeStorage: RawElectronSafeStorage): ElectronSafeStorageHost {
+    return {
+        IsEncryptionAvailable: () => rawSafeStorage.isEncryptionAvailable(),
+        EncryptString: (plainText: string) => Uint8Array.from(rawSafeStorage.encryptString(plainText)),
+        DecryptString: (encrypted: Uint8Array) => rawSafeStorage.decryptString(Buffer.from(encrypted)),
+    };
+}
+
+/** Wraps Electron's `globalShortcut` module behind {@link ElectronGlobalShortcutHost}. */
+export function CreateElectronGlobalShortcutHost(
+    rawShortcut: RawElectronGlobalShortcut
+): ElectronGlobalShortcutHost {
+    return {
+        Register: (accelerator, callback) => rawShortcut.register(accelerator, callback),
+        Unregister: (accelerator) => rawShortcut.unregister(accelerator),
+        UnregisterAll: () => rawShortcut.unregisterAll(),
+        IsRegistered: (accelerator) => rawShortcut.isRegistered(accelerator),
+    };
+}
+
+/** Wraps Electron's `Tray` and `Menu` behind {@link ElectronTrayHost}. */
+export function CreateElectronTrayHost(
+    TrayCtor?: new (icon: string | object) => RawElectronTray,
+    MenuStatic?: RawElectronMenu,
+    NativeImageStatic?: RawElectronNativeImageStatic
+): ElectronTrayHost {
+    let rawTray: RawElectronTray | null = null;
+    const ensureTray = (): RawElectronTray | null => {
+        if (rawTray || !TrayCtor) {
+            return rawTray;
+        }
+        try {
+            const icon = NativeImageStatic ? NativeImageStatic.createEmpty() : '';
+            rawTray = new TrayCtor(icon);
+        } catch {
+            rawTray = null;
+        }
+        return rawTray;
+    };
+
+    return {
+        SetToolTip: (text: string) => ensureTray()?.setToolTip(text),
+        SetTitle: (title: string) => ensureTray()?.setTitle?.(title),
+        SetContextMenu: (items: readonly ElectronTrayMenuItem[]) => {
+            const tray = ensureTray();
+            if (!tray || !MenuStatic) {
+                return;
+            }
+            const template = items.map((item) => ({
+                id: item.Id,
+                label: item.Label,
+                enabled: item.Enabled ?? true,
+                type: item.Type ?? 'normal',
+                click: item.OnClick,
+            }));
+            tray.setContextMenu(MenuStatic.buildFromTemplate(template));
+        },
+        GetBounds: () => {
+            const rect = ensureTray()?.getBounds?.();
+            return rect
+                ? { X: rect.x, Y: rect.y, Width: rect.width, Height: rect.height }
+                : { X: 0, Y: 0, Width: 0, Height: 0 };
+        },
+        OnClick: (listener) => {
+            const tray = ensureTray();
+            if (!tray) {
+                return () => undefined;
+            }
+            const wrapped = (...args: RuntimeValue[]): void => {
+                const maybeBounds = args[1];
+                listener(extractDisplayBounds(maybeBounds));
+            };
+            tray.on('click', wrapped);
+            return () => tray.removeListener?.('click', wrapped);
+        },
+        Destroy: () => {
+            rawTray?.destroy();
+            rawTray = null;
+        },
+    };
+}
+
+/** Wraps Electron's `Notification` constructor behind {@link ElectronNotificationFactory}. */
+export function CreateElectronNotificationFactory(
+    NotificationCtor: RawElectronNotificationConstructor
+): ElectronNotificationFactory {
+    return {
+        IsSupported: () => NotificationCtor.isSupported(),
+        Create: (options: ElectronNotificationOptions): ElectronNotificationInstance => {
+            const instance = new NotificationCtor({
+                title: options.Title,
+                body: options.Body,
+                tag: options.Tag,
+                silent: options.Silent,
+                urgency: options.Urgency,
+                actions: options.Actions?.map((a) => ({ type: a.Type, text: a.Text })),
+            });
+            return {
+                Show: () => instance.show(),
+                Close: () => instance.close(),
+                OnClick: (listener) => {
+                    instance.on('click', listener);
+                    return () => instance.removeListener?.('click', listener);
+                },
+                OnAction: (listener) => {
+                    const wrapped = (...args: RuntimeValue[]): void => {
+                        const idx = args[1];
+                        if (typeof idx === 'number') {
+                            listener(idx);
+                        }
+                    };
+                    instance.on('action', wrapped);
+                    return () => instance.removeListener?.('action', wrapped);
+                },
+            };
+        },
+    };
+}
+
+/**
+ * Wraps Electron's `ipcMain` behind {@link ElectronIpcMainHost}, enforcing channel allowlisting
+ * and sender-frame origin verification on every incoming invoke call.
+ */
+export function CreateElectronIpcMainHost(
+    rawIpcMain: RawElectronIpcMain,
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+): ElectronIpcMainHost {
+    return {
+        Handle: (channel, listener) => {
+            const validated = ValidateIpcChannel(channel);
+            rawIpcMain.handle(validated, async (event, payload) => {
+                assertTrustedSenderFrame(event, allowedOrigins);
+                return listener(payload);
+            });
+        },
+        RemoveHandler: (channel) => {
+            rawIpcMain.removeHandler(ValidateIpcChannel(channel));
+        },
+        On: (channel, listener) => {
+            const validated = ValidateIpcChannel(channel);
+            const wrapped = (event: RawElectronIpcMainEvent, payload?: JsonValue): void => {
+                assertTrustedSenderFrame(event, allowedOrigins);
+                listener(payload);
+            };
+            rawIpcMain.on(validated, wrapped);
+            return () => rawIpcMain.removeListener?.(validated, wrapped);
+        },
+    };
+}
+
+/** Wraps Electron's `shell.openExternal` behind {@link ElectronShellExternalHost}. */
+export function CreateElectronShellExternalHost(rawShell: RawElectronShell): ElectronShellExternalHost {
+    return {
+        OpenExternal: async (url: string): Promise<boolean> => {
+            await rawShell.openExternal(url);
+            return true;
+        },
+    };
+}
+
+/** Wraps optional `electron-updater` behind {@link ElectronAutoUpdaterHost} with a safe no-op fallback. */
+export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdater): ElectronAutoUpdaterHost {
+    if (!rawUpdater) {
+        return {
+            CheckForUpdates: async (): Promise<ElectronAutoUpdaterCheckResult | null> => ({ UpdateAvailable: false }),
+            DownloadUpdate: async (): Promise<void> => undefined,
+            QuitAndInstall: (): void => undefined,
+            On: (): (() => void) => () => undefined,
+        };
+    }
+    return {
+        CheckForUpdates: async () => {
+            const result = await rawUpdater.checkForUpdates();
+            const version = result?.updateInfo?.version;
+            return { UpdateAvailable: Boolean(version), ...(version ? { Version: version } : {}) };
+        },
+        DownloadUpdate: async () => {
+            await rawUpdater.downloadUpdate();
+        },
+        QuitAndInstall: (isSilent?: boolean, isForceRunAfter?: boolean) =>
+            rawUpdater.quitAndInstall(isSilent, isForceRunAfter),
+        On: (event: ElectronAutoUpdaterEventName, listener: (payload?: ElectronAutoUpdaterEventPayload) => void) => {
+            const wrapped = (rawPayload?: object): void => {
+                listener(mapRawUpdaterPayload(rawPayload));
+            };
+            rawUpdater.on(event, wrapped);
+            return () => rawUpdater.removeListener?.(event, wrapped);
+        },
+    };
+}
+
+/**
+ * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`,
+ * `primitives.css`, and bundled `desktop-preview.html`) with SHA-384 SRI digests.
+ */
+export async function CreateDefaultLocalAssetProtocolHandler(options: {
+    readonly PreviewHtmlPath?: string;
+    readonly UiPrimitivesStylesDir?: string;
+} = {}): Promise<LocalAssetProtocolHandler> {
+    const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
+    const uiEntries = await CreateUiPrimitivesAssetEntries(options.UiPrimitivesStylesDir);
+    for (const entry of uiEntries) {
+        handler.RegisterAsset(entry);
+        const mirroredPath = entry.RelativePath === 'ui/tokens.css'
+            ? 'UI/primitives-core/styles/tokens.css'
+            : 'UI/primitives-core/styles/primitives.css';
+        handler.RegisterAsset({ ...entry, RelativePath: mirroredPath });
+    }
+
+    const previewPath = options.PreviewHtmlPath ?? resolveDefaultPreviewHtmlPath();
+    const previewHtml = await readFile(previewPath, 'utf8');
+    await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8');
+    await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8');
+    return handler;
+}
+
+/**
+ * Boots the real Electron desktop runtime: registers privileged `app://` scheme, constructs
+ * typed host adapters, attaches `LocalAssetProtocolHandler`, wires `RegisterDesktopIpcHandlers`,
+ * starts `DesktopAppShell`, and optionally captures a PNG smoke screenshot via `capturePage()`.
+ */
+export async function StartDesktopElectronApp(
+    options: DesktopElectronBootstrapOptions = {}
+): Promise<DesktopElectronBootstrapResult> {
+    const launchOptions = ParseDesktopLaunchArgs(options.Argv ?? process.argv.slice(2));
+    const electronMod = options.ElectronModule ?? (await loadElectronMainModule());
+    const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
+
+    electronMod.Protocol.registerSchemesAsPrivileged?.([
+        {
+            scheme: APP_PROTOCOL_SCHEME,
+            privileges: {
+                standard: true,
+                secure: true,
+                supportFetchAPI: true,
+                corsEnabled: true,
+                stream: true,
+            },
+        },
+    ]);
+
+    const allowedIpcOrigins = buildAllowedIpcOrigins(launchOptions.TargetUrl);
+    const adapters = BuildElectronHostAdapters(electronMod, {
+        AllowedIpcOrigins: allowedIpcOrigins,
+        AutoUpdaterModule: autoUpdaterMod,
+    });
+    const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
+        PreviewHtmlPath: options.PreviewHtmlPath,
+        UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
+    });
+
+    const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
+    const stateStore = new NodeFsDesktopStateStore(userDataDir);
+    const preloadPath = options.PreloadScriptPath ?? resolveDefaultPreloadScriptPath();
+    const shell = wireDesktopShell(adapters, assetProtocol, stateStore, preloadPath, launchOptions.TargetUrl);
+
+    await shell.AppShell.Start();
+    const ipcRouter = RegisterDesktopIpcHandlers({
+        IpcMain: adapters.IpcMainHost,
+        AppShell: shell.AppShell,
+        AuthAdapter: shell.AuthAdapter,
+        UpdateAdapter: shell.UpdateAdapter,
+        NotificationManager: shell.NotificationManager,
+        DeepLinkRouter: shell.DeepLinkRouter,
+        TrayController: shell.TrayController,
+        PinnedWidgetsManager: shell.PinnedWidgetsManager,
+    });
+    shell.SetRouterHandle(ipcRouter);
+
+    let screenshotWrittenPath: string | undefined;
+    if (launchOptions.CaptureScreenshotPath && shell.AppShell.MainWindow) {
+        await mkdir(dirname(launchOptions.CaptureScreenshotPath), { recursive: true });
+        const pngBytes = await adapters.CaptureWindowScreenshot(shell.AppShell.MainWindow);
+        await writeFile(launchOptions.CaptureScreenshotPath, pngBytes);
+        screenshotWrittenPath = launchOptions.CaptureScreenshotPath;
+        ipcRouter.Dispose();
+        shell.AppShell.Dispose();
+        adapters.AppHost.Quit();
+    } else {
+        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell);
+    }
+
+    return {
+        LaunchOptions: launchOptions,
+        Adapters: adapters,
+        AssetProtocol: assetProtocol,
+        AppShell: shell.AppShell,
+        IpcRouter: ipcRouter,
+        ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
+        Dispose: () => {
+            ipcRouter.Dispose();
+            shell.AppShell.Dispose();
+        },
+    };
+}
+
+function wireDesktopShell(
+    adapters: ElectronHostAdapterBundle,
+    assetProtocol: LocalAssetProtocolHandler,
+    stateStore: NodeFsDesktopStateStore,
+    preloadPath: string,
+    targetUrl: string
+): {
+    AppShell: DesktopAppShell;
+    AuthAdapter: KeychainAuthAdapter;
+    UpdateAdapter: ElectronUpdateHostAdapter;
+    NotificationManager: DesktopNotificationManager;
+    DeepLinkRouter: DesktopDeepLinkRouter;
+    TrayController: DesktopTrayController;
+    PinnedWidgetsManager: PinnedDesktopWidgetsManager;
+    SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
+} {
+    const authAdapter = new KeychainAuthAdapter({ SafeStorage: adapters.SafeStorageHost, StateStore: stateStore });
+    let shellRef: DesktopAppShell | null = null;
+    let routerRef: DesktopIpcRouterHandle | null = null;
+
+    const notificationManager = new DesktopNotificationManager({
+        NotificationFactory: adapters.NotificationFactory,
+        AppHost: adapters.AppHost,
+        OnAction: (evt) => routerRef?.EmitNotificationAction(evt),
+    });
+    const shortcutManager = new DesktopShortcutManager({
+        GlobalShortcutHost: adapters.GlobalShortcutHost,
+        Platform: adapters.AppHost.GetPlatform(),
+        OnQuickSummon: async () => {
+            await shellRef?.ToggleQuickSummon(true);
+        },
+    });
+    const deepLinkRouter = new DesktopDeepLinkRouter({
+        AppHost: adapters.AppHost,
+        ShellExternalHost: adapters.ShellExternalHost,
+        OnRoute: async (link) => {
+            routerRef?.EmitDeepLinkReceived(link.RawUrl);
+            await shellRef?.HandleDeepLink(link);
+        },
+    });
+    const trayController = new DesktopTrayController({
+        TrayHost: adapters.TrayHost,
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        PreloadScriptPath: preloadPath,
+        OnOpenMainShell: () => void shellRef?.EnsureMainWindow(),
+        OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
+    });
+    const pinnedWidgetsManager = new PinnedDesktopWidgetsManager({
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        StateStore: stateStore,
+        PreloadScriptPath: preloadPath,
+        OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
+    });
+    const updateAdapter = new ElectronUpdateHostAdapter({
+        AutoUpdater: adapters.AutoUpdaterHost,
+        AppHost: adapters.AppHost,
+        StateStore: stateStore,
+        WorkspaceStateProvider: {
+            CaptureWorkspaceSnapshot: (): DesktopWorkspaceSnapshot => shellRef!.CaptureWorkspaceSnapshot(),
+            RestoreWorkspaceSnapshot: (snap) => shellRef!.RestoreWorkspaceSnapshot(snap),
+        },
+    });
+
+    const appShell = new DesktopAppShell({
+        AppHost: adapters.AppHost,
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        ProtocolHost: adapters.ProtocolHost,
+        AssetProtocol: assetProtocol,
+        AuthAdapter: authAdapter,
+        UpdateAdapter: updateAdapter,
+        ShortcutManager: shortcutManager,
+        NotificationManager: notificationManager,
+        DeepLinkRouter: deepLinkRouter,
+        TrayController: trayController,
+        PinnedWidgetsManager: pinnedWidgetsManager,
+        PreloadScriptPath: preloadPath,
+        MainShellUrl: targetUrl,
+    });
+    shellRef = appShell;
+
+    return {
+        AppShell: appShell,
+        AuthAdapter: authAdapter,
+        UpdateAdapter: updateAdapter,
+        NotificationManager: notificationManager,
+        DeepLinkRouter: deepLinkRouter,
+        TrayController: trayController,
+        PinnedWidgetsManager: pinnedWidgetsManager,
+        SetRouterHandle: (handle) => {
+            routerRef = handle;
+        },
+    };
+}
+
+function wireAppLifecycleCleanup(
+    appHost: ElectronAppHost,
+    ipcRouter: DesktopIpcRouterHandle,
+    appShell: DesktopAppShell
+): void {
+    appHost.On('window-all-closed', () => {
+        if (appHost.GetPlatform() !== 'darwin') {
+            appHost.Quit();
+        }
+    });
+    appHost.On('will-quit', () => {
+        ipcRouter.Dispose();
+        appShell.Dispose();
+    });
+}
+
+function validateAllowedShellTargetUrl(rawUrl: string): string {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl.trim());
+    } catch {
+        throw new DesktopSecurityError(`Invalid --url value "${rawUrl}".`);
+    }
+    const isLoopbackHttp =
+        parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'app:' && parsed.protocol !== 'https:' && !isLoopbackHttp) {
+        throw new DesktopSecurityError(`Disallowed --url protocol "${parsed.protocol}"; expected app://, https://, or loopback http://.`);
+    }
+    return parsed.toString();
+}
+
+function buildAllowedIpcOrigins(targetUrl: string): ReadonlySet<string> {
+    const origins = new Set(ALLOWED_SHELL_ORIGINS);
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol === 'app:') {
+        origins.add(`app://${parsed.host.toLowerCase()}`);
+    } else if (parsed.origin && parsed.origin !== 'null') {
+        origins.add(parsed.origin.toLowerCase());
+    }
+    return origins;
+}
+
+function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object {
+    return {
+        title: options.Title,
+        width: options.Width,
+        height: options.Height,
+        ...(options.X !== undefined ? { x: options.X } : {}),
+        ...(options.Y !== undefined ? { y: options.Y } : {}),
+        ...(options.MinWidth !== undefined ? { minWidth: options.MinWidth } : {}),
+        ...(options.MinHeight !== undefined ? { minHeight: options.MinHeight } : {}),
+        frame: options.Frame ?? false,
+        ...(options.TitleBarStyle ? { titleBarStyle: options.TitleBarStyle } : {}),
+        transparent: options.Transparent ?? false,
+        alwaysOnTop: options.AlwaysOnTop ?? false,
+        skipTaskbar: options.SkipTaskbar ?? false,
+        resizable: options.Resizable ?? true,
+        show: options.Show ?? true,
+        webPreferences: {
+            contextIsolation: options.WebPreferences.ContextIsolation,
+            nodeIntegration: options.WebPreferences.NodeIntegration,
+            sandbox: options.WebPreferences.Sandbox,
+            webSecurity: options.WebPreferences.WebSecurity,
+            allowRunningInsecureContent: options.WebPreferences.AllowRunningInsecureContent,
+            ...(options.WebPreferences.Preload ? { preload: options.WebPreferences.Preload } : {}),
+        },
+    };
+}
+
+function hardenWebContentsNavigation(
+    webContents: RawElectronWebContents,
+    allowedOrigins: ReadonlySet<string>
+): void {
+    webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+    webContents.on?.('will-navigate', (event, targetUrl) => {
+        try {
+            const parsed = new URL(targetUrl);
+            const origin = parsed.protocol === 'app:' ? `app://${parsed.host.toLowerCase()}` : parsed.origin.toLowerCase();
+            if (!allowedOrigins.has(origin)) {
+                event.preventDefault();
+            }
+        } catch {
+            event.preventDefault();
+        }
+    });
+}
+
+function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowserWindow {
+    return {
+        Id: rawWin.id,
+        LoadURL: (url: string) => rawWin.loadURL(url),
+        Show: () => rawWin.show(),
+        Hide: () => rawWin.hide(),
+        Focus: () => rawWin.focus(),
+        Close: () => rawWin.close(),
+        Destroy: () => rawWin.destroy(),
+        IsDestroyed: () => rawWin.isDestroyed(),
+        IsVisible: () => rawWin.isVisible(),
+        GetBounds: () => {
+            const rect = rawWin.getBounds();
+            return { X: rect.x, Y: rect.y, Width: rect.width, Height: rect.height };
+        },
+        SetBounds: (bounds: DisplayBounds) =>
+            rawWin.setBounds({
+                x: Math.round(bounds.X),
+                y: Math.round(bounds.Y),
+                width: Math.max(1, Math.round(bounds.Width)),
+                height: Math.max(1, Math.round(bounds.Height)),
+            }),
+        SetAlwaysOnTop: (flag, level) => rawWin.setAlwaysOnTop(flag, level),
+        Send: (channel: string, payload: JsonValue) => rawWin.webContents.send(channel, payload),
+        On: (event: ElectronWindowEventName, listener: () => void) => {
+            rawWin.on(event, listener);
+            return () => rawWin.removeListener?.(event, listener);
+        },
+    };
+}
+
+function assertTrustedSenderFrame(
+    event: RawElectronIpcMainEvent,
+    allowedOrigins: ReadonlySet<string>
+): void {
+    const senderFrame = event.senderFrame;
+    if (!senderFrame) {
+        return;
+    }
+    const mainFrame = event.sender?.mainFrame;
+    if (mainFrame && senderFrame !== mainFrame) {
+        throw new DesktopSecurityError('Rejected IPC message from non-top iframe senderFrame.');
+    }
+    const origin = (senderFrame.origin ?? '').trim().toLowerCase();
+    if (!origin || origin === 'null' || !allowedOrigins.has(origin)) {
+        throw new DesktopSecurityError(`Rejected IPC message from untrusted senderFrame origin "${senderFrame.origin ?? ''}".`);
+    }
+}
+
+function mapRawDisplay(display: RawElectronDisplay): ElectronDisplay {
+    return {
+        Id: String(display.id),
+        Bounds: {
+            X: display.bounds.x,
+            Y: display.bounds.y,
+            Width: display.bounds.width,
+            Height: display.bounds.height,
+            ScaleFactor: display.scaleFactor,
+            DisplayId: String(display.id),
+        },
+        WorkArea: {
+            X: display.workArea.x,
+            Y: display.workArea.y,
+            Width: display.workArea.width,
+            Height: display.workArea.height,
+            ScaleFactor: display.scaleFactor,
+            DisplayId: String(display.id),
+        },
+        ScaleFactor: display.scaleFactor,
+    };
+}
+
+function extractAppEventPayload(event: ElectronAppEventName, args: readonly RuntimeValue[]): ElectronAppEventPayload | undefined {
+    if (event === 'open-url' && typeof args[1] === 'string') {
+        return { Url: args[1] };
+    }
+    if (event === 'second-instance' && Array.isArray(args[1])) {
+        const argv = args[1].filter((item): item is string => typeof item === 'string');
+        const workingDir = typeof args[2] === 'string' ? args[2] : undefined;
+        return { Argv: argv, WorkingDirectory: workingDir };
+    }
+    return undefined;
+}
+
+function extractDisplayBounds(raw: RuntimeValue): DisplayBounds | undefined {
+    if (typeof raw !== 'object' || raw === null) {
+        return undefined;
+    }
+    const x = Reflect.get(raw, 'x');
+    const y = Reflect.get(raw, 'y');
+    const width = Reflect.get(raw, 'width');
+    const height = Reflect.get(raw, 'height');
+    if (typeof x === 'number' && typeof y === 'number' && typeof width === 'number' && typeof height === 'number') {
+        return { X: x, Y: y, Width: width, Height: height };
+    }
+    return undefined;
+}
+
+function mapRawUpdaterPayload(rawPayload?: object): ElectronAutoUpdaterEventPayload | undefined {
+    if (!rawPayload) {
+        return undefined;
+    }
+    const version = Reflect.get(rawPayload, 'version');
+    const percent = Reflect.get(rawPayload, 'percent');
+    const message = Reflect.get(rawPayload, 'message');
+    return {
+        ...(typeof version === 'string' ? { Version: version } : {}),
+        ...(typeof percent === 'number' ? { Progress: { Percent: percent } } : {}),
+        ...(typeof message === 'string' ? { ErrorMessage: message } : {}),
+    };
+}
+
+function resolveNodePlatform(): DesktopPlatform {
+    if (process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux') {
+        return process.platform;
+    }
+    return 'linux';
+}
+
+function resolveDefaultPreloadScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.js');
+}
+
+function resolveDefaultPreviewHtmlPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.html');
+}
+
+async function loadElectronMainModule(): Promise<RawElectronMainModule> {
+    // dynamic-import: 'electron' is provided exclusively by the Electron binary at runtime
+    // and intentionally omitted from package.json so headless CI installs stay lean.
+    const raw: RuntimeValue = await import(ELECTRON_MODULE_SPECIFIER);
+    if (typeof raw !== 'object' || raw === null) {
+        throw new Error('Failed to load Electron main-process module.');
+    }
+    return {
+        App: expectObjectProperty<RawElectronApp>(raw, 'app'),
+        BrowserWindow: expectConstructorProperty<RawElectronBrowserWindowConstructor>(raw, 'BrowserWindow'),
+        Screen: expectObjectProperty<RawElectronScreen>(raw, 'screen'),
+        Protocol: expectObjectProperty<RawElectronProtocol>(raw, 'protocol'),
+        SafeStorage: expectObjectProperty<RawElectronSafeStorage>(raw, 'safeStorage'),
+        GlobalShortcut: expectObjectProperty<RawElectronGlobalShortcut>(raw, 'globalShortcut'),
+        Tray: optionalConstructorProperty<new (icon: string | object) => RawElectronTray>(raw, 'Tray'),
+        Menu: optionalObjectProperty<RawElectronMenu>(raw, 'Menu'),
+        NativeImage: optionalObjectProperty<RawElectronNativeImageStatic>(raw, 'nativeImage'),
+        Notification: expectConstructorProperty<RawElectronNotificationConstructor>(raw, 'Notification'),
+        IpcMain: expectObjectProperty<RawElectronIpcMain>(raw, 'ipcMain'),
+        Shell: expectObjectProperty<RawElectronShell>(raw, 'shell'),
+    };
+}
+
+async function tryLoadOptionalAutoUpdater(): Promise<RawElectronAutoUpdater | undefined> {
+    try {
+        // dynamic-import: 'electron-updater' is an optional desktop runtime dependency loaded only when packaged.
+        const raw: RuntimeValue = await import(ELECTRON_UPDATER_SPECIFIER);
+        if (typeof raw === 'object' && raw !== null) {
+            const updater = Reflect.get(raw, 'autoUpdater');
+            if (typeof updater === 'object' && updater !== null) {
+                return updater as RawElectronAutoUpdater;
+            }
+        }
+        return undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function expectObjectProperty<T extends object>(source: object, key: string): T {
+    const val = Reflect.get(source, key);
+    if (typeof val !== 'object' || val === null) {
+        throw new Error(`Electron module is missing required object "${key}".`);
+    }
+    return val as T;
+}
+
+function expectConstructorProperty<T extends abstract new (...args: never[]) => object>(source: object, key: string): T {
+    const val = Reflect.get(source, key);
+    if (typeof val !== 'function') {
+        throw new Error(`Electron module is missing required constructor "${key}".`);
+    }
+    return val as T;
+}
+
+function optionalObjectProperty<T extends object>(source: object, key: string): T | undefined {
+    const val = Reflect.get(source, key);
+    return typeof val === 'object' && val !== null ? (val as T) : undefined;
+}
+
+function optionalConstructorProperty<T extends abstract new (...args: never[]) => object>(
+    source: object,
+    key: string
+): T | undefined {
+    const val = Reflect.get(source, key);
+    return typeof val === 'function' ? (val as T) : undefined;
+}
+
+function isExecutedAsElectronMainEntry(): boolean {
+    if (typeof process === 'undefined' || !process.argv[1]) {
+        return false;
+    }
+    const versions = process.versions;
+    if (typeof versions !== 'object' || versions === null || !('electron' in versions)) {
+        return false;
+    }
+    return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+}
+
+if (isExecutedAsElectronMainEntry()) {
+    void StartDesktopElectronApp();
+}
