@@ -7,13 +7,13 @@ import { DashboardEngine } from '@memberjunction/core-entities';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
-import { DashboardBreadcrumbComponent } from '../../breadcrumb/dashboard-breadcrumb.component';
-import { DashboardViewerComponent } from '../dashboard-viewer.component';
-import { BaseDashboardPart } from '../../parts/base-dashboard-part';
-import { ComponentPartComponent } from '../../parts/component-part.component';
-import { ComponentSpecCacheStore } from '../../services/component-spec-cache.service';
-import { BuildWidgetPlacementStorageKey, WidgetUserSettingsStore } from '../../models/widget-discovery';
-import type { DashboardConfig } from '../../models/dashboard-types';
+import { DashboardBreadcrumbComponent } from '../breadcrumb/dashboard-breadcrumb.component';
+import { DashboardViewerComponent } from './dashboard-viewer.component';
+import { BaseDashboardPart } from '../parts/base-dashboard-part';
+import { ComponentPartComponent } from '../parts/component-part.component';
+import { ComponentSpecCacheStore } from '../services/component-spec-cache.service';
+import { BuildWidgetPlacementStorageKey, WidgetUserSettingsStore } from '../models/widget-discovery';
+import type { DashboardConfig } from '../models/dashboard-types';
 
 @Component({ standalone: true, selector: 'mj-react-component', template: '<div class="react-stub">{{ Component?.name }}</div>' })
 class ReactHostStub {
