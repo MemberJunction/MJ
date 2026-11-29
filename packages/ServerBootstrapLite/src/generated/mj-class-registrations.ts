@@ -60,11 +60,6 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-fireworks (1 classes)
-import {
-    FireworksLLM,
-} from '@memberjunction/ai-fireworks';
-
 // @memberjunction/ai-gemini (5 classes)
 import {
     GeminiDecision,
@@ -140,6 +135,11 @@ import {
     ElevenLabsRealtime,
     ElevenRealtime,
 } from '@memberjunction/ai-elevenlabs';
+
+// @memberjunction/ai-fireworks (1 classes)
+import {
+    FireworksLLM,
+} from '@memberjunction/ai-fireworks';
 
 // @memberjunction/ai-inception (2 classes)
 import {
@@ -1267,21 +1267,25 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (102 classes)
+// @memberjunction/core-entities-server (106 classes)
 import {
     AgentChannelConversationDriver,
     FieldSuggestionCommentDriver,
     GraphFindPathServerOperation,
+    MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+    MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyEntityServer,
@@ -1701,7 +1705,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     CloudflareDecision,
     CohereEmbedding,
     CohereReranker,
-    FireworksLLM,
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
@@ -1730,6 +1733,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     ElevenLabsAudioGenerator,
     ElevenLabsRealtime,
     ElevenRealtime,
+    FireworksLLM,
     InceptionDecision,
     InceptionLLM,
     LlamaCppLLM,
@@ -2659,16 +2663,20 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentChannelConversationDriver,
     FieldSuggestionCommentDriver,
     GraphFindPathServerOperation,
+    MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
+    MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyEntityServer,
@@ -2700,14 +2708,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
     MJConversationEntityServer,
-    MJDashboardEntityServer,
-    MJDataContextItemEntityServer,
-    MJDuplicateRunEntityServer,
-    MJEntityAlternateBaseViewEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJDashboardEntityServer,
+    MJDataContextItemEntityServer,
+    MJDuplicateRunEntityServer,
+    MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
     MJEntityFieldPermissionEntityServer,
@@ -2904,14 +2912,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ModifyFormContributionAction,
     ModifyInteractiveFormAction,
     MoveListMembersAction,
-    MoveObjectAction,
-    MutateGovernedArtifactAction,
-    OAuthFlowAction,
-    ObjectExistsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MoveObjectAction,
+    MutateGovernedArtifactAction,
+    OAuthFlowAction,
+    ObjectExistsAction,
     OpenAgentChannelAction,
     PDFExtractorAction,
     ParallelExecuteAction,
@@ -3057,7 +3065,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1328;
+export const CLASS_REGISTRATIONS_COUNT = 1332;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -3070,7 +3078,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-cerebras',
     '@memberjunction/ai-cloudflare',
     '@memberjunction/ai-cohere',
-    '@memberjunction/ai-fireworks',
     '@memberjunction/ai-gemini',
     '@memberjunction/ai-groq',
     '@memberjunction/ai-heygen',
@@ -3083,6 +3090,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-assemblyai',
     '@memberjunction/ai-deepinfra',
     '@memberjunction/ai-elevenlabs',
+    '@memberjunction/ai-fireworks',
     '@memberjunction/ai-inception',
     '@memberjunction/ai-llamacpp',
     '@memberjunction/ai-minimax',

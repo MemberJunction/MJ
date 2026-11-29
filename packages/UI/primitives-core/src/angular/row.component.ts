@@ -88,7 +88,7 @@ export class MJRowContentDirective {}
 export class MJRowTrailingDirective {}
 
 /**
- * Angular 21 tracer binding for the shared Lego `row` primitive.
+ * Angular 21 tracer binding for the shared MJ UI Primitives `row` primitive.
  * Delegates class, `--_mj-*`, ARIA, and roving keyboard semantics to `core`.
  */
 @Component({

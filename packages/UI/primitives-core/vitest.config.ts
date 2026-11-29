@@ -84,7 +84,10 @@ const parityProject = mergeConfig(
 );
 parityProject.test = {
   ...parityProject.test,
-  include: ['src/__tests__/bindings-parity-g3.test.ts'],
+  include: [
+    'src/__tests__/bindings-parity-g3.test.ts',
+    'src/__tests__/component-spec-tracer.test.ts',
+  ],
 };
 
 export default defineConfig({

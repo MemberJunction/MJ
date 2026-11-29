@@ -1,5 +1,5 @@
 /**
- * Pure host-computation function for the Project Lego `surface` primitive (P1).
+ * Pure host-computation function for the MJ UI Primitives `surface` primitive (P1).
  */
 
 import { SanitizeAxisSlug } from './axis.js';

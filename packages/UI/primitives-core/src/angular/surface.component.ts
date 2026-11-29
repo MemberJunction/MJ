@@ -44,7 +44,7 @@ export class MJSurfaceBodyDirective {}
 export class MJSurfaceFooterDirective {}
 
 /**
- * Angular 21 tracer binding for the shared Lego `surface` primitive.
+ * Angular 21 tracer binding for the shared MJ UI Primitives `surface` primitive.
  * Thin signal adapter delegating all state, sunken guards, and `--_mj-*` fallback computation to `ComputeSurfaceProps`.
  */
 @Component({
