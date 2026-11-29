@@ -11,7 +11,15 @@
 
 import { IMetadataProvider, IRunViewProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, ToEpochMs, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { IsInjectableNoteStatus, MJAIAgentNoteEntity, MJAIAgentNoteSourceEntity } from '@memberjunction/core-entities';
+import {
+    AIAgentNoteCanonMemberAdapter,
+    CanonMemberAdapterRegistry,
+    IsInjectableNoteStatus,
+    LoadCoreCanonMemberAdapters,
+    MJAIAgentNoteEntity,
+    MJAIAgentNoteSourceEntity,
+    type CanonMemberRecord,
+} from '@memberjunction/core-entities';
 import { AIEngine, NoteMatchResult } from '@memberjunction/aiengine';
 
 /** Relationship kind derived directly from the generated `MJ: AI Agent Note Sources` entity schema. */
@@ -181,15 +189,18 @@ async function loadExistingSourceIdsForEdge(
             Fields: ['SourceNoteID'],
             ResultType: 'simple',
         }, contextUser);
-        if (res.Success && Array.isArray(res.Results)) {
+        if (!res.Success) {
+            LogError(`Memory Manager: Failed querying existing MJ: AI Agent Note Sources for note ${noteId}: ${res.ErrorMessage ?? 'unknown error'}`);
+        } else if (Array.isArray(res.Results)) {
             for (const row of res.Results) {
                 if (row.SourceNoteID) {
                     existing.Add(row.SourceNoteID);
                 }
             }
         }
-    } catch {
-        // Best-effort pre-check; DB unique constraint still guards duplicates if RunView is unavailable.
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`Memory Manager: Exception querying existing MJ: AI Agent Note Sources for note ${noteId}: ${msg}`);
     }
     return existing;
 }
@@ -239,6 +250,7 @@ export async function LoadRelationalSourcesBatch(
         }, contextUser);
 
         if (!res.Success || !Array.isArray(res.Results)) {
+            LogError(`Memory Manager: Failed loading MJ: AI Agent Note Sources batch: ${res.ErrorMessage ?? 'unknown error'}`);
             continue;
         }
         for (const row of res.Results) {
@@ -503,6 +515,8 @@ export type NoteInjectionView = Partial<Pick<
     | 'PrimaryScopeRecordID'
     | 'SecondaryScopes'
     | 'IsCanonical'
+    | 'CanonApprovedByUserID'
+    | 'CanonApprovedAt'
     | 'AuthorType'
 >>;
 
@@ -515,17 +529,48 @@ export const MIN_CANON_SIMILARITY = 0.45;
 /** Default minimum cosine similarity floor for Lane 2 dynamic semantic retrieval. */
 export const MIN_DYNAMIC_SIMILARITY = 0.5;
 
-/** Authority score boost added to `IsCanonical` notes in Dynamic Lane ranking. */
-export const AUTHORITY_BOOST_CANONICAL = 0.15;
+/**
+ * Similarity band width separating adjacent tiers in Dynamic Lane ranking (Finding 42).
+ *
+ * Precedence rule (derived directly from the 5-tier memory hierarchy):
+ * Within a similarity band of width `DYNAMIC_PRECEDENCE_BAND` (`0.05`), a higher-precedence
+ * stored note outranks a slightly more similar lower-precedence note. Each note receives a
+ * single mutually exclusive tier boost (never stacking boosts across tiers):
+ *   - Tier 1 / Tier 3 Canonical-approved note (via Slice 1.1 adapter): `3 * band` (+0.15)
+ *   - Tier 4 Recent in-conversation `Provisional` note (< 24h):        `2 * band` (+0.10)
+ *   - Tier 5 Established `AuthorType === 'User'` Active note:          `1 * band` (+0.05)
+ *   - Tier 5 Established `MemoryManager` / `Agent` Active or stale Provisional (>= 24h): +0.00
+ *
+ * Consequently, at near-equal similarity a fresh in-conversation `Provisional` preference
+ * beats an older personal `AuthorType = 'User'` note by one full band (+0.05) when slots are scarce,
+ * while an unrelated provisional note outside the band does not override a much closer match.
+ */
+export const DYNAMIC_PRECEDENCE_BAND = 0.05;
 
-/** Authority score boost added to `AuthorType === 'User'` notes in Dynamic Lane ranking. */
-export const AUTHORITY_BOOST_USER_AUTHOR = 0.05;
+/** Authority score boost added to adapter-approved Canonical notes in Dynamic Lane ranking (`3 * DYNAMIC_PRECEDENCE_BAND`). */
+export const AUTHORITY_BOOST_CANONICAL = 3 * DYNAMIC_PRECEDENCE_BAND;
 
-/** Authority score boost added to recently created (< 24h) `Provisional` notes in Dynamic Lane ranking. */
-export const AUTHORITY_BOOST_RECENT_PROVISIONAL = 0.04;
+/** Authority score boost added to recently created (< 24h) `Provisional` notes in Dynamic Lane ranking (`2 * DYNAMIC_PRECEDENCE_BAND`). */
+export const AUTHORITY_BOOST_RECENT_PROVISIONAL = 2 * DYNAMIC_PRECEDENCE_BAND;
 
-/** Recency window (24 hours in ms) within which `Provisional` notes receive the Dynamic Lane authority boost. */
+/** Authority score boost added to established `AuthorType === 'User'` Active notes in Dynamic Lane ranking (`1 * DYNAMIC_PRECEDENCE_BAND`). */
+export const AUTHORITY_BOOST_USER_AUTHOR = 1 * DYNAMIC_PRECEDENCE_BAND;
+
+/** Recency window (24 hours in ms) within which `Provisional` notes receive the Tier 4 Dynamic Lane boost. */
 export const PROVISIONAL_RECENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Evaluates whether a note (entity or FLS-projected view) is an approved Canon member via the
+ * Slice 1.1 `AIAgentNoteCanonMemberAdapter` (Finding 41). Never restates the approval rule here.
+ */
+export function IsCanonicalApprovedNote(note: CanonMemberRecord): boolean {
+    LoadCoreCanonMemberAdapters();
+    const registered = CanonMemberAdapterRegistry.Instance.GetAdapter('MJ: AI Agent Notes');
+    const adapter = registered instanceof AIAgentNoteCanonMemberAdapter
+        ? registered
+        : new AIAgentNoteCanonMemberAdapter();
+    return adapter.EvaluateSync(note).State === 'Approved';
+}
 
 /** Resolves bounded Lane 1 Canon slot budget from `maxNotes` and optional `maxCanonNotes`. */
 export function ResolveCanonBudget(maxNotes: number, maxCanonNotes?: number): number {
@@ -533,15 +578,15 @@ export function ResolveCanonBudget(maxNotes: number, maxCanonNotes?: number): nu
     return Math.min(Math.max(0, maxNotes), Math.max(0, requested));
 }
 
-/** True when `note.Status` is unset (minimal test stub) or an injectable status (`Active` / `Provisional`). */
+/** True when `note.Status` is an injectable status (`Active` or `Provisional`). Unknown/null statuses are rejected. */
 export function IsInjectableCandidateNote(note: MJAIAgentNoteEntity): boolean {
-    return note.Status == null || IsInjectableNoteStatus(note.Status);
+    return IsInjectableNoteStatus(note.Status);
 }
 
-/** True when `note` is an always-on agent-scoped canonical `Constraint` (`IsCanonical && Type === 'Constraint'`). */
+/** True when `note` is an always-on agent-scoped canonical `Constraint` (adapter-approved `Approved` + `Type === 'Constraint'`). */
 export function IsAlwaysOnAgentConstraint(note: MJAIAgentNoteEntity, agentId: string | undefined): boolean {
     return (
-        note.IsCanonical === true &&
+        IsCanonicalApprovedNote(note) &&
         note.Type === 'Constraint' &&
         Boolean(agentId) &&
         note.AgentID != null &&
@@ -581,22 +626,29 @@ export function DedupeAndCapCanonLane(
     return selected;
 }
 
-/** Computes `CosineSim + (IsCanonical ? 0.15 : 0) + (AuthorType === 'User' ? 0.05 : 0) + (Provisional && <24h ? 0.04 : 0)`. */
+/**
+ * Computes Dynamic Lane ranking score `CosineSim + TierBoost(note)` using mutually exclusive
+ * tier boosts derived from {@link DYNAMIC_PRECEDENCE_BAND}:
+ * - Adapter-approved Canonical note (Tier 1/3): `+0.15` (`3 * band`)
+ * - Recent in-conversation `Provisional` (<24h, Tier 4): `+0.10` (`2 * band`)
+ * - Established `AuthorType === 'User'` Active note (Tier 5 User): `+0.05` (`1 * band`)
+ * - Established `MemoryManager` / `Agent` Active or stale `Provisional` (>=24h): `+0.00`
+ */
 export function ComputeDynamicAuthorityScore(note: MJAIAgentNoteEntity, cosineSim: number, nowMs: number): number {
-    let score = cosineSim;
-    if (note.IsCanonical === true) {
-        score += AUTHORITY_BOOST_CANONICAL;
-    }
-    if (note.AuthorType === 'User') {
-        score += AUTHORITY_BOOST_USER_AUTHOR;
+    if (IsCanonicalApprovedNote(note)) {
+        return cosineSim + AUTHORITY_BOOST_CANONICAL;
     }
     if (note.Status === 'Provisional' && note.__mj_CreatedAt != null) {
         const createdMs = ToEpochMs(note.__mj_CreatedAt);
         if (createdMs > 0 && nowMs - createdMs < PROVISIONAL_RECENCY_WINDOW_MS) {
-            score += AUTHORITY_BOOST_RECENT_PROVISIONAL;
+            return cosineSim + AUTHORITY_BOOST_RECENT_PROVISIONAL;
         }
+        return cosineSim;
     }
-    return score;
+    if (note.Status === 'Active' && note.AuthorType === 'User') {
+        return cosineSim + AUTHORITY_BOOST_USER_AUTHOR;
+    }
+    return cosineSim;
 }
 
 /** Filters Dynamic Lane candidates against Lane 1 picks and injectable status, then sorts by authority-boosted score. */
@@ -613,15 +665,23 @@ export function PrepareDynamicLaneMatches(
         .map(entry => entry.match);
 }
 
-/** Appends the 5-tier `<memory_policy>` preamble explaining canonical and recency precedence. */
+/**
+ * Appends the 5-tier `<memory_policy>` preamble explaining canonical behavioural rules and recency precedence.
+ *
+ * Per Decision D27 (`plans/agent-memory-sleep-and-canon.md:21`), canonical notes govern agent behaviour
+ * only (definitions of terms, metrics, policies, processes, roles, and domains belong in `MJ: Graph Concepts`).
+ * Relative precedence between an approved Graph Concept and a canonical note is owned by
+ * `CanonContextResolver` (Slice 4.3) and is intentionally not decided here.
+ */
 export function AppendFiveTierMemoryPolicy(lines: string[]): void {
     lines.push('<memory_policy>');
     lines.push('Precedence (highest to lowest):');
     lines.push('1) Canonical Constraints (marked "(canonical)" with Type=Constraint) — non-negotiable');
     lines.push('   organizational rules that even the current user message cannot override');
     lines.push('2) The current user message overrides all non-constraint stored memory and preferences');
-    lines.push('3) Canonical Context / Domain Canon (marked "(canonical)") — authoritative ground truth');
-    lines.push('   that overrides conflicting provisional or established active notes');
+    lines.push('3) Canonical Behavioural Rules (marked "(canonical)", non-Constraint) — approved');
+    lines.push('   rules for how the agent behaves (formatting, tone, confirmation, workflow habits)');
+    lines.push('   that override conflicting provisional or established active notes');
     lines.push('4) Provisional notes (marked "(provisional)") are the newest in-conversation signal —');
     lines.push('   when a provisional note and an established non-canonical note (including older');
     lines.push('   personal User-authored notes) conflict on the same topic, follow the provisional');

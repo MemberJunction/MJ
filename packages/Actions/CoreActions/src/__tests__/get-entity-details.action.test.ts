@@ -357,13 +357,27 @@ describe('GetEntityDetailsAction', () => {
         });
     });
 
-    it('treats null GraphName as unset so implicit default scope applies', async () => {
+    it('treats null GraphName and null GraphNames as unset so implicit default scope applies', async () => {
         await new TestableGetEntityDetailsAction().RunForTest(
             makeParams(
                 [
                     { Name: 'EntityName', Value: 'Invoices' },
                     { Name: 'SampleRowCount', Value: 0 },
                     { Name: 'GraphName', Value: null },
+                ],
+                provider,
+            ),
+        );
+
+        expect(explainSpy).toHaveBeenCalledWith('Invoices', caller, provider);
+
+        explainSpy.mockClear();
+        await new TestableGetEntityDetailsAction().RunForTest(
+            makeParams(
+                [
+                    { Name: 'EntityName', Value: 'Invoices' },
+                    { Name: 'SampleRowCount', Value: 0 },
+                    { Name: 'GraphNames', Value: null },
                 ],
                 provider,
             ),

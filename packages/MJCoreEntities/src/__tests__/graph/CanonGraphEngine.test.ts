@@ -100,8 +100,10 @@ describe('CanonGraphEngine', () => {
             await GraphEngine.Instance.Config(true, analyst, provider);
             const service = CanonGraphEngine.Instance.AsExpansionService();
             expect(await service.ResolveSeeds('Open AR', ['MJ Canon'], analyst)).toEqual([]);
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst)).toBeNull();
-            expect((await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst, undefined, true))?.Concept.Label).toBe('Open AR');
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst)).Status).toBe('NoMatch');
+            const proposedRes = await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst, undefined, true);
+            expect(proposedRes.Status).toBe('Matched');
+            expect(proposedRes.Explanation?.Concept.Label).toBe('Open AR');
         });
 
         it('matches only on fields the caller and every reader may read, so a denied synonym is no oracle', async () => {
@@ -124,10 +126,13 @@ describe('CanonGraphEngine', () => {
     });
 
     describe('ExplainConcept', () => {
-        it('returns null for a concept the caller cannot read, though it is cached', async () => {
+        it('returns NoMatch for a concept the caller cannot read, though it is cached', async () => {
             await setup();
             provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${IDS.ConceptHidden}`];
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Executive Bonus Pool', analyst)).toBeNull();
+            const res = await CanonGraphEngine.Instance.ExplainConcept('Executive Bonus Pool', analyst);
+            expect(res.Status).toBe('NoMatch');
+            expect(res.Explanation).toBeNull();
+            expect(res.Candidates).toEqual([]);
         });
 
         it('takes the specification from the caller\'s own read, not the cache', async () => {
@@ -135,10 +140,11 @@ describe('CanonGraphEngine', () => {
             const concepts = provider.Rows['MJ: Graph Concepts'];
             // What this caller's read returns (field-level security blanked the specification).
             provider.Rows['MJ: Graph Concepts'] = concepts.map((c) => (c['ID'] === IDS.ConceptOpenAr ? { ...c, Specification: null } : c));
-            const explained = await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst);
-            expect(explained?.Concept.Label).toBe('Open AR');
-            expect(explained?.Specification).toBeNull();
-            expect(explained?.Synonyms).toContain('Unpaid Invoices');
+            const res = await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst);
+            expect(res.Status).toBe('Matched');
+            expect(res.Explanation?.Concept.Label).toBe('Open AR');
+            expect(res.Explanation?.Specification).toBeNull();
+            expect(res.Explanation?.Synonyms).toContain('Unpaid Invoices');
         });
     });
 

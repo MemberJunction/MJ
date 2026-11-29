@@ -31,7 +31,7 @@ import {
     QueryEngine,
     type CanonMemberEvaluation,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
@@ -372,18 +372,38 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     { EntityName: 'MJ: Dashboards', RecordID: dashboard.ID },
                 ];
 
+                const indexNodesByRecordId = <T extends { EntityName: string; RecordID: string }>(
+                    nodes: readonly T[],
+                ): UUIDMap<T[]> => {
+                    const map = new UUIDMap<T[]>();
+                    for (const n of nodes) {
+                        const list = map.Get(n.RecordID) ?? [];
+                        list.push(n);
+                        map.Set(n.RecordID, list);
+                    }
+                    return map;
+                };
+
                 // 3. Before edit: all 4 fingerprinted kinds appear in CanonContext with CanonState === 'Approved'
+                //    and RenderCanonDocument includes the approved query under Governed Ground-Truth Queries.
                 const initialContext = await CanonGraphEngine.Instance.CanonContext(
                     conceptToken,
                     { GraphName: canonGraphName, Depth: 2 },
                     ctx.User,
                     ctx.Provider,
                 );
+                const initialNodesById = indexNodesByRecordId(initialContext.Nodes);
                 for (const item of fingerprintedFixtures) {
-                    const found = initialContext.Nodes.find((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID);
+                    const found = (initialNodesById.Get(item.RecordID) ?? []).find((n) => n.EntityName === item.EntityName);
                     Assert(found != null, `Approved ${item.EntityName} must appear in CanonContext before definition edit`);
                     AssertEqual(found!.CanonState, 'Approved', `Initial ${item.EntityName} node CanonState must be Approved`);
                 }
+                const initialDoc = await CanonGraphEngine.Instance.RenderCanonDocument(ctx.User, {
+                    GraphName: canonGraphName,
+                    Question: conceptToken,
+                    Provider: ctx.Provider,
+                });
+                Assert(initialDoc.includes(query.Name), 'RenderCanonDocument must include approved query before edit');
 
                 // 4. Unratified definition edits after approval (keep Status/ApprovalStatus='Approved'): Approved -> Stale
                 reloadedApprovedQuery.SQL = editedSql;
@@ -413,7 +433,8 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 const staleEval = await queryAdapter.Evaluate(cachedEditedQuery, { Provider: ctx.Provider });
                 AssertEqual(staleEval.State, 'Stale', 'Edited query must evaluate to Stale without re-approval');
 
-                // All 4 stale kinds must disappear from CanonContext (primary graph ceiling is 'Hide') even if caller passes 'Show With Warning'
+                // All 4 stale kinds must disappear from CanonContext (primary graph ceiling is 'Hide') even if caller passes 'Show With Warning',
+                // and RenderCanonDocument must omit the stale query from Governed Ground-Truth Queries (Finding 46).
                 const staleHiddenContext = await CanonGraphEngine.Instance.CanonContext(
                     conceptToken,
                     { GraphName: canonGraphName, Depth: 2 },
@@ -426,16 +447,24 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     ctx.User,
                     ctx.Provider,
                 );
+                const staleHiddenById = indexNodesByRecordId(staleHiddenContext.Nodes);
+                const blockedCallerById = indexNodesByRecordId(blockedCallerOverrideContext.Nodes);
                 for (const item of fingerprintedFixtures) {
                     Assert(
-                        !staleHiddenContext.Nodes.some((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID),
+                        !(staleHiddenById.Get(item.RecordID) ?? []).some((n) => n.EntityName === item.EntityName),
                         `Stale ${item.EntityName} must disappear from CanonContext after unratified edit`,
                     );
                     Assert(
-                        !blockedCallerOverrideContext.Nodes.some((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID),
+                        !(blockedCallerById.Get(item.RecordID) ?? []).some((n) => n.EntityName === item.EntityName),
                         `D20 graph ceiling Hide must block caller Show With Warning for stale ${item.EntityName}`,
                     );
                 }
+                const staleDoc = await CanonGraphEngine.Instance.RenderCanonDocument(ctx.User, {
+                    GraphName: canonGraphName,
+                    Question: conceptToken,
+                    Provider: ctx.Provider,
+                });
+                Assert(!staleDoc.includes(query.Name), 'RenderCanonDocument must hide stale edited query under default Hide policy (Finding 46)');
 
                 // D20 'Show With Warning' on warnGraph surfaces CanonState='Stale', StaleWarning, and pre-edit Record Changes snapshot
                 const warnSubgraph = await GraphEngine.Instance.Subgraph(
@@ -445,7 +474,7 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     ctx.User,
                     ctx.Provider,
                 );
-                const staleWarnNode = warnSubgraph.Nodes.find((n) => n.EntityName === 'MJ: Queries' && n.RecordID === query.ID);
+                const staleWarnNode = warnSubgraph.Nodes.find((n) => n.EntityName === 'MJ: Queries' && UUIDsEqual(n.RecordID, query.ID));
                 Assert(staleWarnNode != null, 'D20 Show With Warning graph must surface stale query when caller omits override');
                 AssertEqual(staleWarnNode!.CanonState, 'Stale', 'Surfaced stale query node must report CanonState=Stale');
                 Assert(Boolean(staleWarnNode!.StaleWarning), 'Surfaced stale query node must include StaleWarning');
@@ -463,7 +492,7 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     ctx.Provider,
                 );
                 Assert(
-                    !callerTightenedSubgraph.Nodes.some((n) => n.EntityName === 'MJ: Queries' && n.RecordID === query.ID),
+                    !callerTightenedSubgraph.Nodes.some((n) => n.EntityName === 'MJ: Queries' && UUIDsEqual(n.RecordID, query.ID)),
                     'D20 Show With Warning graph must honor caller StaleMemberPolicy=Hide',
                 );
 
@@ -498,12 +527,19 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     ctx.User,
                     ctx.Provider,
                 );
+                const reapprovedById = indexNodesByRecordId(reapprovedContext.Nodes);
                 for (const item of fingerprintedFixtures) {
-                    const reapprovedNode = reapprovedContext.Nodes.find((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID);
+                    const reapprovedNode = (reapprovedById.Get(item.RecordID) ?? []).find((n) => n.EntityName === item.EntityName);
                     Assert(reapprovedNode != null, `Re-approved ${item.EntityName} must reappear in CanonContext`);
                     AssertEqual(reapprovedNode!.CanonState, 'Approved', `Re-approved ${item.EntityName} must report CanonState=Approved`);
                     Assert(reapprovedNode!.StaleWarning === undefined, `Re-approved ${item.EntityName} must not carry StaleWarning`);
                 }
+                const reapprovedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(ctx.User, {
+                    GraphName: canonGraphName,
+                    Question: conceptToken,
+                    Provider: ctx.Provider,
+                });
+                Assert(reapprovedDoc.includes(query.Name), 'RenderCanonDocument must restore re-approved query under Governed Ground-Truth Queries');
             } catch (err) {
                 failed = true;
                 throw err;

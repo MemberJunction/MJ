@@ -500,7 +500,44 @@ function extractDashboardFields(record: CanonMemberRecord): {
 // -----------------------------------------------------------------------------
 
 /**
- * Canon member adapter for `MJ: Actions` (`Status` + `Type` + `CodeApprovalStatus`).
+ * Minimal fields needed by {@link IsGeneratedOrRuntimeAction} (Decision D53).
+ */
+export interface ActionGenerationFields {
+    readonly Type?: MJActionEntity['Type'] | string | null;
+    readonly Code?: string | null;
+    readonly RuntimeActionConfiguration?: string | null;
+}
+
+/**
+ * Decision D53: single authoritative test for whether an `MJ: Actions` record counts as a
+ * generated/runtime action whose code requires explicit `CodeApprovalStatus === 'Approved'`
+ * before it can become a Canon member.
+ *
+ * Returns `true` when `Type` is `'Generated'` or `'Runtime'`, OR when the action carries
+ * stored generated `Code` or a `RuntimeActionConfiguration`. Flipping `Type` to `'Custom'`
+ * on an action that carries generated code or a runtime configuration never confers approval.
+ */
+export function IsGeneratedOrRuntimeAction(action: ActionGenerationFields): boolean {
+    if (action.Type === 'Generated' || action.Type === 'Runtime') {
+        return true;
+    }
+    if (typeof action.Code === 'string' && action.Code.trim().length > 0) {
+        return true;
+    }
+    if (typeof action.RuntimeActionConfiguration === 'string' && action.RuntimeActionConfiguration.trim().length > 0) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Canon member adapter for `MJ: Actions` (`Status` + `Type` + `Code` + `RuntimeActionConfiguration` + `CodeApprovalStatus`).
+ *
+ * Per Decision D53:
+ * - Hand-written `Custom` actions (no stored `Code` and no `RuntimeActionConfiguration`) are
+ *   `Approved` when `Status === 'Active'` (unless explicitly `CodeApprovalStatus === 'Rejected'`).
+ * - Generated/runtime actions (per {@link IsGeneratedOrRuntimeAction}) are `Approved` ONLY when
+ *   `Status === 'Active'` AND `CodeApprovalStatus === 'Approved'`, regardless of `Type`.
  */
 @RegisterClass(BaseCanonMemberAdapter, 'MJ: Actions')
 export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
@@ -509,12 +546,22 @@ export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
     }
 
     public override get RequiredFields(): readonly string[] {
-        return ['Status', 'Type', 'CodeApprovalStatus', 'CodeApprovedAt', 'CodeApprovedByUserID'];
+        return [
+            'Status',
+            'Type',
+            'Code',
+            'RuntimeActionConfiguration',
+            'CodeApprovalStatus',
+            'CodeApprovedAt',
+            'CodeApprovedByUserID',
+        ];
     }
 
     public override async Evaluate(record: CanonMemberRecord): Promise<CanonMemberEvaluation> {
         let status: string | null = null;
         let actionType: string | null = null;
+        let code: string | null = null;
+        let runtimeConfig: string | null = null;
         let codeApproval: string | null = null;
         let approvedAt: Date | null = null;
         let approvedBy: string | null = null;
@@ -522,12 +569,16 @@ export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
         if (record instanceof MJActionEntity) {
             status = record.Status ?? null;
             actionType = record.Type ?? null;
+            code = record.Code ?? null;
+            runtimeConfig = record.RuntimeActionConfiguration ?? null;
             codeApproval = record.CodeApprovalStatus ?? null;
             approvedAt = record.CodeApprovedAt ?? null;
             approvedBy = record.CodeApprovedByUserID ?? null;
         } else if (!(record instanceof BaseEntity) && !(record instanceof EntityAlternateBaseViewInfo)) {
             status = readString(record, 'Status');
             actionType = readString(record, 'Type');
+            code = readString(record, 'Code');
+            runtimeConfig = readString(record, 'RuntimeActionConfiguration');
             codeApproval = readString(record, 'CodeApprovalStatus');
             approvedAt = readDate(record, 'CodeApprovedAt');
             approvedBy = readString(record, 'CodeApprovedByUserID');
@@ -542,7 +593,12 @@ export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
         if (status !== 'Active') {
             return nonFingerprintedResult('Draft', approvedAt, approvedBy);
         }
-        if (actionType === 'Custom') {
+        const isGenerated = IsGeneratedOrRuntimeAction({
+            Type: actionType,
+            Code: code,
+            RuntimeActionConfiguration: runtimeConfig,
+        });
+        if (!isGenerated && actionType === 'Custom') {
             return nonFingerprintedResult(codeApproval === 'Rejected' ? 'Rejected' : 'Approved', approvedAt, approvedBy);
         }
         if (codeApproval === 'Approved') {
@@ -720,7 +776,30 @@ export class GraphEdgeCanonMemberAdapter extends BaseCanonMemberAdapter {
 }
 
 /**
- * Canon member adapter for `MJ: AI Agent Notes` (`Status`: Pending / Active / Provisional / Archived / Revoked).
+ * Server-only `ServerOperationScopeManager` operation key authorizing transitions of `IsCanonical`
+ * on `MJ: AI Agent Notes` prior to Wave 5's promotion path (Finding 41 / D54).
+ *
+ * Client CRUD boundaries mask every outer scope; `MJAIAgentNoteEntityServer` refuses client writes
+ * to `IsCanonical`, `CanonApprovedByUserID`, and `CanonApprovedAt` and stamps/clears the approval
+ * metadata exclusively on the server.
+ */
+export const AI_AGENT_NOTE_CANON_PROMOTION_OPERATION = 'Canon.AIAgentNote.PromoteOrDemote';
+
+/**
+ * Canon member adapter for `MJ: AI Agent Notes` (`Status`: Pending / Active / Provisional / Archived / Revoked,
+ * plus governed canonical approval columns `IsCanonical`, `CanonApprovedByUserID`, `CanonApprovedAt`).
+ *
+ * Confirmed Canon state mapping (Finding 41 / D54 — no additional schema column):
+ * - `Status === 'Active' && IsCanonical === true && CanonApprovedByUserID && CanonApprovedAt` -> `'Approved'`
+ * - `Status === 'Active' && IsCanonical === true` (missing approver/timestamp)                -> `'Proposed'`
+ * - `Status === 'Active' && IsCanonical !== true`                                             -> `'Draft'`
+ * - `Status === 'Pending' || Status === 'Provisional'`                                        -> `'Proposed'`
+ * - `Status === 'Archived'`                                                                   -> `'Deprecated'`
+ * - `Status === 'Revoked'`                                                                    -> `'Rejected'`
+ * - Any other / unknown status                                                                -> `'Draft'`
+ *
+ * Downstream Canon UI views (Waves 5-7) should render this mapped canonical note status clearly when
+ * viewing notes so stewards can distinguish approved canonical rules from pending/draft notes.
  */
 @RegisterClass(BaseCanonMemberAdapter, 'MJ: AI Agent Notes')
 export class AIAgentNoteCanonMemberAdapter extends BaseCanonMemberAdapter {
@@ -729,27 +808,44 @@ export class AIAgentNoteCanonMemberAdapter extends BaseCanonMemberAdapter {
     }
 
     public override get RequiredFields(): readonly string[] {
-        return ['Status', 'CanonApprovedAt', 'CanonApprovedByUserID'];
+        return ['Status', 'IsCanonical', 'CanonApprovedAt', 'CanonApprovedByUserID'];
     }
 
     public override async Evaluate(record: CanonMemberRecord): Promise<CanonMemberEvaluation> {
+        return this.EvaluateSync(record);
+    }
+
+    /**
+     * Synchronous evaluation for non-fingerprinted `MJ: AI Agent Notes` so both async selection
+     * and synchronous prompt-formatting call sites share one single source of truth (Finding 41).
+     */
+    public EvaluateSync(record: CanonMemberRecord): CanonMemberEvaluation {
         let status: string | null = null;
+        let isCanonical = false;
         let approvedAt: Date | null = null;
         let approvedBy: string | null = null;
 
         if (record instanceof MJAIAgentNoteEntity) {
             status = record.Status ?? null;
+            isCanonical = record.IsCanonical === true;
             approvedAt = record.CanonApprovedAt ?? null;
             approvedBy = record.CanonApprovedByUserID ?? null;
         } else if (!(record instanceof BaseEntity) && !(record instanceof EntityAlternateBaseViewInfo)) {
             status = readString(record, 'Status');
+            isCanonical = readBoolean(record, 'IsCanonical') === true;
             approvedAt = readDate(record, 'CanonApprovedAt');
             approvedBy = readString(record, 'CanonApprovedByUserID');
         }
 
         switch (status) {
             case 'Active':
-                return nonFingerprintedResult('Approved', approvedAt, approvedBy);
+                if (isCanonical && Boolean(approvedBy && approvedBy.trim().length > 0) && approvedAt != null) {
+                    return nonFingerprintedResult('Approved', approvedAt, approvedBy);
+                }
+                if (isCanonical) {
+                    return nonFingerprintedResult('Proposed', approvedAt, approvedBy);
+                }
+                return nonFingerprintedResult('Draft', approvedAt, approvedBy);
             case 'Pending':
             case 'Provisional':
                 return nonFingerprintedResult('Proposed', approvedAt, approvedBy);

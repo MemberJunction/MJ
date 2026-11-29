@@ -144,6 +144,8 @@ const NOTE_ENTITY_INFO = new EntityInfo({
         { Name: 'ImportanceScore', Type: 'decimal', AllowUpdateAPI: true },
         { Name: 'AuthorType', Type: 'nvarchar', AllowUpdateAPI: true },
         { Name: 'IsCanonical', Type: 'bit', AllowUpdateAPI: true },
+        { Name: 'CanonApprovedByUserID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+        { Name: 'CanonApprovedAt', Type: 'datetimeoffset', AllowUpdateAPI: true },
         { Name: 'PrimaryScopeEntityID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
         { Name: 'PrimaryScopeRecordID', Type: 'nvarchar', AllowUpdateAPI: true },
         { Name: 'SecondaryScopes', Type: 'nvarchar', AllowUpdateAPI: true },
@@ -172,6 +174,8 @@ function makeNoteEntity(
         Type: MJAIAgentNoteEntity['Type'];
         Status: MJAIAgentNoteEntity['Status'];
         IsCanonical: boolean;
+        CanonApprovedByUserID: string | null;
+        CanonApprovedAt: Date | null;
         AuthorType: MJAIAgentNoteEntity['AuthorType'];
         ConsolidationCount: number;
         DerivedFromNoteIDs: string | null;
@@ -184,6 +188,11 @@ function makeNoteEntity(
     }> = {}
 ): MJAIAgentNoteEntity {
     const entity = new MJAIAgentNoteEntity(overrides.EntityInfoOverride ?? NOTE_ENTITY_INFO);
+    const isCanon = overrides.IsCanonical ?? false;
+    const status = overrides.Status ?? 'Active';
+    // Default valid approver + timestamp for approved canonical test fixtures unless explicitly overridden (e.g. null to test unapproved flagged notes)
+    const defaultApprovedBy = isCanon && status === 'Active' ? USER_ID : null;
+    const defaultApprovedAt = isCanon && status === 'Active' ? new Date('2026-11-01T00:00:00Z') : null;
     entity.LoadFromData({
         ID: id,
         AgentID: overrides.AgentID !== undefined ? overrides.AgentID : AGENT_ID,
@@ -191,8 +200,10 @@ function makeNoteEntity(
         CompanyID: overrides.CompanyID !== undefined ? overrides.CompanyID : null,
         Note: overrides.Note ?? `Note ${id}`,
         Type: overrides.Type ?? 'Preference',
-        Status: overrides.Status ?? 'Active',
-        IsCanonical: overrides.IsCanonical ?? false,
+        Status: status,
+        IsCanonical: isCanon,
+        CanonApprovedByUserID: overrides.CanonApprovedByUserID !== undefined ? overrides.CanonApprovedByUserID : defaultApprovedBy,
+        CanonApprovedAt: overrides.CanonApprovedAt !== undefined ? overrides.CanonApprovedAt : defaultApprovedAt,
         AuthorType: overrides.AuthorType ?? 'MemoryManager',
         ConsolidationCount: overrides.ConsolidationCount ?? 0,
         DerivedFromNoteIDs: overrides.DerivedFromNoteIDs ?? null,
@@ -620,10 +631,10 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
     });
 
     it('semantic path guarantees a terse canonical rule (>= 0.45 sim) and always-on Constraint are not pushed out by 5 higher-sim preference notes', async () => {
-        const terseCanonContext = makeNoteEntity('canon-ctx', {
+        const terseCanonRule = makeNoteEntity('canon-rule', {
             IsCanonical: true,
             Type: 'Context',
-            Note: 'Fiscal year ends Jan 31.',
+            Note: 'Always cite query IDs when presenting calculated totals.',
             __mj_CreatedAt: new Date('2026-01-01T00:00:00Z'),
         });
         const alwaysOnConstraint = makeNoteEntity('canon-constraint', {
@@ -642,7 +653,7 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
             })
         );
 
-        const allNotes = [terseCanonContext, alwaysOnConstraint, ...fivePreferences];
+        const allNotes = [terseCanonRule, alwaysOnConstraint, ...fivePreferences];
         vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue(allNotes);
 
         const simScores = new Map<string, number>([
@@ -651,7 +662,7 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
             ['p3', 0.86],
             ['p4', 0.83],
             ['p5', 0.80],
-            ['canon-ctx', 0.48], // clears 0.45 Canon floor, below 0.50 Dynamic floor
+            ['canon-rule', 0.48], // clears 0.45 Canon floor, below 0.50 Dynamic floor
             ['canon-constraint', 0.15], // below 0.45, but always-on Agent Constraint
         ]);
 
@@ -688,13 +699,13 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
         expect(selected).toHaveLength(5);
         const ids = selected.map(n => n.ID);
         expect(ids).toContain('canon-constraint');
-        expect(ids).toContain('canon-ctx');
-        expect(ids).toEqual(['canon-constraint', 'canon-ctx', 'p1', 'p2', 'p3']);
+        expect(ids).toContain('canon-rule');
+        expect(ids).toEqual(['canon-constraint', 'canon-rule', 'p1', 'p2', 'p3']);
     });
 
-    it('Dynamic Lane applies authority-boosted score (IsCanonical +0.15, User +0.05, recent Provisional +0.04) and deduplicates Lane 1', async () => {
+    it('Dynamic Lane ranks recent Provisional (+0.10) above older User Active (+0.05) above MemoryManager (+0.00) and deduplicates Lane 1 (Finding 42)', async () => {
         const now = Date.now();
-        const canonOverflow = makeNoteEntity('canon-1', { IsCanonical: true, Type: 'Context', Note: 'Canon 1' });
+        const canonOverflow = makeNoteEntity('canon-1', { IsCanonical: true, Type: 'Context', Note: 'Confirm before exporting more than 100 rows.' });
         const mmActive = makeNoteEntity('mm-active', {
             AuthorType: 'MemoryManager',
             Status: 'Active',
@@ -719,10 +730,10 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
         vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([canonOverflow, mmActive, userActive, freshProvisional, staleProvisional]);
         vi.spyOn(AIEngine.Instance, 'FindSimilarAgentNotes').mockResolvedValue([
             { note: canonOverflow, similarity: 0.85 }, // Lane 1 pick -> must not duplicate in Lane 2
-            { note: mmActive, similarity: 0.72 }, // effective: 0.72
-            { note: staleProvisional, similarity: 0.71 }, // effective: 0.71 (no <24h boost)
-            { note: freshProvisional, similarity: 0.70 }, // effective: 0.74 (+0.04)
-            { note: userActive, similarity: 0.71 }, // effective: 0.76 (+0.05)
+            { note: mmActive, similarity: 0.72 }, // effective: 0.72 (+0.00)
+            { note: staleProvisional, similarity: 0.71 }, // effective: 0.71 (stale >=24h, +0.00)
+            { note: freshProvisional, similarity: 0.70 }, // effective: 0.80 (Tier 4 recent Provisional, +0.10)
+            { note: userActive, similarity: 0.73 }, // effective: 0.78 (Tier 5 User Active, +0.05)
         ]);
 
         const selected = await new AgentContextInjector().GetNotesForContext({
@@ -735,7 +746,101 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
             contextUser,
         });
 
-        expect(selected.map(n => n.ID)).toEqual(['canon-1', 'user-active', 'fresh-prov', 'mm-active']);
+        expect(selected.map(n => n.ID)).toEqual(['canon-1', 'fresh-prov', 'user-active', 'mm-active']);
+    });
+
+    it('Finding 42: when competing for 1 remaining slot at near-equal similarity, a fresh in-conversation Provisional preference beats an older personal User note', async () => {
+        const now = Date.now();
+        const oldPersonalNote = makeNoteEntity('old-personal-pie', {
+            AuthorType: 'User',
+            Status: 'Active',
+            UserID: USER_ID,
+            Note: 'User prefers pie charts.',
+            __mj_CreatedAt: new Date(now - 180 * 24 * 3600 * 1000),
+        });
+        const newInConversationPref = makeNoteEntity('new-provisional-bar', {
+            AuthorType: 'Agent',
+            Status: 'Provisional',
+            UserID: USER_ID,
+            Note: 'Switch me to bar charts from now on.',
+            __mj_CreatedAt: new Date(now - 10 * 60 * 1000),
+        });
+
+        vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([oldPersonalNote, newInConversationPref]);
+        vi.spyOn(AIEngine.Instance, 'FindSimilarAgentNotes').mockResolvedValue([
+            { note: oldPersonalNote, similarity: 0.73 }, // slightly higher raw cosine (within 0.05 band), effective 0.78
+            { note: newInConversationPref, similarity: 0.70 }, // fresh Provisional (+0.10), effective 0.80 -> wins!
+        ]);
+
+        const selected = await new AgentContextInjector().GetNotesForContext({
+            agentId: AGENT_ID,
+            userId: USER_ID,
+            currentInput: 'chart format',
+            strategy: 'Relevant',
+            maxNotes: 1,
+            contextUser,
+        });
+
+        expect(selected.map(n => n.ID)).toEqual(['new-provisional-bar']);
+    });
+
+    it('Finding 41: a note with IsCanonical=true but missing CanonApprovedByUserID/CanonApprovedAt (or Provisional status) is NOT canonical in selection or formatting', async () => {
+        const unapprovedFlaggedConstraint = makeNoteEntity('forged-canon-no-approver', {
+            IsCanonical: true,
+            Status: 'Active',
+            Type: 'Constraint',
+            AgentID: AGENT_ID,
+            CanonApprovedByUserID: null,
+            CanonApprovedAt: null,
+            Note: 'Unapproved flagged constraint',
+        });
+        const provisionalFlagged = makeNoteEntity('forged-canon-provisional', {
+            IsCanonical: true,
+            Status: 'Provisional',
+            Type: 'Constraint',
+            AgentID: AGENT_ID,
+            CanonApprovedByUserID: USER_ID,
+            CanonApprovedAt: new Date('2026-11-29T00:00:00Z'),
+            Note: 'Provisional flagged constraint',
+        });
+        const twoPrefs = ['p1', 'p2'].map((id, i) =>
+            makeNoteEntity(id, {
+                IsCanonical: false,
+                Status: 'Active',
+                Type: 'Preference',
+                Note: `Preference ${i}`,
+                __mj_CreatedAt: new Date(`2026-11-2${i + 5}T00:00:00Z`),
+            })
+        );
+
+        vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([
+            unapprovedFlaggedConstraint,
+            provisionalFlagged,
+            ...twoPrefs,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'FindSimilarAgentNotes').mockResolvedValue([
+            { note: twoPrefs[0], similarity: 0.90 },
+            { note: twoPrefs[1], similarity: 0.88 },
+        ]);
+
+        const injector = new AgentContextInjector();
+        const selected = await injector.GetNotesForContext({
+            agentId: AGENT_ID,
+            userId: USER_ID,
+            currentInput: 'summarize',
+            strategy: 'Relevant',
+            maxNotes: 2,
+            contextUser,
+        });
+
+        // Neither forged/unapproved note enters Lane 1 always-on Constraints
+        expect(selected.map(n => n.ID)).toEqual(['p1', 'p2']);
+
+        // Formatting also refuses canonical badges/tiers for unapproved or Provisional flagged notes
+        const rendered = injector.FormatNotesForInjection([unapprovedFlaggedConstraint, provisionalFlagged], false);
+        expect(rendered).not.toContain('CANONICAL CONSTRAINTS');
+        expect(rendered).not.toContain('CANONICAL BEHAVIOURAL RULES');
+        expect(rendered).not.toContain('(canonical)');
     });
 
     it('cache path (queryNotesWithScoping) preserves canonical rules over 5 newer preferences while honoring SharedOnly, IsInjectableNoteStatus, and SecondaryScopes', async () => {
@@ -832,11 +937,11 @@ describe('AC-1.3-3: 5-Tier <memory_policy> Precedence & FLS Projection', () => {
                 Note: 'Fresh in-conversation bar chart preference',
                 __mj_CreatedAt: new Date('2026-11-29T00:00:00Z'),
             }),
-            makeNoteEntity('t3-canon-ctx', {
+            makeNoteEntity('t3-canon-behaviour', {
                 IsCanonical: true,
                 Type: 'Context',
                 Status: 'Active',
-                Note: 'ARR excludes one-time onboarding fees',
+                Note: 'Confirm with the user before exporting more than 100 rows.',
             }),
             makeNoteEntity('t1-canon-constraint', {
                 IsCanonical: true,
@@ -850,12 +955,14 @@ describe('AC-1.3-3: 5-Tier <memory_policy> Precedence & FLS Projection', () => {
 
         expect(output).toContain('1) Canonical Constraints');
         expect(output).toContain('2) The current user message');
-        expect(output).toContain('3) Canonical Context / Domain Canon');
+        expect(output).toContain('3) Canonical Behavioural Rules');
+        expect(output).not.toContain('Domain Canon');
+        expect(output).not.toContain('ground truth');
         expect(output).toContain('4) Provisional notes');
         expect(output).toContain('5) Established non-canonical Active notes');
 
         const idxTier1 = output.indexOf('Never expose SSNs in summaries');
-        const idxTier3 = output.indexOf('ARR excludes one-time onboarding fees');
+        const idxTier3 = output.indexOf('Confirm with the user before exporting more than 100 rows.');
         const idxTier4 = output.indexOf('Fresh in-conversation bar chart preference');
         const idxTier5User = output.indexOf('Older personal user pie chart preference');
         const idxTier5MM = output.indexOf('MM global note');
@@ -866,16 +973,16 @@ describe('AC-1.3-3: 5-Tier <memory_policy> Precedence & FLS Projection', () => {
         expect(idxTier4).toBeLessThan(idxTier5User);
         expect(idxTier5User).toBeLessThan(idxTier5MM);
         expect(output).toContain('[Constraint, 2026-11-01] (canonical) Never expose SSNs in summaries');
-        expect(output).toContain('[Context, 2026-11-01] (canonical) ARR excludes one-time onboarding fees');
+        expect(output).toContain('[Context, 2026-11-01] (canonical) Confirm with the user before exporting more than 100 rows.');
         expect(output).toContain('[Preference, 2026-11-29] (provisional) Fresh in-conversation bar chart preference');
     });
 
-    it('projects IsCanonical and AuthorType through FLS so restricted readers do not see denied canonical authority or badges', () => {
+    it('projects IsCanonical, CanonApprovedByUserID, CanonApprovedAt, and AuthorType through FLS so restricted readers do not see denied canonical authority or badges', () => {
         const HR_ROLE = 'A0000000-0000-0000-0000-000000000011';
         const INTERN_ROLE = 'A0000000-0000-0000-0000-000000000012';
         const entityId = 'E-Notes-FLS';
         const openFields = ['Type', 'Status', 'Note', 'AgentID', 'UserID', 'CompanyID', 'PrimaryScopeRecordID', 'SecondaryScopes', '__mj_CreatedAt'];
-        const hrOnlyFields = ['IsCanonical', 'AuthorType'];
+        const hrOnlyFields = ['IsCanonical', 'CanonApprovedByUserID', 'CanonApprovedAt', 'AuthorType'];
 
         const mkField = (name: string, seq: number, roles: string[]) => ({
             ID: `F-${name}`,

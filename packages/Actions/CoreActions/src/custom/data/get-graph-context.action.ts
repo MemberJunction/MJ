@@ -312,10 +312,17 @@ export class GetGraphContextAction extends BaseAction {
         if (question) {
             await this.addTextSeeds(question, GetGraphContextAction.QUESTION_SEEDS, conceptSearch, params, result, pushSeed);
         }
+        const allConceptsById = IndexByUUID(GraphEngine.Instance.Concepts);
         const conceptsById = IndexByUUID(GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)));
         for (const item of ParseGraphActionItemList(rawSeeds)) {
             const record = ParseGraphRecordRef(item);
             if (record) {
+                if (record.EntityName.trim().toLowerCase() === 'mj: graph concepts') {
+                    const owning = allConceptsById.Get(record.RecordID);
+                    if (owning && !graphIds.Has(owning.GraphID)) {
+                        continue;
+                    }
+                }
                 pushSeed(record);
             } else if (typeof item === 'string' && item.trim()) {
                 const text = item.trim();

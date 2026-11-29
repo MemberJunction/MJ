@@ -344,4 +344,158 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
             edgeSpy.mockRestore();
         }
     });
+
+    it('hides an approved query whose SQL was edited after approval by default, restores it on re-approval, and warns under Show With Warning (Finding 46)', async () => {
+        const editedQuery = await MakeFakeApprovedQuery({
+            ID: IDS.QueryArAging,
+            Name: 'AR Aging',
+            CategoryPath: 'Finance/AR',
+            Description: 'Approved AR Aging description',
+            Status: 'Approved',
+            SQL: 'SELECT * FROM vwInvoicesOpen WHERE Balance > 0',
+            CanRunFor: () => true,
+        });
+        const cleanQuery = await MakeFakeApprovedQuery({
+            ID: IDS.QueryBaseInvoices,
+            Name: 'Base Invoices',
+            CategoryPath: 'Finance',
+            Description: 'Clean base query',
+            Status: 'Approved',
+            SQL: 'SELECT * FROM vwInvoices',
+            CanRunFor: () => true,
+        });
+        const approvedSnapshotJson = JSON.stringify({
+            ID: editedQuery.ID,
+            Name: editedQuery.Name,
+            Description: 'Approved AR Aging description',
+            Status: 'Approved',
+            SQL: editedQuery.SQL,
+            UsesTemplate: false,
+            ExternalDataSourceID: null,
+            ApprovedFingerprint: editedQuery.ApprovedFingerprint,
+            ApprovedAt: editedQuery.ApprovedAt,
+            ApprovedByUserID: editedQuery.ApprovedByUserID,
+        });
+
+        // Mutate SQL & Description after approval without re-stamping ApprovedFingerprint -> Stale
+        editedQuery.SQL = 'SELECT * FROM vwInvoicesOpen WHERE Balance > 999999 -- UNRATIFIED EDIT';
+        editedQuery.Description = 'UNRATIFIED EDITED DESCRIPTION';
+
+        const queries = [editedQuery, cleanQuery];
+        vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
+        vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => queries.find((x) => x.ID === id));
+
+        await setup({
+            'MJ: Graph Edges': [
+                StoredEdge(IDS.GraphCanon, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryArAging), NODE.Concept(IDS.ConceptOpenAr), 1.0),
+            ],
+            'MJ: Queries': [
+                {
+                    ID: editedQuery.ID,
+                    Name: editedQuery.Name,
+                    Description: editedQuery.Description,
+                    Status: 'Approved',
+                    SQL: editedQuery.SQL,
+                    UsesTemplate: false,
+                    ExternalDataSourceID: null,
+                    ApprovedFingerprint: editedQuery.ApprovedFingerprint,
+                    ApprovedAt: editedQuery.ApprovedAt,
+                    ApprovedByUserID: editedQuery.ApprovedByUserID,
+                },
+            ],
+            'MJ: Record Changes': [
+                {
+                    ID: 'rc-approved-ar-aging',
+                    EntityID: IDS.QueryMeta,
+                    RecordID: editedQuery.ID,
+                    Status: 'Complete',
+                    ChangedAt: '2026-11-01T12:00:00.000Z',
+                    FullRecordJSON: approvedSnapshotJson,
+                },
+            ],
+        });
+
+        // 1. Default graph StaleMemberPolicy ('Hide'): stale query MUST be hidden from Governed Ground-Truth Queries
+        const hiddenDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
+        expect(hiddenDoc).toContain('`Finance/Base Invoices`');
+        expect(hiddenDoc).not.toContain('`Finance/AR/AR Aging`');
+        expect(hiddenDoc).not.toContain('UNRATIFIED EDITED DESCRIPTION');
+
+        // 2. Caller cannot loosen a graph whose ceiling is 'Hide'
+        const attemptedLoosenDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
+            StaleMemberPolicy: 'Show With Warning',
+            Provider: provider,
+        });
+        expect(attemptedLoosenDoc).not.toContain('`Finance/AR/AR Aging`');
+
+        // 3. Graph configured with StaleMemberPolicy='Show With Warning': marks stale & never renders unratified edited description
+        await setup(
+            {
+                'MJ: Graphs': CanonMetadataRows()['MJ: Graphs'].map((g) =>
+                    g['ID'] === IDS.GraphCanon ? { ...g, StaleMemberPolicy: 'Show With Warning' } : g,
+                ),
+                'MJ: Graph Edges': [
+                    StoredEdge(IDS.GraphCanon, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryArAging), NODE.Concept(IDS.ConceptOpenAr), 1.0),
+                ],
+                'MJ: Queries': [
+                    {
+                        ID: editedQuery.ID,
+                        Name: editedQuery.Name,
+                        Description: editedQuery.Description,
+                        Status: 'Approved',
+                        SQL: editedQuery.SQL,
+                        UsesTemplate: false,
+                        ExternalDataSourceID: null,
+                        ApprovedFingerprint: editedQuery.ApprovedFingerprint,
+                        ApprovedAt: editedQuery.ApprovedAt,
+                        ApprovedByUserID: editedQuery.ApprovedByUserID,
+                    },
+                ],
+                'MJ: Record Changes': [
+                    {
+                        ID: 'rc-approved-ar-aging',
+                        EntityID: IDS.QueryMeta,
+                        RecordID: editedQuery.ID,
+                        Status: 'Complete',
+                        ChangedAt: '2026-11-01T12:00:00.000Z',
+                        FullRecordJSON: approvedSnapshotJson,
+                    },
+                ],
+            },
+            {
+                'MJ: Queries': { ReadRoles: 'all' },
+                'MJ: Record Changes': { ReadRoles: 'all' },
+            },
+        );
+        const warnedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
+        expect(warnedDoc).toContain('`Finance/AR/AR Aging`** [Stale — update pending review]');
+        expect(warnedDoc).not.toContain('UNRATIFIED EDITED DESCRIPTION');
+
+        // 4. Caller can tighten 'Show With Warning' back down to 'Hide'
+        const tightenedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
+            StaleMemberPolicy: 'Hide',
+            Provider: provider,
+        });
+        expect(tightenedDoc).not.toContain('`Finance/AR/AR Aging`');
+
+        // 5. Re-approving with updated fingerprint restores query cleanly under default 'Hide'
+        const reapproved = await MakeFakeApprovedQuery({
+            ID: IDS.QueryArAging,
+            Name: 'AR Aging',
+            CategoryPath: 'Finance/AR',
+            Description: 'Re-approved AR Aging description',
+            Status: 'Approved',
+            SQL: editedQuery.SQL,
+            CanRunFor: () => true,
+        });
+        vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue([reapproved, cleanQuery]);
+        await setup({
+            'MJ: Graph Edges': [
+                StoredEdge(IDS.GraphCanon, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryArAging), NODE.Concept(IDS.ConceptOpenAr), 1.0),
+            ],
+        });
+        const restoredDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
+        expect(restoredDoc).toContain('`Finance/AR/AR Aging`** — Re-approved AR Aging description');
+        expect(restoredDoc).not.toContain('[Stale');
+    });
 });

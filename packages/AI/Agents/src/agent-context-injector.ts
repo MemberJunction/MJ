@@ -11,6 +11,7 @@ import {
     AppendNoteInjectionLines,
     DedupeAndCapCanonLane,
     IsAlwaysOnAgentConstraint,
+    IsCanonicalApprovedNote,
     IsInjectableCandidateNote,
     MIN_CANON_SIMILARITY,
     MIN_DYNAMIC_SIMILARITY,
@@ -189,10 +190,11 @@ export class AgentContextInjector {
         }
         const config = params.rerankerConfig;
 
-        // Calculate candidates to fetch (more if reranking enabled)
+        // Calculate candidates to fetch (more if reranking enabled, and deep enough to absorb Lane 1 Canon picks)
+        const canonBudget = ResolveCanonBudget(params.maxNotes, params.maxCanonNotes);
         const fetchCount = config?.enabled
             ? params.maxNotes * config.retrievalMultiplier
-            : params.maxNotes;
+            : params.maxNotes + canonBudget;
 
         // Build scope pre-filter so FindNearest only returns scope-valid (and, under SharedOnly, shared) candidates
         const scopePreFilter = this.buildScopePreFilter<NoteEmbeddingMetadata>(params, m => m.noteEntity);
@@ -249,7 +251,7 @@ export class AgentContextInjector {
         }
 
         const cachedInScopeCanon = Array.isArray(AIEngine.Instance.AgentNotes)
-            ? this.filterNotesByScoping(AIEngine.Instance.AgentNotes, params).filter(n => n.IsCanonical === true)
+            ? this.filterNotesByScoping(AIEngine.Instance.AgentNotes, params).filter(n => IsCanonicalApprovedNote(n))
             : [];
 
         const alwaysOnCandidates: MJAIAgentNoteEntity[] = cachedInScopeCanon.filter(n =>
@@ -259,7 +261,9 @@ export class AgentContextInjector {
 
         if (cachedInScopeCanon.length > 0) {
             const canonPreFilter = (metadata: NoteEmbeddingMetadata): boolean =>
-                metadata.noteEntity?.IsCanonical === true && (!scopePreFilter || scopePreFilter(metadata));
+                metadata.noteEntity != null &&
+                IsCanonicalApprovedNote(metadata.noteEntity) &&
+                (!scopePreFilter || scopePreFilter(metadata));
             const canonVectorMatches = await AIEngine.Instance.FindSimilarAgentNotes(
                 params.currentInput!,
                 params.agentId,
@@ -270,14 +274,14 @@ export class AgentContextInjector {
                 canonPreFilter
             );
             for (const m of canonVectorMatches) {
-                if (m.note.IsCanonical === true && m.similarity >= MIN_CANON_SIMILARITY && IsInjectableCandidateNote(m.note)) {
+                if (IsCanonicalApprovedNote(m.note) && m.similarity >= MIN_CANON_SIMILARITY && IsInjectableCandidateNote(m.note)) {
                     simCandidates.push(m);
                 }
             }
         }
 
         for (const m of mainMatches) {
-            if (m.note.IsCanonical !== true || !IsInjectableCandidateNote(m.note)) continue;
+            if (!IsCanonicalApprovedNote(m.note) || !IsInjectableCandidateNote(m.note)) continue;
             if (IsAlwaysOnAgentConstraint(m.note, params.agentId)) {
                 alwaysOnCandidates.push(m.note);
             } else if (m.similarity >= MIN_CANON_SIMILARITY) {
@@ -487,7 +491,7 @@ export class AgentContextInjector {
         const noteTypes = AIEngine.Instance.AgentNoteTypes ?? [];
         const canonBudget = ResolveCanonBudget(params.maxNotes, params.maxCanonNotes);
         const canonSelected = canonBudget > 0
-            ? this.sortCanonNotesForScoping(filtered.filter(n => n.IsCanonical === true), params.strategy, noteTypes).slice(0, canonBudget)
+            ? this.sortCanonNotesForScoping(filtered.filter(n => IsCanonicalApprovedNote(n)), params.strategy, noteTypes).slice(0, canonBudget)
             : [];
 
         const remainingSlots = params.maxNotes - canonSelected.length;
@@ -877,10 +881,10 @@ export class AgentContextInjector {
             AppendFiveTierMemoryPolicy(lines);
         }
 
-        const canonicalConstraints = views.filter(n => n.IsCanonical === true && n.Type === 'Constraint');
-        const canonicalContext = views.filter(n => n.IsCanonical === true && n.Type !== 'Constraint');
-        const provisional = views.filter(n => n.IsCanonical !== true && n.Status === 'Provisional');
-        const established = SortTier5EstablishedNotes(views.filter(n => n.IsCanonical !== true && n.Status !== 'Provisional'));
+        const canonicalConstraints = views.filter(n => IsCanonicalApprovedNote(n) && n.Type === 'Constraint');
+        const canonicalBehavioural = views.filter(n => IsCanonicalApprovedNote(n) && n.Type !== 'Constraint');
+        const provisional = views.filter(n => !IsCanonicalApprovedNote(n) && n.Status === 'Provisional');
+        const established = SortTier5EstablishedNotes(views.filter(n => !IsCanonicalApprovedNote(n) && n.Status !== 'Provisional'));
 
         if (canonicalConstraints.length > 0) {
             lines.push(`🔒 CANONICAL CONSTRAINTS (${canonicalConstraints.length} — non-negotiable)`);
@@ -890,10 +894,10 @@ export class AgentContextInjector {
             }
         }
 
-        if (canonicalContext.length > 0) {
-            lines.push(`📘 CANONICAL CONTEXT (${canonicalContext.length} — authoritative canon)`);
+        if (canonicalBehavioural.length > 0) {
+            lines.push(`📘 CANONICAL BEHAVIOURAL RULES (${canonicalBehavioural.length} — approved behaviour)`);
             lines.push('');
-            for (const note of canonicalContext) {
+            for (const note of canonicalBehavioural) {
                 AppendNoteInjectionLines(lines, note, false, true);
             }
         }
@@ -923,7 +927,7 @@ export class AgentContextInjector {
         const views: NoteView[] = notes.map(n => ({
             Status: n.Status, Type: n.Type, Note: n.Note, __mj_CreatedAt: n.__mj_CreatedAt, AgentID: n.AgentID,
             UserID: n.UserID, CompanyID: n.CompanyID, PrimaryScopeRecordID: n.PrimaryScopeRecordID, SecondaryScopes: n.SecondaryScopes,
-            IsCanonical: n.IsCanonical, AuthorType: n.AuthorType,
+            IsCanonical: n.IsCanonical, CanonApprovedByUserID: n.CanonApprovedByUserID, CanonApprovedAt: n.CanonApprovedAt, AuthorType: n.AuthorType,
         }));
         return this.projectForReader(notes[0]?.EntityInfo, views, contextUser);
     }

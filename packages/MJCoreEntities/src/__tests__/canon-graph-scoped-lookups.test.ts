@@ -150,27 +150,80 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
             await setupProvider();
 
             const finance = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'Finance' });
-            expect(finance).not.toBeNull();
-            expect(finance?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
-            expect(finance?.Specification).toBe('Recognized invoice within 90 days');
-            expect(finance?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_FINANCE_ID)).toBe(true);
-            expect(finance?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(false);
+            expect(finance.Status).toBe('Matched');
+            expect(finance.Explanation).not.toBeNull();
+            expect(finance.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
+            expect(finance.Explanation?.GraphName).toBe('Finance');
+            expect(finance.Explanation?.GraphID).toBe(GRAPH_FINANCE_ID);
+            expect(finance.Explanation?.Specification).toBe('Recognized invoice within 90 days');
+            expect(finance.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_FINANCE_ID)).toBe(true);
+            expect(finance.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(false);
 
             const sales = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'Sales' });
-            expect(sales).not.toBeNull();
-            expect(sales?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
-            expect(sales?.Specification).toBe('Account with open CRM pipeline stage');
-            expect(sales?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(true);
-            expect(sales?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_FINANCE_ID)).toBe(false);
+            expect(sales.Status).toBe('Matched');
+            expect(sales.Explanation).not.toBeNull();
+            expect(sales.Explanation?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
+            expect(sales.Explanation?.GraphName).toBe('Sales');
+            expect(sales.Explanation?.GraphID).toBe(GRAPH_SALES_ID);
+            expect(sales.Explanation?.Specification).toBe('Account with open CRM pipeline stage');
+            expect(sales.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(true);
+            expect(sales.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_FINANCE_ID)).toBe(false);
 
             // Cross-graph ID lookup must fail closed when scoped to the other graph
-            expect(await CanonGraphEngine.Instance.ExplainConcept(CONCEPT_SALES_SHARED_ID, analyst, { GraphName: 'Finance' })).toBeNull();
+            expect((await CanonGraphEngine.Instance.ExplainConcept(CONCEPT_SALES_SHARED_ID, analyst, { GraphName: 'Finance' })).Status).toBe('NoMatch');
 
             // Unknown, inactive, or blank explicit graphs fail closed
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'NonExistentGraph' })).toBeNull();
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'Archived Canon' })).toBeNull();
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: '   ' })).toBeNull();
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphNames: [] })).toBeNull();
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'NonExistentGraph' })).Status).toBe('NoMatch');
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'Archived Canon' })).Status).toBe('NoMatch');
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: '   ' })).Status).toBe('NoMatch');
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphNames: [] })).Status).toBe('NoMatch');
+        });
+
+        it('D52: unscoped ExplainConcept with the same approved name in two graphs returns Ambiguous with every visible match and its graph, never silently picking one', async () => {
+            await setupProvider();
+
+            // Two graphs (Finance & Sales, neither MJ Canon), no graph given -> Ambiguous with BOTH
+            const ambiguous = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst);
+            expect(ambiguous.Status).toBe('Ambiguous');
+            expect(ambiguous.Explanation).toBeNull();
+            expect(ambiguous.Candidates).toHaveLength(2);
+            expect(ambiguous.Candidates.map((c) => ({ id: c.Node.RecordID, graph: c.GraphName }))).toEqual([
+                { id: CONCEPT_FIN_SHARED_ID, graph: 'Finance' },
+                { id: CONCEPT_SALES_SHARED_ID, graph: 'Sales' },
+            ]);
+
+            // Even if one of the graphs IS 'MJ Canon', unscoped lookup must NOT prefer MJ Canon silently
+            const canonConceptId = '77777777-7777-4777-8777-777777771299';
+            await setupProvider((rows) => {
+                rows['MJ: Graph Concepts'].push({
+                    ID: canonConceptId,
+                    GraphID: IDS.GraphCanon,
+                    Graph: 'MJ Canon',
+                    Name: 'Active Customer',
+                    Synonyms: null,
+                    Description: 'Primary Canon definition',
+                    Specification: 'Primary spec',
+                    AuthorityTier: 'BoardPolicy',
+                    ConceptType: 'Term',
+                    Status: 'Approved',
+                });
+            });
+            const threeWay = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst);
+            expect(threeWay.Status).toBe('Ambiguous');
+            expect(threeWay.Explanation).toBeNull();
+            expect(threeWay.Candidates).toHaveLength(3);
+            expect(threeWay.Candidates.map((c) => c.GraphName).sort()).toEqual(['Finance', 'MJ Canon', 'Sales']);
+
+            // D52 / D44: hiding Finance & MJ Canon from caller leaves 1 visible match -> Matched (NOT Ambiguous)
+            provider.HiddenFor[analyst.ID] = [
+                `MJ: Graph Concepts|${CONCEPT_FIN_SHARED_ID}`,
+                `MJ: Graph Concepts|${canonConceptId}`,
+            ];
+            const singleVisible = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst);
+            expect(singleVisible.Status).toBe('Matched');
+            expect(singleVisible.Explanation?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
+            expect(singleVisible.Explanation?.GraphName).toBe('Sales');
+            expect(singleVisible.Candidates).toEqual([]);
         });
 
         it('FindConcepts, ResolveConcepts, and ResolveGraphEndpoint isolate Graph A vs Graph B and fail closed on unknown/inactive graphs', async () => {
@@ -267,22 +320,34 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
     });
 
     describe('AC-1.2-2: No Draft/Proposed/unreadable shadowing & ExplainConcept backward compatibility', () => {
-        it('Draft and Proposed concepts appearing earlier in cache never shadow an Approved concept of the same name', async () => {
+        it('Draft and Proposed concepts in earlier graphs never shadow an Approved concept of the same name', async () => {
+            const draftGraphId = '11111111-1111-4111-8111-111111111204';
+            const proposedGraphId = '11111111-1111-4111-8111-111111111205';
             await setupProvider((rows) => {
+                // Respect UQ_GraphConcept_GraphID_Name: Draft and Proposed live in distinct active graphs
+                // placed BEFORE Finance in cached array order.
+                rows['MJ: Graphs'] = [
+                    { ID: draftGraphId, Name: 'Draft Canon', GraphTypeID: IDS.GraphTypeCanon, GraphType: 'Canon', LoadMode: 'Preload', Status: 'Active' },
+                    { ID: proposedGraphId, Name: 'Proposed Canon', GraphTypeID: IDS.GraphTypeCanon, GraphType: 'Canon', LoadMode: 'Preload', Status: 'Active' },
+                    ...rows['MJ: Graphs'],
+                ];
                 const approvedFinance = rows['MJ: Graph Concepts'].find((r) => r['ID'] === CONCEPT_FIN_SHARED_ID)!;
                 const draftEarlier: FakeRow = {
                     ...approvedFinance,
                     ID: CONCEPT_FIN_DRAFT_ID,
+                    GraphID: draftGraphId,
+                    Graph: 'Draft Canon',
                     Specification: 'DRAFT MUST NOT SHADOW',
                     Status: 'Draft',
                 };
                 const proposedEarlier: FakeRow = {
                     ...approvedFinance,
                     ID: CONCEPT_FIN_PROPOSED_ID,
+                    GraphID: proposedGraphId,
+                    Graph: 'Proposed Canon',
                     Specification: 'PROPOSED MUST NOT SHADOW APPROVED',
                     Status: 'Proposed',
                 };
-                // Place Draft and Proposed BEFORE Approved in cached array order
                 rows['MJ: Graph Concepts'] = [
                     draftEarlier,
                     proposedEarlier,
@@ -290,18 +355,21 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
                 ];
             });
 
+            const scope = ['Draft Canon', 'Proposed Canon', 'Finance'];
             // Default (includeProposed = false): skips Draft & Proposed, resolves Approved
-            const explainedDefault = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphName: 'Finance' });
-            expect(explainedDefault?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
-            expect(explainedDefault?.Specification).toBe('Recognized invoice within 90 days');
+            const explainedDefault = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, { GraphNames: scope });
+            expect(explainedDefault.Status).toBe('Matched');
+            expect(explainedDefault.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
+            expect(explainedDefault.Explanation?.Specification).toBe('Recognized invoice within 90 days');
 
             // With IncludeProposed = true: STILL prioritizes Approved over earlier Proposed
             const explainedWithProposed = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, {
-                GraphName: 'Finance',
+                GraphNames: scope,
                 IncludeProposed: true,
             });
-            expect(explainedWithProposed?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
-            expect(explainedWithProposed?.Specification).toBe('Recognized invoice within 90 days');
+            expect(explainedWithProposed.Status).toBe('Matched');
+            expect(explainedWithProposed.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
+            expect(explainedWithProposed.Explanation?.Specification).toBe('Recognized invoice within 90 days');
         });
 
         it('an unreadable Approved concept appearing earlier in cache never shadows a readable Approved concept, and forwards AudienceReaders + owning graph', async () => {
@@ -310,11 +378,12 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
                 rows['MJ: Graph Concepts'] = rows['MJ: Graph Concepts'].map((r) => ({ ...r, Graph: '' }));
             });
 
-            // Hide Finance's Active Customer from analyst -> unscoped lookup skips Finance's row and resolves Sales's readable Approved row
+            // Hide Finance's Active Customer from analyst -> unscoped lookup skips Finance's row and resolves Sales's readable Approved row (not ambiguous)
             provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${CONCEPT_FIN_SHARED_ID}`];
             const explained = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst);
-            expect(explained?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
-            expect(explained?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(true);
+            expect(explained.Status).toBe('Matched');
+            expect(explained.Explanation?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
+            expect(explained.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(true);
 
             // Reset analyst visibility, hide Finance's Active Customer from restrictedReader -> AudienceReaders skips Finance and resolves Sales
             provider.HiddenFor[analyst.ID] = [];
@@ -322,7 +391,8 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
             const withAudience = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, {
                 AudienceReaders: [restrictedReader],
             });
-            expect(withAudience?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
+            expect(withAudience.Status).toBe('Matched');
+            expect(withAudience.Explanation?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
 
             // AudienceReaders also propagates into Subgraph neighbor filtering
             provider.HiddenFor[restrictedReader.ID] = ['Accounts|sales-acct'];
@@ -330,12 +400,14 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
                 GraphName: 'Sales',
                 AudienceReaders: [restrictedReader],
             });
-            expect(neighborHiddenForReader?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
-            expect(neighborHiddenForReader?.Subgraph.Nodes.some((n) => n.RecordID === 'sales-acct')).toBe(false);
+            expect(neighborHiddenForReader.Status).toBe('Matched');
+            expect(neighborHiddenForReader.Explanation?.Concept.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
+            expect(neighborHiddenForReader.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === 'sales-acct')).toBe(false);
             const neighborVisibleAlone = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, {
                 GraphName: 'Sales',
             });
-            expect(neighborVisibleAlone?.Subgraph.Nodes.some((n) => n.RecordID === 'sales-acct')).toBe(true);
+            expect(neighborVisibleAlone.Status).toBe('Matched');
+            expect(neighborVisibleAlone.Explanation?.Subgraph.Nodes.some((n) => n.RecordID === 'sales-acct')).toBe(true);
         });
 
         it('preserves positional backward compatibility ExplainConcept(name, user, provider, includeProposed)', async () => {
@@ -352,12 +424,14 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
                 ];
             });
 
-            expect(await CanonGraphEngine.Instance.ExplainConcept('Proposed Only Metric', analyst, provider, false)).toBeNull();
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Proposed Only Metric', analyst, provider, false)).Status).toBe('NoMatch');
             const explained = await CanonGraphEngine.Instance.ExplainConcept('Proposed Only Metric', analyst, provider, true);
-            expect(explained?.Concept.RecordID).toBe(CONCEPT_FIN_PROPOSED_ID);
-            expect(explained?.Specification).toBe('Proposed formula');
+            expect(explained.Status).toBe('Matched');
+            expect(explained.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_PROPOSED_ID);
+            expect(explained.Explanation?.Specification).toBe('Proposed formula');
             // Expands in Finance (not primary MJ Canon)
-            expect(explained?.Concept.Label).toBe('Proposed Only Metric');
+            expect(explained.Explanation?.Concept.Label).toBe('Proposed Only Metric');
+            expect(explained.Explanation?.GraphName).toBe('Finance');
         });
     });
 

@@ -107,6 +107,34 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active semantic graph to read Canon context from. Defaults to \"MJ Canon\" when neither GraphName nor GraphNames is provided.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7A1C4E91-2B6D-4D3F-9A84-510C3F28B601"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active semantic graph names or IDs to read Canon context from (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7A1C4E91-2B6D-4D3F-9A84-510C3F28B602"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "SchemaName",
             "Type": "Output",
             "ValueType": "Scalar",

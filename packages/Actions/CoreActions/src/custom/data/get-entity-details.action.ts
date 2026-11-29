@@ -191,10 +191,10 @@ export class GetEntityDetailsAction extends BaseAction {
                     const rawGraphNames = GetGraphActionParam(params, "GraphNames");
                     const graphNames = ParseGraphActionStringList(rawGraphNames);
                     canonExplanation =
-                        graphName !== undefined || rawGraphNames !== undefined
+                        graphName !== undefined || rawGraphNames != null
                             ? await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, {
                                   ...(graphName !== undefined ? { GraphName: graphName } : {}),
-                                  ...(rawGraphNames !== undefined ? { GraphNames: graphNames ?? [] } : {}),
+                                  ...(rawGraphNames != null ? { GraphNames: graphNames ?? [] } : {}),
                                   Provider: params.Provider,
                               })
                             : await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, params.Provider);

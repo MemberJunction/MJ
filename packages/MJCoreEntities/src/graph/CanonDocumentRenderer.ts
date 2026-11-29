@@ -16,6 +16,14 @@ import {
     IsGraphConceptStatusVisible,
     NeutralGraphNodeLabel,
 } from './GraphEngine';
+import {
+    IsCanonStateAdmitted,
+    ResolveStaleMemberPolicy,
+    type StaleMemberPolicy,
+} from './canon-members/BaseCanonMemberAdapter';
+import { CanonMemberAdapterRegistry } from './canon-members/CanonMemberAdapterRegistry';
+import { LoadCoreCanonMemberAdapters } from './canon-members/CoreCanonMemberAdapters';
+import type { MJGraphEntity } from '../generated/entity_subclasses';
 
 const ENTITY_GRAPH_CONCEPTS = 'MJ: Graph Concepts';
 const ENTITY_GRAPH_EDGES = 'MJ: Graph Edges';
@@ -79,6 +87,8 @@ export interface CanonDocumentOptions {
     IncludeSpecifications?: boolean;
     /** Whether to include `Proposed` concepts and edges in addition to `Approved` (default `false`). */
     IncludeProposed?: boolean;
+    /** Optional D20 stale-member policy preference; may only tighten the graph's ceiling (`'Hide'` by default). */
+    StaleMemberPolicy?: StaleMemberPolicy;
     /** Additional principals who must also be able to see every rendered node (shared-room safety). */
     AudienceReaders?: readonly UserInfo[];
     /** Optional maximum character length of the returned document. */
@@ -156,9 +166,11 @@ export async function RenderCanonDocumentMarkdown(
         return '';
     }
 
+    LoadCoreCanonMemberAdapters();
     const principals: UserInfo[] = [user, ...(options.AudienceReaders ?? [])];
     const includeProposed = options.IncludeProposed === true;
     const includeSpecs = options.IncludeSpecifications !== false;
+    const effectiveStalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
     const entityFilterSet = options.EntityNames?.length
         ? new Set(options.EntityNames.map((n) => n.trim().toLowerCase()).filter(Boolean))
         : null;
@@ -181,9 +193,10 @@ export async function RenderCanonDocumentMarkdown(
         resolvedEdges = resolveEdgesFromSubgraph(subgraph);
         const conceptIDs = Array.from(scope.ConceptIDs);
         visibleConcepts = await readVisibleConcepts(
-            graph.ID,
+            graph,
             conceptIDs,
             includeProposed,
+            effectiveStalePolicy,
             user,
             principals,
             options.AudienceReaders,
@@ -197,18 +210,20 @@ export async function RenderCanonDocumentMarkdown(
             provider,
         );
         resolvedEdges = await resolveStoredEdgesForPrincipals(
-            graph.Name,
+            graph,
             storedRows,
             includeProposed,
+            effectiveStalePolicy,
             user,
             principals,
             options.AudienceReaders,
             provider,
         );
         visibleConcepts = await readVisibleConcepts(
-            graph.ID,
+            graph,
             null,
             includeProposed,
+            effectiveStalePolicy,
             user,
             principals,
             options.AudienceReaders,
@@ -239,10 +254,12 @@ export async function RenderCanonDocumentMarkdown(
         sections.push(conceptsSection);
     }
 
-    const abvSection = renderAlternateBaseViewsSection(
+    const abvSection = await renderAlternateBaseViewsSection(
         resolvedEdges,
         entityFilterSet,
         scope,
+        includeProposed,
+        effectiveStalePolicy,
         principals,
         provider,
     );
@@ -250,11 +267,17 @@ export async function RenderCanonDocumentMarkdown(
         sections.push(abvSection);
     }
 
-    const queriesSection = renderGovernedQueriesSection(
+    const queriesSection = await renderGovernedQueriesSection(
+        graph,
         resolvedEdges,
         entityFilterSet,
         scope,
+        includeProposed,
+        effectiveStalePolicy,
+        user,
         principals,
+        options.AudienceReaders,
+        provider,
     );
     if (queriesSection) {
         sections.push(queriesSection);
@@ -315,14 +338,16 @@ async function readGraphStoredEdgesAsPrincipals(
 }
 
 async function resolveStoredEdgesForPrincipals(
-    graphName: string,
+    graph: MJGraphEntity,
     rows: readonly StoredEdgeRow[],
     includeProposed: boolean,
+    stalePolicy: StaleMemberPolicy,
     user: UserInfo,
     principals: readonly UserInfo[],
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
 ): Promise<ResolvedEdge[]> {
+    const graphName = graph.Name;
     if (rows.length === 0) {
         return [];
     }
@@ -378,11 +403,15 @@ async function resolveStoredEdgesForPrincipals(
 
     const [visibleNodes, policyAllowedEdges] = await Promise.all([
         engine.FilterNodesForUser(refs, user, audienceReaders, {
+            Graph: graph,
             IncludeProposed: includeProposed,
+            StaleMemberPolicy: stalePolicy,
             Provider: provider,
         }),
         engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
+            Graph: graph,
             IncludeProposed: includeProposed,
+            StaleMemberPolicy: stalePolicy,
             Provider: provider,
         }),
     ]);
@@ -425,14 +454,16 @@ function resolveEdgesFromSubgraph(subgraph: GraphSubgraph): ResolvedEdge[] {
 }
 
 async function readVisibleConcepts(
-    graphID: string,
+    graph: MJGraphEntity,
     conceptIDs: readonly string[] | null,
     includeProposed: boolean,
+    stalePolicy: StaleMemberPolicy,
     user: UserInfo,
     principals: readonly UserInfo[],
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
 ): Promise<ConceptRow[]> {
+    const graphID = graph.ID;
     if (conceptIDs !== null && conceptIDs.length === 0) {
         return [];
     }
@@ -475,7 +506,9 @@ async function readVisibleConcepts(
 
     const refs: GraphNodeRef[] = candidates.map((c) => ({ EntityName: ENTITY_GRAPH_CONCEPTS, RecordID: c.ID }));
     const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, audienceReaders, {
+        Graph: graph,
         IncludeProposed: includeProposed,
+        StaleMemberPolicy: stalePolicy,
         Provider: provider,
     });
 
@@ -763,13 +796,16 @@ function indexArtifactConceptRoles(
     return bySourceID;
 }
 
-function renderAlternateBaseViewsSection(
+async function renderAlternateBaseViewsSection(
     edges: readonly ResolvedEdge[],
     entityFilterSet: ReadonlySet<string> | null,
     scope: RenderScope | null,
+    includeProposed: boolean,
+    stalePolicy: StaleMemberPolicy,
     principals: readonly UserInfo[],
     provider: IMetadataProvider,
-): string | null {
+): Promise<string | null> {
+    const abvAdapter = CanonMemberAdapterRegistry.Instance.GetAdapter(ENTITY_ALTERNATE_BASE_VIEWS);
     const entities = [...provider.Entities]
         .filter((e) => principals.every((p) => CanUserReadEntity(e, p)))
         .sort((a, b) => a.Name.localeCompare(b.Name));
@@ -786,11 +822,17 @@ function renderAlternateBaseViewsSection(
         if (entityFilterSet && !entityFilterSet.has(entity.Name.trim().toLowerCase())) {
             continue;
         }
-        const activeAbvs = [...(entity.AlternateBaseViews ?? [])]
-            .filter((v) => v.Status === 'Active')
-            .sort((a, b) => a.ViewName.localeCompare(b.ViewName));
+        const sortedAbvs = [...(entity.AlternateBaseViews ?? [])].sort((a, b) => a.ViewName.localeCompare(b.ViewName));
 
-        for (const abv of activeAbvs) {
+        for (const abv of sortedAbvs) {
+            if (abvAdapter) {
+                const evaluation = await abvAdapter.Evaluate(abv, { Provider: provider });
+                if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+                    continue;
+                }
+            } else if (abv.Status !== 'Active') {
+                continue;
+            }
             if (
                 scope &&
                 !scope.AbvIDs.Has(abv.ID) &&
@@ -813,12 +855,19 @@ function renderAlternateBaseViewsSection(
     return lines.length > 1 ? lines.join('\n') : null;
 }
 
-function renderGovernedQueriesSection(
+async function renderGovernedQueriesSection(
+    graph: MJGraphEntity,
     edges: readonly ResolvedEdge[],
     entityFilterSet: ReadonlySet<string> | null,
     scope: RenderScope | null,
+    includeProposed: boolean,
+    stalePolicy: StaleMemberPolicy,
+    user: UserInfo,
     principals: readonly UserInfo[],
-): string | null {
+    audienceReaders: readonly UserInfo[] | undefined,
+    provider: GraphDataProvider,
+): Promise<string | null> {
+    const queryAdapter = CanonMemberAdapterRegistry.Instance.GetAdapter(ENTITY_QUERIES);
     const queries = [...(QueryEngine.Instance.Queries ?? [])].sort((a, b) => {
         const pathA = a.CategoryPath ? `${a.CategoryPath}/${a.Name}` : a.Name;
         const pathB = b.CategoryPath ? `${b.CategoryPath}/${b.Name}` : b.Name;
@@ -847,12 +896,24 @@ function renderGovernedQueriesSection(
         new Set(['Measures', 'Defines']),
     );
 
-    const lines: string[] = ['## 4. Governed Ground-Truth Queries'];
+    const admittedQueries: Array<{
+        Query: (typeof queries)[number];
+        IsStale: boolean;
+        StaleWarning?: string;
+    }> = [];
+
     for (const query of queries) {
-        if (query.Status !== 'Approved') {
+        if (!principals.every((p) => query.UserCanRun(p).canRun)) {
             continue;
         }
-        if (!principals.every((p) => query.UserCanRun(p).canRun)) {
+        const evaluation = queryAdapter
+            ? await queryAdapter.Evaluate(query, { Provider: provider })
+            : null;
+        if (evaluation) {
+            if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+                continue;
+            }
+        } else if (query.Status !== 'Approved') {
             continue;
         }
 
@@ -870,7 +931,32 @@ function renderGovernedQueriesSection(
         ) {
             continue;
         }
+        admittedQueries.push({
+            Query: query,
+            IsStale: evaluation?.State === 'Stale',
+            StaleWarning: evaluation?.StaleWarning,
+        });
+    }
 
+    // For admitted Stale queries under 'Show With Warning', fetch FLS-projected pre-edit ApprovedSnapshots
+    // via GraphEngine so unratified edits are never presented as governed ground truth (D20 / Finding 46).
+    const staleQueryRefs: GraphNodeRef[] = admittedQueries
+        .filter((entry) => entry.IsStale)
+        .map((entry) => ({ EntityName: ENTITY_QUERIES, RecordID: entry.Query.ID }));
+    const staleQueryViews =
+        staleQueryRefs.length > 0
+            ? await GraphEngine.Instance.FilterNodesForUser(staleQueryRefs, user, audienceReaders, {
+                  Graph: graph,
+                  IncludeProposed: includeProposed,
+                  StaleMemberPolicy: stalePolicy,
+                  Provider: provider,
+              })
+            : null;
+
+    const lines: string[] = ['## 4. Governed Ground-Truth Queries'];
+    for (const entry of admittedQueries) {
+        const query = entry.Query;
+        const qEntities = queryEntitiesByQueryID.Get(query.ID) ?? [];
         const measuredConcepts = [...(rolesByQueryID.Get(query.ID) ?? [])].sort();
         const readTargets = qEntities
             .map((qe) => (qe.AlternateBaseView ? `${qe.Entity}.${qe.AlternateBaseView}` : qe.Entity || qe.EntityID))
@@ -882,8 +968,20 @@ function renderGovernedQueriesSection(
             .sort();
 
         const fullPath = query.CategoryPath ? `${query.CategoryPath}/${query.Name}` : query.Name;
-        const desc = query.Description?.trim() ? ` — ${query.Description.trim()}` : '';
-        lines.push(`- **\`${fullPath}\`**${desc}`);
+        if (entry.IsStale) {
+            const viewKey = GraphEngine.Instance.GetNodeKey({ EntityName: ENTITY_QUERIES, RecordID: query.ID });
+            const snapshot = staleQueryViews?.get(viewKey)?.ApprovedSnapshot;
+            const approvedDesc = typeof snapshot?.['Description'] === 'string' && snapshot['Description'].trim()
+                ? ` — ${snapshot['Description'].trim()}`
+                : '';
+            lines.push(`- **\`${fullPath}\`** [Stale — update pending review]${approvedDesc}`);
+            if (entry.StaleWarning) {
+                lines.push(`  - **Warning:** ${entry.StaleWarning}`);
+            }
+        } else {
+            const desc = query.Description?.trim() ? ` — ${query.Description.trim()}` : '';
+            lines.push(`- **\`${fullPath}\`**${desc}`);
+        }
         if (measuredConcepts.length > 0) {
             lines.push(`  - **Canon Role:** ${measuredConcepts.join('; ')}`);
         }

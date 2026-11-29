@@ -33,6 +33,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active graph names or IDs to traverse (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7A1C4E91-2B6D-4D3F-9A84-510C3F28B603"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Question",
             "Type": "Input",
             "ValueType": "Scalar",

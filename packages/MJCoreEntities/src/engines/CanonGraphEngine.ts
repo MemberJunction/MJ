@@ -44,11 +44,15 @@ const MAX_AMBIGUOUS_CANDIDATES = 5;
  */
 export type ConceptMatchKind = 'Exact' | 'Mention' | 'Partial' | 'Token';
 
-/** One concept that matched the text, with how and how well. */
+/** One concept that matched the text, with how, how well, and which graph owns it (D52). */
 export interface ConceptMatch {
     Node: GraphNodeView;
     Score: number;
     Kind: ConceptMatchKind;
+    /** Name of the owning active graph for this concept (D52). */
+    GraphName?: string;
+    /** ID of the owning active graph for this concept (D52). */
+    GraphID?: string;
 }
 
 /**
@@ -70,9 +74,9 @@ export interface ConceptResolution {
  * Classify visible concept matches (best first) into a {@link ConceptResolution}. Pure.
  *
  * Ambiguous when two or more concepts match the whole text exactly (a name or synonym shared by
- * several concepts), or when the best match is only `Partial` or `Token` and another concept scores
- * within {@link CONCEPT_AMBIGUITY_MARGIN} of it. A `Mention` is never ambiguous: a question that
- * names two concepts is asking about both.
+ * several concepts — returning every exact match per D52), or when the best match is only `Partial`
+ * or `Token` and another concept scores within {@link CONCEPT_AMBIGUITY_MARGIN} of it. A `Mention`
+ * is never ambiguous: a question that names two concepts is asking about both.
  */
 export function ClassifyConceptMatches(matches: readonly ConceptMatch[]): ConceptResolution {
     if (matches.length === 0) {
@@ -86,7 +90,8 @@ export function ClassifyConceptMatches(matches: readonly ConceptMatch[]): Concep
         tied = matches.filter((m) => m.Score >= top.Score - CONCEPT_AMBIGUITY_MARGIN);
     }
     if (tied.length >= 2) {
-        return { Status: 'Ambiguous', Matches: [...matches], Candidates: tied.slice(0, MAX_AMBIGUOUS_CANDIDATES) };
+        const candidates = top.Kind === 'Exact' ? tied : tied.slice(0, MAX_AMBIGUOUS_CANDIDATES);
+        return { Status: 'Ambiguous', Matches: [...matches], Candidates: candidates };
     }
     return { Status: 'Matched', Matches: [...matches], Candidates: [] };
 }
@@ -147,11 +152,28 @@ export interface CanonEntityExplanation {
  */
 export interface CanonConceptExplanation {
     Concept: GraphNodeView;
+    /** Owning active graph name for this concept (D52). */
+    GraphName: string;
+    /** Owning active graph ID for this concept (D52). */
+    GraphID: string;
     Specification: string | null;
     Synonyms: string[];
     AuthorityTier: string | null;
     ConceptType: string;
     Subgraph: GraphSubgraph;
+}
+
+/**
+ * Structured result of {@link CanonGraphEngine.ExplainConcept} (Decision D52).
+ *
+ * Reuses {@link ConceptResolution} (`Status: 'Matched' | 'Ambiguous' | 'NoMatch'`, `Matches`,
+ * `Candidates` — each carrying its owning `GraphName` and `GraphID`) and attaches `Explanation`
+ * when `Status === 'Matched'`. Never silently picks one concept when multiple visible concepts
+ * share the same name across graphs.
+ */
+export interface ExplainConceptResult extends ConceptResolution {
+    /** Detailed concept explanation when `Status === 'Matched'`; `null` when `'Ambiguous'` or `'NoMatch'`. */
+    Explanation: CanonConceptExplanation | null;
 }
 
 /** Options for {@link CanonGraphEngine.FindConcepts}. */
@@ -297,11 +319,18 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             IncludeProposed: includeProposed,
             Provider: effectiveProvider,
         });
+        const activeGraphsById = IndexByUUID(GraphEngine.Instance.Graphs.filter((g) => g.Status === 'Active'));
         const result: ConceptMatch[] = [];
         for (const s of scored) {
             const view = visible.get(FormatGraphNodeKey(conceptEntity.ID, s.Concept.ID));
             if (view) {
-                result.push({ Node: view, Score: s.Score, Kind: s.Kind });
+                const owningGraph = activeGraphsById.Get(s.Concept.GraphID);
+                result.push({
+                    Node: view,
+                    Score: s.Score,
+                    Kind: s.Kind,
+                    ...(owningGraph ? { GraphName: owningGraph.Name, GraphID: owningGraph.ID } : { GraphID: s.Concept.GraphID }),
+                });
             }
         }
         return result;
@@ -330,6 +359,12 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const entityName = endpoint.EntityName?.trim();
         const recordId = endpoint.RecordID?.trim();
         if (entityName && recordId) {
+            if (entityName.toLowerCase() === CONCEPT_ENTITY.toLowerCase()) {
+                const conceptRow = GraphEngine.Instance.Concepts.find((c) => UUIDsEqual(c.ID, recordId));
+                if (conceptRow && !UUIDsEqual(conceptRow.GraphID, graph.ID)) {
+                    return { Status: 'NotFound', Candidates: [] };
+                }
+            }
             return { Status: 'Resolved', Node: { EntityName: entityName, RecordID: recordId }, Candidates: [] };
         }
         const concept = endpoint.Concept?.trim();
@@ -528,55 +563,61 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     }
 
     /**
-     * Explain one `MJ: Graph Concepts` record by `Name` or `ID` with its 2-hop Canon neighborhood.
+     * Explain an `MJ: Graph Concepts` record by `Name` or `ID` with its 2-hop Canon neighborhood.
      *
-     * The concept is read AS THE CALLER (row-level and field-level security apply), so a concept the
-     * caller may not read returns `null`, and its specification and synonyms come from the caller's own
-     * read, never from the engine's cache. A concept that is not `Approved` (or `Proposed`, with
-     * `includeProposed`) returns `null` as well: it is not canon. Prioritizes `Approved` concepts
-     * over `Proposed`/`Draft`/unreadable rows so an earlier non-canon or hidden row never shadows an
-     * `Approved` one.
+     * Per Decision D52:
+     * - Returns a structured {@link ExplainConceptResult} (`Status: 'Matched' | 'Ambiguous' | 'NoMatch'`).
+     * - When multiple visible concepts at the highest status tier match `conceptNameOrId` (for
+     *   example the same `Approved` name in two active graphs with no graph specified), returns
+     *   `Status: 'Ambiguous'` with every visible match and its owning `GraphName` / `GraphID`,
+     *   never silently picking one or preferring `'MJ Canon'`.
+     * - Every candidate is checked AS THE CALLER and every `AudienceReaders` principal before
+     *   ambiguity is decided, so a hidden concept neither appears in `Candidates` nor makes a
+     *   single visible match look ambiguous (D44 / D52).
+     * - `Approved` concepts always outrank `Proposed` / `Draft` rows so an unratified row never
+     *   shadows an `Approved` one.
      */
     public async ExplainConcept(
         conceptNameOrId: string,
         user: UserInfo,
         optionsOrProvider?: ExplainConceptOptions | IMetadataProvider,
         includeProposed: boolean = false,
-    ): Promise<CanonConceptExplanation | null> {
+    ): Promise<ExplainConceptResult> {
+        const noMatch: ExplainConceptResult = { Status: 'NoMatch', Explanation: null, Matches: [], Candidates: [] };
         const trimmed = conceptNameOrId?.trim();
         if (!trimmed || !user) {
-            return null;
+            return noMatch;
         }
         const parsed = parseExplainConceptArgs(optionsOrProvider, includeProposed);
         const scope = resolveRequestedGraphScope(parsed.Options.GraphName, parsed.Options.GraphNames);
         if (scope.Explicit && scope.Names.length === 0) {
-            return null;
+            return noMatch;
         }
         if (!scope.Explicit && !(await GraphEngine.Instance.HasActiveCanonGraphs(user, parsed.Provider))) {
-            return null;
+            return noMatch;
         }
         await this.EnsureConfigured(user, parsed.Provider);
         const graphIDs = this.ResolveGraphIDs(scope.Explicit ? scope.Names : undefined);
         if (graphIDs.Size === 0) {
-            return null;
+            return noMatch;
         }
-        return this.explainFirstVisibleConcept(trimmed, user, graphIDs, scope.Explicit ? scope.Names : undefined, parsed);
+        return this.explainVisibleConcept(trimmed, user, graphIDs, parsed);
     }
 
-    private async explainFirstVisibleConcept(
+    private async explainVisibleConcept(
         trimmed: string,
         user: UserInfo,
         graphIDs: UUIDSet,
-        requestedGraphNames: readonly string[] | undefined,
         parsed: ParsedExplainConceptArgs,
-    ): Promise<CanonConceptExplanation | null> {
+    ): Promise<ExplainConceptResult> {
+        const noMatch: ExplainConceptResult = { Status: 'NoMatch', Explanation: null, Matches: [], Candidates: [] };
         const md = parsed.Provider ?? GraphEngine.Instance.ProviderToUse;
         const conceptEntity = md.EntityByName(CONCEPT_ENTITY);
         const principals = [user, ...(parsed.Options.AudienceReaders ?? [])];
         const canReadName = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'Name', principals);
-        const candidates = this.findPrioritizedConceptCandidates(trimmed, graphIDs, parsed.IncludeProposed, requestedGraphNames, canReadName);
+        const candidates = this.findMatchingConceptCandidates(trimmed, graphIDs, parsed.IncludeProposed, canReadName);
         if (candidates.length === 0) {
-            return null;
+            return noMatch;
         }
 
         const refs: GraphNodeRef[] = candidates.map((c) => ({ EntityName: CONCEPT_ENTITY, RecordID: c.ID }));
@@ -585,8 +626,16 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             Provider: parsed.Provider,
         });
         const activeGraphsById = IndexByUUID(GraphEngine.Instance.Graphs.filter((g) => g.Status === 'Active'));
+        const visibleCandidates: Array<{
+            Concept: MJGraphConceptEntity;
+            Detail: ConceptDetailRow;
+            View: GraphNodeView;
+            Graph: MJGraphEntity;
+        }> = [];
         for (const candidate of candidates) {
-            const nodeKey = conceptEntity ? FormatGraphNodeKey(conceptEntity.ID, candidate.ID) : GraphEngine.Instance.GetNodeKey({ EntityName: CONCEPT_ENTITY, RecordID: candidate.ID });
+            const nodeKey = conceptEntity
+                ? FormatGraphNodeKey(conceptEntity.ID, candidate.ID)
+                : GraphEngine.Instance.GetNodeKey({ EntityName: CONCEPT_ENTITY, RecordID: candidate.ID });
             const view = visible.get(nodeKey);
             const owningGraph = activeGraphsById.Get(candidate.GraphID);
             if (!view || !owningGraph) {
@@ -596,15 +645,59 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             if (!detail || !IsGraphConceptStatusVisible(detail.Status, parsed.IncludeProposed)) {
                 continue;
             }
-            return this.buildConceptExplanation(detail, view, owningGraph.Name, conceptEntity?.ID, conceptEntity?.Icon, principals, user, parsed);
+            visibleCandidates.push({ Concept: candidate, Detail: detail, View: view, Graph: owningGraph });
         }
-        return null;
+        if (visibleCandidates.length === 0) {
+            return noMatch;
+        }
+
+        // Exact ID match always wins over name matches; otherwise keep only the highest-priority
+        // visible status tier so a Draft/Proposed row never shadows or makes an Approved row ambiguous.
+        const exactIdMatches = visibleCandidates.filter((c) => UUIDsEqual(c.Concept.ID, trimmed));
+        const pool = exactIdMatches.length > 0 ? exactIdMatches : visibleCandidates;
+        const bestStatusPriority = Math.min(...pool.map((c) => conceptStatusPriority(c.Detail.Status)));
+        const topTier = pool.filter((c) => conceptStatusPriority(c.Detail.Status) === bestStatusPriority);
+
+        const conceptMatches: ConceptMatch[] = topTier.map((entry) => ({
+            Node: entry.View,
+            Score: 1.0,
+            Kind: 'Exact',
+            GraphName: entry.Graph.Name,
+            GraphID: entry.Graph.ID,
+        }));
+
+        if (topTier.length >= 2) {
+            return {
+                Status: 'Ambiguous',
+                Explanation: null,
+                Matches: conceptMatches,
+                Candidates: conceptMatches,
+            };
+        }
+
+        const single = topTier[0];
+        const explanation = await this.buildConceptExplanation(
+            single.Detail,
+            single.View,
+            single.Graph,
+            conceptEntity?.ID,
+            conceptEntity?.Icon,
+            principals,
+            user,
+            parsed,
+        );
+        return {
+            Status: 'Matched',
+            Explanation: explanation,
+            Matches: conceptMatches,
+            Candidates: [],
+        };
     }
 
     private async buildConceptExplanation(
         detail: ConceptDetailRow,
         view: GraphNodeView,
-        owningGraphName: string,
+        owningGraph: MJGraphEntity,
         conceptEntityId: string | undefined,
         conceptIcon: string | null | undefined,
         principals: readonly UserInfo[],
@@ -613,7 +706,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     ): Promise<CanonConceptExplanation> {
         const seed: GraphNodeRef = { EntityName: CONCEPT_ENTITY, RecordID: detail.ID };
         const subgraph = await GraphEngine.Instance.Subgraph(
-            owningGraphName,
+            owningGraph.Name,
             [seed],
             {
                 Depth: 2,
@@ -639,6 +732,8 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 Icon: conceptIcon ?? 'fa-solid fa-lightbulb',
                 Description: view.Description,
             },
+            GraphName: owningGraph.Name,
+            GraphID: owningGraph.ID,
             Specification: canReadSpec ? (detail.Specification ?? null) : null,
             Synonyms: canReadSynonyms ? parseSynonyms(detail.Synonyms) : [],
             AuthorityTier: canReadTier ? (detail.AuthorityTier ?? null) : null,
@@ -702,6 +797,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                         Depth: 2,
                         MaxNodes: 50,
                         IncludeProposed: options.IncludeProposed,
+                        StaleMemberPolicy: options.StaleMemberPolicy,
                         AudienceReaders: options.AudienceReaders,
                     },
                     user,
@@ -759,11 +855,10 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         return ids;
     }
 
-    private findPrioritizedConceptCandidates(
+    private findMatchingConceptCandidates(
         trimmed: string,
         graphIDs: UUIDSet,
         includeProposed: boolean,
-        requestedGraphNames: readonly string[] | undefined,
         canReadName: boolean,
     ): MJGraphConceptEntity[] {
         const lower = trimmed.toLowerCase();
@@ -776,39 +871,17 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (candidates.length <= 1) {
             return candidates;
         }
-        const graphRank = this.buildGraphRankMap(requestedGraphNames, graphIDs);
+        // Deterministic ordering with no graph-preference bias (D52).
         return [...candidates].sort((a, b) => {
             const aIdMatch = UUIDsEqual(a.ID, trimmed) ? 0 : 1;
             const bIdMatch = UUIDsEqual(b.ID, trimmed) ? 0 : 1;
             return (
                 aIdMatch - bIdMatch ||
                 conceptStatusPriority(a.Status) - conceptStatusPriority(b.Status) ||
-                (graphRank.get(a.GraphID.toLowerCase()) ?? Number.MAX_SAFE_INTEGER) -
-                    (graphRank.get(b.GraphID.toLowerCase()) ?? Number.MAX_SAFE_INTEGER) ||
                 a.Name.localeCompare(b.Name) ||
                 compareText(a.ID, b.ID)
             );
         });
-    }
-
-    private buildGraphRankMap(requestedGraphNames: readonly string[] | undefined, graphIDs: UUIDSet): Map<string, number> {
-        const ranks = new Map<string, number>();
-        if (requestedGraphNames && requestedGraphNames.length > 0) {
-            requestedGraphNames.forEach((name, idx) => {
-                const g = GraphEngine.Instance.GetGraph(name);
-                if (g && graphIDs.Has(g.ID) && !ranks.has(g.ID.toLowerCase())) {
-                    ranks.set(g.ID.toLowerCase(), idx);
-                }
-            });
-            return ranks;
-        }
-        const primaryName = this.ResolvePrimaryCanonGraphName().trim().toLowerCase();
-        for (const g of GraphEngine.Instance.Graphs) {
-            if (g.Status === 'Active' && graphIDs.Has(g.ID)) {
-                ranks.set(g.ID.toLowerCase(), g.Name.trim().toLowerCase() === primaryName ? 0 : 1);
-            }
-        }
-        return ranks;
     }
 
     private resolveActiveGraphNamesInOrder(requestedGraphNames: readonly string[], graphIDs: UUIDSet): string[] {

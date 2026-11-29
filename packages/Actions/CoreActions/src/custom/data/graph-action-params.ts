@@ -171,9 +171,23 @@ export function ParseGraphEndpoint(raw: unknown): GraphEndpointInput | undefined
     return undefined;
 }
 
-/** Ambiguous concept candidates as plain rows an agent can read and pick from. */
-export function DescribeConceptCandidates(candidates: readonly ConceptMatch[]): Array<{ Name: string; RecordID: string; Description: string | null; Score: number }> {
-    return candidates.map((c) => ({ Name: c.Node.Label, RecordID: c.Node.RecordID, Description: c.Node.Description, Score: c.Score }));
+/** Ambiguous concept candidates as plain rows an agent can read and pick from (includes owning graph per D52). */
+export function DescribeConceptCandidates(candidates: readonly ConceptMatch[]): Array<{
+    Name: string;
+    RecordID: string;
+    GraphName?: string;
+    GraphID?: string;
+    Description: string | null;
+    Score: number;
+}> {
+    return candidates.map((c) => ({
+        Name: c.Node.Label,
+        RecordID: c.Node.RecordID,
+        ...(c.GraphName ? { GraphName: c.GraphName } : {}),
+        ...(c.GraphID ? { GraphID: c.GraphID } : {}),
+        Description: c.Node.Description,
+        Score: c.Score,
+    }));
 }
 
 /** Set (or replace) the output parameter `name`. */

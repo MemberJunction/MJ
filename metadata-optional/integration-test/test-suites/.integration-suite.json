@@ -213,10 +213,6 @@
           },
           "primaryKey": {
             "ID": "C0A10700-F012-4A9E-B199-5017E0199001"
-          },
-          "sync": {
-            "lastModified": "2026-11-29T19:34:48.884Z",
-            "checksum": "26bac4fd0f0f76d1a7d7ac33bfd726499ac46627f03539e1a0056906675054de"
           }
         },
         {

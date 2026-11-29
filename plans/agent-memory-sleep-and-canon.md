@@ -384,6 +384,17 @@ To distinguish **ratified organizational Canon** from ordinary `Active` notes or
 
 When a note is promoted to Canon (`IsCanonical = 1`), its `ProtectionTier` is automatically locked to `'Immutable'` (or `'Protected'`) so NREM consolidation and Ebbinghaus decay never silently merge or archive ratified policy.
 
+**Server-only write governance & Canon state mapping (D54 / Finding 41):**
+- Prior to Wave 5's promotion path, `MJAIAgentNoteEntityServer` refuses any client save that sets or modifies `IsCanonical`, `CanonApprovedByUserID`, or `CanonApprovedAt`. Transitions of `IsCanonical` are permitted only inside a `ServerOperationScopeManager` scope (`AI_AGENT_NOTE_CANON_PROMOTION_OPERATION`), where the server stamps `CanonApprovedByUserID` and `CanonApprovedAt` on promotion to an `Active` note and clears both columns on demotion (`IsCanonical = 0`) or when `Status` leaves `'Active'`.
+- `AIAgentNoteCanonMemberAdapter` maps `MJ: AI Agent Notes` to `CanonState` without adding a new schema column:
+  - `Status === 'Active' && IsCanonical === true && CanonApprovedByUserID && CanonApprovedAt` → `'Approved'`
+  - `Status === 'Active' && IsCanonical === true` (missing approver or timestamp) → `'Proposed'`
+  - `Status === 'Active' && IsCanonical !== true` → `'Draft'`
+  - `Status === 'Pending' | 'Provisional'` → `'Proposed'`
+  - `Status === 'Archived'` → `'Deprecated'`
+  - `Status === 'Revoked'` → `'Rejected'`
+- Downstream Canon UI views (Waves 5–7) must render this mapped canonical note status clearly when viewing `MJ: AI Agent Notes` so users and stewards can distinguish ratified canonical rules from pending/draft active notes.
+
 ### 3.6 Context Items: `MJ: AI Agent Context Items` (`__mj.AIAgentContextItem`) — v1.2
 
 Every later phase depends on knowing **which items an agent execution was given and which it used**: the Evidence Ladder (§8.1 Rungs 0, 1, 2 and 4), the REM samplers, counterfactual replay corpus selection, the EMA graph-edge weights (§6.1 #5), decay and `ImportanceScore`, Self-Improvement Memory's observed effects (§9), and poisoning blast-radius queries. Today that record is the unread `memoryAttribution` JSON copied into each prompt step's `OutputData` (§2.4 #5), and realtime sessions keep no record at all. This table replaces it.

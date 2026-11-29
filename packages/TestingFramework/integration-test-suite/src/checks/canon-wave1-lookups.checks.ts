@@ -17,7 +17,9 @@ import { RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core'
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams, type ActionResult } from '@memberjunction/actions-base';
 import {
+    BaseGraphNodeAccessPolicy,
     CanonGraphEngine,
+    GraphAccessPolicyRegistry,
     GraphEngine,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
@@ -26,8 +28,11 @@ import {
     MJQueryEntity,
     MJUserEntity,
     QueryEngine,
+    type GraphAccessPolicyContext,
+    type GraphNodeAccessDecision,
+    type GraphPolicyNode,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
@@ -86,12 +91,13 @@ async function deleteRecordChangesForRecord(ctx: IntegrationCheckContext, entity
     );
 }
 
-async function deleteAuditAndActionLogs(
+async function deleteTrackedActionExecutionLogs(
     ctx: IntegrationCheckContext,
-    actionId: string,
-    graphIds: readonly string[],
-    startedAtIso: string,
+    executionLogIds: readonly string[],
 ): Promise<void> {
+    if (executionLogIds.length === 0) {
+        return;
+    }
     const p = getSqlProvider(ctx);
     if (typeof p.ExecuteSQL !== 'function') {
         return;
@@ -100,14 +106,35 @@ async function deleteAuditAndActionLogs(
     const schema = ctx.Schema || '__mj';
     const qIdent = (name: string) => (isPg ? `"${name}"` : `[${name}]`);
     const qTbl = (t: string) => (isPg ? `"${schema}"."${t}"` : `[${schema}].[${t}]`);
+    const uniqueIds = Array.from(new Set(executionLogIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+        return;
+    }
+    const quoted = uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    await execSql(ctx, `DELETE FROM ${qTbl('ActionExecutionLog')} WHERE ${qIdent('ID')} IN (${quoted})`);
+}
+
+async function deleteAuditLogsForCreatedGraphs(
+    ctx: IntegrationCheckContext,
+    graphIds: readonly string[],
+): Promise<void> {
+    if (graphIds.length === 0) {
+        return;
+    }
+    const graphsEntity = ctx.Provider.EntityByName('MJ: Graphs');
+    const p = getSqlProvider(ctx);
+    if (!graphsEntity || typeof p.ExecuteSQL !== 'function') {
+        return;
+    }
+    const isPg = p.PlatformKey === 'postgresql';
+    const schema = ctx.Schema || '__mj';
+    const qIdent = (name: string) => (isPg ? `"${name}"` : `[${name}]`);
+    const qTbl = (t: string) => (isPg ? `"${schema}"."${t}"` : `[${schema}].[${t}]`);
+    const quoted = graphIds.map((id) => `'${EscapeSQLString(id.toLowerCase())}'`).join(',');
     await execSql(
         ctx,
-        `DELETE FROM ${qTbl('ActionExecutionLog')} WHERE ${qIdent('ActionID')} = '${EscapeSQLString(actionId)}' AND ${qIdent('StartedAt')} >= '${EscapeSQLString(startedAtIso)}'`,
+        `DELETE FROM ${qTbl('AuditLog')} WHERE ${qIdent('EntityID')} = '${EscapeSQLString(graphsEntity.ID)}' AND LOWER(${qIdent('RecordID')}) IN (${quoted})`,
     );
-    if (graphIds.length > 0) {
-        const quoted = graphIds.map((id) => `'${EscapeSQLString(id.toLowerCase())}'`).join(',');
-        await execSql(ctx, `DELETE FROM ${qTbl('AuditLog')} WHERE LOWER(${qIdent('RecordID')}) IN (${quoted})`);
-    }
 }
 
 interface LookupSeedContext {
@@ -300,20 +327,44 @@ async function createThrowawayUser(ctx: IntegrationCheckContext, suffix: string,
     });
 }
 
+/**
+ * Runs an action the way an agent does (Finding 44): builds the input list strictly from the
+ * action's declared metadata `MJ: Action Params` (`Type === 'Input' || Type === 'Both'`). Any
+ * undeclared parameter name fails the check immediately rather than bypassing tool schema metadata.
+ * Also records `result.LogEntry?.ID` into `trackedExecutionLogIds` for surgical cleanup (Finding 45).
+ */
 async function runCoreAction(
     actionName: string,
     paramsList: Array<{ Name: string; Value: unknown }>,
     user: UserInfo,
     provider: IMetadataProvider,
+    trackedExecutionLogIds: string[],
 ): Promise<ActionResult> {
     const action = ActionEngineServer.Instance.Actions.find((a) => a.Name === actionName);
     Assert(action != null, `Seeded action '${actionName}' must exist`);
+    const declaredInputParams = ActionEngineServer.Instance.ActionParams.filter(
+        (p) => UUIDsEqual(p.ActionID, action!.ID) && (p.Type === 'Input' || p.Type === 'Both'),
+    );
+    const declaredByLower = new Map(declaredInputParams.map((p) => [p.Name.trim().toLowerCase(), p]));
+    const boundParams = paramsList.map((p) => {
+        const declared = declaredByLower.get(p.Name.trim().toLowerCase());
+        Assert(
+            declared != null,
+            `Action '${actionName}' does not declare input parameter '${p.Name}' in MJ: Action Params (Finding 44)`,
+        );
+        return { Name: declared!.Name, Value: p.Value, Type: 'Input' as const };
+    });
+
     const runParams = new RunActionParams();
     runParams.Action = action!;
     runParams.ContextUser = user;
     runParams.Provider = provider;
-    runParams.Params = paramsList.map((p) => ({ Name: p.Name, Value: p.Value, Type: 'Input' as const }));
-    return ActionEngineServer.Instance.RunAction(runParams);
+    runParams.Params = boundParams;
+    const result = await ActionEngineServer.Instance.RunAction(runParams);
+    if (result.LogEntry?.ID) {
+        trackedExecutionLogIds.push(result.LogEntry.ID);
+    }
+    return result;
 }
 
 export const CanonWave1LookupsChecks: NamedCheck[] = [
@@ -348,26 +399,82 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const expA = await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User, { GraphName: graphA.Name });
-                Assert(expA != null && UUIDsEqual(expA.Concept.RecordID, conceptA.ID), 'ExplainConcept(Graph A) must resolve strictly to Concept A');
-                AssertEqual(expA!.Specification, `Spec Alpha ${suffix}`, 'ExplainConcept(Graph A) must return Spec Alpha');
-                Assert(expA!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryA.ID)), 'ExplainConcept(Graph A) must include Query A');
-                Assert(!expA!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryB.ID)), 'ExplainConcept(Graph A) must NOT leak Query B');
+                AssertEqual(expA.Status, 'Matched', 'ExplainConcept(Graph A) must return Matched');
+                Assert(expA.Explanation != null && UUIDsEqual(expA.Explanation.Concept.RecordID, conceptA.ID), 'ExplainConcept(Graph A) must resolve strictly to Concept A');
+                AssertEqual(expA.Explanation!.GraphName, graphA.Name, 'ExplainConcept(Graph A) must report owning Graph A');
+                AssertEqual(expA.Explanation!.Specification, `Spec Alpha ${suffix}`, 'ExplainConcept(Graph A) must return Spec Alpha');
+                Assert(expA.Explanation!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryA.ID)), 'ExplainConcept(Graph A) must include Query A');
+                Assert(!expA.Explanation!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryB.ID)), 'ExplainConcept(Graph A) must NOT leak Query B');
 
                 const expB = await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User, { GraphName: graphB.Name });
-                Assert(expB != null && UUIDsEqual(expB.Concept.RecordID, conceptB.ID), 'ExplainConcept(Graph B) must resolve strictly to Concept B');
-                Assert(expB!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryB.ID)), 'ExplainConcept(Graph B) must include Query B');
-                Assert(!expB!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryA.ID)), 'ExplainConcept(Graph B) must NOT leak Query A');
+                AssertEqual(expB.Status, 'Matched', 'ExplainConcept(Graph B) must return Matched');
+                Assert(expB.Explanation != null && UUIDsEqual(expB.Explanation.Concept.RecordID, conceptB.ID), 'ExplainConcept(Graph B) must resolve strictly to Concept B');
+                AssertEqual(expB.Explanation!.GraphName, graphB.Name, 'ExplainConcept(Graph B) must report owning Graph B');
+                Assert(expB.Explanation!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryB.ID)), 'ExplainConcept(Graph B) must include Query B');
+                Assert(!expB.Explanation!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryA.ID)), 'ExplainConcept(Graph B) must NOT leak Query A');
 
+                // D52: unscoped ExplainConcept with the same approved name in two graphs (neither MJ Canon) returns Ambiguous with BOTH and their graphs
+                const expUnscopedAmbig = await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User);
+                AssertEqual(expUnscopedAmbig.Status, 'Ambiguous', 'D52: unscoped ExplainConcept across two active graphs must return Ambiguous');
+                AssertEqual(expUnscopedAmbig.Explanation, null, 'D52: Ambiguous ExplainConcept must not silently pick an explanation');
+                AssertEqual(expUnscopedAmbig.Candidates.length, 2, 'D52: Ambiguous ExplainConcept must return both matching concepts');
                 Assert(
-                    (await CanonGraphEngine.Instance.ExplainConcept(conceptB.ID, ctx.User, { GraphName: graphA.Name })) === null,
+                    expUnscopedAmbig.Candidates.some((c) => UUIDsEqual(c.Node.RecordID, conceptA.ID) && c.GraphName === graphA.Name),
+                    'D52: Ambiguous candidates must include Concept A with Graph A',
+                );
+                Assert(
+                    expUnscopedAmbig.Candidates.some((c) => UUIDsEqual(c.Node.RecordID, conceptB.ID) && c.GraphName === graphB.Name),
+                    'D52: Ambiguous candidates must include Concept B with Graph B',
+                );
+
+                // D52 / D44: when one of the two concepts is hidden from the caller/audience, unscoped ExplainConcept returns the single visible one (not Ambiguous)
+                const origGetNodePolicy = GraphAccessPolicyRegistry.GetNodePolicy;
+                class HideConceptAPolicy extends BaseGraphNodeAccessPolicy {
+                    public async FilterNodes(
+                        nodes: readonly GraphPolicyNode[],
+                        policyCtx: GraphAccessPolicyContext,
+                    ): Promise<Map<string, GraphNodeAccessDecision>> {
+                        const base = origGetNodePolicy.call(GraphAccessPolicyRegistry, 'MJ: Graph Concepts');
+                        const baseDecisions = base ? await base.FilterNodes(nodes, policyCtx) : new Map<string, GraphNodeAccessDecision>();
+                        const decisions = new Map<string, GraphNodeAccessDecision>();
+                        for (const node of nodes) {
+                            if (UUIDsEqual(node.Ref.RecordID, conceptA.ID)) {
+                                decisions.set(node.Key, 'Hidden');
+                            } else {
+                                decisions.set(node.Key, baseDecisions.get(node.Key) ?? 'Visible');
+                            }
+                        }
+                        return decisions;
+                    }
+                }
+                GraphAccessPolicyRegistry.GetNodePolicy = (entityName: string) =>
+                    entityName === 'MJ: Graph Concepts' ? new HideConceptAPolicy() : origGetNodePolicy.call(GraphAccessPolicyRegistry, entityName);
+                try {
+                    const expOneHidden = await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User);
+                    AssertEqual(expOneHidden.Status, 'Matched', 'D52: hiding one of two matching concepts must return Matched (not Ambiguous)');
+                    Assert(
+                        expOneHidden.Explanation != null && UUIDsEqual(expOneHidden.Explanation.Concept.RecordID, conceptB.ID),
+                        'D52: single visible match must resolve to Concept B',
+                    );
+                    AssertEqual(expOneHidden.Explanation!.GraphName, graphB.Name, 'D52: single visible match must report Graph B');
+                    AssertEqual(expOneHidden.Candidates.length, 0, 'D52: Matched ExplainConcept must have empty Candidates');
+                } finally {
+                    GraphAccessPolicyRegistry.GetNodePolicy = origGetNodePolicy;
+                }
+
+                AssertEqual(
+                    (await CanonGraphEngine.Instance.ExplainConcept(conceptB.ID, ctx.User, { GraphName: graphA.Name })).Status,
+                    'NoMatch',
                     'Cross-graph ConceptID lookup scoped to Graph A must fail closed',
                 );
-                Assert(
-                    (await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User, { GraphName: graphInactive.Name })) === null,
+                AssertEqual(
+                    (await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User, { GraphName: graphInactive.Name })).Status,
+                    'NoMatch',
                     'ExplainConcept on inactive graph must fail closed',
                 );
-                Assert(
-                    (await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User, { GraphName: `Unknown_${suffix}` })) === null,
+                AssertEqual(
+                    (await CanonGraphEngine.Instance.ExplainConcept(sharedName, ctx.User, { GraphName: `Unknown_${suffix}` })).Status,
+                    'NoMatch',
                     'ExplainConcept on unknown graph must fail closed',
                 );
 
@@ -464,45 +571,51 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
 
                 const shadowScope = [graphDraft.Name, graphProposed.Name, graphC.Name];
                 const expDefault = await CanonGraphEngine.Instance.ExplainConcept(shadowName, ctx.User, { GraphNames: shadowScope });
-                Assert(expDefault != null && UUIDsEqual(expDefault.Concept.RecordID, approvedConcept.ID), 'Draft must never shadow Approved');
-                AssertEqual(expDefault!.Specification, `APPROVED_SPEC_${suffix}`, 'ExplainConcept must return Approved spec');
+                AssertEqual(expDefault.Status, 'Matched', 'Draft must never shadow Approved');
+                Assert(expDefault.Explanation != null && UUIDsEqual(expDefault.Explanation.Concept.RecordID, approvedConcept.ID), 'Draft must never shadow Approved');
+                AssertEqual(expDefault.Explanation!.Specification, `APPROVED_SPEC_${suffix}`, 'ExplainConcept must return Approved spec');
 
                 const expIncludeProp = await CanonGraphEngine.Instance.ExplainConcept(shadowName, ctx.User, {
                     GraphNames: shadowScope,
                     IncludeProposed: true,
                 });
-                Assert(expIncludeProp != null && UUIDsEqual(expIncludeProp.Concept.RecordID, approvedConcept.ID), 'Proposed must never shadow Approved');
+                AssertEqual(expIncludeProp.Status, 'Matched', 'Proposed must never shadow Approved');
+                Assert(expIncludeProp.Explanation != null && UUIDsEqual(expIncludeProp.Explanation.Concept.RecordID, approvedConcept.ID), 'Proposed must never shadow Approved');
 
                 // Positional backward compat: (name, user, provider, includeProposed)
                 const proposedOnlyName = `ProposedOnly_${suffix}`;
                 const proposedOnly = await createConcept(ctx, seedCtx, graphC.ID, proposedOnlyName, `PROP_ONLY_${suffix}`, 'Proposed', cleanups);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-                Assert(
-                    (await CanonGraphEngine.Instance.ExplainConcept(proposedOnlyName, ctx.User, ctx.Provider, false)) === null,
-                    'Positional includeProposed=false must return null for Proposed concept',
+                AssertEqual(
+                    (await CanonGraphEngine.Instance.ExplainConcept(proposedOnlyName, ctx.User, ctx.Provider, false)).Status,
+                    'NoMatch',
+                    'Positional includeProposed=false must return NoMatch for Proposed concept',
                 );
                 const expPositional = await CanonGraphEngine.Instance.ExplainConcept(proposedOnlyName, ctx.User, ctx.Provider, true);
-                Assert(expPositional != null && UUIDsEqual(expPositional.Concept.RecordID, proposedOnly.ID), 'Positional includeProposed=true must resolve Proposed concept');
+                AssertEqual(expPositional.Status, 'Matched', 'Positional includeProposed=true must resolve Proposed concept');
+                Assert(expPositional.Explanation != null && UUIDsEqual(expPositional.Explanation.Concept.RecordID, proposedOnly.ID), 'Positional includeProposed=true must resolve Proposed concept');
 
-                // AudienceReaders enforcement: even when ctx.User is System, restrictedUser (no Read role) makes ExplainConcept fail closed (null)
+                // AudienceReaders enforcement: even when ctx.User is System, restrictedUser (no Read role) makes ExplainConcept fail closed (NoMatch)
                 const expDeniedAudience = await CanonGraphEngine.Instance.ExplainConcept(shadowName, ctx.User, {
                     GraphNames: [graphC.Name, graphD.Name],
                     AudienceReaders: [restrictedUser],
                 });
-                AssertEqual(expDeniedAudience, null, 'AudienceReaders without entity Read access must fail closed (null)');
+                AssertEqual(expDeniedAudience.Status, 'NoMatch', 'AudienceReaders without entity Read access must fail closed (NoMatch)');
+                AssertEqual(expDeniedAudience.Explanation, null, 'AudienceReaders without entity Read access must return null Explanation');
 
                 // When AudienceReaders can read Graph D's concept, ExplainConcept forwards matched owning graph D into Subgraph
                 const expOwningSubgraph = await CanonGraphEngine.Instance.ExplainConcept(tokenD, ctx.User, {
                     GraphNames: [graphC.Name, graphD.Name],
                     AudienceReaders: [ctx.User],
                 });
+                AssertEqual(expOwningSubgraph.Status, 'Matched', 'ExplainConcept must resolve conceptD across [graphC, graphD]');
                 Assert(
-                    expOwningSubgraph != null && UUIDsEqual(expOwningSubgraph.Concept.RecordID, conceptD.ID),
+                    expOwningSubgraph.Explanation != null && UUIDsEqual(expOwningSubgraph.Explanation.Concept.RecordID, conceptD.ID),
                     'ExplainConcept must resolve conceptD across [graphC, graphD]',
                 );
                 Assert(
-                    expOwningSubgraph!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryD.ID)) &&
-                        !expOwningSubgraph!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryC.ID)),
+                    expOwningSubgraph.Explanation!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryD.ID)) &&
+                        !expOwningSubgraph.Explanation!.Subgraph.Nodes.some((n) => UUIDsEqual(n.RecordID, queryC.ID)),
                     'ExplainConcept must expand Subgraph strictly inside matched owning graph D',
                 );
 
@@ -537,21 +650,40 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
             const cleanups: CleanupFn[] = [];
             const suffix = randomUUID().slice(0, 8);
             const sharedName = `ActionShared_${suffix}`;
-            const startedAtIso = new Date().toISOString();
             let failed = false;
             const createdGraphIds: string[] = [];
+            const trackedExecutionLogIds: string[] = [];
 
             try {
-                await ActionEngineServer.Instance.Config(false, ctx.User);
+                await ActionEngineServer.Instance.Config(true, ctx.User);
                 const getCtxAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Get Graph Context');
                 const findPathAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Find Graph Path');
                 const detailsAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Get Entity Details');
                 Assert(getCtxAction != null && findPathAction != null && detailsAction != null, 'All 3 CoreActions must be seeded');
 
+                // Finding 44: verify all 3 actions explicitly declare GraphName and GraphNames in MJ: Action Params metadata
+                const inputParamNamesByActionId = new UUIDMap<Set<string>>();
+                for (const p of ActionEngineServer.Instance.ActionParams) {
+                    if (p.Type !== 'Input' && p.Type !== 'Both') {
+                        continue;
+                    }
+                    let set = inputParamNamesByActionId.Get(p.ActionID);
+                    if (!set) {
+                        set = new Set<string>();
+                        inputParamNamesByActionId.Set(p.ActionID, set);
+                    }
+                    set.add(p.Name.trim().toLowerCase());
+                }
+                for (const action of [getCtxAction!, findPathAction!, detailsAction!]) {
+                    const inputParamNames = inputParamNamesByActionId.Get(action.ID) ?? new Set<string>();
+                    Assert(inputParamNames.has('graphname'), `Action '${action.Name}' must declare GraphName in MJ: Action Params`);
+                    Assert(inputParamNames.has('graphnames'), `Action '${action.Name}' must declare GraphNames in MJ: Action Params`);
+                }
+
+                // Finding 45: surgical cleanup by exact ActionExecutionLog IDs collected from RunAction + throwaway Graph IDs only
                 cleanups.push(async () => {
-                    await deleteAuditAndActionLogs(ctx, getCtxAction!.ID, createdGraphIds, startedAtIso);
-                    await deleteAuditAndActionLogs(ctx, findPathAction!.ID, createdGraphIds, startedAtIso);
-                    await deleteAuditAndActionLogs(ctx, detailsAction!.ID, createdGraphIds, startedAtIso);
+                    await deleteTrackedActionExecutionLogs(ctx, trackedExecutionLogIds);
+                    await deleteAuditLogsForCreatedGraphs(ctx, createdGraphIds);
                 });
 
                 const seedCtx = await loadLookupSeedContext(ctx, suffix, cleanups);
@@ -576,23 +708,30 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-                // 1. Get Graph Context scoped by GraphName and GraphNames
-                const ctxA = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: graphA.Name }, { Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider);
+                // 1. Get Graph Context scoped by GraphName and GraphNames (bound through declared MJ: Action Params)
+                const ctxA = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: graphA.Name }, { Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxA.ResultCode, 'SUCCESS', `Get Graph Context(Graph A) failed: ${ctxA.Message}`);
                 Assert(ctxA.Message?.includes(queryA.Name) === true && !ctxA.Message?.includes(queryB.Name), 'Get Graph Context(Graph A) must only include Graph A nodes');
 
-                const ctxMulti = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [graphA.Name, graphB.Name] }, { Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider);
+                const ctxMulti = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [graphA.Name, graphB.Name] }, { Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxMulti.ResultCode, 'AMBIGUOUS_CONCEPT', 'Get Graph Context across Graph A + B with shared name must return AMBIGUOUS_CONCEPT covering both');
                 Assert(ctxMulti.Message?.includes(queryA.Name) === true && ctxMulti.Message?.includes(queryB.Name) === true, 'Multi-graph Get Graph Context must expand each seed in its owning graph');
+                const candOut = ctxMulti.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value as Array<{ GraphName?: string; RecordID?: string }> | undefined;
+                Assert(
+                    Array.isArray(candOut) &&
+                        candOut.some((c) => c.GraphName === graphA.Name) &&
+                        candOut.some((c) => c.GraphName === graphB.Name),
+                    'D52: Get Graph Context AMBIGUOUS_CONCEPT Candidates must include owning GraphName for each match',
+                );
 
-                const ctxUnknown = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: `NoSuchGraph_${suffix}` }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider);
+                const ctxUnknown = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: `NoSuchGraph_${suffix}` }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxUnknown.ResultCode, 'GRAPH_NOT_FOUND', 'Get Graph Context must fail closed with GRAPH_NOT_FOUND');
 
                 for (const blankName of ['', '   ']) {
-                    const ctxBlank = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: blankName }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider);
+                    const ctxBlank = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: blankName }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                     AssertEqual(ctxBlank.ResultCode, 'GRAPH_NOT_FOUND', `Get Graph Context(GraphName=${JSON.stringify(blankName)}) must fail closed with GRAPH_NOT_FOUND`);
                 }
-                const ctxEmptyNames = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [] }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider);
+                const ctxEmptyNames = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [] }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxEmptyNames.ResultCode, 'GRAPH_NOT_FOUND', 'Get Graph Context(empty GraphNames) must fail closed with GRAPH_NOT_FOUND');
 
                 // 2. Find Graph Path scoped by GraphName and GraphNames
@@ -605,6 +744,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     ],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(pathB.ResultCode, 'SUCCESS', `Find Graph Path(Graph B) failed: ${pathB.Message}`);
                 const pathCross = await runCoreAction(
@@ -616,6 +756,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     ],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(pathCross.ResultCode, 'NO_PATH', 'Find Graph Path(Graph A -> Query B) must find NO_PATH');
 
@@ -635,6 +776,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                         ],
                         ctx.User,
                         ctx.Provider,
+                        trackedExecutionLogIds,
                     );
                     AssertEqual(
                         mixedPath.ResultCode,
@@ -653,6 +795,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                         ],
                         ctx.User,
                         ctx.Provider,
+                        trackedExecutionLogIds,
                     );
                     AssertEqual(
                         blankPath.ResultCode,
@@ -669,6 +812,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     ],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(
                     emptyNamesPath.ResultCode,
@@ -682,6 +826,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphName', Value: graphA.Name }],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(detA.ResultCode, 'SUCCESS', 'Get Entity Details(Graph A) must succeed');
                 Assert(detA.Message?.includes('## Canon Context') === true && detA.Message?.includes(sharedName) === true, 'Get Entity Details(Graph A) must include Graph A Canon Context');
@@ -692,6 +837,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphNames', Value: [graphB.Name] }],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(detB.ResultCode, 'SUCCESS', 'Get Entity Details(Graph B) must succeed');
                 Assert(detB.Message?.includes(onlyInBName) === true, 'Get Entity Details(Graph B) must include Graph B concept');
@@ -701,6 +847,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphName', Value: `NoSuchGraph_${suffix}` }],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(detUnknown.ResultCode, 'SUCCESS', 'Get Entity Details(unknown graph) still returns entity details');
                 Assert(detUnknown.Message?.includes('## Canon Context') === false, 'Get Entity Details(unknown graph) must fail closed with no Canon Context section');
@@ -710,6 +857,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphName', Value: '' }],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(detBlank.ResultCode, 'SUCCESS', 'Get Entity Details(blank GraphName) still returns entity details');
                 Assert(detBlank.Message?.includes('## Canon Context') === false, 'Get Entity Details(blank GraphName) must fail closed with no Canon Context section');
@@ -719,6 +867,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphName', Value: '   ' }],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(detWhitespace.ResultCode, 'SUCCESS', 'Get Entity Details(whitespace GraphName) still returns entity details');
                 Assert(detWhitespace.Message?.includes('## Canon Context') === false, 'Get Entity Details(whitespace GraphName) must fail closed with no Canon Context section');
@@ -728,6 +877,7 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphNames', Value: [] }],
                     ctx.User,
                     ctx.Provider,
+                    trackedExecutionLogIds,
                 );
                 AssertEqual(detEmptyGraphNames.ResultCode, 'SUCCESS', 'Get Entity Details(empty GraphNames) still returns entity details');
                 Assert(detEmptyGraphNames.Message?.includes('## Canon Context') === false, 'Get Entity Details(empty GraphNames) must fail closed with no Canon Context section');

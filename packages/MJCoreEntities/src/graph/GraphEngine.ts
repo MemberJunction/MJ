@@ -1844,6 +1844,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 fields.add('Description');
             }
         }
+        // Adapter-required fields (including approval fingerprints and definition columns).
+        // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
+        // the returned row omits that field, the recomputed fingerprint will not match
+        // `ApprovedFingerprint`, and the adapter classifies the approved member as `Stale` (hidden
+        // under the default `'Hide'` policy) rather than leaking unverified content.
         const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(bucket.Entity.Name);
         if (adapter) {
             for (const reqField of adapter.RequiredFields) {
@@ -1873,6 +1878,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
+        // Adapter-required fields (including approval fingerprints and definition columns).
+        // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
+        // the returned row omits that field, the recomputed fingerprint will not match
+        // `ApprovedFingerprint`, and the adapter classifies the approved member as `Stale` (hidden
+        // under the default `'Hide'` policy) rather than leaking unverified content.
         const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(bucket.Entity.Name);
         const rowByKey = new Map<string, GraphSnapshotRecord>();
         for (const row of rows) {
@@ -1975,13 +1985,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (entityIds.length === 0) {
             return [];
         }
+        const isPostgres = 'PlatformKey' in provider && (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
         const recordIdCandidates = new Set<string>();
         for (const view of staleViews) {
             const pkName = provider.EntityByName(view.EntityName)?.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
-            const normalizedId = view.RecordID.trim().toLowerCase();
-            if (normalizedId) {
-                recordIdCandidates.add(normalizedId);
-                recordIdCandidates.add(`${pkName.toLowerCase()}|${normalizedId}`);
+            const trimmedId = view.RecordID.trim();
+            if (trimmedId) {
+                const candidate = isPostgres ? trimmedId.toLowerCase() : trimmedId;
+                const pkPrefix = isPostgres ? pkName.toLowerCase() : pkName;
+                recordIdCandidates.add(candidate);
+                recordIdCandidates.add(`${pkPrefix}|${candidate}`);
             }
         }
         if (recordIdCandidates.size === 0) {
@@ -1991,12 +2004,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const recordIdFilter = Array.from(recordIdCandidates)
             .map((id) => `'${EscapeSQLString(id)}'`)
             .join(', ');
+        const recordIdExpr = isPostgres ? 'LOWER(RecordID)' : 'RecordID';
         const res = await RunView.FromMetadataProvider(provider).RunView<RecordChangeSnapshotRow>(
             {
                 EntityName: RECORD_CHANGES_ENTITY,
-                ExtraFilter: `EntityID IN (${entityFilter}) AND LOWER(RecordID) IN (${recordIdFilter}) AND Status = 'Complete' AND FullRecordJSON IS NOT NULL`,
+                ExtraFilter: `EntityID IN (${entityFilter}) AND ${recordIdExpr} IN (${recordIdFilter}) AND Status = 'Complete' AND FullRecordJSON IS NOT NULL`,
                 Fields: ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'Status', 'ChangedAt'],
                 OrderBy: 'ChangedAt DESC',
+                MaxRows: Math.max(25, staleViews.length * 10),
                 ResultType: 'simple',
             },
             caller,

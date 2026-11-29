@@ -37,6 +37,7 @@ import {
     GraphEdgeCanonMemberAdapter,
     GraphEngine,
     IsCanonStateAdmitted,
+    IsGeneratedOrRuntimeAction,
     LoadCoreCanonMemberAdapters,
     LoadGraphEdgeProviders,
     NeutralGraphNodeLabel,
@@ -379,11 +380,27 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect((await adapter.Evaluate({ ...baseRow, ApprovalStatus: null })).State).toBe('Draft');
         });
 
-        it('maps all 7 non-fingerprinted core entities across their lifecycle states', async () => {
+        it('maps all 7 non-fingerprinted core entities across their lifecycle states (including D53 action rule and Finding 41 note rule)', async () => {
+            // Decision D53: IsGeneratedOrRuntimeAction single test
+            expect(IsGeneratedOrRuntimeAction({ Type: 'Custom', Code: null, RuntimeActionConfiguration: null })).toBe(false);
+            expect(IsGeneratedOrRuntimeAction({ Type: 'Custom', Code: '   ', RuntimeActionConfiguration: '' })).toBe(false);
+            expect(IsGeneratedOrRuntimeAction({ Type: 'Generated', Code: null, RuntimeActionConfiguration: null })).toBe(true);
+            expect(IsGeneratedOrRuntimeAction({ Type: 'Runtime', Code: null, RuntimeActionConfiguration: null })).toBe(true);
+            expect(IsGeneratedOrRuntimeAction({ Type: 'Custom', Code: 'return { Success: true };', RuntimeActionConfiguration: null })).toBe(true);
+            expect(IsGeneratedOrRuntimeAction({ Type: 'Custom', Code: null, RuntimeActionConfiguration: '{"limits":{"maxMemoryMB":64}}' })).toBe(true);
+
             const actionAdapter = new ActionCanonMemberAdapter();
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', CodeApprovalStatus: 'Pending' })).State).toBe('Approved');
+            // Hand-written Custom action with no stored code or runtime config is a member when Active
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Pending' })).State).toBe('Approved');
+            // Generated action with pending code flipped to Type='Custom' is NOT a member (D53)
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: 'return 1;', RuntimeActionConfiguration: null, CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: '{"limits":{}}', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            // Generated/Runtime actions require CodeApprovalStatus === 'Approved'
             expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
             expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Runtime', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Runtime', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: 'return 1;', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
             expect((await actionAdapter.Evaluate({ Status: 'Disabled', Type: 'Generated', CodeApprovalStatus: 'Approved' })).State).toBe('Deprecated');
             expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', CodeApprovalStatus: 'Rejected' })).State).toBe('Rejected');
 
@@ -417,9 +434,17 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect((await edgeAdapter.Evaluate({ Status: 'Proposed' })).State).toBe('Proposed');
             expect((await edgeAdapter.Evaluate({ Status: 'Rejected' })).State).toBe('Rejected');
 
+            // Finding 41: AIAgentNoteCanonMemberAdapter requires Status='Active', IsCanonical=true, CanonApprovedByUserID, and CanonApprovedAt
             const noteAdapter = new AIAgentNoteCanonMemberAdapter();
-            expect((await noteAdapter.Evaluate({ Status: 'Active' })).State).toBe('Approved');
-            expect((await noteAdapter.Evaluate({ Status: 'Provisional' })).State).toBe('Proposed');
+            expect((await noteAdapter.Evaluate({
+                Status: 'Active',
+                IsCanonical: true,
+                CanonApprovedByUserID: 'u-steward',
+                CanonApprovedAt: '2026-11-29T00:00:00.000Z',
+            })).State).toBe('Approved');
+            expect((await noteAdapter.Evaluate({ Status: 'Active', IsCanonical: true, CanonApprovedByUserID: null, CanonApprovedAt: null })).State).toBe('Proposed');
+            expect((await noteAdapter.Evaluate({ Status: 'Active', IsCanonical: false })).State).toBe('Draft');
+            expect((await noteAdapter.Evaluate({ Status: 'Provisional', IsCanonical: true, CanonApprovedByUserID: 'u-steward', CanonApprovedAt: '2026-11-29T00:00:00.000Z' })).State).toBe('Proposed');
             expect((await noteAdapter.Evaluate({ Status: 'Archived' })).State).toBe('Deprecated');
             expect((await noteAdapter.Evaluate({ Status: 'Revoked' })).State).toBe('Rejected');
 
