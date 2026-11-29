@@ -106,5 +106,58 @@ describe('SandboxFrameConfig', () => {
       expect(html).toContain('https://cdn.example.com/theme.css');
       expect(html).toContain('mj-sandbox-root');
     });
+
+    it('generates an internal bootstrap nonce and updates script-src when ScriptNonce is omitted (CR-1)', () => {
+      const config = BuildSandboxFrameConfig();
+      expect(config.ContentSecurityPolicy).toContain("script-src 'none'");
+
+      const html = BuildSandboxSrcDocHtml({
+        ChannelId: 'chan-no-nonce',
+        Config: config,
+      });
+
+      const scriptMatch = html.match(/<script nonce="([0-9a-f]+)">/);
+      expect(scriptMatch).not.toBeNull();
+      const generatedNonce = scriptMatch![1];
+      expect(generatedNonce.length).toBe(32);
+      expect(html).toContain(`'nonce-${generatedNonce}'`);
+      expect(html).not.toContain("script-src 'none'");
+      expect(html).toContain("Type !== 'port-transfer'");
+      expect(html).toContain('"chan-no-nonce"');
+    });
+
+    it('includes independent BootstrapScriptNonce alongside caller ScriptNonce and ScriptOrigins', () => {
+      const callerNonce = 'caller-runtime-nonce';
+      const bootstrapNonce = 'boot-internal-nonce';
+      const config = BuildSandboxFrameConfig({
+        ScriptNonce: callerNonce,
+        BootstrapScriptNonce: bootstrapNonce,
+        ScriptOrigins: ['https://cdn.example.com'],
+      });
+
+      expect(config.ContentSecurityPolicy).toContain(`script-src 'nonce-${callerNonce}' 'nonce-${bootstrapNonce}' https://cdn.example.com`);
+
+      const html = BuildSandboxSrcDocHtml({
+        ChannelId: 'chan-dual-nonce',
+        Config: config,
+        ScriptNonce: callerNonce,
+        BootstrapScriptNonce: bootstrapNonce,
+      });
+
+      expect(html).toContain(`<script nonce="${bootstrapNonce}">`);
+      expect(html).not.toContain(`<script nonce="${callerNonce}">`);
+    });
+
+    it('omits bootstrap script when IncludeBootstrapScript is false', () => {
+      const config = BuildSandboxFrameConfig();
+      const html = BuildSandboxSrcDocHtml({
+        ChannelId: 'chan-custom-transport',
+        Config: config,
+        IncludeBootstrapScript: false,
+      });
+
+      expect(html).not.toContain('port-transfer');
+      expect(html).toContain("script-src 'none'");
+    });
   });
 });

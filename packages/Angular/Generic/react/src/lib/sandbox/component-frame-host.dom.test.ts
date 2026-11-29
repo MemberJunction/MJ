@@ -13,6 +13,8 @@ import {
   CreateReadyMessage,
   IsSandboxDestroyMessage,
   IsSandboxInitMessage,
+  MessagePortSandboxTransport,
+  SANDBOX_PROTOCOL_NAME,
   SANDBOX_PROTOCOL_VERSION,
   SandboxMessage,
   SandboxMessageHandler,
@@ -255,6 +257,125 @@ describe('ComponentFrameHost (DOM)', () => {
       const entities = capturedInit.Payload.EntityMetadata as Array<JsonObject>;
       expect(entities).toHaveLength(1);
       expect(entities[0]['Name']).toBe('MJ: Tasks');
+    }
+  });
+
+  it('connects default MessagePort RPC bridge with zero TransportFactory and zero FrameConfig (CR-1)', async () => {
+    const fixture = createFixture();
+    fixture.componentInstance.Component = buildTestSpec();
+    // Intentionally leave FrameConfig and TransportFactory undefined
+    fixture.detectChanges();
+
+    const channelId = fixture.componentInstance.GetActiveChannelId()!;
+    const iframe = fixture.componentInstance.GetFrameElement()!;
+    const frameConfig = fixture.componentInstance.ActiveFrameConfig!;
+
+    expect(channelId).toBeTruthy();
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frameConfig.BootstrapScriptNonce).toBeDefined();
+    expect(frameConfig.ContentSecurityPolicy).toContain(`script-src 'nonce-${frameConfig.BootstrapScriptNonce}'`);
+    expect(iframe.srcdoc).toContain(`<script nonce="${frameConfig.BootstrapScriptNonce}">`);
+    expect(iframe.srcdoc).toContain("Type !== 'port-transfer'");
+    expect(iframe.srcdoc).toContain(JSON.stringify(channelId));
+
+    const postMessageSpy = vi.fn<(message: JsonObject, targetOrigin: string, transfer: Transferable[]) => void>();
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: postMessageSpy },
+      configurable: true,
+    });
+
+    iframe.dispatchEvent(new Event('load'));
+
+    expect(postMessageSpy).toHaveBeenCalledTimes(1);
+    const [payload, targetOrigin, transferList] = postMessageSpy.mock.calls[0];
+    expect(payload['Protocol']).toBe(SANDBOX_PROTOCOL_NAME);
+    expect(payload['ChannelId']).toBe(channelId);
+    expect(payload['Type']).toBe('port-transfer');
+    expect(targetOrigin).toBe('*');
+    expect(transferList).toHaveLength(1);
+    expect(transferList[0]).toBeInstanceOf(MessagePort);
+
+    const transferredPort = transferList[0] as MessagePort;
+    const frameTransport = new MessagePortSandboxTransport(transferredPort, channelId);
+    const frameReceived: SandboxMessage[] = [];
+    frameTransport.Subscribe((msg) => frameReceived.push(msg));
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(frameReceived.some((msg) => IsSandboxInitMessage(msg))).toBe(true);
+
+    frameTransport.Send(
+      CreateReadyMessage(channelId, {
+        ProtocolVersion: SANDBOX_PROTOCOL_VERSION,
+        ComponentName: 'SandboxMetricCard',
+        InitialHeightPx: 220,
+      }),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.IsReady).toBe(true);
+    expect(fixture.componentInstance.FrameHeightPx).toBe(220);
+
+    frameTransport.Close();
+    fixture.destroy();
+  });
+
+  it('resolves MessagePort from doc.defaultView realm so cross-window Electron ports are not dropped from transferList (CR-2)', () => {
+    const injectedDoc = TestBed.inject(DOCUMENT);
+    const realView = injectedDoc.defaultView!;
+
+    class CrossRealmMessagePort {
+      public postMessage = vi.fn();
+      public addEventListener = vi.fn();
+      public removeEventListener = vi.fn();
+      public start = vi.fn();
+      public close = vi.fn();
+    }
+
+    class CrossRealmMessageChannel {
+      public port1 = new CrossRealmMessagePort();
+      public port2 = new CrossRealmMessagePort();
+    }
+
+    const crossRealmView = new Proxy(realView, {
+      get(target, prop) {
+        if (prop === 'MessageChannel') {
+          return CrossRealmMessageChannel;
+        }
+        if (prop === 'MessagePort') {
+          return CrossRealmMessagePort;
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const viewSpy = vi.spyOn(injectedDoc, 'defaultView', 'get').mockReturnValue(crossRealmView);
+    try {
+      const fixture = createFixture();
+      fixture.componentInstance.Component = buildTestSpec();
+      fixture.detectChanges();
+
+      const iframe = fixture.componentInstance.GetFrameElement()!;
+      const postMessageSpy = vi.fn<(message: JsonObject, targetOrigin: string, transfer: Transferable[]) => void>();
+      Object.defineProperty(iframe, 'contentWindow', {
+        value: { postMessage: postMessageSpy },
+        configurable: true,
+      });
+
+      iframe.dispatchEvent(new Event('load'));
+
+      expect(postMessageSpy).toHaveBeenCalledTimes(1);
+      const transferList = postMessageSpy.mock.calls[0][2];
+      expect(transferList).toHaveLength(1);
+      expect(transferList[0]).toBeInstanceOf(CrossRealmMessagePort);
+      expect(transferList[0] instanceof MessagePort).toBe(false);
+
+      fixture.destroy();
+    } finally {
+      viewSpy.mockRestore();
     }
   });
 });

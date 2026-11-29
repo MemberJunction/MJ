@@ -26,7 +26,7 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { resolveEntityRecordKey } from '@memberjunction/react-runtime';
 import { BridgeHostDispatcher, SandboxHostMetadataProvider, SandboxHostOperationExecutor } from './bridge-data-provider';
 import { ComponentAccessPolicy } from './component-access-policy';
-import { BuildSandboxFrameConfig, BuildSandboxSrcDocHtml, SandboxFrameConfig, SandboxFrameConfigOptions } from './sandbox-frame-config';
+import { BuildSandboxFrameConfig, BuildSandboxSrcDocHtml, GenerateSandboxNonce, SandboxFrameConfig, SandboxFrameConfigOptions } from './sandbox-frame-config';
 import {
   CreateDestroyMessage,
   CreateInitMessage,
@@ -58,8 +58,9 @@ export type SandboxTransportFactory = (channelId: string) => SandboxTransportAda
  */
 export const DEFAULT_SANDBOX_MIN_HEIGHT_PX = 160; // Default initial height (px) before frame ResizeObserver reports content height
 
-interface MessageChannelConstructorHost {
+interface MessageChannelRealmHost {
   MessageChannel?: new () => { port1: MessagePortLike; port2: MessagePortLike };
+  MessagePort?: typeof MessagePort;
 }
 
 /**
@@ -359,16 +360,13 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
     const channelId = this.generateChannelId();
     this.activeChannelId = channelId;
 
+    const useMessagePort = !this._transportFactory;
     let frameConfig: SandboxFrameConfig;
     let srcDoc: string;
     try {
-      frameConfig = BuildSandboxFrameConfig(this._frameConfigOptions);
-      srcDoc = BuildSandboxSrcDocHtml({
-        ChannelId: channelId,
-        Config: frameConfig,
-        ScriptNonce: this._frameConfigOptions?.ScriptNonce,
-        Title: this._component.title ?? this._component.name,
-      });
+      const built = this.buildFrameSetup(channelId, useMessagePort);
+      frameConfig = built.frameConfig;
+      srcDoc = built.srcDoc;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.recordError({ Code: 'FRAME_CONFIG_ERROR', Message: msg, Source: 'host', Recoverable: false });
@@ -431,7 +429,8 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
       if (portToTransfer && iframe.contentWindow) {
         // Target origin '*' is required when posting to a sandbox="allow-scripts" opaque ("null") origin;
         // subsequent RPC traffic stays strictly scoped to the transferred MessagePort.
-        const transferList: Transferable[] = typeof MessagePort !== 'undefined' && portToTransfer instanceof MessagePort ? [portToTransfer] : [];
+        const messagePortCtor = this.resolveMessagePortConstructor();
+        const transferList: Transferable[] = messagePortCtor && portToTransfer instanceof messagePortCtor ? [portToTransfer] : [];
         iframe.contentWindow.postMessage(
           {
             Protocol: SANDBOX_PROTOCOL_NAME,
@@ -588,9 +587,37 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
     return `mj-sandbox-${ComponentFrameHost.nextChannelSequence}-${Date.now()}`;
   }
 
+  private buildFrameSetup(channelId: string, useMessagePort: boolean): { frameConfig: SandboxFrameConfig; srcDoc: string } {
+    const bootstrapNonce = useMessagePort ? GenerateSandboxNonce(this.doc.defaultView?.crypto) : undefined;
+    const frameConfigOptions: SandboxFrameConfigOptions = {
+      ...this._frameConfigOptions,
+      ...(bootstrapNonce ? { BootstrapScriptNonce: bootstrapNonce } : {}),
+    };
+    const frameConfig = BuildSandboxFrameConfig(frameConfigOptions);
+    const srcDoc = BuildSandboxSrcDocHtml({
+      ChannelId: channelId,
+      Config: frameConfig,
+      ScriptNonce: this._frameConfigOptions?.ScriptNonce,
+      BootstrapScriptNonce: bootstrapNonce,
+      IncludeBootstrapScript: useMessagePort,
+      Title: this._component?.title ?? this._component?.name,
+    });
+    return { frameConfig, srcDoc };
+  }
+
+  private getRealmHost(): MessageChannelRealmHost | null {
+    return this.doc.defaultView as (Window & MessageChannelRealmHost) | null;
+  }
+
+  private resolveMessagePortConstructor(): typeof MessagePort | undefined {
+    const viewHost = this.getRealmHost();
+    const portCtor = viewHost?.MessagePort ?? (globalThis as MessageChannelRealmHost).MessagePort;
+    return typeof portCtor === 'function' ? portCtor : undefined;
+  }
+
   private createMessageChannel(): { port1: MessagePortLike; port2: MessagePortLike } {
-    const viewHost = this.doc.defaultView as (Window & MessageChannelConstructorHost) | null;
-    const ChannelCtor = viewHost?.MessageChannel ?? (globalThis as MessageChannelConstructorHost).MessageChannel;
+    const viewHost = this.getRealmHost();
+    const ChannelCtor = viewHost?.MessageChannel ?? (globalThis as MessageChannelRealmHost).MessageChannel;
     if (typeof ChannelCtor !== 'function') {
       throw new Error('MessageChannel is unavailable in this host environment.');
     }

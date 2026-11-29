@@ -37,7 +37,7 @@ Wave S1-Sandbox introduces an opt-in, defense-in-depth opaque-origin execution h
 |---|---|
 | `sandbox-protocol.ts` | `SANDBOX_PROTOCOL_VERSION`, `SandboxMessage`, `ValidateSandboxMessage`, discriminated guards, `MessagePortSandboxTransport`, `WebViewSandboxTransport` |
 | `component-access-policy.ts` | `ComponentAccessPolicy`, `ComponentAccessPolicyError`, `AccessPolicyDecision` |
-| `sandbox-frame-config.ts` | `REQUIRED_SANDBOX_ATTRIBUTE`, `ResolveSandboxAttribute`, `ParseAndValidateSandboxOrigin`, `BuildSandboxCspString`, `BuildSandboxFrameConfig`, `BuildSandboxSrcDocHtml` |
+| `sandbox-frame-config.ts` | `REQUIRED_SANDBOX_ATTRIBUTE`, `ResolveSandboxAttribute`, `ParseAndValidateSandboxOrigin`, `GenerateSandboxNonce`, `BuildSandboxCspString`, `BuildSandboxFrameConfig`, `BuildSandboxSrcDocHtml` |
 | `bridge-data-provider.ts` | `BridgeDataProvider`, `BridgeHostDispatcher`, `NormalizeBridgeRunViewResult`, `NormalizeBridgeRunQueryResult`, `CreateDefaultOperationExecutor` |
 | `component-frame-host.ts` | `ComponentFrameHost` (`<mj-component-frame-host>`), `SandboxTransportFactory` |
 | `mj-react-component.component.ts` | `SandboxMode` (`'iframe-opaque' \| 'in-realm'`), opt-in delegation to `<mj-component-frame-host>` |

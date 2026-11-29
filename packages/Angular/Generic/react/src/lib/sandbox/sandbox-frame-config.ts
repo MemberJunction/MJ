@@ -39,6 +39,15 @@ const FORBIDDEN_TOKEN_SET: ReadonlySet<string> = new Set(FORBIDDEN_SANDBOX_TOKEN
 const ALLOWED_CSP_PROTOCOLS: ReadonlySet<string> = new Set(['https:', 'app:']);
 const VALID_NONCE_REGEX = /^[A-Za-z0-9+/=_-]+$/;
 const CSP_INJECTION_CHAR_REGEX = /[;\r\n,'"`\\]/;
+const BOOTSTRAP_NONCE_BYTE_LENGTH = 16; // 128-bit cryptographic nonce per W3C CSP Level 3 minimum entropy recommendation
+
+/**
+ * Minimal Web Crypto interface needed to generate cryptographic CSP nonces without
+ * referencing bare global `window`.
+ */
+export interface SandboxCryptoProvider {
+  getRandomValues(array: Uint8Array): Uint8Array;
+}
 
 /**
  * Error thrown when an unsafe sandbox token, disallowed protocol, or malformed CSP
@@ -63,8 +72,10 @@ export interface SandboxCspOptions {
   ImgOrigins?: readonly string[];
   /** Validated `https://` or `app://` origins permitted to serve fonts. */
   FontOrigins?: readonly string[];
-  /** Cryptographic nonce attached to inline bootstrap `<script nonce="...">`. */
+  /** Cryptographic nonce attached to caller-supplied runtime `<script nonce="...">` tags. */
   ScriptNonce?: string;
+  /** Internal cryptographic nonce reserved for the inline port-transfer bootstrap `<script>`. */
+  BootstrapScriptNonce?: string;
   /** Cryptographic nonce attached to inline `<style nonce="...">`. */
   StyleNonce?: string;
   /** Allows `'unsafe-inline'` in `style-src` when component libraries inject inline CSS. */
@@ -91,6 +102,7 @@ export interface SandboxFrameConfig {
   readonly SandboxAttribute: typeof REQUIRED_SANDBOX_ATTRIBUTE;
   readonly ContentSecurityPolicy: string;
   readonly CspMetaTagHtml: string;
+  readonly BootstrapScriptNonce?: string;
   readonly AllowNetworkEgress: false;
   readonly AllowSameOrigin: false;
   readonly AllowTopNavigation: false;
@@ -104,6 +116,8 @@ export interface SandboxSrcDocOptions {
   readonly ChannelId: string;
   readonly Config: SandboxFrameConfig;
   readonly ScriptNonce?: string;
+  readonly BootstrapScriptNonce?: string;
+  readonly IncludeBootstrapScript?: boolean;
   readonly Title?: string;
   readonly ScriptUrls?: readonly string[];
   readonly StyleUrls?: readonly string[];
@@ -212,6 +226,23 @@ export function ValidateCspNonce(nonce: string): string {
   return trimmed;
 }
 
+/**
+ * Generates a 128-bit cryptographic CSP nonce suitable for `<script nonce="...">`.
+ */
+export function GenerateSandboxNonce(cryptoProvider?: SandboxCryptoProvider): string {
+  const provider = cryptoProvider ?? (typeof globalThis !== 'undefined' ? globalThis.crypto : undefined);
+  if (!provider || typeof provider.getRandomValues !== 'function') {
+    throw new SandboxFrameConfigError('Cryptographic random generator is unavailable for sandbox CSP nonce.');
+  }
+  const bytes = new Uint8Array(BOOTSTRAP_NONCE_BYTE_LENGTH);
+  provider.getRandomValues(bytes);
+  let hex = '';
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
 function normalizeOriginList(origins?: readonly string[]): string[] {
   if (!origins || origins.length === 0) {
     return [];
@@ -227,6 +258,21 @@ function buildDirectiveValue(tokens: readonly string[]): string {
   return tokens.length > 0 ? tokens.join(' ') : "'none'";
 }
 
+function collectValidatedScriptNonces(scriptNonce?: string, bootstrapNonce?: string): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of [scriptNonce, bootstrapNonce]) {
+    if (candidate !== undefined) {
+      const validated = ValidateCspNonce(candidate);
+      if (!seen.has(validated)) {
+        seen.add(validated);
+        tokens.push(`'nonce-${validated}'`);
+      }
+    }
+  }
+  return tokens;
+}
+
 /**
  * Generates a strict Content Security Policy string enforcing zero network egress
  * (`connect-src 'none'`), zero nested frames (`frame-src 'none'`), zero form submissions
@@ -234,11 +280,7 @@ function buildDirectiveValue(tokens: readonly string[]): string {
  * execution (`object-src 'none'`), while supporting HTTPS and `app://` asset origins.
  */
 export function BuildSandboxCspString(options: SandboxCspOptions = {}): string {
-  const scriptTokens: string[] = [];
-  if (options.ScriptNonce !== undefined) {
-    scriptTokens.push(`'nonce-${ValidateCspNonce(options.ScriptNonce)}'`);
-  }
-  scriptTokens.push(...normalizeOriginList(options.ScriptOrigins));
+  const scriptTokens = [...collectValidatedScriptNonces(options.ScriptNonce, options.BootstrapScriptNonce), ...normalizeOriginList(options.ScriptOrigins)];
 
   const styleTokens: string[] = [];
   if (options.StyleNonce !== undefined) {
@@ -284,6 +326,7 @@ export function EscapeHtmlAttribute(value: string): string {
  */
 export function BuildSandboxFrameConfig(options: SandboxFrameConfigOptions = {}): SandboxFrameConfig {
   const sandboxAttribute = ResolveSandboxAttribute(options.RequestedSandboxTokens);
+  const bootstrapNonce = options.BootstrapScriptNonce !== undefined ? ValidateCspNonce(options.BootstrapScriptNonce) : undefined;
   const csp = BuildSandboxCspString(options);
   const cspMetaTagHtml = `<meta http-equiv="Content-Security-Policy" content="${EscapeHtmlAttribute(csp)}">`;
 
@@ -291,6 +334,7 @@ export function BuildSandboxFrameConfig(options: SandboxFrameConfigOptions = {})
     SandboxAttribute: sandboxAttribute,
     ContentSecurityPolicy: csp,
     CspMetaTagHtml: cspMetaTagHtml,
+    ...(bootstrapNonce !== undefined ? { BootstrapScriptNonce: bootstrapNonce } : {}),
     AllowNetworkEgress: false as const,
     AllowSameOrigin: false as const,
     AllowTopNavigation: false as const,
@@ -325,10 +369,39 @@ function validateAssetUrls(urls: readonly string[] | undefined): string[] {
   return validated;
 }
 
-function buildBootstrapScriptHtml(channelId: string, scriptNonce?: string): string {
-  if (!scriptNonce) {
-    return '';
+function ensureCspHasScriptNonce(csp: string, nonce: string): string {
+  const nonceToken = `'nonce-${nonce}'`;
+  const directives = csp
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  let foundScriptSrc = false;
+
+  const updated = directives.map((directive) => {
+    const tokens = directive.split(/\s+/);
+    if (tokens[0] !== 'script-src') {
+      return directive;
+    }
+    foundScriptSrc = true;
+    if (tokens.includes(nonceToken)) {
+      return directive;
+    }
+    const nonNoneTokens = tokens.slice(1).filter((token) => token !== "'none'");
+    return ['script-src', nonceToken, ...nonNoneTokens].join(' ');
+  });
+
+  if (!foundScriptSrc) {
+    updated.push(`script-src ${nonceToken}`);
   }
+  return updated.join('; ');
+}
+
+function resolveBootstrapNonce(options: SandboxSrcDocOptions): string {
+  const candidate = options.BootstrapScriptNonce ?? options.Config.BootstrapScriptNonce ?? options.ScriptNonce;
+  return candidate !== undefined ? ValidateCspNonce(candidate) : GenerateSandboxNonce();
+}
+
+function buildBootstrapScriptHtml(channelId: string, scriptNonce: string): string {
   const nonce = ValidateCspNonce(scriptNonce);
   const safeChannelJson = JSON.stringify(channelId).replace(/</g, '\\u003c');
   const safeProtoJson = JSON.stringify(SANDBOX_PROTOCOL_NAME).replace(/</g, '\\u003c');
@@ -369,14 +442,25 @@ export function BuildSandboxSrcDocHtml(options: SandboxSrcDocOptions): string {
   const scriptTags = validateAssetUrls(options.ScriptUrls)
     .map((url) => `<script src="${EscapeHtmlAttribute(url)}"></script>`)
     .join('\n  ');
-  const bootstrapScript = buildBootstrapScriptHtml(options.ChannelId.trim(), options.ScriptNonce);
+
+  const includeBootstrap = options.IncludeBootstrapScript !== false;
+  let cspMetaTagHtml = options.Config.CspMetaTagHtml;
+  let bootstrapScript = '';
+  if (includeBootstrap) {
+    const bootstrapNonce = resolveBootstrapNonce(options);
+    const effectiveCsp = ensureCspHasScriptNonce(options.Config.ContentSecurityPolicy, bootstrapNonce);
+    if (effectiveCsp !== options.Config.ContentSecurityPolicy) {
+      cspMetaTagHtml = `<meta http-equiv="Content-Security-Policy" content="${EscapeHtmlAttribute(effectiveCsp)}">`;
+    }
+    bootstrapScript = buildBootstrapScriptHtml(options.ChannelId.trim(), bootstrapNonce);
+  }
 
   return [
     '<!DOCTYPE html>',
     '<html lang="en">',
     '<head>',
     '  <meta charset="utf-8">',
-    `  ${options.Config.CspMetaTagHtml}`,
+    `  ${cspMetaTagHtml}`,
     '  <meta name="referrer" content="no-referrer">',
     `  <title>${safeTitle}</title>`,
     styleLinks ? `  ${styleLinks}` : '',
