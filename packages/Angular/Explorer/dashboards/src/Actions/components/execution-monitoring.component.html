@@ -33,72 +33,86 @@
   <div class="execution-monitoring" >
 
   <!-- Metrics Summary -->
-  <div class="metrics-summary">
-    <div class="metric-card total clickable" (click)="onTotalExecutionsClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-play-circle"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.totalExecutions }}</div>
-        <div class="metric-label">Total Executions</div>
-      </div>
-    </div>
+  <mj-surface class="em-kpi-surface" Level="base" Padding="md" Radius="surface" aria-label="Execution metrics summary">
+    <div class="metrics-summary">
+      <mj-stat-tile
+        class="metric-card total clickable"
+        Label="Total Executions"
+        [Value]="metrics.totalExecutions"
+        IconName="activity"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        (AfterActivate)="onTotalExecutionsClick()" />
 
-    <div class="metric-card success clickable" (click)="onSuccessRateClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-check-circle"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ getSuccessRate() }}%</div>
-        <div class="metric-label">Success Rate</div>
-        <div class="metric-detail">{{ metrics.successfulExecutions }}/{{ metrics.totalExecutions }}</div>
-      </div>
-    </div>
+      <mj-stat-tile
+        class="metric-card success clickable"
+        Label="Success Rate"
+        [Value]="getSuccessRate() + '%'"
+        IconName="check"
+        IconTone="success"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        [BadgeText]="metrics.successfulExecutions + '/' + metrics.totalExecutions"
+        BadgeTone="success"
+        BadgeVariant="subtle"
+        (AfterActivate)="onSuccessRateClick()" />
 
-    <div class="metric-card error clickable" (click)="onFailedExecutionsClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-exclamation-circle"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.failedExecutions }}</div>
-        <div class="metric-label">Failed Executions</div>
-      </div>
-    </div>
+      <mj-stat-tile
+        class="metric-card error clickable"
+        Label="Failed Executions"
+        [Value]="metrics.failedExecutions"
+        IconName="alert-triangle"
+        IconTone="error"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        (AfterActivate)="onFailedExecutionsClick()" />
 
-    <div class="metric-card duration">
-      <div class="metric-icon">
-        <i class="fa-solid fa-clock"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.averageDuration }}s</div>
-        <div class="metric-label">Avg Duration</div>
-      </div>
-    </div>
+      <mj-stat-tile
+        class="metric-card duration"
+        Label="Avg Duration"
+        [Value]="metrics.averageDuration + 's'"
+        IconName="chart-line"
+        IconTone="neutral"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
 
-    <div class="metric-card activity">
-      <div class="metric-icon">
-        <i class="fa-solid fa-calendar-day"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.executionsToday }}</div>
-        <div class="metric-label">Today</div>
-        <div class="metric-detail">{{ metrics.executionsThisWeek }} this week</div>
-      </div>
-    </div>
+      <mj-stat-tile
+        class="metric-card activity"
+        Label="Today"
+        [Value]="metrics.executionsToday"
+        IconName="activity"
+        IconTone="warning"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="metrics.executionsThisWeek + ' this week'"
+        BadgeTone="neutral"
+        BadgeVariant="outline" />
 
-    <div class="metric-card running clickable" (click)="onRunningExecutionsClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-spinner fa-spin"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.currentlyRunning }}</div>
-        <div class="metric-label">Currently Running</div>
-      </div>
+      <mj-stat-tile
+        class="metric-card running clickable"
+        Label="Currently Running"
+        [Value]="metrics.currentlyRunning"
+        IconName="info"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        (AfterActivate)="onRunningExecutionsClick()" />
     </div>
-  </div>
+  </mj-surface>
 
   <!-- Execution Trends Chart -->
-  <div class="trends-section">
+  <mj-card class="trends-section" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
     <div class="section-header">
       <h4><i class="fa-solid fa-chart-area"></i> 7-Day Execution Trends</h4>
     </div>
@@ -132,13 +146,13 @@
           Title="No execution trends available" />
       }
     </div>
-  </div>
+  </mj-card>
 
   <!-- Execution List -->
-  <div class="executions-section">
+  <mj-card class="executions-section" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
     <div class="section-header">
       <h4><i class="fa-solid fa-list"></i> Recent Executions</h4>
-      <div class="results-count">{{ filteredExecutions.length }} executions</div>
+      <mj-badge class="results-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ filteredExecutions.length }} executions</mj-badge>
     </div>
     
     <div class="executions-list">
@@ -161,9 +175,9 @@
             </div>
             
             <div class="execution-result">
-              <span class="status-chip" [attr.data-color]="getResultColor(execution.ResultCode)">
+              <mj-badge [Tone]="getResultColor(execution.ResultCode)" Variant="subtle" Size="xs" Pill>
                 {{ execution.ResultCode || 'Unknown' }}
-              </span>
+              </mj-badge>
             </div>
             
             <div class="execution-actions">
@@ -181,7 +195,7 @@
           Message="Try adjusting your filters or search terms" />
       }
     </div>
-  </div>
+  </mj-card>
 
   @if (isLoading) {
     <div class="loading-overlay">

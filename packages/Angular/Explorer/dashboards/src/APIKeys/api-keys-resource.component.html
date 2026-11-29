@@ -62,91 +62,96 @@
                 <div class="health-label">{{getHealthLabel()}}</div>
                 <div class="health-details">
                   @if (ExpiredKeys > 0) {
-                    <span class="health-alert" (click)="showListView('expired')">
-                      <i class="fa-solid fa-circle-exclamation"></i>
+                    <mj-badge class="health-alert" Tone="error" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('expired')">
                       {{ExpiredKeys}} expired
-                    </span>
+                    </mj-badge>
                   }
                   @if (ExpiringSoonCount > 0) {
-                    <span class="health-warning-text" (click)="showListView('expiring')">
-                      <i class="fa-solid fa-clock"></i>
+                    <mj-badge class="health-warning-text" Tone="warning" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('expiring')">
                       {{ExpiringSoonCount}} expiring soon
-                    </span>
+                    </mj-badge>
                   }
                   @if (NeverUsedKeys > 0) {
-                    <span class="health-info-text" (click)="showListView('never-used')">
-                      <i class="fa-solid fa-question-circle"></i>
+                    <mj-badge class="health-info-text" Tone="info" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('never-used')">
                       {{NeverUsedKeys}} never used
-                    </span>
+                    </mj-badge>
                   }
                   @if (ExpiredKeys === 0 && ExpiringSoonCount === 0 && NeverUsedKeys === 0) {
-                    <span class="health-ok">
-                      <i class="fa-solid fa-check-circle"></i>
+                    <mj-badge class="health-ok" Tone="success" Variant="subtle" Size="sm" Icon="check" Pill>
                       All keys healthy
-                    </span>
+                    </mj-badge>
                   }
                 </div>
               </div>
             </div>
             <!-- KPI Cards Row -->
-            <div class="kpi-row">
-              <div class="kpi-card clickable" (click)="showListView('all')">
-                <div class="kpi-icon">
-                  <i class="fa-solid fa-key"></i>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-value">{{TotalKeys}}</div>
-                  <div class="kpi-label">Total Keys</div>
-                </div>
-                <div class="kpi-trend">
-                  <i class="fa-solid fa-arrow-right"></i>
-                </div>
+            <mj-surface class="api-keys-kpi-surface" Level="base" Padding="md" Radius="surface" style="margin-bottom: 24px;">
+              <div class="kpi-row" style="margin-bottom: 0;">
+                <mj-stat-tile
+                  class="kpi-card clickable"
+                  Label="Total Keys"
+                  [Value]="TotalKeys"
+                  IconName="activity"
+                  IconTone="info"
+                  Size="sm"
+                  Level="elevated"
+                  Elevation="sm"
+                  [Interactive]="true"
+                  (AfterActivate)="showListView('all')" />
+                <mj-stat-tile
+                  class="kpi-card active clickable"
+                  Label="Active"
+                  [Value]="ActiveKeys"
+                  IconName="check"
+                  IconTone="success"
+                  Tone="success"
+                  Size="sm"
+                  Level="elevated"
+                  Elevation="sm"
+                  [Interactive]="true"
+                  [BadgeText]="(TotalKeys > 0 ? (ActiveKeys / TotalKeys * 100).toFixed(0) : 100) + '%'"
+                  BadgeTone="success"
+                  BadgeVariant="subtle"
+                  (AfterActivate)="showListView('active')" />
+                <mj-stat-tile
+                  class="kpi-card clickable"
+                  [class.warning]="ExpiringSoonCount > 0"
+                  Label="Expiring Soon"
+                  [Value]="ExpiringSoonCount"
+                  IconName="alert-triangle"
+                  [IconTone]="ExpiringSoonCount > 0 ? 'warning' : 'neutral'"
+                  [Tone]="ExpiringSoonCount > 0 ? 'warning' : 'neutral'"
+                  Size="sm"
+                  Level="elevated"
+                  Elevation="sm"
+                  [Interactive]="true"
+                  (AfterActivate)="showListView('expiring')" />
+                <mj-stat-tile
+                  class="kpi-card clickable"
+                  [class.danger]="RevokedKeys > 0"
+                  Label="Revoked"
+                  [Value]="RevokedKeys"
+                  IconName="alert-triangle"
+                  [IconTone]="RevokedKeys > 0 ? 'error' : 'neutral'"
+                  [Tone]="RevokedKeys > 0 ? 'error' : 'neutral'"
+                  Size="sm"
+                  Level="elevated"
+                  Elevation="sm"
+                  [Interactive]="true"
+                  (AfterActivate)="showListView('revoked')" />
+                <mj-stat-tile
+                  class="kpi-card clickable"
+                  Label="Scope Categories"
+                  [Value]="ScopeStats.length"
+                  IconName="info"
+                  IconTone="info"
+                  Size="sm"
+                  Level="elevated"
+                  Elevation="sm"
+                  [Interactive]="true"
+                  (AfterActivate)="switchTab('scopes')" />
               </div>
-              <div class="kpi-card active clickable" (click)="showListView('active')">
-                <div class="kpi-icon">
-                  <i class="fa-solid fa-check-circle"></i>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-value">{{ActiveKeys}}</div>
-                  <div class="kpi-label">Active</div>
-                </div>
-                <div class="kpi-trend success">
-                  <span class="percentage">{{TotalKeys > 0 ? (ActiveKeys / TotalKeys * 100).toFixed(0) : 100}}%</span>
-                </div>
-              </div>
-              <div class="kpi-card clickable" [class.warning]="ExpiringSoonCount > 0" (click)="showListView('expiring')">
-                <div class="kpi-icon">
-                  <i class="fa-solid fa-clock"></i>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-value">{{ExpiringSoonCount}}</div>
-                  <div class="kpi-label">Expiring Soon</div>
-                </div>
-                @if (ExpiringSoonCount > 0) {
-                  <div class="kpi-trend warning">
-                    <i class="fa-solid fa-arrow-right"></i>
-                  </div>
-                }
-              </div>
-              <div class="kpi-card clickable" [class.danger]="RevokedKeys > 0" (click)="showListView('revoked')">
-                <div class="kpi-icon">
-                  <i class="fa-solid fa-ban"></i>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-value">{{RevokedKeys}}</div>
-                  <div class="kpi-label">Revoked</div>
-                </div>
-              </div>
-              <div class="kpi-card clickable" (click)="switchTab('scopes')">
-                <div class="kpi-icon">
-                  <i class="fa-solid fa-shield-halved"></i>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-value">{{ScopeStats.length}}</div>
-                  <div class="kpi-label">Scope Categories</div>
-                </div>
-              </div>
-            </div>
+            </mj-surface>
             <!-- Content Grid -->
             <div class="content-grid">
               <!-- Recently Used Keys -->
@@ -206,7 +211,7 @@
                       <!-- Visual Donut Chart -->
                       <div class="donut-chart-container">
                         <svg viewBox="0 0 100 100" class="donut-chart">
-                          <circle cx="50" cy="50" r="40" fill="none" stroke="#e5e7eb" stroke-width="12"/>
+                          <circle cx="50" cy="50" r="40" fill="none" stroke="var(--mj-border-default)" stroke-width="12"/>
                           @for (stat of ScopeStats; track stat; let i = $index) {
                             <ng-container>
                               <circle
