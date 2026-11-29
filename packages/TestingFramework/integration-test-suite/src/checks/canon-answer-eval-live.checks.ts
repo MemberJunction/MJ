@@ -27,15 +27,19 @@ import { join } from 'node:path';
 import { BaseLLM, type ChatParams } from '@memberjunction/ai';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
-import { MJGlobal } from '@memberjunction/global';
+import type { IMetadataProvider } from '@memberjunction/core';
+import { EscapeSQLString, MJGlobal } from '@memberjunction/global';
 import {
     AssertDistinctJudgeModel,
     BuildLiveModelBaselineSnapshot,
     BuildPairwiseJudgePrompt,
     EvaluatePairwiseBothOrders,
+    LIBRARY_KNOWLEDGE_LIVE_EVAL_SET,
     LiveModelWeeklyAnswerDriver,
     ParsePairwiseJudgeJson,
     SEEDED_GRAPHS_LIVE_EVAL_CORPUS,
+    SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
+    SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
     WEEKLY_LIVE_MODEL_OPT_IN_TOKEN,
     type AnswerCandidate,
     type AnswerEvalQuestion,
@@ -47,6 +51,7 @@ import {
     type PairwiseJudgeCallInput,
     type SeededGraphEvalQuestion,
     type SingleOrderJudgment,
+    type UnpopulatedGraphBaselineNote,
 } from '@memberjunction/content-pipeline';
 import { Assert, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -253,24 +258,47 @@ function locateRepoRoot(): string {
     throw new Error(`Could not locate MJ repository root from ${process.cwd()}`);
 }
 
+function getSqlExecProvider(provider: IMetadataProvider): SqlExecProvider | null {
+    const candidate = provider as IMetadataProvider & SqlExecProvider;
+    return typeof candidate.ExecuteSQL === 'function' ? candidate : null;
+}
+
 export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.CAEL1`,
-        Name: 'CAEL1: Live-model Answer Eval on seeded MJ Canon & Library Knowledge via real Get Graph Context + cross-family both-order judge (D34/D35)',
+        Name: 'CAEL1: Live-model Answer Eval on seeded MJ Canon via real Get Graph Context + cross-family both-order judge (D34/D35)',
         RequiresLiveModel: true,
         Fn: async (ctx: IntegrationCheckContext) => {
             const pair = resolveDistinctAnsweringAndJudgeLLMs();
             if (!pair) {
                 SkipCheck(
-                    'Requires at least two distinct LLM vendor API keys (e.g., AI_VENDOR_API_KEY__GeminiLLM + AI_VENDOR_API_KEY__AnthropicLLM) for cross-family D34 judging.',
+                    'Requires at least two distinct LLM vendor API keys (e.g., AI_VENDOR_API_KEY__GeminiLLM + AI_VENDOR_API_KEY__OpenAILLM) for cross-family D34 judging.',
                 );
                 return;
             }
 
-            const runStartedIso = new Date().toISOString();
             await ActionEngineServer.Instance.Config(false, ctx.User);
             const action = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Get Graph Context');
             Assert(action != null, 'Seeded Get Graph Context action must exist');
+
+            // Finding #36: collect ONLY the exact ActionExecutionLog and AuditLog row IDs created by THIS run
+            const createdActionLogIds = new Set<string>();
+            const createdAuditLogIds = new Set<string>();
+            const execProvider = getSqlExecProvider(ctx.Provider);
+            const isPg = execProvider?.PlatformKey === 'postgresql';
+            const schema = ctx.Schema || '__mj';
+            const tbl = (t: string) => (isPg ? `"${schema}"."${t}"` : `[${schema}].[${t}]`);
+            const col = (c: string) => (isPg ? `"${c}"` : `[${c}]`);
+
+            const listUserAuditIdsForGraph = async (graphId: string): Promise<Set<string>> => {
+                if (!execProvider?.ExecuteSQL) return new Set();
+                const safeGraphId = EscapeSQLString(graphId);
+                const safeUserId = EscapeSQLString(ctx.User.ID);
+                const rows = await execProvider.ExecuteSQL<{ ID: string }>(
+                    `SELECT ${col('ID')} AS ${col('ID')} FROM ${tbl('AuditLog')} WHERE ${col('RecordID')} = '${safeGraphId}' AND ${col('UserID')} = '${safeUserId}'`,
+                );
+                return new Set(rows.map((r) => String(r.ID)));
+            };
 
             const getGraphContextForQuestion = async (question: AnswerEvalQuestion): Promise<string | null> => {
                 const seededQ = question as SeededGraphEvalQuestion;
@@ -281,6 +309,8 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                         seeds.push({ EntityName: 'MJ: Entities', RecordID: info.ID });
                     }
                 }
+
+                const preAuditIds = await listUserAuditIdsForGraph(question.GraphID);
 
                 const params = new RunActionParams();
                 params.Action = action!;
@@ -294,6 +324,20 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                 ];
 
                 const res = await ActionEngineServer.Instance.RunAction(params);
+                if (res.LogEntryPersisted) {
+                    await res.LogEntryPersisted;
+                }
+                if (res.LogEntry?.ID) {
+                    createdActionLogIds.add(res.LogEntry.ID);
+                }
+
+                const postAuditIds = await listUserAuditIdsForGraph(question.GraphID);
+                for (const id of postAuditIds) {
+                    if (!preAuditIds.has(id)) {
+                        createdAuditLogIds.add(id);
+                    }
+                }
+
                 const promptTextParam = res.Params?.find((p) => p.Name === 'PromptText');
                 const promptText = typeof promptTextParam?.Value === 'string' ? promptTextParam.Value.trim() : '';
                 if (res.ResultCode === 'SUCCESS' || res.ResultCode === 'AMBIGUOUS_CONCEPT') {
@@ -317,6 +361,15 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
 
             const verdicts: BothOrderPairwiseVerdict[] = [];
             const graphDomains = new Map<string, string>();
+            const unpopulatedGraphs: UnpopulatedGraphBaselineNote[] = [
+                {
+                    GraphID: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
+                    GraphName: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
+                    Domain: LIBRARY_KNOWLEDGE_LIVE_EVAL_SET.Domain,
+                    Status: 'no-content-no-baseline',
+                    Reason: 'Library Knowledge starts with 0 indexed documents/concepts on a freshly seeded Wave 0 database; baseline deferred until Wave 1+ populates it.',
+                },
+            ];
 
             try {
                 for (const graphSet of SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs) {
@@ -344,9 +397,16 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                     JudgeModel: pair.Judge.Descriptor,
                     GraphDomains: graphDomains,
                     Verdicts: verdicts,
+                    UnpopulatedGraphs: unpopulatedGraphs,
                 });
 
-                Assert(snapshot.PerGraphSummaries.length === 2, 'Expected per-graph baseline summaries for both MJ Canon and Library Knowledge');
+                Assert(snapshot.PerGraphSummaries.length === 1, 'Expected per-graph baseline summary for populated MJ Canon graph');
+                Assert(
+                    snapshot.UnpopulatedGraphs?.some(
+                        (g) => g.GraphID === SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID && g.Status === 'no-content-no-baseline',
+                    ) === true,
+                    'Expected Library Knowledge to be reported explicitly as no-content-no-baseline',
+                );
                 const mjCanonSummary = snapshot.PerGraphSummaries.find((g) => g.GraphName === 'MJ Canon');
                 Assert(mjCanonSummary != null, 'MJ Canon summary must be present');
                 Assert(
@@ -359,7 +419,8 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                         snapshot.PerGraphSummaries.map(
                             (g) =>
                                 `${g.GraphName}: ON=${g.CanonOnMeanAccuracy}/${g.CanonOnMeanCompleteness} vs OFF=${g.CanonOffMeanAccuracy}/${g.CanonOffMeanCompleteness} (W=${g.WinCount} L=${g.LossCount} T=${g.TieCount})`,
-                        ).join(' | '),
+                        ).join(' | ') +
+                        ' | Library Knowledge: no-content-no-baseline',
                 );
 
                 if (process.env.CANON_ANSWER_EVAL_WRITE_BASELINE === '1') {
@@ -368,19 +429,24 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                     console.log(`      → Wrote live Wave 0 baseline snapshot to ${outPath}`);
                 }
             } finally {
-                // Clean up ActionExecutionLog and gap-alert AuditLog rows created by our Get Graph Context invocations
-                const execProvider = ctx.Provider as unknown as SqlExecProvider;
-                if (typeof execProvider.ExecuteSQL === 'function') {
-                    const isPg = execProvider.PlatformKey === 'postgresql';
-                    const schema = ctx.Schema || '__mj';
-                    const tbl = (t: string) => (isPg ? `"${schema}"."${t}"` : `[${schema}].[${t}]`);
-                    const col = (c: string) => (isPg ? `"${c}"` : `[${c}]`);
-                    await execProvider.ExecuteSQL(
-                        `DELETE FROM ${tbl('ActionExecutionLog')} WHERE ${col('ActionID')} = '${action!.ID}' AND ${col('StartedAt')} >= '${runStartedIso}'`,
-                    );
-                    await execProvider.ExecuteSQL(
-                        `DELETE FROM ${tbl('AuditLog')} WHERE ${col('RecordID')} IN ('5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44', 'F38FAED7-250E-4A27-ABD5-70A633FA063A') AND ${col('__mj_CreatedAt')} >= '${runStartedIso}'`,
-                    );
+                // Finding #36: delete ONLY the exact ActionExecutionLog and AuditLog IDs created by THIS run
+                if (execProvider?.ExecuteSQL) {
+                    if (createdActionLogIds.size > 0) {
+                        const idList = Array.from(createdActionLogIds)
+                            .map((id) => `'${EscapeSQLString(id)}'`)
+                            .join(', ');
+                        await execProvider.ExecuteSQL(
+                            `DELETE FROM ${tbl('ActionExecutionLog')} WHERE ${col('ID')} IN (${idList})`,
+                        );
+                    }
+                    if (createdAuditLogIds.size > 0) {
+                        const idList = Array.from(createdAuditLogIds)
+                            .map((id) => `'${EscapeSQLString(id)}'`)
+                            .join(', ');
+                        await execProvider.ExecuteSQL(
+                            `DELETE FROM ${tbl('AuditLog')} WHERE ${col('ID')} IN (${idList})`,
+                        );
+                    }
                 }
             }
         },

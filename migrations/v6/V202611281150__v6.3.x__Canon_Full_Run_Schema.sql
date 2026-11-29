@@ -1562,7 +1562,12 @@ EXEC sp_addextendedproperty @name = N'MS_Description',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'GraphDecisionClass';
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'Identifier of the decision class governed on this graph.',
+    @value = N'Foreign key to the semantic graph whose decision class autonomy mode is configured by this row.',
+    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
+    @level1type = N'TABLE',  @level1name = N'GraphDecisionClass',
+    @level2type = N'COLUMN', @level2name = N'GraphID';
+EXEC sp_addextendedproperty @name = N'MS_Description',
+    @value = N'Decision class key governed on this graph: <ProposalType> or <ProposalType>:<ConceptType> (e.g., Concept, Concept:Policy, Edge, Contradiction, Note, Skill). Read by Slice 5.3 autonomy routing.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'GraphDecisionClass',
     @level2type = N'COLUMN', @level2name = N'DecisionClass';
@@ -7240,7 +7245,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3906323C-BC92-4D73-BA51-AE14DB25AF77'),
             'GraphID',
             'Graph ID',
-            NULL,
+            'Foreign key to the semantic graph whose decision class autonomy mode is configured by this row.',
             'uniqueidentifier',
             16,
             0,
@@ -7303,7 +7308,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3906323C-BC92-4D73-BA51-AE14DB25AF77'),
             'DecisionClass',
             'Decision Class',
-            'Identifier of the decision class governed on this graph.',
+            'Decision class key governed on this graph: <ProposalType> or <ProposalType>:<ConceptType> (e.g., Concept, Concept:Policy, Edge, Contradiction, Note, Skill). Read by Slice 5.3 autonomy routing.',
             'nvarchar',
             200,
             0,
@@ -27451,10 +27456,67 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4011-7d2a-4c31-9e14-8a42b9e01001' OR (EntityID = '4BA18310-1720-4557-B417-73B4692E76D7' AND Name = 'Proposal')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '88cb7dfd-072e-45ef-9e7b-47a8cbd95375' OR (EntityID = '4BA18310-1720-4557-B417-73B4692E76D7' AND Name = 'Proposal')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
-         VALUES ('c10b4011-7d2a-4c31-9e14-8a42b9e01001', '4BA18310-1720-4557-B417-73B4692E76D7', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '4BA18310-1720-4557-B417-73B4692E76D7'), 'Proposal', 'Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '88cb7dfd-072e-45ef-9e7b-47a8cbd95375',
+            '4BA18310-1720-4557-B417-73B4692E76D7', -- Entity: MJ: AI Agent Learning Cycle Proposal Sources
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '4BA18310-1720-4557-B417-73B4692E76D7'),
+            'Proposal',
+            'Proposal',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
       END;
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a055efae-5830-4270-a44c-d7c9589abf90' OR (EntityID = 'A24EF5EC-D32C-4A53-85A9-364E322451E6' AND Name = 'CanonApprovedByUser')) BEGIN
@@ -27520,10 +27582,67 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4013-7d2a-4c31-9e14-8a42b9e01003' OR (EntityID = 'A24EF5EC-D32C-4A53-85A9-364E322451E6' AND Name = 'OriginProposal')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a8e30b6a-e71b-4e39-9b40-a64589689804' OR (EntityID = 'A24EF5EC-D32C-4A53-85A9-364E322451E6' AND Name = 'OriginProposal')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
-         VALUES ('c10b4013-7d2a-4c31-9e14-8a42b9e01003', 'A24EF5EC-D32C-4A53-85A9-364E322451E6', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A24EF5EC-D32C-4A53-85A9-364E322451E6'), 'OriginProposal', 'Origin Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'a8e30b6a-e71b-4e39-9b40-a64589689804',
+            'A24EF5EC-D32C-4A53-85A9-364E322451E6', -- Entity: MJ: AI Agent Notes
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A24EF5EC-D32C-4A53-85A9-364E322451E6'),
+            'OriginProposal',
+            'Origin Proposal',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
       END;
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'e440aee5-a08c-4d0a-b193-5362450fc069' OR (EntityID = '2CC24F2C-6C7C-4EC8-BDA7-3FDBBEC4535D' AND Name = 'ApprovedByUser')) BEGIN
@@ -28219,10 +28338,67 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4014-7d2a-4c31-9e14-8a42b9e01004' OR (EntityID = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4' AND Name = 'OriginProposal')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0dc7c2d8-4e52-42c2-bf3e-66da6e5a9c22' OR (EntityID = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4' AND Name = 'OriginProposal')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
-         VALUES ('c10b4014-7d2a-4c31-9e14-8a42b9e01004', '1D52DE84-DD3F-4E46-8D2B-574B70080BB4', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4'), 'OriginProposal', 'Origin Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0dc7c2d8-4e52-42c2-bf3e-66da6e5a9c22',
+            '1D52DE84-DD3F-4E46-8D2B-574B70080BB4', -- Entity: MJ: AI Skills
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4'),
+            'OriginProposal',
+            'Origin Proposal',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
       END;
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'b5c13aaa-fd65-485c-8294-8b56ec4a2ac3' OR (EntityID = '4BA18310-1720-4557-B417-73B4692E76D7' AND Name = 'SourceNote')) BEGIN
@@ -29422,10 +29598,67 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4012-7d2a-4c31-9e14-8a42b9e01002' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'SupersedesProposal')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '0650e2c8-d5e7-4baa-aaf8-9aaf5c6630f4' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'SupersedesProposal')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
-         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
-         VALUES ('c10b4012-7d2a-4c31-9e14-8a42b9e01002', 'F967CB64-3229-46C8-93BB-C46296A199EF', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF'), 'SupersedesProposal', 'Supersedes Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '0650e2c8-d5e7-4baa-aaf8-9aaf5c6630f4',
+            'F967CB64-3229-46C8-93BB-C46296A199EF', -- Entity: MJ: AI Agent Learning Cycle Proposals
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF'),
+            'SupersedesProposal',
+            'Supersedes Proposal',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
       END;
 
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8eef395f-a726-451a-8e01-21a39c1d0d30' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'ProposingModel')) BEGIN

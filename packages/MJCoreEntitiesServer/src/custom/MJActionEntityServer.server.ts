@@ -196,7 +196,7 @@ export class MJActionEntityServer extends MJActionEntityExtended {
                 throw new Error('Approving action code requires a ContextCurrentUser to record CodeApprovedByUserID.');
             }
             const lastCodeAuthorId = await this.readLastCodeAuthorUserId();
-            if (lastCodeAuthorId && UUIDsEqual(lastCodeAuthorId, this.ContextCurrentUser.ID)) {
+            if (UUIDsEqual(lastCodeAuthorId, this.ContextCurrentUser.ID)) {
                 throw new Error(
                     'Self-approval is not permitted: the user who last modified this action\'s code or configuration cannot approve it.'
                 );
@@ -219,14 +219,16 @@ export class MJActionEntityServer extends MJActionEntityExtended {
     /**
      * Reads the UserID of the most recent `MJ: Record Changes` entry that created this action or
      * modified any executable/security-relevant field (`Code`, `UserPrompt`, `Type`,
-     * `RuntimeActionConfiguration`) so the author cannot self-approve in a second save, and a
-     * trivial metadata edit (e.g., `Description`) by a second user cannot clear the check.
+     * `RuntimeActionConfiguration`) so the author cannot self-approve in a second save, and
+     * trivial metadata edits (e.g., `Description`) by a second user cannot clear or crowd out the check.
      *
-     * Fails closed: throws when `MJ: Record Changes` cannot be read.
+     * Paginates newest-first up to `MAX_AUTHORSHIP_HISTORY_PAGES * AUTHORSHIP_HISTORY_PAGE_SIZE`
+     * (500 rows) and fails closed: throws on query failure, empty history (e.g., change tracking off),
+     * missing/null `UserID`, or when the bounded window ends without locating a code-bearing change (#33).
      */
-    private async readLastCodeAuthorUserId(): Promise<string | null> {
+    private async readLastCodeAuthorUserId(): Promise<string> {
         if (!this.ID) {
-            return null;
+            throw new Error('Cannot verify code authorship history for an unsaved action without an ID; refusing approval.');
         }
         const safeRawId = EscapeSQLString(this.ID);
         const concatId =
@@ -243,57 +245,87 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         const entityFilter = this.EntityInfo?.ID
             ? `EntityID='${EscapeSQLString(this.EntityInfo.ID)}' AND ${recordFilter}`
             : recordFilter;
-        const result = await this.RunViewProviderToUse.RunView<{
-            UserID: string | null;
-            Type?: string | null;
-            ChangesJSON?: string | null;
-        }>(
-            {
-                EntityName: 'MJ: Record Changes',
-                ExtraFilter: entityFilter,
-                OrderBy: 'ChangedAt DESC',
-                MaxRows: 50,
-                SkipTotalRowCount: true,
-                Fields: ['UserID', 'Type', 'ChangesJSON'],
-                ResultType: 'simple',
-                BypassCache: true
-            },
-            this.ContextCurrentUser
-        );
-        if (!result.Success) {
-            throw new Error(
-                `Cannot verify code authorship history for action ${this.ID} (MJ: Record Changes query failed: ${result.ErrorMessage ?? 'Unknown error'}); refusing approval.`
-            );
-        }
-        if (!result.Results || result.Results.length === 0) {
-            return null;
-        }
+
+        const pageSize = 50;
+        const maxPages = 10; // Stated bound: inspect up to 500 newest Record Change rows
         const codeRelevantFields = new Set(['code', 'userprompt', 'type', 'runtimeactionconfiguration']);
-        for (const row of result.Results) {
-            if (row.Type === 'Create') {
-                return row.UserID ?? null;
-            }
-            if (!row.ChangesJSON) {
-                // Fail closed when an Update history row lacks structured diff details.
-                return row.UserID ?? null;
-            }
-            try {
-                const parsed = JSON.parse(row.ChangesJSON) as Record<string, unknown> | null;
-                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                    return row.UserID ?? null;
-                }
-                const touchedRelevant = Object.keys(parsed).some((key) =>
-                    codeRelevantFields.has(key.trim().toLowerCase())
+        let totalInspected = 0;
+
+        for (let page = 0; page < maxPages; page++) {
+            const result = await this.RunViewProviderToUse.RunView<{
+                UserID: string | null;
+                Type?: string | null;
+                ChangesJSON?: string | null;
+            }>(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: entityFilter,
+                    OrderBy: 'ChangedAt DESC',
+                    StartRow: page * pageSize,
+                    MaxRows: pageSize,
+                    SkipTotalRowCount: true,
+                    Fields: ['UserID', 'Type', 'ChangesJSON'],
+                    ResultType: 'simple',
+                    BypassCache: true
+                },
+                this.ContextCurrentUser
+            );
+            if (!result.Success) {
+                throw new Error(
+                    `Cannot verify code authorship history for action ${this.ID} (MJ: Record Changes query failed: ${result.ErrorMessage ?? 'Unknown error'}); refusing approval.`
                 );
-                if (touchedRelevant) {
-                    return row.UserID ?? null;
+            }
+            const rows = result.Results ?? [];
+            if (rows.length === 0) {
+                if (page === 0) {
+                    throw new Error(
+                        `Cannot verify code authorship history for action ${this.ID} (no MJ: Record Changes rows found — change tracking may be disabled); refusing approval.`
+                    );
                 }
-            } catch {
-                // Fail closed on unparseable ChangesJSON.
-                return row.UserID ?? null;
+                break;
+            }
+            totalInspected += rows.length;
+
+            for (const row of rows) {
+                let isCodeRelevant = false;
+                if (row.Type === 'Create' || !row.ChangesJSON) {
+                    // Create row or Update row lacking structured diff details: treat as code-bearing.
+                    isCodeRelevant = true;
+                } else {
+                    try {
+                        const parsed = JSON.parse(row.ChangesJSON) as Record<string, unknown> | null;
+                        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                            isCodeRelevant = true;
+                        } else {
+                            isCodeRelevant = Object.keys(parsed).some((key) =>
+                                codeRelevantFields.has(key.trim().toLowerCase())
+                            );
+                        }
+                    } catch {
+                        // Fail closed on unparseable ChangesJSON.
+                        isCodeRelevant = true;
+                    }
+                }
+
+                if (isCodeRelevant) {
+                    const authorId = typeof row.UserID === 'string' ? row.UserID.trim() : '';
+                    if (!authorId) {
+                        throw new Error(
+                            `Cannot verify code authorship history for action ${this.ID} (code-bearing Record Change has no UserID); refusing approval.`
+                        );
+                    }
+                    return authorId;
+                }
+            }
+
+            if (rows.length < pageSize) {
+                break;
             }
         }
-        return null;
+
+        throw new Error(
+            `Cannot verify code authorship history for action ${this.ID} (no code-bearing change found across ${totalInspected} MJ: Record Changes row(s), max window ${maxPages * pageSize}); refusing approval.`
+        );
     }
 
     /** Reads the authoritative pre-save approval columns directly from the provider, bypassing cache. */

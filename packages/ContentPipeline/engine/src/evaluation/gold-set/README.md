@@ -17,16 +17,16 @@ flowchart LR
     REP --> DIFF["CompareAgainstBaseline"]
 ```
 
-## Resolution & Scoring Semantics (`GOLD_SET_SCORER_VERSION = 1.2.0`)
+## Resolution & Scoring Semantics (`GOLD_SET_SCORER_VERSION = 1.3.0`)
 
 1. **Surface Normalization (`NormalizeConceptSurfaceLabel`)**:
    - Trims, lowercases, expands `&` to `and`, normalizes punctuation/hyphens/underscores to spaces, and collapses whitespace.
 2. **Gold-First Equivalence & One-to-One Matching (`EquivalenceResolver` + `GoldSetScorer`)**:
-   - Gold concepts and gold edges are resolved and counted strictly from gold labels (`GoldConcept.Synonyms` + corpus/document `SameAsLinks`) **before** any candidate synonyms or candidate `Same As` links are evaluated.
-   - Candidate synonyms and candidate `Same As` edges are evaluated in a separate candidate index; if any candidate equivalence class bridges two or more distinct gold canonical concepts, an `EquivalenceCollision` is counted and reported (never zeroing the entire document), and colliding candidate aliases are prevented from collapsing distinct gold concepts.
+   - Gold concepts and gold edges are resolved and counted strictly from gold labels (`GoldConcept.Synonyms` + corpus/document `SameAsLinks`) **before** any candidate `Same As` links are evaluated.
+   - Candidate `Synonyms` are **never** unioned into the equivalence graph (`EquivalenceResolver.AddExtractedConcept`), so two distinct predicted concepts can never be merged via shared document tags copied onto concept synonyms (#34). Explicit candidate `Same As` links are evaluated in a separate candidate index; if any candidate `Same As` component bridges two or more distinct gold canonical concepts, an `EquivalenceCollision` is counted and reported (never zeroing the entire document), and colliding candidate aliases are prevented from collapsing distinct gold concepts.
    - Concept matching is strictly one-to-one: each predicted concept matches at most one gold concept and each gold concept matches at most one predicted concept.
 3. **Concept Scoring**:
-   - Deduplicates predicted concepts after canonical resolution.
+   - Counts every distinct predicted concept after gold/explicit-`Same As` resolution.
    - When `MatchTypeOnConcepts: true` (default), matches `(CanonicalKey, ConceptType)` and surfaces `ConceptTypeMismatches` when canonical identity matches but `ConceptType` differs.
 4. **Edge Scoring (Directed + Undirected)**:
    - Resolves `SourceName` and `TargetName` and normalizes `EdgeTypeName` via `NormalizeEdgeTypeLabel`.
@@ -44,18 +44,18 @@ Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage`
 
 - **Provenance**:
   - `DraftedByModel`: `claude-opus-4-6 (distinct from Wave 0 deterministic Segment/Tag/Graph extractor)`
-  - `SponsorSpotCheckStatus`: `Pending` (3-document sample `real-doc-01`, `real-doc-04`, `real-doc-07` posted on PR `#7002` for sponsor review)
+  - `SponsorSpotCheckStatus`: `Pending` (3-document sample `real-doc-01`, `real-doc-04`, `real-doc-07` committed in [`REAL_DOCS_GOLD_SPOT_CHECK.md`](./REAL_DOCS_GOLD_SPOT_CHECK.md))
   - `CorpusKind`: `real-pipeline-corpus`
-  - `CollisionCount`: `1` (reported in `real-doc-08-content-pipeline`)
+  - `CollisionCount`: `0`
 
 | Metric Scope | TP | FP | FN | Gold | Predicted | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|---|
-| **Concepts (Micro)** | 3 | 58 | 30 | 33 | 61 | **0.0492** | **0.0909** | **0.0638** |
-| **Concepts (Macro)** | — | — | — | — | — | **0.1167** | **0.0917** | **0.1019** |
-| **Edges (Micro)** | 1 | 39 | 22 | 23 | 40 | **0.0250** | **0.0435** | **0.0317** |
-| **Edges (Macro)** | — | — | — | — | — | **0.0333** | **0.0500** | **0.0400** |
+| **Concepts (Micro)** | 1 | 194 | 32 | 33 | 195 | **0.0051** | **0.0303** | **0.0088** |
+| **Concepts (Macro)** | — | — | — | — | — | **0.0250** | **0.0333** | **0.0286** |
+| **Edges (Micro)** | 0 | 150 | 23 | 23 | 150 | **0.0000** | **0.0000** | **0.0000** |
+| **Edges (Macro)** | — | — | — | — | — | **0.0000** | **0.0000** | **0.0000** |
 
-> **Why Wave 0's real-pipeline floor is intentionally low**: Wave 0 runs the rule-based `DeterministicConceptSynthesizer` (no LLM synthesis yet). On real Markdown guides it emits 61 heading-derived concepts vs 33 gold concepts and 40 grounding edges vs 23 gold edges (1 exact `Describes` match on `real-doc-05`, while `Governs` and most semantic edges remain honest misses until LLM synthesis arrives in Wave 1), with 1 candidate equivalence collision in `real-doc-08-content-pipeline`. Per-document predictions and collisions are recorded in `wave0-real-pipeline-baseline.json` so Wave 1+ extractors have a verifiable floor to beat.
+> **Why Wave 0's real-pipeline floor is intentionally low**: Wave 0 runs the rule-based `DeterministicConceptSynthesizer` (no LLM synthesis yet). On the 10 real Markdown guides it emits **195** heading-derived concepts vs 33 gold concepts (1 genuine concept match on `real-doc-03-ai-usage-cost-analytics`) and **150** grounding edges vs 23 gold edges (0 matches; `Governs` and semantic edges remain honest misses until LLM synthesis arrives in Wave 1). **Known extraction defect on `next` (owned by Slice 6.1):** `ManagedPromptConceptSynthesizer.ts:94,295` (`mergeSynonyms(cluster.AssociatedTags, …)`) writes document-level tags into every concept's `Synonyms`; the scorer isolates this by refusing to merge predicted concepts through candidate `Synonyms`. Per-document predictions are recorded in `wave0-real-pipeline-baseline.json` so Wave 1+ extractors have an exact, verifiable floor to beat.
 
 ## Rule-Based Synthesizer Unit Fixtures (`Canon-Wave0-GoldSet-15`)
 

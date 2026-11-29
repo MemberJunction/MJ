@@ -608,16 +608,21 @@ export async function LoadExpiredPendingNotes(
     try {
         const rv = new RunView();
         const safeNow = EscapeSQLString(nowISO);
+        const nowMs = Date.parse(nowISO);
+        const fallbackCutoffISO = EscapeSQLString(
+            new Date((Number.isFinite(nowMs) ? nowMs : Date.now()) - EXTRACTED_PENDING_NOTE_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString()
+        );
         const result = await rv.RunView<{
             ID: string;
-            ExpiresAt: Date | string;
+            ExpiresAt: Date | string | null;
+            __mj_CreatedAt?: Date | string | null;
             ProtectionTier: string | null;
         }>({
             EntityName: 'MJ: AI Agent Notes',
-            ExtraFilter: `Status='Pending' AND ExpiresAt IS NOT NULL AND ExpiresAt < '${safeNow}'`,
+            ExtraFilter: `Status='Pending' AND ((ExpiresAt IS NOT NULL AND ExpiresAt < '${safeNow}') OR (ExpiresAt IS NULL AND __mj_CreatedAt < '${fallbackCutoffISO}'))`,
             OrderBy: 'ExpiresAt ASC',
             MaxRows: EXPIRED_PENDING_NOTES_BATCH_LIMIT,
-            Fields: ['ID', 'ExpiresAt', 'ProtectionTier'],
+            Fields: ['ID', 'ExpiresAt', '__mj_CreatedAt', 'ProtectionTier'],
             ResultType: 'simple'
         }, contextUser);
 
@@ -625,11 +630,19 @@ export async function LoadExpiredPendingNotes(
             return [];
         }
 
-        return result.Results.map(row => ({
-            ID: row.ID,
-            ExpiresAt: row.ExpiresAt instanceof Date ? row.ExpiresAt : new Date(row.ExpiresAt),
-            ProtectionTier: row.ProtectionTier || 'Standard'
-        }));
+        return result.Results.map(row => {
+            const resolvedExpiry = row.ExpiresAt
+                ? (row.ExpiresAt instanceof Date ? row.ExpiresAt : new Date(row.ExpiresAt))
+                : new Date(
+                      (row.__mj_CreatedAt ? new Date(row.__mj_CreatedAt).getTime() : Date.now()) +
+                          EXTRACTED_PENDING_NOTE_TTL_DAYS * 24 * 60 * 60 * 1000
+                  );
+            return {
+                ID: row.ID,
+                ExpiresAt: resolvedExpiry,
+                ProtectionTier: row.ProtectionTier || 'Standard'
+            };
+        });
     } catch (error) {
         LogError('Memory Manager: Failed to query expired Pending notes:', error);
         return [];
@@ -640,56 +653,148 @@ export interface LoadedConversationOrigin {
     conversationId: string;
     userId: string | null;
     agentRunId: string | null;
+    detailIds?: ReadonlySet<string>;
 }
 
 export interface AuthoritativeExtractionOrigin {
     ConversationId: string | null;
+    ConversationDetailId: string | null;
     OwnerUserId: string | null;
     AgentRunId: string | null;
 }
 
+export interface AuthoritativeExtractionOptions {
+    loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
+    allowedRunIds?: ReadonlySet<string>;
+    conversationOwners?: ReadonlyMap<string, string | null>;
+    taintedConversationIds?: ReadonlySet<string>;
+}
+
 /**
- * Resolves authoritative `(ConversationId, OwnerUserId, AgentRunId)` strictly from the
- * conversations and agent runs loaded by the extraction pass, rejecting any model-emitted
- * ID outside the loaded sets or failing `IsValidUUID`.
+ * Builds the authoritative server-loaded conversation, run, detail, and taint sets from the
+ * extraction pass's loaded conversations, high-value runs, and instructive failed runs (#30/#31/#32).
+ */
+export function BuildAuthoritativeExtractionOptions(args: {
+    conversations: ReadonlyArray<{
+        conversationId: string;
+        userId?: string | null;
+        agentRunId?: string | null;
+        messages: ReadonlyArray<{ id?: string; role: string; message: string }>;
+    }>;
+    agentRuns: ReadonlyArray<{ ID?: string | null }>;
+    failedRuns: ReadonlyArray<{ ID: string; ConversationID?: string | null }>;
+}): Required<Pick<AuthoritativeExtractionOptions, 'loadedConversations' | 'allowedRunIds' | 'taintedConversationIds'>> {
+    const loadedConversations = new Map<string, LoadedConversationOrigin>();
+    const allowedRunIds = new Set<string>();
+    const taintedConversationIds = new Set<string>();
+
+    for (const conv of args.conversations) {
+        if (!IsValidUUID(conv.conversationId)) continue;
+        const normalizedConvId = NormalizeUUID(conv.conversationId);
+        const validRunId = conv.agentRunId && IsValidUUID(conv.agentRunId) ? conv.agentRunId : null;
+        const detailIds = new Set<string>();
+        for (const msg of conv.messages) {
+            if (msg.id && IsValidUUID(msg.id)) {
+                detailIds.add(NormalizeUUID(msg.id));
+            }
+        }
+        loadedConversations.set(normalizedConvId, {
+            conversationId: conv.conversationId,
+            userId: conv.userId || null,
+            agentRunId: validRunId,
+            detailIds,
+        });
+        if (validRunId) {
+            allowedRunIds.add(NormalizeUUID(validRunId));
+        }
+        if (HasTaintedConversationContent(conv.messages)) {
+            taintedConversationIds.add(normalizedConvId);
+        }
+    }
+
+    for (const run of args.agentRuns) {
+        if (run.ID && IsValidUUID(run.ID)) {
+            allowedRunIds.add(NormalizeUUID(run.ID));
+        }
+    }
+
+    // Finding #31: include instructive failed runs so corrective notes keep their authoritative origin/scope.
+    for (const failedRun of args.failedRuns) {
+        if (failedRun.ID && IsValidUUID(failedRun.ID)) {
+            allowedRunIds.add(NormalizeUUID(failedRun.ID));
+        }
+        if (failedRun.ConversationID && IsValidUUID(failedRun.ConversationID)) {
+            const normConv = NormalizeUUID(failedRun.ConversationID);
+            if (!loadedConversations.has(normConv)) {
+                loadedConversations.set(normConv, {
+                    conversationId: failedRun.ConversationID,
+                    userId: null,
+                    agentRunId: IsValidUUID(failedRun.ID) ? failedRun.ID : null,
+                });
+            }
+        }
+    }
+
+    return { loadedConversations, allowedRunIds, taintedConversationIds };
+}
+
+/**
+ * Resolves authoritative `(ConversationId, ConversationDetailId, OwnerUserId, AgentRunId)` strictly
+ * from the conversations and agent runs loaded by the extraction pass, rejecting any model-emitted
+ * ID outside the loaded sets or failing `IsValidUUID`. Fails closed when `options` is omitted (#30).
  */
 export function ResolveAuthoritativeExtractionOrigin(
-    extracted: { sourceConversationId?: string; sourceAgentRunId?: string },
-    options?: {
-        loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
-        allowedRunIds?: ReadonlySet<string>;
-        conversationOwners?: ReadonlyMap<string, string | null>;
-    }
+    extracted: { sourceConversationId?: string; sourceConversationDetailId?: string; sourceAgentRunId?: string },
+    options?: AuthoritativeExtractionOptions
 ): AuthoritativeExtractionOrigin {
+    if (!options) {
+        return { ConversationId: null, ConversationDetailId: null, OwnerUserId: null, AgentRunId: null };
+    }
+
     const rawConvId = extracted.sourceConversationId;
     const validConvId = rawConvId && IsValidUUID(rawConvId) ? rawConvId : null;
     const normalizedConvId = validConvId ? NormalizeUUID(validConvId) : null;
-    const loadedConv = normalizedConvId ? options?.loadedConversations?.get(normalizedConvId) : undefined;
-    const conversationId = options?.loadedConversations
-        ? (loadedConv ? loadedConv.conversationId : null)
-        : validConvId;
+    const loadedConv = normalizedConvId ? options.loadedConversations?.get(normalizedConvId) : undefined;
+    // Fail closed: never accept a model-emitted conversation ID unless it was loaded by this pass.
+    const conversationId = loadedConv ? loadedConv.conversationId : null;
     const ownerUserId = loadedConv
         ? loadedConv.userId
-        : (normalizedConvId ? (options?.conversationOwners?.get(normalizedConvId) ?? null) : null);
+        : (normalizedConvId && options.conversationOwners?.has(normalizedConvId)
+            ? (options.conversationOwners.get(normalizedConvId) ?? null)
+            : null);
+
+    // Validate SourceConversationDetailID against the loaded conversation's message IDs when available.
+    let conversationDetailId: string | null = null;
+    const rawDetailId = extracted.sourceConversationDetailId;
+    if (loadedConv && rawDetailId && IsValidUUID(rawDetailId)) {
+        if (loadedConv.detailIds) {
+            if (loadedConv.detailIds.has(NormalizeUUID(rawDetailId))) {
+                conversationDetailId = rawDetailId;
+            }
+        } else {
+            conversationDetailId = rawDetailId;
+        }
+    }
 
     let agentRunId: string | null = null;
     if (loadedConv?.agentRunId && IsValidUUID(loadedConv.agentRunId)) {
         agentRunId = loadedConv.agentRunId;
-    } else if (extracted.sourceAgentRunId && IsValidUUID(extracted.sourceAgentRunId)) {
+    } else if (extracted.sourceAgentRunId && IsValidUUID(extracted.sourceAgentRunId) && options.allowedRunIds) {
         const normRun = NormalizeUUID(extracted.sourceAgentRunId);
-        if (options?.allowedRunIds) {
-            const matchedAllowed =
-                options.allowedRunIds.has(normRun) ||
-                Array.from(options.allowedRunIds).some(id => UUIDsEqual(id, extracted.sourceAgentRunId));
-            if (matchedAllowed) {
-                agentRunId = extracted.sourceAgentRunId;
-            }
-        } else if (!options?.loadedConversations) {
+        const matchedAllowed =
+            options.allowedRunIds.has(normRun) ||
+            Array.from(options.allowedRunIds).some(id => UUIDsEqual(id, extracted.sourceAgentRunId));
+        if (matchedAllowed) {
             agentRunId = extracted.sourceAgentRunId;
         }
     }
 
-    return { ConversationId: conversationId, OwnerUserId: ownerUserId, AgentRunId: agentRunId };
+    return {
+        ConversationId: conversationId,
+        ConversationDetailId: conversationDetailId,
+        OwnerUserId: ownerUserId,
+        AgentRunId: agentRunId,
+    };
 }
 
 /**

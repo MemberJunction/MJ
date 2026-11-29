@@ -84975,6 +84975,7 @@ export class MJGraphDecisionClassEntity extends BaseEntity<MJGraphDecisionClassE
     * * Display Name: Graph ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Foreign key to the semantic graph whose decision class autonomy mode is configured by this row.
     */
     get GraphID(): string {
         return this.Get('GraphID');
@@ -84987,7 +84988,7 @@ export class MJGraphDecisionClassEntity extends BaseEntity<MJGraphDecisionClassE
     * * Field Name: DecisionClass
     * * Display Name: Decision Class
     * * SQL Data Type: nvarchar(100)
-    * * Description: Identifier of the decision class governed on this graph.
+    * * Description: Decision class key governed on this graph: <ProposalType> or <ProposalType>:<ConceptType> (e.g., Concept, Concept:Policy, Edge, Contradiction, Note, Skill). Read by Slice 5.3 autonomy routing.
     */
     get DecisionClass(): string {
         return this.Get('DecisionClass');

@@ -59,6 +59,10 @@ export interface BothOrderPairwiseVerdict {
     readonly QuestionText: string;
     readonly CanonContextChars: number;
     readonly CanonContextUsed: boolean;
+    readonly CanonOnAnswerText: string;
+    readonly CanonOffAnswerText: string;
+    readonly CanonOnTokens: number | null;
+    readonly CanonOffTokens: number | null;
     readonly ForwardWinner: QuestionOutcomeComparison;
     readonly ReversedWinner: QuestionOutcomeComparison;
     readonly Outcome: QuestionOutcomeComparison;
@@ -72,6 +76,15 @@ export interface BothOrderPairwiseVerdict {
     readonly CompletenessDelta: number;
     readonly ForwardRationale: string;
     readonly ReversedRationale: string;
+}
+
+/** Records a seeded graph that has no indexed content yet (no baseline possible). */
+export interface UnpopulatedGraphBaselineNote {
+    readonly GraphID: string;
+    readonly GraphName: string;
+    readonly Domain: string;
+    readonly Status: 'no-content-no-baseline';
+    readonly Reason: string;
 }
 
 /** Per-graph live-model evaluation summary aggregated from both-order pairwise verdicts. */
@@ -98,6 +111,7 @@ export interface LiveGraphEvalSummary {
 export interface LiveModelAnswerEvalBaselineSnapshot {
     readonly SchemaVersion: typeof ANSWER_EVAL_SCHEMA_VERSION;
     readonly JudgeProtocol: 'D34-cross-model-both-orders/v1';
+    readonly ExecutionPath: 'direct-llm-with-get-graph-context';
     readonly CorpusName: string;
     readonly CorpusVersion: string;
     readonly Tier: 'live-model';
@@ -121,7 +135,16 @@ export interface LiveModelAnswerEvalBaselineSnapshot {
         readonly CompletenessLiftDelta: number;
     };
     readonly PerGraphSummaries: readonly LiveGraphEvalSummary[];
+    readonly UnpopulatedGraphs?: readonly UnpopulatedGraphBaselineNote[];
     readonly PerQuestionVerdicts: readonly BothOrderPairwiseVerdict[];
+}
+
+/** Error thrown when a pairwise judge emits malformed JSON, missing scores, or an unknown winner. */
+export class PairwiseJudgeParseError extends Error {
+    public constructor(message: string) {
+        super(message);
+        this.name = 'PairwiseJudgeParseError';
+    }
 }
 
 /** Error thrown when answering and judge models are not strictly distinct. */
@@ -171,6 +194,8 @@ export function ClampJudgeScore(value: number): number {
 /**
  * Parses a JSON verdict emitted by a judge LLM into a validated {@link SingleOrderJudgment}.
  * Accepts raw JSON or fenced ```json blocks.
+ * Fails loudly with {@link PairwiseJudgeParseError} on missing/non-numeric scores or unknown
+ * winner values rather than silently coercing them to `0` or `'tie'`.
  */
 export function ParsePairwiseJudgeJson(rawText: string): SingleOrderJudgment {
     const trimmed = rawText.trim();
@@ -186,20 +211,61 @@ export function ParsePairwiseJudgeJson(rawText: string): SingleOrderJudgment {
     const firstBrace = jsonCandidate.indexOf('{');
     const lastBrace = jsonCandidate.lastIndexOf('}');
     if (firstBrace < 0 || lastBrace <= firstBrace) {
-        throw new Error(`Judge response did not contain a JSON object: ${trimmed.slice(0, 200)}`);
+        throw new PairwiseJudgeParseError(`Judge response did not contain a JSON object: ${trimmed.slice(0, 200)}`);
     }
 
-    const parsed = JSON.parse(jsonCandidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
-    const rawWinner = String(parsed['winner'] ?? parsed['Winner'] ?? '').trim().toUpperCase();
-    const winner: 'A' | 'B' | 'tie' =
-        rawWinner === 'A' ? 'A' : rawWinner === 'B' ? 'B' : 'tie';
+    let parsed: Record<string, unknown>;
+    try {
+        const raw = JSON.parse(jsonCandidate.slice(firstBrace, lastBrace + 1)) as unknown;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new PairwiseJudgeParseError('Judge response JSON root must be an object.');
+        }
+        parsed = raw as Record<string, unknown>;
+    } catch (err) {
+        if (err instanceof PairwiseJudgeParseError) {
+            throw err;
+        }
+        throw new PairwiseJudgeParseError(
+            `Judge response JSON failed to parse: ${err instanceof Error ? err.message : String(err)}`,
+        );
+    }
+
+    const rawWinnerVal = parsed['winner'] ?? parsed['Winner'];
+    if (typeof rawWinnerVal !== 'string' || !rawWinnerVal.trim()) {
+        throw new PairwiseJudgeParseError('Judge response is missing required "winner" field.');
+    }
+    const normalizedWinner = rawWinnerVal.trim().toUpperCase();
+    let winner: 'A' | 'B' | 'tie';
+    if (normalizedWinner === 'A') {
+        winner = 'A';
+    } else if (normalizedWinner === 'B') {
+        winner = 'B';
+    } else if (normalizedWinner === 'TIE') {
+        winner = 'tie';
+    } else {
+        throw new PairwiseJudgeParseError(
+            `Judge response returned unknown winner "${rawWinnerVal}" (expected "A", "B", or "tie").`,
+        );
+    }
+
+    const readRequiredScore = (camelKey: string, pascalKey: string): number => {
+        const rawScore = parsed[camelKey] ?? parsed[pascalKey];
+        if (rawScore === undefined || rawScore === null || rawScore === '') {
+            throw new PairwiseJudgeParseError(`Judge response is missing required numeric score "${camelKey}".`);
+        }
+        const numeric = typeof rawScore === 'number' ? rawScore : Number(rawScore);
+        if (!Number.isFinite(numeric)) {
+            throw new PairwiseJudgeParseError(`Judge response field "${camelKey}" is not a finite number: ${String(rawScore)}`);
+        }
+        return ClampJudgeScore(numeric);
+    };
 
     return {
         Winner: winner,
-        AccuracyA: ClampJudgeScore(Number(parsed['accuracyA'] ?? parsed['AccuracyA'] ?? 0)),
-        CompletenessA: ClampJudgeScore(Number(parsed['completenessA'] ?? parsed['CompletenessA'] ?? 0)),
-        AccuracyB: ClampJudgeScore(Number(parsed['accuracyB'] ?? parsed['AccuracyB'] ?? 0)),
-        CompletenessB: ClampJudgeScore(Number(parsed['completenessB'] ?? parsed['CompletenessB'] ?? 0)),
+        AccuracyA: readRequiredScore('accuracyA', 'AccuracyA'),
+        CompletenessA: readRequiredScore('completenessA', 'CompletenessA'),
+        AccuracyB: readRequiredScore('accuracyB', 'AccuracyB'),
+        CompletenessB: readRequiredScore('completenessB', 'CompletenessB'),
         Rationale: String(parsed['rationale'] ?? parsed['Rationale'] ?? '').trim().slice(0, 500),
     };
 }
@@ -290,6 +356,10 @@ export async function EvaluatePairwiseBothOrders(
         QuestionText: question.QuestionText,
         CanonContextChars: canonOn.CanonContextChars ?? 0,
         CanonContextUsed: canonOn.CanonContextUsed,
+        CanonOnAnswerText: canonOn.AnswerText,
+        CanonOffAnswerText: canonOff.AnswerText,
+        CanonOnTokens: canonOn.EstimatedTokens ?? null,
+        CanonOffTokens: canonOff.EstimatedTokens ?? null,
         ForwardWinner: forwardWinner,
         ReversedWinner: reversedWinner,
         Outcome: outcome,
@@ -315,6 +385,7 @@ export function BuildLiveModelBaselineSnapshot(params: {
     readonly JudgeModel: EvalModelDescriptor;
     readonly GraphDomains: ReadonlyMap<string, string>;
     readonly Verdicts: readonly BothOrderPairwiseVerdict[];
+    readonly UnpopulatedGraphs?: readonly UnpopulatedGraphBaselineNote[];
 }): LiveModelAnswerEvalBaselineSnapshot {
     const byGraph = new Map<string, BothOrderPairwiseVerdict[]>();
     for (const v of params.Verdicts) {
@@ -343,6 +414,7 @@ export function BuildLiveModelBaselineSnapshot(params: {
     return {
         SchemaVersion: ANSWER_EVAL_SCHEMA_VERSION,
         JudgeProtocol: 'D34-cross-model-both-orders/v1',
+        ExecutionPath: 'direct-llm-with-get-graph-context',
         CorpusName: params.CorpusName,
         CorpusVersion: params.CorpusVersion,
         Tier: 'live-model',
@@ -366,6 +438,9 @@ export function BuildLiveModelBaselineSnapshot(params: {
             CompletenessLiftDelta: overall.CompletenessLiftDelta,
         },
         PerGraphSummaries: perGraph,
+        ...(params.UnpopulatedGraphs && params.UnpopulatedGraphs.length > 0
+            ? { UnpopulatedGraphs: params.UnpopulatedGraphs }
+            : {}),
         PerQuestionVerdicts: params.Verdicts,
     };
 }

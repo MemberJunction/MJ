@@ -111,9 +111,12 @@ async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promi
     }
 }
 
+function getSqlExecProvider(ctx: IntegrationCheckContext): SqlExecProvider {
+    return ctx.Provider as IntegrationCheckContext['Provider'] & SqlExecProvider;
+}
+
 function isPostgres(ctx: IntegrationCheckContext): boolean {
-    const p = ctx.Provider as unknown as SqlExecProvider;
-    return p.PlatformKey === 'postgresql';
+    return getSqlExecProvider(ctx).PlatformKey === 'postgresql';
 }
 
 function qIdent(ctx: IntegrationCheckContext, name: string): string {
@@ -130,7 +133,7 @@ function boolLit(ctx: IntegrationCheckContext, val: boolean): string {
 }
 
 async function execSql<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
-    const p = ctx.Provider as unknown as SqlExecProvider;
+    const p = getSqlExecProvider(ctx);
     Assert(typeof p.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
     return p.ExecuteSQL!<T>(sql);
 }
@@ -296,7 +299,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                 gdc.LastChangedByUserID = ctx.User.ID;
                 gdc.LastChangedAt = new Date();
                 Assert(await gdc.Save(), `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => gdc.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Decision Classes', gdc.ID);
+                    await gdc.Delete();
+                });
 
                 const gdcTable = qTable(ctx, 'GraphDecisionClass');
                 await expectSqlReject(
@@ -320,7 +326,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                 role.Name = `CW1 Role ${suffix}`;
                 role.Description = FIXTURE_TAG;
                 Assert(await role.Save(), `Failed to save throwaway role: ${role.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => role.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Roles', role.ID);
+                    await role.Delete();
+                });
 
                 const user = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
                 user.NewRecord();
@@ -331,7 +340,11 @@ export const CanonWave0Checks: NamedCheck[] = [
                 user.Type = 'User';
                 user.IsActive = true;
                 Assert(await user.Save(), `Failed to save throwaway user: ${user.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => user.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForUser(ctx, user.ID);
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Users', user.ID);
+                    await user.Delete();
+                });
 
                 const gpTable = qTable(ctx, 'GraphPermission');
                 await expectSqlReject(
@@ -711,7 +724,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                 role.Name = `CW2 Reader Role ${suffix}`;
                 role.Description = FIXTURE_TAG;
                 Assert(await role.Save(), `Failed saving role: ${role.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => role.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Roles', role.ID);
+                    await role.Delete();
+                });
 
                 const userEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
                 userEntity.NewRecord();
@@ -722,14 +738,21 @@ export const CanonWave0Checks: NamedCheck[] = [
                 userEntity.Type = 'User';
                 userEntity.IsActive = true;
                 Assert(await userEntity.Save(), `Failed saving user: ${userEntity.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => userEntity.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForUser(ctx, userEntity.ID);
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Users', userEntity.ID);
+                    await userEntity.Delete();
+                });
 
                 const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
                 userRole.NewRecord();
                 userRole.UserID = userEntity.ID;
                 userRole.RoleID = role.ID;
                 Assert(await userRole.Save(), `Failed saving user role: ${userRole.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => userRole.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: User Roles', userRole.ID);
+                    await userRole.Delete();
+                });
 
                 const roleGrant = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
                 roleGrant.NewRecord();
@@ -971,6 +994,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(await contribEdit.InnerLoad(CompositeKey.FromID(cSingle.ID)), 'Contributor failed loading Approved concept');
                 contribEdit.Description = `Unauthorized edit by contributor ${suffix}`;
                 Assert(!(await contribEdit.Save()), 'Contributor MUST be refused editing Description on an Approved concept');
+                Assert(
+                    (contribEdit.LatestResult?.CompleteMessage ?? '').includes(GRAPH_APPROVE_EDGES_AUTHORIZATION),
+                    `Contributor edit refusal must cite '${GRAPH_APPROVE_EDGES_AUTHORIZATION}', got: ${contribEdit.LatestResult?.CompleteMessage}`,
+                );
 
                 const stewardEdit = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
                 Assert(await stewardEdit.InnerLoad(CompositeKey.FromID(cSingle.ID)), 'Steward failed loading Approved concept');
@@ -1281,7 +1308,11 @@ export const CanonWave0Checks: NamedCheck[] = [
                     u.Type = 'User';
                     u.IsActive = true;
                     Assert(await u.Save(), `Failed saving user ${label}: ${u.LatestResult?.CompleteMessage}`);
-                    cleanups.push(async () => u.Delete());
+                    cleanups.push(async () => {
+                        await deleteRecordChangesForUser(ctx, u.ID);
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Users', u.ID);
+                        await u.Delete();
+                    });
                     return u;
                 };
                 const alice = await createUser('alice');
@@ -1293,7 +1324,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                 agent.Status = 'Active';
                 agent.InjectNotes = true;
                 Assert(await agent.Save(), `Failed saving agent: ${agent.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => agent.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: AI Agents', agent.ID);
+                    await agent.Delete();
+                });
 
                 const noteTypeRes = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Note Types', ExtraFilter: `Name = 'AI'`, ResultType: 'simple' },
@@ -1319,12 +1353,22 @@ export const CanonWave0Checks: NamedCheck[] = [
                     { id: ids.aliceBetaActive, agentId: agent.ID, userId: alice.ID, companyId: beta.ID, status: 'Active', expiresAt: null, text: `CW6 Alice Beta Active ${suffix}` },
                     { id: ids.pendingExpired, agentId: agent.ID, userId: alice.ID, companyId: acme.ID, status: 'Pending', expiresAt: new Date(Date.now() - 3600 * 1000).toISOString(), text: `CW6 Expired Pending ${suffix}` },
                 ];
+                // Generate a real local embedding vector (when available) so RefreshNoteEmbeddings indexes
+                // our throwaway notes into AIEngine._noteVectorService and FindSimilarAgentNotes exercises
+                // the live vector + scope filter path (falling back cleanly to cache when no local model exists).
+                await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
+                const sampleEmbed = await AIEngine.Instance.EmbedTextLocal(`CW6 ${suffix}`);
+                const embedVectorJson = sampleEmbed?.result?.vector?.length
+                    ? JSON.stringify(sampleEmbed.result.vector)
+                    : '[1,0,0,0]';
+                const embedModelId = sampleEmbed?.model?.ID ?? null;
+
                 for (const n of noteRows) {
                     const sqlLit = (v: string | null) => (v === null ? 'NULL' : `'${EscapeSQLString(v)}'`);
                     await execSql(
                         ctx,
-                        `INSERT INTO ${noteTable} (${qIdent(ctx, 'ID')}, ${qIdent(ctx, 'AgentID')}, ${qIdent(ctx, 'UserID')}, ${qIdent(ctx, 'CompanyID')}, ${qIdent(ctx, 'AgentNoteTypeID')}, ${qIdent(ctx, 'Type')}, ${qIdent(ctx, 'Note')}, ${qIdent(ctx, 'Status')}, ${qIdent(ctx, 'ProtectionTier')}, ${qIdent(ctx, 'IsAutoGenerated')}, ${qIdent(ctx, 'ExpiresAt')})
-                         VALUES (${sqlLit(n.id)}, ${sqlLit(n.agentId)}, ${sqlLit(n.userId)}, ${sqlLit(n.companyId)}, '${aiNoteTypeId}', 'Preference', ${sqlLit(n.text)}, '${n.status}', 'Standard', ${boolLit(ctx, true)}, ${sqlLit(n.expiresAt)})`,
+                        `INSERT INTO ${noteTable} (${qIdent(ctx, 'ID')}, ${qIdent(ctx, 'AgentID')}, ${qIdent(ctx, 'UserID')}, ${qIdent(ctx, 'CompanyID')}, ${qIdent(ctx, 'AgentNoteTypeID')}, ${qIdent(ctx, 'Type')}, ${qIdent(ctx, 'Note')}, ${qIdent(ctx, 'Status')}, ${qIdent(ctx, 'ProtectionTier')}, ${qIdent(ctx, 'IsAutoGenerated')}, ${qIdent(ctx, 'ExpiresAt')}, ${qIdent(ctx, 'EmbeddingVector')}, ${qIdent(ctx, 'EmbeddingModelID')})
+                         VALUES (${sqlLit(n.id)}, ${sqlLit(n.agentId)}, ${sqlLit(n.userId)}, ${sqlLit(n.companyId)}, '${aiNoteTypeId}', 'Preference', ${sqlLit(n.text)}, '${n.status}', 'Standard', ${boolLit(ctx, true)}, ${sqlLit(n.expiresAt)}, ${sqlLit(embedVectorJson)}, ${sqlLit(embedModelId)})`,
                     );
                 }
                 cleanups.push(async () => {
@@ -1352,7 +1396,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                 lifecycle.Note = `CW6 Lifecycle Note ${suffix}`;
                 lifecycle.Status = 'Pending';
                 Assert(await lifecycle.Save(), `Failed saving lifecycle Pending note: ${lifecycle.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => lifecycle.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: AI Agent Notes', lifecycle.ID);
+                    await lifecycle.Delete();
+                });
                 await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await AIEngine.Instance.RefreshNoteEmbeddings(ctx.User);
                 Assert(!AIEngine.Instance.AgentNotes.some((n) => UUIDsEqual(n.ID, lifecycle.ID)), 'Newly created Pending note must stay out of cache');
@@ -1368,67 +1415,59 @@ export const CanonWave0Checks: NamedCheck[] = [
                 await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 Assert(!AIEngine.Instance.AgentNotes.some((n) => UUIDsEqual(n.ID, lifecycle.ID)), 'Archived note must be evicted from cache');
 
-                // 3. Isolation across companies and users WITH EACH DIMENSION MISSING
-                interface NoteFilterEngine {
-                    composeNoteFilters: (
-                        agentId?: string,
-                        userId?: string,
-                        companyId?: string,
-                    ) => (meta: { id: string; agentId: string | null; userId: string | null; companyId: string | null }) => boolean;
-                    fallbackGetNotesFromCache: (
-                        agentId?: string,
-                        userId?: string,
-                        companyId?: string,
-                        maxNotes?: number,
-                    ) => Array<{ note: MJAIAgentNoteEntity }>;
-                }
-                const engineInternals = AIEngine.Instance as unknown as NoteFilterEngine;
-
-                // Omitted companyId MUST NOT match company-scoped notes
-                const filterNoCompany = engineInternals.composeNoteFilters(agent.ID, alice.ID, undefined);
-                AssertEqual(
-                    filterNoCompany({ id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID }),
-                    false,
-                    'Omitted companyId must reject company-scoped note',
+                // 3. Isolation across companies and users WITH EACH DIMENSION MISSING via public AIEngine.FindSimilarAgentNotes
+                const aliceAcmeMatches = await AIEngine.Instance.FindSimilarAgentNotes(
+                    `CW6 Alice Acme ${suffix}`,
+                    agent.ID,
+                    alice.ID,
+                    acme.ID,
+                    100,
+                    0,
                 );
-                AssertEqual(
-                    filterNoCompany({ id: ids.globalActive, agentId: null, userId: null, companyId: null }),
-                    true,
-                    'Omitted companyId still admits global note',
-                );
-
-                // Omitted userId MUST NOT match user-scoped notes
-                const filterNoUser = engineInternals.composeNoteFilters(agent.ID, undefined, acme.ID);
-                AssertEqual(
-                    filterNoUser({ id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID }),
-                    false,
-                    'Omitted userId must reject user-scoped note',
-                );
-
-                // Omitted agentId MUST NOT match agent-scoped notes
-                const filterNoAgent = engineInternals.composeNoteFilters(undefined, alice.ID, acme.ID);
-                AssertEqual(
-                    filterNoAgent({ id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID }),
-                    false,
-                    'Omitted agentId must reject agent-scoped note',
-                );
-
-                // fallbackGetNotesFromCache against live DB cache isolates Alice+Acme from Bob+Acme and Alice+Beta
-                const aliceAcmeSet = new Set(
-                    engineInternals.fallbackGetNotesFromCache(agent.ID, alice.ID, acme.ID, 100).map((m) => m.note.ID.toUpperCase()),
-                );
+                const aliceAcmeSet = new Set(aliceAcmeMatches.map((m) => m.note.ID.toUpperCase()));
                 Assert(aliceAcmeSet.has(ids.aliceAcmeActive), 'Alice+Acme Active note must be visible');
                 Assert(aliceAcmeSet.has(ids.aliceAcmeProvisional), 'Alice+Acme Provisional note must be visible');
                 Assert(!aliceAcmeSet.has(ids.bobAcmeActive), 'Bob+Acme note must NEVER leak to Alice');
                 Assert(!aliceAcmeSet.has(ids.aliceBetaActive), 'Alice+Beta note must NEVER leak to Acme');
-                Assert(!aliceAcmeSet.has(ids.pendingExpired), 'Pending note must NEVER appear in fallback cache');
+                Assert(!aliceAcmeSet.has(ids.pendingExpired), 'Pending note must NEVER appear in FindSimilarAgentNotes');
 
-                // Omitted companyId on live cache fallback excludes all company-scoped notes
-                const noCompanySet = new Set(
-                    engineInternals.fallbackGetNotesFromCache(agent.ID, alice.ID, undefined, 100).map((m) => m.note.ID.toUpperCase()),
+                // Omitted companyId MUST NOT match company-scoped notes (still admits global note)
+                const noCompanyMatches = await AIEngine.Instance.FindSimilarAgentNotes(
+                    `CW6 ${suffix}`,
+                    agent.ID,
+                    alice.ID,
+                    undefined,
+                    100,
+                    0,
                 );
-                Assert(!noCompanySet.has(ids.aliceAcmeActive), 'Cache fallback with missing companyId must exclude Acme note');
-                Assert(!noCompanySet.has(ids.aliceBetaActive), 'Cache fallback with missing companyId must exclude Beta note');
+                const noCompanySet = new Set(noCompanyMatches.map((m) => m.note.ID.toUpperCase()));
+                Assert(!noCompanySet.has(ids.aliceAcmeActive), 'Omitted companyId must reject Acme-scoped note');
+                Assert(!noCompanySet.has(ids.aliceBetaActive), 'Omitted companyId must reject Beta-scoped note');
+                Assert(noCompanySet.has(ids.globalActive), 'Omitted companyId still admits global note');
+
+                // Omitted userId MUST NOT match user-scoped notes
+                const noUserMatches = await AIEngine.Instance.FindSimilarAgentNotes(
+                    `CW6 ${suffix}`,
+                    agent.ID,
+                    undefined,
+                    acme.ID,
+                    100,
+                    0,
+                );
+                const noUserSet = new Set(noUserMatches.map((m) => m.note.ID.toUpperCase()));
+                Assert(!noUserSet.has(ids.aliceAcmeActive), 'Omitted userId must reject user-scoped note');
+
+                // Omitted agentId MUST NOT match agent-scoped notes
+                const noAgentMatches = await AIEngine.Instance.FindSimilarAgentNotes(
+                    `CW6 ${suffix}`,
+                    undefined,
+                    alice.ID,
+                    acme.ID,
+                    100,
+                    0,
+                );
+                const noAgentSet = new Set(noAgentMatches.map((m) => m.note.ID.toUpperCase()));
+                Assert(!noAgentSet.has(ids.aliceAcmeActive), 'Omitted agentId must reject agent-scoped note');
 
                 // 4. Expired Pending note lookup from DB (LoadExpiredPendingNotes)
                 const expiredRows = await LoadExpiredPendingNotes(new Date().toISOString(), ctx.User);
@@ -1437,7 +1476,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'LoadExpiredPendingNotes must return expired Pending note from live DB',
                 );
 
-                // 5. Approved-actions-only lookup (BaseFindActionsAction.IsExecutableAction) against real DB action rows
+                // 5. Approved-actions-only lookup query & BaseFindActionsAction.IsExecutableAction against real DB action rows
                 const probeAction = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
                 probeAction.NewRecord();
                 probeAction.Name = `CW6 Executable Probe ${suffix} ${FIXTURE_TAG}`;
@@ -1452,6 +1491,14 @@ export const CanonWave0Checks: NamedCheck[] = [
                 });
                 AssertEqual(BaseFindActionsAction.IsExecutableAction(probeAction), false, 'Pending Runtime action must NOT be executable');
 
+                const approvedOnlyFilter = `ID = '${probeAction.ID}' AND Status = 'Active' AND (Type NOT IN ('Generated', 'Runtime') OR CodeApprovalStatus = 'Approved')`;
+                const pendingLookupRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Actions', ExtraFilter: approvedOnlyFilter, ResultType: 'simple', BypassCache: true },
+                    ctx.User,
+                );
+                Assert(pendingLookupRes.Success, `Approved-only lookup query failed: ${pendingLookupRes.ErrorMessage}`);
+                AssertEqual(pendingLookupRes.Results.length, 0, 'Approved-only lookup query must exclude Pending Runtime action');
+
                 const actionTable = qTable(ctx, 'Action');
                 await execSql(
                     ctx,
@@ -1460,6 +1507,13 @@ export const CanonWave0Checks: NamedCheck[] = [
                 const approvedProbe = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
                 Assert(await approvedProbe.InnerLoad(CompositeKey.FromID(probeAction.ID)), 'Failed reloading approved probe action');
                 AssertEqual(BaseFindActionsAction.IsExecutableAction(approvedProbe), true, 'Approved Runtime action must be executable');
+
+                const approvedLookupRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Actions', ExtraFilter: approvedOnlyFilter, ResultType: 'simple', BypassCache: true },
+                    ctx.User,
+                );
+                Assert(approvedLookupRes.Success, `Approved-only lookup query failed after approval: ${approvedLookupRes.ErrorMessage}`);
+                AssertEqual(approvedLookupRes.Results.length, 1, 'Approved-only lookup query must return Approved Runtime action');
 
                 // 6. Sandbox fetch SSRF guard (ValidateSandboxFetchUrl)
                 for (const blockedUrl of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1:4000/graphql']) {

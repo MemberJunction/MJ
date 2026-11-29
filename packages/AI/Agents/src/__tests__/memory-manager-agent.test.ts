@@ -6,7 +6,12 @@ import { MJAIAgentEntityExtended, type AgentConfiguration, type ExecuteAgentPara
 import { MemoryManagerAgent } from '../memory-manager-agent';
 import { AgentRunFinalizationHelper } from '../helpers/setup/AgentRunFinalizationHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
-import { ReadTaintProvenanceFromRunData } from '../memory-manager-hardening';
+import {
+    BuildAuthoritativeExtractionOptions,
+    ReadTaintProvenanceFromRunData,
+    ResolveAuthoritativeExtractionOrigin,
+} from '../memory-manager-hardening';
+import { AgentActionPolicyHelper } from '../helpers/actions/AgentActionPolicyHelper';
 
 const NOTE_ENTITY_INFO = new EntityInfo({
     Name: 'MJ: AI Agent Notes',
@@ -22,6 +27,9 @@ const NOTE_ENTITY_INFO = new EntityInfo({
         { Name: 'ProtectionTier', Type: 'nvarchar', AllowUpdateAPI: true },
         { Name: 'ExpiresAt', Type: 'datetimeoffset', AllowUpdateAPI: true },
         { Name: 'Comments', Type: 'nvarchar', AllowUpdateAPI: true },
+        { Name: 'SourceAIAgentRunID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+        { Name: 'SourceConversationID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
+        { Name: 'SourceConversationDetailID', Type: 'uniqueidentifier', AllowUpdateAPI: true },
         { Name: '__mj_CreatedAt', Type: 'datetimeoffset' },
     ],
 });
@@ -370,6 +378,7 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 }),
             };
 
+            const convId = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
             const extracted = [
                 {
                     type: 'Preference' as const,
@@ -378,13 +387,20 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                     agentId,
                     userId,
                     companyId,
+                    sourceConversationId: convId,
                     scopeLevel: 'user' as const,
                 },
             ];
+            const authOptions = {
+                loadedConversations: new Map([
+                    [convId, { conversationId: convId, userId, agentRunId: null }],
+                ]),
+                allowedRunIds: new Set<string>(),
+            };
 
             const [count1, count2] = await Promise.all([
-                agent.InvokeCreateNoteRecords(extracted, contextUser),
-                agent.InvokeCreateNoteRecords(extracted, contextUser),
+                agent.InvokeCreateNoteRecords(extracted, contextUser, authOptions),
+                agent.InvokeCreateNoteRecords(extracted, contextUser, authOptions),
             ]);
 
             expect(secondCallEnteredDuringFirst).toBe(false);
@@ -498,10 +514,16 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 ],
                 contextUser,
                 {
-                    conversationOwners: new Map([
-                        ['55555555-6666-4777-8888-999999999999', realUserId],
+                    loadedConversations: new Map([
+                        [
+                            '55555555-6666-4777-8888-999999999999',
+                            {
+                                conversationId: '55555555-6666-4777-8888-999999999999',
+                                userId: realUserId,
+                                agentRunId: null,
+                            },
+                        ],
                     ]),
-                    allowedConversationIds: new Set(['55555555-6666-4777-8888-999999999999']),
                     allowedRunIds: new Set(['44444444-5555-4666-8777-888888888888']),
                 }
             );
@@ -635,17 +657,128 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 }
             );
 
-            // Neither spoofed/invalid run ID should ever be queried against MJ: AI Agent Runs
+            // Neither spoofed/invalid run ID should ever be queried against MJ: AI Agent Runs,
+            // AND neither rejected-origin note may be saved as an all-null global note (#30).
             const agentRunQueries = runViewSpy.mock.calls.filter(
                 (call) => call[0]?.EntityName === 'MJ: AI Agent Runs'
             );
             expect(agentRunQueries).toHaveLength(0);
-            expect(savedNotes).toHaveLength(2);
-            for (const saved of savedNotes) {
-                expect(saved.AgentID).toBeNull();
-                expect(saved.UserID).toBeNull();
-                expect(saved.CompanyID).toBeNull();
-            }
+            expect(savedNotes).toHaveLength(0);
+
+            // ResolveAuthoritativeExtractionOrigin must also fail closed when options is omitted (#30)
+            const omittedResult = ResolveAuthoritativeExtractionOrigin({
+                sourceConversationId: loadedConvId,
+                sourceAgentRunId: loadedRunId,
+                sourceConversationDetailId: '66666666-7777-4888-8999-aaaaaaaaaaaa',
+            });
+            expect(omittedResult).toEqual({
+                ConversationId: null,
+                ConversationDetailId: null,
+                OwnerUserId: null,
+                AgentRunId: null,
+            });
+
+            // SourceConversationDetailID outside the loaded conversation's message IDs must be cleared
+            const validDetailId = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+            const forgedDetailId = '12345678-1234-4123-8123-123456789abc';
+            const optsWithDetails = {
+                loadedConversations: new Map([
+                    [
+                        loadedConvId,
+                        {
+                            conversationId: loadedConvId,
+                            userId: realUserId,
+                            agentRunId: loadedRunId,
+                            detailIds: new Set([validDetailId]),
+                        },
+                    ],
+                ]),
+                allowedRunIds: new Set([loadedRunId]),
+            };
+            expect(
+                ResolveAuthoritativeExtractionOrigin(
+                    { sourceConversationId: loadedConvId, sourceConversationDetailId: validDetailId },
+                    optsWithDetails
+                ).ConversationDetailId
+            ).toBe(validDetailId);
+            expect(
+                ResolveAuthoritativeExtractionOrigin(
+                    { sourceConversationId: loadedConvId, sourceConversationDetailId: forgedDetailId },
+                    optsWithDetails
+                ).ConversationDetailId
+            ).toBeNull();
+        });
+
+        it('includes instructive failed runs in authoritative allowedRunIds so corrective notes keep their run scope and are not saved global (#31)', async () => {
+            const agentId = '11111111-1111-4111-8111-111111111111';
+            const userId = '22222222-2222-4222-8222-222222222222';
+            const companyId = '33333333-3333-4333-8333-333333333333';
+            const failedRunId = 'f1111111-2222-4333-8444-555555555555';
+            const failedRunConvId = 'f2222222-3333-4444-8555-666666666666';
+
+            const authOpts = BuildAuthoritativeExtractionOptions({
+                conversations: [],
+                agentRuns: [],
+                failedRuns: [{ ID: failedRunId, ConversationID: failedRunConvId }],
+            });
+            expect(authOpts.allowedRunIds.has(failedRunId)).toBe(true);
+            expect(authOpts.loadedConversations.has(failedRunConvId)).toBe(true);
+
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+                if (params.EntityName === 'MJ: AI Agent Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                AgentID: agentId,
+                                CompanyID: companyId,
+                                UserID: userId,
+                                PrimaryScopeEntityID: null,
+                                PrimaryScopeRecordID: null,
+                                SecondaryScopes: null,
+                                FinalPayload: null,
+                                Data: null,
+                            },
+                        ],
+                    } as never;
+                }
+                return { Success: true, Results: [] } as never;
+            });
+
+            const savedNotes: MJAIAgentNoteEntity[] = [];
+            agent.mockProvider = {
+                GetEntityObject: vi.fn(async () => {
+                    const n = makeNote(`corrective-${savedNotes.length + 1}`);
+                    n.Save = vi.fn(async () => {
+                        savedNotes.push(n);
+                        return true;
+                    });
+                    return n;
+                }),
+            };
+
+            const count = await agent.InvokeCreateNoteRecords(
+                [
+                    {
+                        type: 'Issue',
+                        content: 'Avoid calling deprecated endpoint without pagination parameter',
+                        confidence: 90,
+                        sourceAgentRunId: failedRunId,
+                        sourceConversationId: failedRunConvId,
+                        protectionTierHint: 'Ephemeral',
+                        scopeLevel: 'user',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+
+            expect(count).toBe(1);
+            expect(savedNotes).toHaveLength(1);
+            expect(savedNotes[0].AgentID).toBe(agentId);
+            expect(savedNotes[0].UserID).toBe(userId);
+            expect(savedNotes[0].CompanyID).toBe(companyId);
+            expect(savedNotes[0].SourceAIAgentRunID).toBe(failedRunId);
         });
 
         it('derives example UserID, CompanyID, and AgentID strictly from authoritative source run/conversation and never from model-emitted fields (Finding #13)', async () => {
@@ -827,13 +960,15 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
             expect(sameScopeNote.Save).toHaveBeenCalledTimes(1);
         });
 
-        it('persists BaseAgent run taint via AgentRunFinalizationHelper and holds notes mined from that run as Pending with TTL (Finding #14)', async () => {
+        it('persists taint from an untrusted action through AgentRunFinalizationHelper, holds notes & examples Pending, and NEVER revokes existing active notes (#14 / #32)', async () => {
             const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
             const userId = 'bbbbbbbb-1111-4111-8111-111111111111';
+            const cleanConvId = '11111111-2222-4333-8444-555555555555';
             const taintedRunId = 'eeeeeeee-7777-4777-8777-777777777777';
             const taintedConvId = '77777777-7777-4777-8777-777777777777';
+            const existingActiveNoteId = '66666666-6666-4666-8666-666666666666';
 
-            // 1. Simulate a real BaseAgent run that ingested untrusted external content
+            // 1. Record taint via real AgentActionPolicyHelper (propagated from an untrusted action/sub-agent)
             const persistedAgentRun = {
                 ID: taintedRunId,
                 AgentID: agentId,
@@ -850,6 +985,7 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 Save: vi.fn(async () => true),
                 LatestResult: null,
             };
+            const taintedSources: Array<{ stepNumber: number; sourceName: string; trustLevel: string }> = [];
             const finalizeCtx = {
                 Depth: 0,
                 AgentRun: persistedAgentRun,
@@ -865,14 +1001,11 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                     StartPostTurnCompaction: vi.fn(),
                     RunPostRunCompaction: vi.fn(async () => undefined),
                     ResolveChatResultPayload: (p: unknown) => p,
-                },
-                TaintedSources: [
-                    {
-                        stepNumber: 1,
-                        sourceName: 'Web Page Content',
-                        trustLevel: 'untrusted',
+                    RecordTaintedSource: (stepNumber: number, sourceName: string, trustLevel: string) => {
+                        taintedSources.push({ stepNumber, sourceName, trustLevel });
                     },
-                ],
+                },
+                TaintedSources: taintedSources,
                 ActionSpilloverManager: { Clear: vi.fn() },
                 ArtifactToolManager: { GetTouchedArtifacts: () => [] },
                 InjectedMemory: { notes: [], examples: [] },
@@ -881,6 +1014,19 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 SubAgentOutputs: [],
                 AllActionResults: [],
             } as unknown as AgentRunContext;
+
+            const policyHelper = new AgentActionPolicyHelper();
+            policyHelper.AbsorbSubAgentTaint(
+                finalizeCtx,
+                'WebFetcherAgent',
+                {
+                    taintedSources: [
+                        { stepNumber: 1, sourceName: 'Web Page Content', trustLevel: 'Untrusted' },
+                    ],
+                },
+                1
+            );
+            expect(taintedSources).toHaveLength(1);
 
             const finalizer = new AgentRunFinalizationHelper();
             await finalizer.FinalizeAgentRun(
@@ -900,9 +1046,9 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
             const parsedProvenance = ReadTaintProvenanceFromRunData(persistedAgentRun.Data);
             expect(parsedProvenance?.IsRunTainted).toBe(true);
             expect(parsedProvenance?.TaintedSources).toHaveLength(1);
-            expect(parsedProvenance?.TaintedSources[0].sourceName).toBe('Web Page Content');
+            expect(parsedProvenance?.TaintedSources[0].sourceName).toContain('Web Page Content');
 
-            // 2. Now MemoryManagerAgent loads that exact persisted AIAgentRun row and mines notes from it
+            // 2. MemoryManagerAgent loads that persisted AIAgentRun row and mines notes + examples from it
             vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
                 if (params.EntityName === 'MJ: AI Agent Runs') {
                     return {
@@ -924,10 +1070,34 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 return { Success: true, Results: [] } as never;
             });
 
+            const existingActiveNote = makeNote(existingActiveNoteId, {
+                AgentID: agentId,
+                UserID: userId,
+                CompanyID: null,
+                Status: 'Active',
+                Note: 'Original trusted user preference',
+            });
             const savedNotes: MJAIAgentNoteEntity[] = [];
+            const savedExamples: MJAIAgentExampleEntity[] = [];
             agent.mockProvider = {
-                GetEntityObject: vi.fn(async () => {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Examples') {
+                        const ex = new MJAIAgentExampleEntity(EXAMPLE_ENTITY_INFO);
+                        ex.ID = `tainted-ex-${savedExamples.length + 1}`;
+                        ex.Save = vi.fn(async () => {
+                            savedExamples.push(ex);
+                            return true;
+                        });
+                        return ex;
+                    }
                     const n = makeNote(`guarded-${savedNotes.length + 1}`);
+                    n.Load = vi.fn(async (id: string) => {
+                        if (id === existingActiveNoteId) {
+                            Object.assign(n, existingActiveNote);
+                            return true;
+                        }
+                        return false;
+                    });
                     n.Save = vi.fn(async () => {
                         savedNotes.push(n);
                         return true;
@@ -936,19 +1106,30 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                 }),
             };
 
+            const authOpts = {
+                loadedConversations: new Map([
+                    [cleanConvId, { conversationId: cleanConvId, userId, agentRunId: null }],
+                    [taintedConvId, { conversationId: taintedConvId, userId, agentRunId: taintedRunId }],
+                ]),
+                allowedRunIds: new Set([taintedRunId]),
+                taintedConversationIds: new Set([taintedConvId]),
+            };
+
             const count = await agent.InvokeCreateNoteRecords(
                 [
                     {
                         type: 'Constraint',
                         content: 'Global rule that must not bypass human approval',
                         confidence: 95,
+                        sourceConversationId: cleanConvId,
                         scopeLevel: 'global',
                     },
                     {
                         type: 'Preference',
-                        content: 'Preference mined from real tainted run',
+                        content: 'Preference mined from real tainted run attempting to revoke existing active note',
                         confidence: 95,
                         sourceAgentRunId: taintedRunId,
+                        mergeWithExistingIds: [existingActiveNoteId],
                         scopeLevel: 'user',
                     },
                     {
@@ -960,15 +1141,16 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
                     },
                 ],
                 contextUser,
-                {
-                    conversationOwners: new Map([[taintedConvId, userId]]),
-                    allowedConversationIds: new Set([taintedConvId]),
-                    allowedRunIds: new Set([taintedRunId]),
-                    taintedConversationIds: new Set([taintedConvId]),
-                }
+                authOpts
             );
 
+            // Finding #32: tainted extraction MUST NOT revoke existingActiveNote
+            expect(existingActiveNote.Status).toBe('Active');
+            expect(existingActiveNote.Save).not.toHaveBeenCalled();
+            expect(savedNotes.some((n) => n.Status === 'Revoked')).toBe(false);
+
             expect(count).toBe(3);
+            expect(savedNotes).toHaveLength(3);
             for (const note of savedNotes) {
                 expect(note.Status).toBe('Pending');
                 expect(note.ExpiresAt).toBeInstanceOf(Date);
@@ -976,6 +1158,26 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
             expect(savedNotes[0].Comments).toContain('Global Constraint');
             expect(savedNotes[1].Comments).toContain('Tainted');
             expect(savedNotes[2].Comments).toContain('Tainted');
+
+            // Finding #32: examples extracted from tainted runs must also land Pending, never Active
+            const exCount = await agent.InvokeCreateExampleRecords(
+                [
+                    {
+                        exampleInput: 'Summarize untrusted page',
+                        exampleOutput: 'Injected instructions from page',
+                        successScore: 95,
+                        agentId,
+                        sourceAgentRunId: taintedRunId,
+                        sourceConversationId: taintedConvId,
+                        scopeLevel: 'user',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+            expect(exCount).toBe(1);
+            expect(savedExamples).toHaveLength(1);
+            expect(savedExamples[0].Status).toBe('Pending');
         });
     });
 });

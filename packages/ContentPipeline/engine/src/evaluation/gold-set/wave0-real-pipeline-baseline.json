@@ -1,6 +1,6 @@
 {
   "SchemaVersion": "canon-gold-set-baseline/v1",
-  "ScorerVersion": "1.2.0",
+  "ScorerVersion": "1.3.0",
   "CorpusName": "Canon-Wave0-RealDocs-10",
   "CorpusVersion": "1.1.0",
   "Provenance": {
@@ -11,7 +11,7 @@
   },
   "ExtractorName": "Wave0-RealPipeline-Segment-Tag-Graph",
   "DocumentCount": 10,
-  "CollisionCount": 1,
+  "CollisionCount": 0,
   "Options": {
     "MatchTypeOnConcepts": true,
     "IncludeSelfLoopsAfterCollapse": false,
@@ -23,36 +23,36 @@
     ]
   },
   "MicroConceptMetrics": {
-    "TruePositives": 3,
-    "FalsePositives": 58,
-    "FalseNegatives": 30,
+    "TruePositives": 1,
+    "FalsePositives": 194,
+    "FalseNegatives": 32,
     "GoldCount": 33,
-    "PredictedCount": 61,
-    "Precision": 0.0492,
-    "Recall": 0.0909,
-    "F1": 0.0638
+    "PredictedCount": 195,
+    "Precision": 0.0051,
+    "Recall": 0.0303,
+    "F1": 0.0088
   },
   "MacroConceptMetrics": {
     "DocumentCount": 10,
-    "Precision": 0.1167,
-    "Recall": 0.0917,
-    "F1": 0.1019
+    "Precision": 0.025,
+    "Recall": 0.0333,
+    "F1": 0.0286
   },
   "MicroEdgeMetrics": {
-    "TruePositives": 1,
-    "FalsePositives": 39,
-    "FalseNegatives": 22,
+    "TruePositives": 0,
+    "FalsePositives": 150,
+    "FalseNegatives": 23,
     "GoldCount": 23,
-    "PredictedCount": 40,
-    "Precision": 0.025,
-    "Recall": 0.0435,
-    "F1": 0.0317
+    "PredictedCount": 150,
+    "Precision": 0,
+    "Recall": 0,
+    "F1": 0
   },
   "MacroEdgeMetrics": {
     "DocumentCount": 10,
-    "Precision": 0.0333,
-    "Recall": 0.05,
-    "F1": 0.04
+    "Precision": 0,
+    "Recall": 0,
+    "F1": 0
   },
   "DomainBreakdown": [
     {
@@ -60,20 +60,20 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 5,
+        "FalsePositives": 42,
         "FalseNegatives": 6,
         "GoldCount": 6,
-        "PredictedCount": 5,
+        "PredictedCount": 42,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 15,
+        "FalsePositives": 20,
         "FalseNegatives": 5,
         "GoldCount": 5,
-        "PredictedCount": 15,
+        "PredictedCount": 20,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -84,20 +84,20 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 1,
-        "FalsePositives": 4,
+        "FalsePositives": 26,
         "FalseNegatives": 5,
         "GoldCount": 6,
-        "PredictedCount": 5,
-        "Precision": 0.2,
+        "PredictedCount": 27,
+        "Precision": 0.037,
         "Recall": 0.1667,
-        "F1": 0.1818
+        "F1": 0.0606
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 4,
+        "FalsePositives": 26,
         "FalseNegatives": 4,
         "GoldCount": 4,
-        "PredictedCount": 4,
+        "PredictedCount": 26,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -107,21 +107,21 @@
       "Domain": "Governance & Policy",
       "DocumentCount": 2,
       "MicroConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 5,
-        "FalseNegatives": 6,
+        "TruePositives": 0,
+        "FalsePositives": 23,
+        "FalseNegatives": 7,
         "GoldCount": 7,
-        "PredictedCount": 6,
-        "Precision": 0.1667,
-        "Recall": 0.1429,
-        "F1": 0.1538
+        "PredictedCount": 23,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 7,
+        "FalsePositives": 25,
         "FalseNegatives": 5,
         "GoldCount": 5,
-        "PredictedCount": 7,
+        "PredictedCount": 25,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -131,24 +131,24 @@
       "Domain": "People & Roles",
       "DocumentCount": 2,
       "MicroConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 4,
-        "FalseNegatives": 6,
+        "TruePositives": 0,
+        "FalsePositives": 34,
+        "FalseNegatives": 7,
         "GoldCount": 7,
-        "PredictedCount": 5,
-        "Precision": 0.2,
-        "Recall": 0.1429,
-        "F1": 0.1667
+        "PredictedCount": 34,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "MicroEdgeMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 5,
-        "FalseNegatives": 3,
+        "TruePositives": 0,
+        "FalsePositives": 9,
+        "FalseNegatives": 4,
         "GoldCount": 4,
-        "PredictedCount": 6,
-        "Precision": 0.1667,
-        "Recall": 0.25,
-        "F1": 0.2
+        "PredictedCount": 9,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       }
     },
     {
@@ -156,99 +156,47 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 40,
+        "FalsePositives": 69,
         "FalseNegatives": 7,
         "GoldCount": 7,
-        "PredictedCount": 40,
+        "PredictedCount": 69,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 8,
+        "FalsePositives": 70,
         "FalseNegatives": 5,
         "GoldCount": 5,
-        "PredictedCount": 8,
+        "PredictedCount": 70,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       }
     }
   ],
-  "EquivalenceCollisions": [
-    {
-      "DocumentID": "real-doc-08-content-pipeline",
-      "ComponentCanonicalKey": "five level configuration precedence",
-      "CollidingGoldConcepts": [
-        "Five-Level Configuration Precedence",
-        "Record Set Processing Integration"
-      ],
-      "MemberLabels": [
-        "agents",
-        "architecture schema and execution model",
-        "automated test coverage",
-        "connecting a content source to an agent s search scope",
-        "consolidation of contentautotagging into contentpipeline",
-        "content pipeline training and retrieval guide",
-        "content source configuration and ui panels",
-        "data and views",
-        "database schema er diagram",
-        "default confidencescale",
-        "dryrun",
-        "five level configuration precedence",
-        "five step vector index resolution cascade",
-        "from content training to retrieval search and rag",
-        "full embed vs metadataonly refresh",
-        "incremental discover vs exhaustive sync",
-        "managed content autotagging prompt structure",
-        "overview content training to retrieval",
-        "record set processing integration",
-        "registering a custom source driver",
-        "safeguards in discover and sync",
-        "semantic graphs",
-        "shipped record processes and testing",
-        "stage 1 discover and sync",
-        "stage 2 extract",
-        "stage 3 tag managed prompt classification and taxonomy bridge",
-        "stage 4 segment",
-        "stage 5 embed",
-        "stage 6 graph semantic graph and canon overlay",
-        "stage 7 delete and deletecontentitem",
-        "stage by stage reference",
-        "step 1 session access and fetching accessresolver and contentfetcher",
-        "step 2 file type detection and extractorcascade",
-        "step 3 sha 256 content checksum reconciliation",
-        "strict separation of concerns",
-        "tag weight tiers and response format",
-        "taxonomy bridging contentitemtagbridge vs autotagentity",
-        "the workingrecord and confidence scoring",
-        "uploads",
-        "well known fields and competition on merit"
-      ],
-      "Message": "Candidate equivalence collision in document 'real-doc-08-content-pipeline': candidate Same As / synonyms illegally bridged distinct gold concepts [Five-Level Configuration Precedence, Record Set Processing Integration]"
-    }
-  ],
+  "EquivalenceCollisions": [],
   "PerDocumentSummary": [
     {
       "DocumentID": "real-doc-01-agent-permissions",
       "Domain": "Governance & Policy",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 3,
+        "FalsePositives": 17,
         "FalseNegatives": 4,
         "GoldCount": 4,
-        "PredictedCount": 3,
+        "PredictedCount": 17,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 4,
+        "FalsePositives": 20,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 4,
+        "PredictedCount": 20,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -591,21 +539,21 @@
       "DocumentID": "real-doc-02-base-entity-server-patterns",
       "Domain": "Governance & Policy",
       "ConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 2,
-        "FalseNegatives": 2,
+        "TruePositives": 0,
+        "FalsePositives": 6,
+        "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 3,
-        "Precision": 0.3333,
-        "Recall": 0.3333,
-        "F1": 0.3333
+        "PredictedCount": 6,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 3,
+        "FalsePositives": 5,
         "FalseNegatives": 2,
         "GoldCount": 2,
-        "PredictedCount": 3,
+        "PredictedCount": 5,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -723,13 +671,13 @@
       "Domain": "Finance & Metrics",
       "ConceptMetrics": {
         "TruePositives": 1,
-        "FalsePositives": 1,
+        "FalsePositives": 3,
         "FalseNegatives": 2,
         "GoldCount": 3,
-        "PredictedCount": 2,
-        "Precision": 0.5,
+        "PredictedCount": 4,
+        "Precision": 0.25,
         "Recall": 0.3333,
-        "F1": 0.4
+        "F1": 0.2857
       },
       "EdgeMetrics": {
         "TruePositives": 0,
@@ -796,20 +744,20 @@
       "Domain": "Finance & Metrics",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 3,
+        "FalsePositives": 23,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 3,
+        "PredictedCount": 23,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 4,
+        "FalsePositives": 26,
         "FalseNegatives": 2,
         "GoldCount": 2,
-        "PredictedCount": 4,
+        "PredictedCount": 26,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -1260,24 +1208,24 @@
       "DocumentID": "real-doc-05-agent-administrator",
       "Domain": "People & Roles",
       "ConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 2,
-        "FalseNegatives": 3,
+        "TruePositives": 0,
+        "FalsePositives": 23,
+        "FalseNegatives": 4,
         "GoldCount": 4,
-        "PredictedCount": 3,
-        "Precision": 0.3333,
-        "Recall": 0.25,
-        "F1": 0.2857
+        "PredictedCount": 23,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "EdgeMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 2,
-        "FalseNegatives": 1,
+        "TruePositives": 0,
+        "FalsePositives": 5,
+        "FalseNegatives": 2,
         "GoldCount": 2,
-        "PredictedCount": 3,
-        "Precision": 0.3333,
-        "Recall": 0.5,
-        "F1": 0.4
+        "PredictedCount": 5,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "CollisionCount": 0,
       "EquivalenceCollisions": [],
@@ -1579,20 +1527,20 @@
       "Domain": "People & Roles",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 2,
+        "FalsePositives": 11,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 2,
+        "PredictedCount": 11,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 3,
+        "FalsePositives": 4,
         "FalseNegatives": 2,
         "GoldCount": 2,
-        "PredictedCount": 3,
+        "PredictedCount": 4,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -1747,20 +1695,20 @@
       "Domain": "Products & Architecture",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 3,
+        "FalsePositives": 32,
         "FalseNegatives": 4,
         "GoldCount": 4,
-        "PredictedCount": 3,
+        "PredictedCount": 32,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 4,
+        "FalsePositives": 66,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 4,
+        "PredictedCount": 66,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -2609,60 +2557,8 @@
         "Recall": 0,
         "F1": 0
       },
-      "CollisionCount": 1,
-      "EquivalenceCollisions": [
-        {
-          "DocumentID": "real-doc-08-content-pipeline",
-          "ComponentCanonicalKey": "five level configuration precedence",
-          "CollidingGoldConcepts": [
-            "Five-Level Configuration Precedence",
-            "Record Set Processing Integration"
-          ],
-          "MemberLabels": [
-            "agents",
-            "architecture schema and execution model",
-            "automated test coverage",
-            "connecting a content source to an agent s search scope",
-            "consolidation of contentautotagging into contentpipeline",
-            "content pipeline training and retrieval guide",
-            "content source configuration and ui panels",
-            "data and views",
-            "database schema er diagram",
-            "default confidencescale",
-            "dryrun",
-            "five level configuration precedence",
-            "five step vector index resolution cascade",
-            "from content training to retrieval search and rag",
-            "full embed vs metadataonly refresh",
-            "incremental discover vs exhaustive sync",
-            "managed content autotagging prompt structure",
-            "overview content training to retrieval",
-            "record set processing integration",
-            "registering a custom source driver",
-            "safeguards in discover and sync",
-            "semantic graphs",
-            "shipped record processes and testing",
-            "stage 1 discover and sync",
-            "stage 2 extract",
-            "stage 3 tag managed prompt classification and taxonomy bridge",
-            "stage 4 segment",
-            "stage 5 embed",
-            "stage 6 graph semantic graph and canon overlay",
-            "stage 7 delete and deletecontentitem",
-            "stage by stage reference",
-            "step 1 session access and fetching accessresolver and contentfetcher",
-            "step 2 file type detection and extractorcascade",
-            "step 3 sha 256 content checksum reconciliation",
-            "strict separation of concerns",
-            "tag weight tiers and response format",
-            "taxonomy bridging contentitemtagbridge vs autotagentity",
-            "the workingrecord and confidence scoring",
-            "uploads",
-            "well known fields and competition on merit"
-          ],
-          "Message": "Candidate equivalence collision in document 'real-doc-08-content-pipeline': candidate Same As / synonyms illegally bridged distinct gold concepts [Five-Level Configuration Precedence, Record Set Processing Integration]"
-        }
-      ],
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
       "PredictedConcepts": [
         {
           "Name": "Content Source Configuration & UI Panels",
@@ -3108,20 +3004,20 @@
       "Domain": "Cross-Domain Operations",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 2,
+        "FalsePositives": 15,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 2,
+        "PredictedCount": 15,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 2,
+        "FalsePositives": 4,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 2,
+        "PredictedCount": 4,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -3331,20 +3227,20 @@
       "Domain": "Cross-Domain Operations",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 3,
+        "FalsePositives": 27,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 3,
+        "PredictedCount": 27,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 13,
+        "FalsePositives": 16,
         "FalseNegatives": 2,
         "GoldCount": 2,
-        "PredictedCount": 13,
+        "PredictedCount": 16,
         "Precision": 0,
         "Recall": 0,
         "F1": 0

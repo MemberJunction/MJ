@@ -330,7 +330,10 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         }
 
         if (request.OriginatingAgentRunID != null || request.OriginatingTaskID != null || !request.AgentID) {
-            return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'Request is handled by standard resumption rather than AgentWake.');
+            return this.notTriggered(
+                'SKIPPED_NOT_APPLICABLE',
+                'Request has OriginatingAgentRunID, OriginatingTaskID, or no AgentID; handled by standard resumption.'
+            );
         }
 
         const resolvedStatuses: ReadonlyArray<MJAIAgentRequestEntity['Status']> = ['Approved', 'Rejected', 'Responded'];

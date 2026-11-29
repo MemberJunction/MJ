@@ -11,20 +11,20 @@ import {
     IsInjectableNoteStatus
 } from '@memberjunction/core-entities';
 import {
+    BuildAuthoritativeExtractionOptions,
     BuildScopedContradictionCandidatePairs,
     DetermineExtractedNotePersistence,
     EnrichNotesWithConversationContext,
     FindScopedConsolidationClusters,
     GetLastMaintenanceRunTime,
     HasCachedScopeContentDuplicate,
-    HasTaintedConversationContent,
     IsSourceRunTainted,
     LoadExpiredPendingNotes,
     ReconcileConversationDetailRatings,
     ResolveAuthoritativeExtractionOrigin,
     RevokeSameScopeMergeTargets,
     WithExtractionWriteLock,
-    type LoadedConversationOrigin,
+    type AuthoritativeExtractionOptions,
 } from './memory-manager-hardening';
 import {
     AIPromptRunner,
@@ -1095,7 +1095,15 @@ export class MemoryManagerAgent extends BaseAgent {
         // The decision gate was measured on conversation notes only; a corrective lesson from a failed run
         // is not the durable user fact its question asks about, so these keep the self-reported rule.
         const extracted = await this.executeNoteExtraction(promptData, existingNotes, contextUser, false);
-        return this.markCorrectiveNotes(extracted);
+        const standaloneRunIds = new Set(
+            failedRuns.filter(r => !r.ConversationID && IsValidUUID(r.ID)).map(r => NormalizeUUID(r.ID))
+        );
+        return this.markCorrectiveNotes(extracted).map(note => {
+            if (note.sourceConversationId && IsValidUUID(note.sourceConversationId) && standaloneRunIds.has(NormalizeUUID(note.sourceConversationId))) {
+                return { ...note, sourceConversationId: undefined };
+            }
+            return note;
+        });
     }
 
     /**
@@ -1967,12 +1975,7 @@ export class MemoryManagerAgent extends BaseAgent {
     private async createNoteRecords(
         extractedNotes: ExtractedNote[],
         contextUser: UserInfo,
-        options?: {
-            loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
-            allowedRunIds?: ReadonlySet<string>;
-            conversationOwners?: ReadonlyMap<string, string | null>;
-            taintedConversationIds?: ReadonlySet<string>;
-        }
+        options?: AuthoritativeExtractionOptions
     ): Promise<number> {
         // Step 7: Create Note Records
         const step7 = await this.createRunStep('Decision', 'Create Note Records', {
@@ -1981,6 +1984,7 @@ export class MemoryManagerAgent extends BaseAgent {
 
         let created = 0;
         let merged = 0;
+        let skipped = 0;
         let failed = 0;
         const md = this.ProviderToUse;
 
@@ -2018,6 +2022,11 @@ export class MemoryManagerAgent extends BaseAgent {
             for (const extracted of extractedNotes) {
                 try {
                     const origin = ResolveAuthoritativeExtractionOrigin(extracted, options);
+                    // Finding #30: never widen a note with a rejected/missing origin into an all-null global note.
+                    if (!origin.ConversationId && !origin.AgentRunId) {
+                        skipped++;
+                        continue;
+                    }
                     const sourceRun = origin.AgentRunId
                         ? await this.loadSourceRunScope(origin.AgentRunId, runCache, contextUser)
                         : null;
@@ -2035,8 +2044,12 @@ export class MemoryManagerAgent extends BaseAgent {
                     }
                     seenBatchKeys.add(dedupeKey);
 
+                    // Finding #32: decide taint BEFORE revoking any existing notes; tainted sources revoke nothing.
+                    const isTainted =
+                        IsSourceRunTainted(sourceRun) ||
+                        Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
                     const candidateScope = { AgentID: agentId, UserID: userId, CompanyID: companyId };
-                    if (extracted.mergeWithExistingIds?.length) {
+                    if (!isTainted && extracted.mergeWithExistingIds?.length) {
                         const mergeOutcome = await RevokeSameScopeMergeTargets({
                             mergeWithExistingIds: extracted.mergeWithExistingIds,
                             candidateScope,
@@ -2049,9 +2062,6 @@ export class MemoryManagerAgent extends BaseAgent {
                         failed += mergeOutcome.Failed;
                     }
 
-                    const isTainted =
-                        IsSourceRunTainted(sourceRun) ||
-                        Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
                     const persistence = DetermineExtractedNotePersistence({
                         type: extracted.type,
                         scopeLevel,
@@ -2074,7 +2084,7 @@ export class MemoryManagerAgent extends BaseAgent {
                     note.ConsolidationCount = 0;
                     note.ProtectionTier = extracted.protectionTierHint || 'Standard';
                     note.SourceConversationID = origin.ConversationId;
-                    note.SourceConversationDetailID = IsValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
+                    note.SourceConversationDetailID = origin.ConversationDetailId;
                     note.SourceAIAgentRunID = origin.AgentRunId;
                     note.UserID = userId;
                     if (scopeLevel === 'global') {
@@ -2107,6 +2117,7 @@ export class MemoryManagerAgent extends BaseAgent {
         await this.finalizeRunStep(step7, failed === 0 || created > 0 || merged > 0, {
             created,
             merged,
+            skipped,
             failed
         });
 
@@ -4120,11 +4131,7 @@ export class MemoryManagerAgent extends BaseAgent {
     private async createExampleRecords(
         extractedExamples: ExtractedExample[],
         contextUser: UserInfo,
-        options?: {
-            loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
-            allowedRunIds?: ReadonlySet<string>;
-            conversationOwners?: ReadonlyMap<string, string | null>;
-        }
+        options?: AuthoritativeExtractionOptions
     ): Promise<number> {
         // Step 8: Create Example Records
         const step8 = await this.createRunStep('Decision', 'Create Example Records', {
@@ -4166,6 +4173,10 @@ export class MemoryManagerAgent extends BaseAgent {
                     }
                     return;
                 }
+                const normalizedConvId = origin.ConversationId ? NormalizeUUID(origin.ConversationId) : null;
+                const isTainted =
+                    IsSourceRunTainted(sourceRun) ||
+                    Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
                 const scopeLevel = extracted.scopeLevel || 'user';
                 example.AgentID = sourceRun.AgentID;
                 example.CompanyID = sourceRun.CompanyID ?? null;
@@ -4175,9 +4186,9 @@ export class MemoryManagerAgent extends BaseAgent {
                 example.ExampleOutput = extracted.exampleOutput;
                 example.IsAutoGenerated = true;
                 example.SuccessScore = extracted.successScore;
-                example.Status = 'Active'; // Auto-approve high-confidence examples
+                example.Status = isTainted ? 'Pending' : 'Active'; // Finding #32: hold tainted examples as Pending
                 example.SourceConversationID = origin.ConversationId;
-                example.SourceConversationDetailID = IsValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
+                example.SourceConversationDetailID = origin.ConversationDetailId;
                 example.SourceAIAgentRunID = origin.AgentRunId;
 
                 // Apply scope from source agent run based on scopeLevel hint
@@ -4361,35 +4372,17 @@ export class MemoryManagerAgent extends BaseAgent {
                     LogStatus(`Memory Manager: Extracted ${extractedExamples.length} potential examples`);
                 }
 
-                // Build authoritative server-loaded conversation & run sets so model output can never name outside IDs
-                const loadedConversations = new Map<string, LoadedConversationOrigin>();
-                const allowedRunIds = new Set<string>();
-                const taintedConversationIds = new Set<string>();
-                for (const conv of conversations) {
-                    if (!IsValidUUID(conv.conversationId)) continue;
-                    const normalizedConvId = NormalizeUUID(conv.conversationId);
-                    const validRunId = conv.agentRunId && IsValidUUID(conv.agentRunId) ? conv.agentRunId : null;
-                    loadedConversations.set(normalizedConvId, {
-                        conversationId: conv.conversationId,
-                        userId: conv.userId || null,
-                        agentRunId: validRunId,
-                    });
-                    if (validRunId) {
-                        allowedRunIds.add(NormalizeUUID(validRunId));
-                    }
-                    if (HasTaintedConversationContent(conv.messages)) {
-                        taintedConversationIds.add(normalizedConvId);
-                    }
-                }
-                for (const run of agentRuns) {
-                    if (run.ID && IsValidUUID(run.ID)) {
-                        allowedRunIds.add(NormalizeUUID(run.ID));
-                    }
-                }
+                // Build authoritative server-loaded conversation, run, failed-run & taint sets (#30/#31/#32)
+                const authoritativeOptions = BuildAuthoritativeExtractionOptions({
+                    conversations,
+                    agentRuns,
+                    failedRuns,
+                });
 
                 for (const example of extractedExamples) {
-                    const origin = ResolveAuthoritativeExtractionOrigin(example, { loadedConversations, allowedRunIds });
+                    const origin = ResolveAuthoritativeExtractionOrigin(example, authoritativeOptions);
                     example.sourceConversationId = origin.ConversationId ?? undefined;
+                    example.sourceConversationDetailId = origin.ConversationDetailId ?? undefined;
                     example.userId = origin.OwnerUserId ?? undefined;
                     example.sourceAgentRunId = origin.AgentRunId ?? undefined;
                     example.agentId = '';
@@ -4399,12 +4392,9 @@ export class MemoryManagerAgent extends BaseAgent {
                 notesCreated = await this.createNoteRecords(
                     [...extractedNotes, ...correctiveNotes],
                     params.contextUser!,
-                    { loadedConversations, allowedRunIds, taintedConversationIds }
+                    authoritativeOptions
                 );
-                examplesCreated = await this.createExampleRecords(extractedExamples, params.contextUser!, {
-                    loadedConversations,
-                    allowedRunIds,
-                });
+                examplesCreated = await this.createExampleRecords(extractedExamples, params.contextUser!, authoritativeOptions);
 
                 if (this._verbose) LogStatus(`Memory Manager: Created ${notesCreated} notes and ${examplesCreated} examples`);
             }

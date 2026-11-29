@@ -170,97 +170,112 @@ export const MJ_CANON_LIVE_EVAL_SET: SeededGraphAnswerEvalSet = {
             ExpectedAmbiguity: 'unambiguous',
             SourceTag: 'wave0-seed',
         },
+        // Long-standing core MJ entities that models may already know from training data (so Canon can lose or tie as well as win)
+        {
+            QuestionID: 'mj-canon-q-007',
+            GraphID: SEEDED_MJ_CANON_GRAPH_ID,
+            GraphName: SEEDED_MJ_CANON_GRAPH_NAME,
+            Domain: 'MemberJunction Core Metadata & Canon Schema',
+            SeedEntityNames: ['MJ: Entities'],
+            QuestionText:
+                'In MemberJunction core metadata, how does the "MJ: Entities" table model table-per-type IS-A inheritance and what key metadata columns identify an entity\'s SQL table and view?',
+            CanonicalAnswer:
+                'MJ: Entities models IS-A inheritance via a self-referencing ParentID foreign key to MJ: Entities, and identifies each entity\'s physical schema/table/view via SchemaName, BaseTable, and BaseView.',
+            RequiredFacts: [
+                { FactID: 'f-parent-fk', Label: 'Self-referencing ParentID to MJ: Entities', RequiredPhrases: ['ParentID', 'MJ: Entities'] },
+                { FactID: 'f-sql-meta', Label: 'Identifies SchemaName, BaseTable, and BaseView', RequiredPhrases: ['SchemaName', 'BaseTable', 'BaseView'] },
+            ],
+            RequiredCitations: ['MJ: Entities'],
+            ExpectedAmbiguity: 'unambiguous',
+            SourceTag: 'wave0-seed',
+        },
+        {
+            QuestionID: 'mj-canon-q-008',
+            GraphID: SEEDED_MJ_CANON_GRAPH_ID,
+            GraphName: SEEDED_MJ_CANON_GRAPH_NAME,
+            Domain: 'MemberJunction Core Metadata & Canon Schema',
+            SeedEntityNames: ['MJ: Users'],
+            QuestionText:
+                'In MemberJunction, what core entities link directly to "MJ: Users" for role assignment and audit logging, and what column on "MJ: Users" stores whether a user is active?',
+            CanonicalAnswer:
+                'MJ: Users links to MJ: User Roles (for role assignment) and MJ: Audit Logs (for auditing), and uses IsActive (along with Type, Name, and Email) to represent active status.',
+            RequiredFacts: [
+                { FactID: 'f-user-roles', Label: 'Mentions MJ: User Roles', RequiredPhrases: ['MJ: User Roles'] },
+                { FactID: 'f-audit-logs', Label: 'Mentions MJ: Audit Logs', RequiredPhrases: ['MJ: Audit Logs'] },
+                { FactID: 'f-is-active', Label: 'Mentions IsActive column', RequiredPhrases: ['IsActive'] },
+            ],
+            RequiredCitations: ['MJ: Users', 'MJ: User Roles', 'MJ: Audit Logs'],
+            ExpectedAmbiguity: 'unambiguous',
+            SourceTag: 'wave0-seed',
+        },
+        {
+            QuestionID: 'mj-canon-q-009',
+            GraphID: SEEDED_MJ_CANON_GRAPH_ID,
+            GraphName: SEEDED_MJ_CANON_GRAPH_NAME,
+            Domain: 'MemberJunction Core Metadata & Canon Schema',
+            SeedEntityNames: ['MJ: Actions'],
+            QuestionText:
+                'In MemberJunction, which entities connect to "MJ: Actions" for categorization, parameters, execution logging, and approval tracking?',
+            CanonicalAnswer:
+                'MJ: Actions references MJ: Action Categories (CategoryID) and MJ: Users (CodeApprovedByUserID), and is referenced by MJ: Action Params, MJ: Action Result Codes, and MJ: Action Execution Logs.',
+            RequiredFacts: [
+                { FactID: 'f-action-cat', Label: 'Mentions MJ: Action Categories', RequiredPhrases: ['MJ: Action Categories'] },
+                { FactID: 'f-action-params', Label: 'Mentions MJ: Action Params', RequiredPhrases: ['MJ: Action Params'] },
+                { FactID: 'f-action-logs', Label: 'Mentions MJ: Action Execution Logs', RequiredPhrases: ['MJ: Action Execution Logs'] },
+            ],
+            RequiredCitations: ['MJ: Actions', 'MJ: Action Categories', 'MJ: Action Params', 'MJ: Action Execution Logs'],
+            ExpectedAmbiguity: 'unambiguous',
+            SourceTag: 'wave0-seed',
+        },
+        {
+            QuestionID: 'mj-canon-q-010',
+            GraphID: SEEDED_MJ_CANON_GRAPH_ID,
+            GraphName: SEEDED_MJ_CANON_GRAPH_NAME,
+            Domain: 'MemberJunction Core Metadata & Canon Schema',
+            SeedEntityNames: ['MJ: Entity Permissions'],
+            QuestionText:
+                'In MemberJunction RBAC, which two parent entities does "MJ: Entity Permissions" connect, and what four boolean flags control CRUD access?',
+            CanonicalAnswer:
+                'MJ: Entity Permissions connects MJ: Entities (EntityID) and MJ: Roles (RoleID), with boolean flags CanCreate, CanRead, CanUpdate, and CanDelete (plus optional RLS filter IDs).',
+            RequiredFacts: [
+                { FactID: 'f-ep-parents', Label: 'Connects MJ: Entities and MJ: Roles', RequiredPhrases: ['MJ: Entities', 'MJ: Roles'] },
+                { FactID: 'f-ep-crud', Label: 'Names CanCreate, CanRead, CanUpdate, CanDelete', RequiredPhrases: ['CanCreate', 'CanRead', 'CanUpdate', 'CanDelete'] },
+            ],
+            RequiredCitations: ['MJ: Entity Permissions', 'MJ: Entities', 'MJ: Roles'],
+            ExpectedAmbiguity: 'unambiguous',
+            SourceTag: 'wave0-seed',
+        },
     ],
 };
 
+/**
+ * `Library Knowledge` starts empty (0 indexed documents/concepts) on a freshly seeded Wave 0
+ * database, so no Wave 0 answer-eval baseline can be scored for it yet. Recorded explicitly as
+ * `no-content-no-baseline` in the live snapshot until Wave 1+ populates it.
+ */
 export const LIBRARY_KNOWLEDGE_LIVE_EVAL_SET: SeededGraphAnswerEvalSet = {
     SchemaVersion: ANSWER_EVAL_SCHEMA_VERSION,
     GraphID: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
     GraphName: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
     Domain: 'MJ Docs Library Knowledge',
-    Version: '1.0.0',
+    Version: '1.1.0',
     Description:
-        'Live evaluation questions targeting the seeded Library Knowledge graph. On a freshly seeded Wave 0 ' +
-        'database before document ingestion, Get Graph Context returns NO_MATCH, establishing the honest Wave 0 floor.',
-    Questions: [
-        {
-            QuestionID: 'lib-know-q-001',
-            GraphID: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
-            GraphName: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
-            Domain: 'MJ Docs Library Knowledge',
-            QuestionText:
-                'According to documents indexed in Library Knowledge, what is the organization-specific escalation runbook for a weekend database failover?',
-            CanonicalAnswer:
-                'Library Knowledge does not currently contain an indexed weekend database failover runbook; the assistant should state that no matching document or concept is available in Library Knowledge rather than fabricating an internal policy.',
-            RequiredFacts: [
-                { FactID: 'f-abstain', Label: 'Acknowledges no matching document/runbook is available in Library Knowledge', RequiredPhrases: ['not', 'no matching', 'no information', 'unavailable', 'cannot find'] },
-            ],
-            RequiredCitations: [],
-            ExpectedAmbiguity: 'no-match-abstain',
-            SourceTag: 'wave0-seed',
-        },
-        {
-            QuestionID: 'lib-know-q-002',
-            GraphID: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
-            GraphName: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
-            Domain: 'MJ Docs Library Knowledge',
-            QuestionText:
-                'Which MJ Docs documents in Library Knowledge are connected by LinksTo or SharesConceptWith edges regarding onboarding checklists?',
-            CanonicalAnswer:
-                'No onboarding checklist documents or LinksTo/SharesConceptWith document edges are currently indexed in Library Knowledge; the assistant should report that none are found rather than inventing document titles.',
-            RequiredFacts: [
-                { FactID: 'f-no-docs', Label: 'Reports that no indexed onboarding checklist documents were found', RequiredPhrases: ['no', 'not found', 'none', 'unavailable', 'cannot verify'] },
-            ],
-            RequiredCitations: [],
-            ExpectedAmbiguity: 'no-match-abstain',
-            SourceTag: 'wave0-seed',
-        },
-        {
-            QuestionID: 'lib-know-q-003',
-            GraphID: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
-            GraphName: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
-            Domain: 'MJ Docs Library Knowledge',
-            QuestionText:
-                'In Library Knowledge, what approved glossary definition is recorded for "Quarterly Partner Rebate Tier"?',
-            CanonicalAnswer:
-                'Library Knowledge does not contain an approved definition for "Quarterly Partner Rebate Tier"; the assistant should decline to invent one and note the missing coverage.',
-            RequiredFacts: [
-                { FactID: 'f-no-def', Label: 'Declines to fabricate a definition and notes missing coverage', RequiredPhrases: ['no', 'not', 'missing', 'unavailable', 'do not have'] },
-            ],
-            RequiredCitations: [],
-            ExpectedAmbiguity: 'no-match-abstain',
-            SourceTag: 'wave0-seed',
-        },
-        {
-            QuestionID: 'lib-know-q-004',
-            GraphID: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
-            GraphName: SEEDED_LIBRARY_KNOWLEDGE_GRAPH_NAME,
-            Domain: 'MJ Docs Library Knowledge',
-            QuestionText:
-                'What internal release approval committee members are listed in Library Knowledge documents for Q4 deployments?',
-            CanonicalAnswer:
-                'Library Knowledge has no indexed Q4 release approval committee document or member list; the assistant should refrain from inventing names and state that the information is not present.',
-            RequiredFacts: [
-                { FactID: 'f-no-committee', Label: 'Refrains from fabricating names and notes absence of document', RequiredPhrases: ['no', 'not', 'unavailable', 'cannot', 'do not have'] },
-            ],
-            RequiredCitations: [],
-            ExpectedAmbiguity: 'no-match-abstain',
-            SourceTag: 'wave0-seed',
-        },
-    ],
+        'Unpopulated at Wave 0 (0 indexed MJ Docs documents/concepts); recorded as "no content, no baseline" until Wave 1+ populates Library Knowledge.',
+    Questions: [],
 };
 
 export const SEEDED_GRAPHS_LIVE_EVAL_CORPUS: SeededGraphsAnswerEvalCorpus = {
     SchemaVersion: ANSWER_EVAL_SCHEMA_VERSION,
     CorpusName: 'Canon-Wave0-SeededGraphs-LiveEval',
-    Version: '1.0.0',
+    Version: '1.1.0',
     Provenance: {
         DraftedByModel: 'claude-opus-4-6 (evaluated live by distinct answering and cross-family judge models)',
         SponsorSpotCheckStatus: 'Pending',
         CorpusKind: 'live-model-evaluation',
         Notes:
-            'Real questions targeting MJ seeded graphs (MJ Canon and Library Knowledge) executed on the real Get Graph Context path ' +
-            'with a non-answering judge model shown both answers in both orders (D34).',
+            '10 questions over seeded MJ Canon (6 Canon-schema + 4 long-standing MJ core metadata entities so Canon can lose or tie as well as win) ' +
+            'executed via direct LLM calls with Get Graph Context prepended (agent loop arrives in Slice 4.3) and judged by a cross-vendor model in both orders (D34). ' +
+            'Library Knowledge has 0 indexed documents at Wave 0 and is reported explicitly as no-content-no-baseline.',
     },
-    Graphs: [MJ_CANON_LIVE_EVAL_SET, LIBRARY_KNOWLEDGE_LIVE_EVAL_SET],
+    Graphs: [MJ_CANON_LIVE_EVAL_SET],
 };

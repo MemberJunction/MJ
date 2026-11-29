@@ -88,18 +88,13 @@ export class EquivalenceResolver {
         }
     }
 
-    /** Registers a candidate extracted concept and unions any extracted synonyms with its name. */
+    /**
+     * Registers a candidate extracted concept's own name WITHOUT unioning its `Synonyms` into the
+     * shared equivalence graph (#34). Candidate synonyms must never merge two distinct predicted
+     * concepts (e.g., when an extractor copies document-level tags onto every concept's Synonyms).
+     */
     public AddExtractedConcept(concept: ExtractedConcept): void {
-        const conceptKey = this.ensureNode(concept.Name);
-        if (!conceptKey) {
-            return;
-        }
-        for (const synonym of concept.Synonyms ?? []) {
-            const synKey = this.ensureNode(synonym);
-            if (synKey) {
-                this.unionKeys(conceptKey, synKey);
-            }
-        }
+        this.ensureNode(concept.Name);
     }
 
     /** Registers a symmetric `Same As` link between `leftName` and `rightName`. */

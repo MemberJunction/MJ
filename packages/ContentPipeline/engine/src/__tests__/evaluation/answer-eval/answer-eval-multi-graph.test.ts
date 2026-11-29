@@ -19,6 +19,7 @@ import {
     CreateWave0AnswerBaselineSnapshot,
     DeterministicFixtureAnswerDriver,
     EvaluatePairwiseBothOrders,
+    LIBRARY_KNOWLEDGE_LIVE_EVAL_SET,
     ParsePairwiseJudgeJson,
     SameModelJudgeError,
     SEEDED_GRAPHS_LIVE_EVAL_CORPUS,
@@ -46,16 +47,16 @@ const JUDGE_MODEL: EvalModelDescriptor = {
 };
 
 describe('Answer Evaluation Harness Unit Tests & D34 Pairwise Judge (Slice 0.6)', () => {
-    it('validates the real MJ-seeded graphs live-eval corpus (MJ Canon + Library Knowledge)', () => {
+    it('validates the real MJ-seeded graphs live-eval corpus (MJ Canon scored + Library Knowledge reported unpopulated)', () => {
         expect(SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Provenance?.CorpusKind).toBe('live-model-evaluation');
-        expect(SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs).toHaveLength(2);
-        const ids = SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs.map((g) => g.GraphID);
-        expect(ids).toEqual([SEEDED_MJ_CANON_GRAPH_ID, SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID]);
+        expect(SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs).toHaveLength(1);
+        expect(SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs[0].GraphID).toBe(SEEDED_MJ_CANON_GRAPH_ID);
+        expect(SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs[0].Questions.length).toBe(10);
+        expect(() => ValidateAnswerEvalSet(SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs[0])).not.toThrow();
 
-        for (const graphSet of SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs) {
-            expect(() => ValidateAnswerEvalSet(graphSet)).not.toThrow();
-            expect(graphSet.Questions.length).toBeGreaterThanOrEqual(4);
-        }
+        // Library Knowledge starts unpopulated at Wave 0 (0 questions -> no-content-no-baseline)
+        expect(LIBRARY_KNOWLEDGE_LIVE_EVAL_SET.GraphID).toBe(SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID);
+        expect(LIBRARY_KNOWLEDGE_LIVE_EVAL_SET.Questions).toHaveLength(0);
     });
 
     it('exercises deterministic harness mechanics on synthetic unit fixtures (unit test of harness, not a baseline)', async () => {

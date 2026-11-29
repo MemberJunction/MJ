@@ -20,6 +20,8 @@ import {
     LiveModelWeeklyAnswerDriver,
     MissingFixtureResponseError,
     NormalizeAnswerText,
+    PairwiseJudgeParseError,
+    ParsePairwiseJudgeJson,
     ResolveAnswerEvalScorerOptions,
     ScoreQuestionPair,
     ScoreSingleAnswer,
@@ -543,5 +545,50 @@ describe('UserCorrectionIngestor (AddUserCorrectionCase)', () => {
         expect(selfComparison.OverallCanonOnAccuracyDelta).toBe(0);
         expect(selfComparison.RegressedQuestionIDs).toHaveLength(0);
         expect(selfComparison.UnchangedQuestionIDs).toEqual(['ut-q-001']);
+    });
+
+    it('throws PairwiseJudgeParseError on missing scores or unknown winner and handles long adversarial fence/slug inputs in linear time', () => {
+        expect(() =>
+            ParsePairwiseJudgeJson('{"winner":"unknown","accuracyA":1,"completenessA":1,"accuracyB":0,"completenessB":0}'),
+        ).toThrow(PairwiseJudgeParseError);
+        expect(() =>
+            ParsePairwiseJudgeJson('{"winner":"A","accuracyA":1,"completenessA":1,"accuracyB":0}'),
+        ).toThrow(PairwiseJudgeParseError);
+        expect(() =>
+            ParsePairwiseJudgeJson('{"winner":"B","accuracyA":"nan","completenessA":1,"accuracyB":1,"completenessB":1}'),
+        ).toThrow(PairwiseJudgeParseError);
+
+        // Long adversarial unclosed fence input must fail quickly without quadratic backtracking
+        const adversarialFence = '```json\n' + ' '.repeat(100_000) + 'not-json';
+        const fenceStart = Date.now();
+        expect(() => ParsePairwiseJudgeJson(adversarialFence)).toThrow(PairwiseJudgeParseError);
+        expect(Date.now() - fenceStart).toBeLessThan(250);
+
+        // Valid fenced verdict parses cleanly
+        const ok = ParsePairwiseJudgeJson(
+            '```json\n{"winner":"A","accuracyA":0.95,"completenessA":0.9,"accuracyB":0.2,"completenessB":0.1,"rationale":"A is grounded"}\n```',
+        );
+        expect(ok.Winner).toBe('A');
+        expect(ok.AccuracyA).toBe(0.95);
+
+        // Long adversarial punctuation input for slugifyIdentifier via AddUserCorrectionCase stays linear-time
+        const longPunctQuestion = `${'!@#$%^&*()_+-='.repeat(5000)}what is open ar${'---!!!---'.repeat(5000)}`;
+        const slugStart = Date.now();
+        const corr = AddUserCorrectionCase(
+            { ...buildTestEvalSet([buildTestQuestion()]), GraphName: '---'.repeat(5000) },
+            {
+                GraphID: TEST_GRAPH_ID,
+                GraphName: '---'.repeat(5000),
+                QuestionText: longPunctQuestion,
+                CanonicalAnswer: 'Open AR is unpaid invoices.',
+                RequiredFacts: [{ FactID: 'f-1', Label: 'unpaid', RequiredPhrases: ['unpaid'] }],
+                ReportedBy: 'tester@example.com',
+                PriorWrongAgentAnswer: 'wrong',
+                CorrectionReason: 'adversarial slug timing check',
+            },
+        );
+        expect(Date.now() - slugStart).toBeLessThan(250);
+        expect(corr.Added).toBe(true);
+        expect(corr.QuestionID).toMatch(/^graph-q-002-corr-what-is-open-ar$/);
     });
 });

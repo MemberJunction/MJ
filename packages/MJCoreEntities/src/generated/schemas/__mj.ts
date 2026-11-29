@@ -28972,12 +28972,13 @@ export const MJGraphDecisionClassSchema = z.object({
         * * Field Name: GraphID
         * * Display Name: Graph ID
         * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)`),
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Foreign key to the semantic graph whose decision class autonomy mode is configured by this row.`),
     DecisionClass: z.string().describe(`
         * * Field Name: DecisionClass
         * * Display Name: Decision Class
         * * SQL Data Type: nvarchar(100)
-        * * Description: Identifier of the decision class governed on this graph.`),
+        * * Description: Decision class key governed on this graph: <ProposalType> or <ProposalType>:<ConceptType> (e.g., Concept, Concept:Policy, Edge, Contradiction, Note, Skill). Read by Slice 5.3 autonomy routing.`),
     Mode: z.union([z.literal('Auto'), z.literal('Auto With Audit'), z.literal('Review')]).describe(`
         * * Field Name: Mode
         * * Display Name: Mode

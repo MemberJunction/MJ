@@ -426,6 +426,36 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             expect(report.MicroEdgeMetrics.FalseNegatives).toBe(0);
             expect(report.MicroEdgeMetrics.F1).toBe(1);
         });
+
+        it('never merges distinct predicted concepts through shared candidate Synonyms (e.g., document tags) (#34)', () => {
+            const candidate: CandidateExtractionSet = {
+                ExtractorName: 'SharedTagSynonymsExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Quick Recipe One', ConceptType: 'Process', Synonyms: ['Governance', 'Membership Grace Period'] },
+                            { Name: 'Quick Recipe Two', ConceptType: 'Process', Synonyms: ['Governance', 'Executive Director'] },
+                            { Name: 'Membership Grace Period', ConceptType: 'Policy', Synonyms: ['Governance'] },
+                        ],
+                        Edges: [
+                            { SourceName: 'Quick Recipe One', EdgeTypeName: 'Governs', TargetName: 'Membership Grace Period' },
+                            { SourceName: 'Quick Recipe Two', EdgeTypeName: 'Governs', TargetName: 'Membership Grace Period' },
+                        ],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(corpus, candidate);
+            // All 3 distinct predicted concepts and both distinct predicted edges must be counted separately
+            expect(report.MicroConceptMetrics.PredictedCount).toBe(3);
+            expect(report.MicroConceptMetrics.TruePositives).toBe(1);
+            expect(report.MicroConceptMetrics.FalsePositives).toBe(2);
+            expect(report.MicroEdgeMetrics.PredictedCount).toBe(2);
+            expect(report.MicroEdgeMetrics.TruePositives).toBe(0);
+            expect(report.MicroEdgeMetrics.FalsePositives).toBe(2);
+            expect(report.EquivalenceCollisions).toHaveLength(0);
+        });
     });
 
     describe('Type safety & MJ code quality invariants', () => {

@@ -1,5 +1,5 @@
 ---
-"@memberjunction/core-entities": patch
+"@memberjunction/content-pipeline": patch
 ---
 
-Add the D35 per-graph Answer Evaluation Harness (`DeterministicFixtureAnswerDriver`, `LiveModelWeeklyAnswerDriver`, `AddUserCorrectionCase`, shared deterministic rubric scorer) with explicit provenance metadata, a 24-question 3-graph synthetic deterministic fixture suite for offline CI verification (`plans/canon-wave0-answer-eval-baseline.json`), and world RLS/FLS integration tests.
+Add the D35 per-graph Answer Evaluation Harness (`DeterministicFixtureAnswerDriver`, `LiveModelWeeklyAnswerDriver`, `LiveModelPairwiseJudge`, `AddUserCorrectionCase`, shared deterministic rubric scorer) in `@memberjunction/content-pipeline` with deterministic synthetic unit tests of the harness and the live-model `IT197` evaluation check (`plans/canon-wave0-answer-eval-baseline.json`).

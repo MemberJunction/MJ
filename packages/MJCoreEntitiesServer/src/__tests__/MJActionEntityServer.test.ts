@@ -47,7 +47,10 @@ interface MockRecordChangeRow {
 
 const lastAuthorRef: { current: string | null } = { current: null };
 const recordChangesOverrideRef: {
-    current: { Success: boolean; ErrorMessage?: string; Results: MockRecordChangeRow[] } | null;
+    current:
+        | { Success: boolean; ErrorMessage?: string; Results: MockRecordChangeRow[] }
+        | ((params: { StartRow?: number; MaxRows?: number }) => { Success: boolean; ErrorMessage?: string; Results: MockRecordChangeRow[] })
+        | null;
 } = { current: null };
 
 vi.mock('@memberjunction/actions-base', () => {
@@ -73,10 +76,12 @@ vi.mock('@memberjunction/actions-base', () => {
             RollbackTransaction: vi.fn().mockResolvedValue(true),
         };
         public RunViewProviderToUse = {
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; StartRow?: number; MaxRows?: number }) => {
                 if (params.EntityName === 'MJ: Record Changes') {
                     if (recordChangesOverrideRef.current) {
-                        return recordChangesOverrideRef.current;
+                        return typeof recordChangesOverrideRef.current === 'function'
+                            ? recordChangesOverrideRef.current(params)
+                            : recordChangesOverrideRef.current;
                     }
                     return {
                         Success: true,
@@ -158,6 +163,7 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
             CodeApprovedByUserID: null,
             CodeApprovedAt: null,
         };
+        lastAuthorRef.current = 'original-author-user';
         action.CodeApprovalStatus = 'Approved';
         action.CodeApprovedByUserID = 'spoofed-attacker-id';
         action.CodeApprovedAt = new Date('2020-01-01T00:00:00Z');
@@ -427,5 +433,106 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
         expect(await action.Save()).toBe(true);
         expect(action.CodeApprovalStatus).toBe('Approved');
         expect(action.CodeApprovedByUserID).toBe('approver-user-1');
+    });
+
+    it('fails closed and refuses approval when MJ: Record Changes returns zero rows (e.g., change tracking disabled) (#33)', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        recordChangesOverrideRef.current = { Success: true, Results: [] };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.ContextCurrentUser = makeUser('reviewer-user-2');
+
+        await expect(action.Save()).rejects.toThrow(/no MJ: Record Changes rows found.*refusing approval/);
+    });
+
+    it('fails closed and refuses approval when the code-bearing Record Change row has a null UserID (#33)', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        recordChangesOverrideRef.current = {
+            Success: true,
+            Results: [
+                {
+                    UserID: null,
+                    Type: 'Update',
+                    ChangesJSON: JSON.stringify({
+                        Code: { field: 'Code', oldValue: 'a', newValue: 'b' },
+                    }),
+                },
+            ],
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.ContextCurrentUser = makeUser('reviewer-user-2');
+
+        await expect(action.Save()).rejects.toThrow(/has no UserID.*refusing approval/);
+    });
+
+    it('paginates past >50 trivial edits to find the code author on page 2 and refuses self-approval (#33)', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        const trivialEdits: MockRecordChangeRow[] = Array.from({ length: 65 }, (_, i) => ({
+            UserID: 'reviewer-user-2',
+            Type: 'Update',
+            ChangesJSON: JSON.stringify({
+                Description: { field: 'Description', oldValue: `d${i}`, newValue: `d${i + 1}` },
+            }),
+        }));
+        const allRows: MockRecordChangeRow[] = [
+            ...trivialEdits,
+            {
+                UserID: 'approver-user-1',
+                Type: 'Update',
+                ChangesJSON: JSON.stringify({
+                    Code: { field: 'Code', oldValue: 'return 1;', newValue: 'return 2;' },
+                }),
+            },
+        ];
+        recordChangesOverrideRef.current = ({ StartRow = 0, MaxRows = 50 }) => ({
+            Success: true,
+            Results: allRows.slice(StartRow, StartRow + MaxRows),
+        });
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.ContextCurrentUser = makeUser('approver-user-1');
+
+        await expect(action.Save()).rejects.toThrow(/Self-approval is not permitted/);
+
+        // A distinct reviewer is still permitted once authorship is verified on page 2
+        action.ContextCurrentUser = makeUser('reviewer-user-2');
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovedByUserID).toBe('reviewer-user-2');
+    });
+
+    it('fails closed and refuses approval when the bounded history window (500 rows) is exhausted without a code-bearing change (#33)', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        recordChangesOverrideRef.current = ({ MaxRows = 50 }) => ({
+            Success: true,
+            Results: Array.from({ length: MaxRows }, () => ({
+                UserID: 'reviewer-user-2',
+                Type: 'Update',
+                ChangesJSON: JSON.stringify({
+                    Description: { field: 'Description', oldValue: 'x', newValue: 'y' },
+                }),
+            })),
+        });
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.ContextCurrentUser = makeUser('approver-user-1');
+
+        await expect(action.Save()).rejects.toThrow(/no code-bearing change found across 500.*refusing approval/);
     });
 });

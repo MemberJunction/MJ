@@ -71673,11 +71673,11 @@ export class MJGraphDecisionClass_ {
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true}) 
+    @Field({nullable: true, description: "Foreign key to the semantic graph whose decision class autonomy mode is configured by this row."}) 
     @MaxLength(36)
     GraphID?: string;
         
-    @Field({nullable: true, description: "Identifier of the decision class governed on this graph."}) 
+    @Field({nullable: true, description: "Decision class key governed on this graph: <ProposalType> or <ProposalType>:<ConceptType> (e.g., Concept, Concept:Policy, Edge, Contradiction, Note, Skill). Read by Slice 5.3 autonomy routing."}) 
     @MaxLength(100)
     DecisionClass?: string;
         

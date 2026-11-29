@@ -54,7 +54,7 @@ import type {
 } from './GoldSetTypes.js';
 
 /** Semantic version of the deterministic gold-set scorer algorithm. */
-export const GOLD_SET_SCORER_VERSION = '1.2.0';
+export const GOLD_SET_SCORER_VERSION = '1.3.0';
 
 /** Precision rounding factor (4 decimal places = 10_000) for deterministic floating-point stability across runtimes. */
 const METRIC_ROUNDING_SCALE = 10_000;
