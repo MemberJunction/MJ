@@ -4,18 +4,35 @@ import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Injector, Input
 import { By } from '@angular/platform-browser';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { type BaseEntity, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
+import {
+  BaseEntity,
+  EntityInfo,
+  ProviderBase,
+  UserInfo,
+  type CompositeKey,
+  type IMetadataProvider,
+  type RunViewParams,
+} from '@memberjunction/core';
 import { ClassRegistration, RegisterClassEx } from '@memberjunction/global';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
 import { FormPanelSlotComponent } from '../panel-slot/form-panel-slot.component';
-import { BaseFormPanel } from '../panel-slot/base-form-panel';
+import { BaseFormPanel, type FormPanelSlot } from '../panel-slot/base-form-panel';
 import { MjCollapsiblePanelComponent } from '../panel/collapsible-panel.component';
 import { BaseFormComponent } from '../base-form-component';
 import { DETAILS_SECTION_KEY } from '../chrome/form-chrome';
 import { FormStateService } from '../form-state.service';
-import type { FormContext, FormWidthMode } from '../types/form-types';
+import type { FormContext, FormModeSwitch, FormWidthMode } from '../types/form-types';
+import type { FormToolbarConfig } from '../types/toolbar-config';
+import type { FormToolbarItemConfig } from '../types/form-toolbar-item';
+import type { SectionManagerItem } from '../section-manager/section-manager.component';
+import type {
+  FormPanelCompiledRow,
+  FormPanelStockGridRow,
+} from '../panel-manager/form-panel-inventory';
+import type { FormPlacementRelated } from '../apply/form-placement';
+import type { FormRecordRefreshCoordinator } from '../form-record-refresh.coordinator';
 import { FormSectionIndicatorCoordinator } from '../section-indicators/form-section-indicator-coordinator.service';
 import type { CollectFormContributionOptions, CollectFormContributionRegistrations } from '../panel-slot/collect-form-contribution-registrations';
 import type { FormContributionRegistration } from '../panel-slot/form-contribution';
@@ -70,9 +87,7 @@ const collector = vi.hoisted(() => ({
 }));
 
 vi.mock('../panel-slot/collect-form-contribution-registrations', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown> & {
-    CollectFormContributionRegistrations: typeof CollectFormContributionRegistrations;
-  }>();
+  const actual = await importOriginal<typeof import('../panel-slot/collect-form-contribution-registrations')>();
   return {
     ...actual,
     CollectFormContributionRegistrations: (
@@ -88,53 +103,68 @@ vi.mock('../panel-slot/collect-form-contribution-registrations', async (importOr
   };
 });
 
+interface VariantOption {
+  ID: string;
+  Label: string;
+  Scope?: 'User' | 'Role' | 'Global';
+  Status?: 'Active' | 'Pending' | 'Inactive';
+}
+
+interface ListMgmtStubConfig {
+  mode: string;
+  entityId: string;
+  entityName: string;
+  recordIds: string[];
+  allowCreate: boolean;
+}
+
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
 class ToolbarStub {
-  @Input() Record: unknown; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
-  @Input() IsFavorite = false; @Input() FavoriteInitDone = false; @Input() IsDirty = false; @Input() DirtyFieldNames: unknown;
-  @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: unknown; @Input() Config: unknown;
+  @Input() Record: BaseEntity | null = null; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
+  @Input() IsFavorite = false; @Input() FavoriteInitDone = false; @Input() IsDirty = false; @Input() DirtyFieldNames: string[] = [];
+  @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: EntityInfo | null = null; @Input() Config: FormToolbarConfig | null = null;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode: FormWidthMode = 'centered'; @Input() HasCustomSectionOrder = false;
-  @Input() Variants: unknown; @Input() CurrentVariantID: unknown; @Input() FormModeSwitch: unknown;
-  @Input() RegisteredItems: unknown; @Input() ItemOverrides: unknown; @Input() FormComponent: unknown;
+  @Input() Variants: VariantOption[] = []; @Input() CurrentVariantID: string | null = null; @Input() FormModeSwitch: FormModeSwitch | null = null;
+  @Input() RegisteredItems: FormToolbarItemConfig[] = []; @Input() ItemOverrides: ReadonlyMap<string, Partial<FormToolbarItemConfig>> | null = null; @Input() FormComponent: BaseFormComponent | null = null;
   @Input() ChromeLayout = 'accordion';
   @Output() WidthModeChange = new EventEmitter<FormWidthMode>();
 }
 @Component({ standalone: true, selector: 'mj-section-manager', template: '' })
 class SectionManagerStub {
-  @Input() Sections: unknown; @Input() SectionOrder: unknown; @Input() MoreSectionKeys: unknown;
-  @Input() LockedMoreKeys: unknown; @Input() Visible = false;
+  @Input() Sections: SectionManagerItem[] = []; @Input() SectionOrder: string[] = []; @Input() MoreSectionKeys: string[] = [];
+  @Input() LockedMoreKeys: string[] = []; @Input() Visible = false;
 }
 @Component({ standalone: true, selector: 'mj-panel-manager', template: '' })
 class PanelManagerStub {
-  @Input() Visible = false; @Input() Entity: unknown; @Input() Compiled: unknown; @Input() StockGrids: unknown;
-  @Input() FullCustomForm = false; @Input() TitleByKey: unknown; @Input() Related: unknown; @Input() Provider: unknown;
-  @Input() Variants: unknown; @Input() CurrentFormID: unknown; @Input() RecordKey: unknown;
+  @Input() Visible = false; @Input() Entity: EntityInfo | null = null; @Input() Compiled: readonly FormPanelCompiledRow[] = []; @Input() StockGrids: readonly FormPanelStockGridRow[] = [];
+  @Input() FullCustomForm = false; @Input() TitleByKey: ReadonlyMap<string, string> = new Map(); @Input() Related: readonly FormPlacementRelated[] = []; @Input() Provider: IMetadataProvider | null = null;
+  @Input() Variants: ReadonlyArray<{ ID: string; Label: string }> = []; @Input() CurrentFormID: string | null = null; @Input() RecordKey: CompositeKey | null = null;
 }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub { @Input() Message = ''; }
 @Component({ standalone: true, selector: 'mj-isa-related-panel', template: '' })
-class IsaPanelStub { @Input() Record: unknown; @Input() EditMode = false; @Input() Collapsed = false; }
+class IsaPanelStub { @Input() Record: BaseEntity | null = null; @Input() EditMode = false; @Input() Collapsed = false; }
 @Component({ standalone: true, selector: 'mj-record-changes', template: '' })
-class RecordChangesStub { @Input() record: unknown; @Input() AllowRestore = false; @Input() PreviewedChangeID: unknown = null; }
+class RecordChangesStub { @Input() record: BaseEntity | null = null; @Input() AllowRestore = false; @Input() PreviewedChangeID: string | null = null; }
 @Component({ standalone: true, selector: 'mj-record-tags', template: '' })
-class RecordTagsStub { @Input() Record: unknown; @Input() WidthPx = 0; }
+class RecordTagsStub { @Input() Record: BaseEntity | null = null; @Input() WidthPx = 0; }
 @Component({ standalone: true, selector: 'mj-record-links', template: '' })
-class RecordLinksStub { @Input() Provider: unknown; @Input() Record: unknown; @Input() Mode = 'drawer'; @Input() IsOpen = false; }
+class RecordLinksStub { @Input() Provider: IMetadataProvider | null = null; @Input() Record: BaseEntity | null = null; @Input() Mode = 'drawer'; @Input() IsOpen = false; }
 @Component({ standalone: true, selector: 'mj-record-comments', template: '' })
-class RecordCommentsStub { @Input() Provider: unknown; @Input() Record: unknown; @Input() Mode = 'drawer'; @Input() IsOpen = false; @Input() Coordinator: unknown; @Input() WidthPx = 0; }
+class RecordCommentsStub { @Input() Provider: IMetadataProvider | null = null; @Input() Record: BaseEntity | null = null; @Input() Mode = 'drawer'; @Input() IsOpen = false; @Input() Coordinator: FormRecordRefreshCoordinator | null = null; @Input() WidthPx = 0; }
 @Component({ standalone: true, selector: 'mj-record-attachments', template: '' })
-class RecordAttachmentsStub { @Input() Record: unknown; @Input() Visible = false; }
+class RecordAttachmentsStub { @Input() Record: BaseEntity | null = null; @Input() Visible = false; }
 @Component({ standalone: true, selector: 'mj-list-management-dialog', template: '' })
-class ListMgmtStub { @Input() visible = false; @Input() config: unknown; }
+class ListMgmtStub { @Input() visible = false; @Input() config: ListMgmtStubConfig | null = null; }
 @Component({ standalone: true, selector: 'mj-form-contributions', template: '' })
-class FormContributionsStub { @Input() Record: unknown; @Input() FormComponent: unknown; @Input() FormContext: unknown; @Input() BakedSectionKeys: unknown; @Input() ShowRelatedEntities = true; }
+class FormContributionsStub { @Input() Record: BaseEntity | null = null; @Input() FormComponent: BaseFormComponent | null = null; @Input() FormContext: FormContext | null | undefined; @Input() BakedSectionKeys: string[] = []; @Input() ShowRelatedEntities = true; }
 @Component({ standalone: true, selector: 'mj-bottom-sheet', template: '@if (Visible) { <ng-content></ng-content> }' })
 class BottomSheetStub { @Input() Visible = false; @Input() Title = ''; @Output() VisibleChange = new EventEmitter<boolean>(); @Output() Closed = new EventEmitter<void>(); }
 @Component({ standalone: true, selector: 'mj-form-field-panel-slot', template: '' })
 class FieldPanelSlotStub {
-  @Input() Entity: unknown; @Input() FieldNames: unknown; @Input() SectionKey: unknown;
-  @Input() Position: unknown; @Input() Record: unknown; @Input() FormComponent: unknown; @Input() FormContext: unknown;
+  @Input() Entity = ''; @Input() FieldNames: readonly string[] = []; @Input() SectionKey = '';
+  @Input() Position: 'start' | 'end' = 'start'; @Input() Record: BaseEntity | null = null; @Input() FormComponent: BaseFormComponent | null = null; @Input() FormContext: FormContext | null | undefined;
 }
 
 const STUBS = [
@@ -202,29 +232,55 @@ class ConcreteTestForm extends BaseFormComponent {
   }
 }
 
+class TestHeaderEntity extends BaseEntity {
+  private savedFlag = false;
+
+  public SetSavedFlag(saved: boolean): void {
+    this.savedFlag = saved;
+  }
+
+  public override get IsSaved(): boolean {
+    return this.savedFlag;
+  }
+}
+
 function createEntityInfo(defaultWidthMode?: 'centered' | 'full-width'): EntityInfo {
-  return {
+  return new EntityInfo({
     ID: 'eeeeeeee-0000-0000-0000-000000000001',
     Name: HEADER_ENTITY,
     SchemaName: 'crm',
+    Status: 'Active',
+    BaseTable: HEADER_ENTITY,
+    BaseView: `vw${HEADER_ENTITY}`,
     RelatedEntities: [],
     ChildEntities: [],
-    Fields: [],
-    ConfigurationObject: defaultWidthMode
-      ? { UI: { Form: { DefaultWidthMode: defaultWidthMode } } }
+    Fields: [
+      { ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, AllowUpdateAPI: false },
+    ],
+    Configuration: defaultWidthMode
+      ? JSON.stringify({ UI: { Form: { DefaultWidthMode: defaultWidthMode } } })
       : null,
-  } as unknown as EntityInfo;
+  });
 }
 
 function createMockProvider(): IMetadataProvider {
-  return {
-    Entities: [],
-    CurrentUser: { ID: 'user-test-1', Name: 'Test User' },
-    EntityByName: () => undefined,
-    EntityByID: () => undefined,
-    RunView: async () => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0 }),
-    RunViews: async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0 })),
-  } as unknown as IMetadataProvider;
+  const user = new UserInfo(undefined, { ID: 'user-test-1', Name: 'Test User' });
+  const provider = Object.create(ProviderBase.prototype) as IMetadataProvider;
+  Object.defineProperties(provider, {
+    Entities: { value: [], configurable: true },
+    CurrentUser: { value: user, configurable: true },
+    EntityByName: { value: () => undefined, configurable: true },
+    EntityByID: { value: () => undefined, configurable: true },
+    RunView: {
+      value: async () => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0, UserViewRunID: '', ErrorMessage: '', ExecutionTime: 0 }),
+      configurable: true,
+    },
+    RunViews: {
+      value: async (params: RunViewParams[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0, UserViewRunID: '', ErrorMessage: '', ExecutionTime: 0 })),
+      configurable: true,
+    },
+  });
+  return provider;
 }
 
 function createFormStub(
@@ -235,18 +291,11 @@ function createFormStub(
   provider: IMetadataProvider = createMockProvider(),
 ): BaseFormComponent {
   formStateService.Provider = provider;
-  const record = {
-    EntityInfo: entity,
-    IsSaved: isSaved,
-    Dirty: false,
-    Fields: [],
-    PrimaryKey: {
-      HasValue: isSaved,
-      KeyValuePairs: isSaved ? [{ FieldName: 'ID', Value: '11111111-1111-1111-1111-111111111111' }] : [],
-      ToURLSegment: () => (isSaved ? '11111111-1111-1111-1111-111111111111' : ''),
-      Equals: () => false,
-    },
-  } as unknown as BaseEntity;
+  const record = new TestHeaderEntity(entity);
+  record.SetSavedFlag(isSaved);
+  if (isSaved) {
+    record.SetMany({ ID: '11111111-1111-1111-1111-111111111111' }, true, true);
+  }
   const injector = Injector.create({
     providers: [
       { provide: ElementRef, useValue: new ElementRef(document.createElement('div')) },

@@ -12,7 +12,8 @@ import {
 } from '../toolbar/base-form-toolbar-action';
 import { MjRecordLinksComponent } from '../links/record-links.component';
 import { FormRecordRefreshCoordinator, type FormRemoteUpdateEvent } from '../form-record-refresh.coordinator';
-import { type FormModeSwitch } from '../types/form-types';
+import { type FormContext, type FormModeSwitch } from '../types/form-types';
+import { type FormPanelSlot } from '../panel-slot/base-form-panel';
 import { MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
@@ -80,10 +81,10 @@ class PanelManagerStub {
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
 class PanelSlotStub {
     @Input() Entity: unknown;
-    @Input() Slot: unknown;
+    @Input() Slot: FormPanelSlot = 'after-fields';
     @Input() Record: unknown;
     @Input() FormComponent: unknown;
-    @Input() FormContext: unknown;
+    @Input() FormContext: FormContext | null | undefined;
 }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub {
