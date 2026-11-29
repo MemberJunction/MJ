@@ -40,6 +40,7 @@
   },
   "dependencies": {
     "@memberjunction/ng-ui-components": "6.3.0-edge.2",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.2",
     "@memberjunction/core": "6.3.0-edge.2",
     "@memberjunction/core-entities": "6.3.0-edge.2",
     "@memberjunction/global": "6.3.0-edge.2",

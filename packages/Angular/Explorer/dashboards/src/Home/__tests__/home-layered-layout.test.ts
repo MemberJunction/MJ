@@ -5,12 +5,16 @@ import {
     BuildWidgetPlacementStorageKey,
     CardGridLayoutConfig,
     CardGridUserOverrides,
+    WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
 import {
+    AddHomeCardGridWidget,
     ApplyHomeCardGridOverride,
     BuildDefaultHomeCardGridConfig,
     BuildDefaultHomeDashboardConfig,
+    BuildHomeWidgetCatalogItems,
     CORE_HOME_DASHBOARD_SCOPE_ID,
+    FilterHomeWidgetCatalog,
     HOME_CARD_GRID_ENABLED_SETTING,
     HOME_CARD_GRID_USER_OVERLAY_SETTING,
     HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS,
@@ -22,11 +26,13 @@ import {
     ListHomeCustomizablePlacements,
     LoadHomeCardGridUserOverlay,
     ParseHomeCardGridOverlayJson,
+    RemoveHomeCardGridUserWidget,
     ReorderHomeCardGridPlacement,
     ResetHomeCardGridToDefault,
     ResizeHomeCardGridPlacement,
     ResolveHomeWidgetDescriptor,
     ResolveValidatedHomeCardGridLayout,
+    ResolveWidgetKindBadgeLabel,
     SaveHomeCardGridUserOverlay,
     StripMarkdownPreview,
     ToggleHomeCardGridPlacementHidden,
@@ -392,6 +398,176 @@ describe('home-layered-layout', () => {
         it('strips headings, emphasis, links, and code fences cleanly', () => {
             const raw = '### Weekly **Digest** — [Open `Report`](https://example.com) and _review_';
             expect(StripMarkdownPreview(raw)).toBe('Weekly Digest — Open Report and review');
+        });
+    });
+
+    describe('Pluggable Home Widget Catalog helpers & User-Added Overlay Persistence', () => {
+        const compiledMeta: WidgetDiscoveryMetadata = {
+            WidgetId: HOME_QUICK_ACCESS_WIDGET_CLASS,
+            Name: HOME_QUICK_ACCESS_WIDGET_CLASS,
+            Title: 'Quick Access',
+            Description: '**Launch** accessible applications',
+            Icon: 'fa-solid fa-grid-2',
+            Kind: 'compiled-angular',
+            CompiledWidgetClassName: HOME_QUICK_ACCESS_WIDGET_CLASS,
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultColSpan: 6,
+            DefaultRowSpan: 2,
+        };
+        const runtimeTsxMeta: WidgetDiscoveryMetadata = {
+            WidgetId: 'sales/PipelineHealth',
+            Name: 'PipelineHealth',
+            Namespace: 'sales',
+            Version: '1.2.0',
+            Title: 'Pipeline Health',
+            Description: '### Active Deals & Forecasts',
+            Icon: 'fa-solid fa-chart-line',
+            Kind: 'runtime-spec',
+            Language: 'tsx',
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultColSpan: 4,
+            DefaultRowSpan: 2,
+        };
+        const runtimeJsxMeta: WidgetDiscoveryMetadata = {
+            WidgetId: 'ops/AlertTicker',
+            Name: 'AlertTicker',
+            Namespace: 'ops',
+            Version: '1.0.0',
+            Title: 'Alert Ticker',
+            Description: 'Live alert stream',
+            Icon: 'fa-solid fa-bell',
+            Kind: 'runtime-spec',
+            Language: 'jsx',
+            SupportedSurfaces: ['home'],
+            DefaultColSpan: 4,
+            DefaultRowSpan: 1,
+        };
+
+        it('builds catalog items with Angular / JSX / TSX kind labels, clean descriptions, and filter tabs', () => {
+            const overrides: CardGridUserOverrides = {
+                placements: {},
+                addedPlacements: [
+                    {
+                        placementId: 'user-widget-sales-pipelinehealth',
+                        widgetRef: {
+                            componentName: 'PipelineHealth',
+                            componentNamespace: 'sales',
+                            componentVersion: '1.2.0',
+                        },
+                        colSpan: 4,
+                        rowSpan: 2,
+                        order: 4,
+                        locked: false,
+                        surface: 'home',
+                    },
+                ],
+            };
+
+            expect(ResolveWidgetKindBadgeLabel(compiledMeta)).toBe('Angular');
+            expect(ResolveWidgetKindBadgeLabel(runtimeTsxMeta)).toBe('TSX');
+            expect(ResolveWidgetKindBadgeLabel(runtimeJsxMeta)).toBe('JSX');
+
+            const items = BuildHomeWidgetCatalogItems([compiledMeta, runtimeTsxMeta, runtimeJsxMeta], overrides);
+            expect(items[0].CleanDescription).toBe('Launch accessible applications');
+            expect(items[1].CleanDescription).toBe('Active Deals & Forecasts');
+            expect(items[1].IsAdded).toBe(true);
+            expect(items[1].AddedPlacementIds).toEqual(['user-widget-sales-pipelinehealth']);
+            expect(items[0].IsAdded).toBe(false);
+
+            expect(FilterHomeWidgetCatalog(items, 'all', '')).toHaveLength(3);
+            expect(FilterHomeWidgetCatalog(items, 'compiled-angular', '').map(i => i.Metadata.WidgetId)).toEqual([
+                HOME_QUICK_ACCESS_WIDGET_CLASS,
+            ]);
+            expect(FilterHomeWidgetCatalog(items, 'runtime-spec', '').map(i => i.Metadata.WidgetId)).toEqual([
+                'sales/PipelineHealth',
+                'ops/AlertTicker',
+            ]);
+            expect(FilterHomeWidgetCatalog(items, 'runtime-spec', 'forecast').map(i => i.Metadata.WidgetId)).toEqual([
+                'sales/PipelineHealth',
+            ]);
+            expect(FilterHomeWidgetCatalog(items, 'all', 'tsx').map(i => i.Metadata.WidgetId)).toEqual([
+                'sales/PipelineHealth',
+            ]);
+        });
+
+        it('adds, resizes, reorders, reloads, removes, and resets user-added widgets via UserInfoEngine', async () => {
+            const defaultConfig = BuildDefaultHomeCardGridConfig();
+            const store = createMemoryStore();
+            const provider = createFakeProvider();
+
+            // Add runtime TSX widget
+            const addedRes = AddHomeCardGridWidget(defaultConfig, { placements: {} }, runtimeTsxMeta, {
+                Provider: provider,
+                Store: store,
+            });
+            expect(addedRes.Applied).toBe(true);
+            expect(addedRes.Placement?.locked).toBe(false);
+            expect(HasHomeCardGridOverrides(addedRes.Overrides)).toBe(true);
+            expect(store.SetSettingDebounced).toHaveBeenCalledWith(
+                HOME_CARD_GRID_USER_OVERLAY_SETTING,
+                expect.stringContaining('"addedPlacements"'),
+                provider.CurrentUser,
+            );
+
+            const addedId = addedRes.Placement!.placementId;
+
+            // Resize & reorder user-added placement
+            const resized = ResizeHomeCardGridPlacement(defaultConfig, addedRes.Overrides, addedId, 12, undefined, {
+                Provider: provider,
+                Store: store,
+            });
+            expect(resized.Applied).toBe(true);
+
+            const reordered = ReorderHomeCardGridPlacement(defaultConfig, resized.Overrides, addedId, 'up', {
+                Provider: provider,
+                Store: store,
+            });
+            expect(reordered.Applied).toBe(true);
+
+            const list = ListHomeCustomizablePlacements(defaultConfig, reordered.Overrides);
+            const addedRow = list.find(item => item.PlacementId === addedId);
+            expect(addedRow?.IsUserAdded).toBe(true);
+            expect(addedRow?.ColSpan).toBe(12);
+            expect(addedRow?.Order).toBe(3);
+
+            // Simulate reload via LoadHomeCardGridUserOverlay
+            const reloaded = LoadHomeCardGridUserOverlay(provider, store);
+            expect(reloaded.addedPlacements).toHaveLength(1);
+            expect(reloaded.addedPlacements?.[0].placementId).toBe(addedId);
+            expect(reloaded.placements[addedId].colSpan).toBe(12);
+
+            // Seed per-placement widget user state and remove the user-added widget
+            const addedStateKey = BuildWidgetPlacementStorageKey(addedId, CORE_HOME_DASHBOARD_SCOPE_ID)!;
+            await store.SetSetting(addedStateKey, JSON.stringify({ period: '30d' }), provider.CurrentUser);
+
+            const removed = await RemoveHomeCardGridUserWidget(reloaded, addedId, {
+                Provider: provider,
+                Store: store,
+                DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+            });
+            expect(removed.Removed).toBe(true);
+            expect(removed.Overrides.addedPlacements).toBeUndefined();
+            expect(store.Entries.has(addedStateKey)).toBe(false);
+
+            // Re-add and verify ResetHomeCardGridToDefault cleans up addedPlacements + widget state
+            const readded = AddHomeCardGridWidget(defaultConfig, removed.Overrides, compiledMeta, {
+                Provider: provider,
+                Store: store,
+            });
+            const readdedId = readded.Placement!.placementId;
+            const readdedStateKey = BuildWidgetPlacementStorageKey(readdedId, CORE_HOME_DASHBOARD_SCOPE_ID)!;
+            await store.SetSetting(readdedStateKey, JSON.stringify({ compact: true }), provider.CurrentUser);
+
+            const resetResult = await ResetHomeCardGridToDefault(defaultConfig, {
+                Provider: provider,
+                Store: store,
+                DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+                ExistingOverrides: readded.Overrides,
+            });
+            expect(resetResult.EmptyOverrides).toEqual({ placements: {} });
+            expect(resetResult.ClearedPlacementIds).toContain(readdedId);
+            expect(store.Entries.has(HOME_CARD_GRID_USER_OVERLAY_SETTING)).toBe(false);
+            expect(store.Entries.has(readdedStateKey)).toBe(false);
         });
     });
 });

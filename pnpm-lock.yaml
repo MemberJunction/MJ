@@ -5343,6 +5343,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.2
         version: link:../../../ThemeEngine
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.2
+        version: link:../../../UI/primitives-core
       '@memberjunction/video-studio-core':
         specifier: 6.3.0-edge.2
         version: link:../../../AI/VideoStudio/Core
@@ -6055,6 +6058,9 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.2
         version: link:../../../InteractiveComponents
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.2
+        version: link:../../../UI/primitives-core
       rxjs:
         specifier: ^7.8.0
         version: 7.8.2
@@ -7818,6 +7824,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.2
         version: link:../ui-components
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.2
+        version: link:../../../UI/primitives-core
       golden-layout:
         specifier: ^2.6.0
         version: 2.6.0

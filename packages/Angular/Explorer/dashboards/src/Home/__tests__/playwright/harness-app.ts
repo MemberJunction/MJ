@@ -10,10 +10,14 @@ import {
     CompositeKey,
     EntityInfo,
     IMetadataProvider,
+    IRunViewProvider,
     Metadata,
     RunViewParams,
+    RunViewResult,
     UserInfo,
 } from '@memberjunction/core';
+import { RegisterClass } from '@memberjunction/global';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import {
     DashboardEngine,
     MJDashboardCategoryEntity,
@@ -28,10 +32,13 @@ import {
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import {
+    BaseDashboardPart,
+    BuildWidgetDiscoveryFromCompiledClass,
     CardGridLayoutConfig,
     ComponentPartComponent,
     DashboardNavRequestEvent,
     DashboardViewerComponent,
+    WidgetDiscoveryMetadata,
     WidgetUserSettingsStore,
 } from '@memberjunction/ng-dashboard-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -61,6 +68,94 @@ LoadHomeDefaultWidgets();
 const settingsMap = new Map<string, string>();
 const notifications$ = new BehaviorSubject<MJUserNotificationEntity[]>([]);
 
+@RegisterClass(BaseDashboardPart, 'PlaywrightVelocityWidget')
+@Component({
+    selector: 'mj-playwright-velocity-widget',
+    standalone: true,
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `
+        <div class="pw-velocity-widget" style="padding: 12px;">
+            <p style="margin: 0;">Quarterly deployment cadence is up 18% across active workspaces.</p>
+        </div>
+    `,
+})
+class PlaywrightVelocityWidgetComponent extends BaseDashboardPart {
+    public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
+        'PlaywrightVelocityWidget',
+        {
+            Title: 'Workspace Velocity',
+            Description: 'Compiled Angular widget summarizing **quarterly** deployment throughput.',
+            Icon: 'fa-solid fa-bolt',
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultSizeClass: 'md',
+            DefaultColSpan: 6,
+            DefaultRowSpan: 2,
+        },
+    );
+
+    public async loadContent(): Promise<void> {
+        // Static compiled preview content renders directly in template
+    }
+}
+void PlaywrightVelocityWidgetComponent;
+
+const PLAYWRIGHT_RUNTIME_COMPONENTS = [
+    {
+        ID: 'COMP-PLAYWRIGHT-TSX-1',
+        Name: 'RevenuePulseWidget',
+        Namespace: 'crm',
+        Version: '1.0.0',
+        VersionSequence: 1,
+        Title: 'Revenue Pulse',
+        Description: '### Live pipeline conversion metrics for [Q4 Revenue](https://example.com)',
+        Type: 'Widget',
+        Status: 'Published',
+        ApprovalStatus: 'Approved',
+        Specification: JSON.stringify({
+            name: 'RevenuePulseWidget',
+            namespace: 'crm',
+            version: '1.0.0',
+            title: 'Revenue Pulse',
+            description: '### Live pipeline conversion metrics for [Q4 Revenue](https://example.com)',
+            type: 'widget',
+            componentRole: 'widget',
+            language: 'tsx',
+            location: 'embedded',
+            code: 'export default () => null;',
+            functionalRequirements: '',
+            technicalDesign: '',
+            exampleUsage: '',
+        } satisfies ComponentSpec),
+    },
+    {
+        ID: 'COMP-PLAYWRIGHT-JSX-1',
+        Name: 'SupportQueueWidget',
+        Namespace: 'ops',
+        Version: '1.0.0',
+        VersionSequence: 1,
+        Title: 'Support Queue',
+        Description: '**Open** escalation tickets awaiting triage',
+        Type: 'Widget',
+        Status: 'Published',
+        ApprovalStatus: 'Approved',
+        Specification: JSON.stringify({
+            name: 'SupportQueueWidget',
+            namespace: 'ops',
+            version: '1.0.0',
+            title: 'Support Queue',
+            description: '**Open** escalation tickets awaiting triage',
+            type: 'widget',
+            componentRole: 'widget',
+            language: 'jsx',
+            location: 'embedded',
+            code: 'export default () => null;',
+            functionalRequirements: '',
+            technicalDesign: '',
+            exampleUsage: '',
+        } satisfies ComponentSpec),
+    },
+];
+
 function createBrowserMetadataProvider(): IMetadataProvider {
     const user = new UserInfo(undefined, {
         ID: 'U-PLAYWRIGHT-001',
@@ -77,10 +172,23 @@ function createBrowserMetadataProvider(): IMetadataProvider {
         BaseTable: 'Dashboard',
         BaseView: 'vwDashboards',
     });
-    const providerPartial: Partial<IMetadataProvider> = {
+    const runView = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        const results = params.EntityName === 'MJ: Components' ? PLAYWRIGHT_RUNTIME_COMPONENTS : [];
+        return {
+            Success: true,
+            Results: results as T[],
+            RowCount: results.length,
+            TotalRowCount: results.length,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        };
+    };
+    const providerPartial: Partial<IMetadataProvider & IRunViewProvider> = {
         CurrentUser: user,
         Entities: [entityStub],
         EntityByName: (name: string) => (name === 'MJ: Dashboards' ? entityStub : undefined),
+        RunView: runView,
+        RunViews: async <T>(params: RunViewParams[]): Promise<RunViewResult<T>[]> => Promise.all(params.map(p => runView<T>(p))),
     };
     return providerPartial as IMetadataProvider;
 }
