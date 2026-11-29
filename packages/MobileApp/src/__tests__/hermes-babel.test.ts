@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { transform } from '@babel/standalone';
-import { HERMES_COMPILER_CONFIG } from '../interactive/hermes-babel';
+import * as Babel from '@babel/standalone';
+import { ComponentCompiler, DEFAULT_PRESETS, TSX_BABEL_PRESET } from '@memberjunction/react-runtime';
+import { HERMES_COMPILER_CONFIG, CreateHermesCompilerConfig } from '../interactive/hermes-babel';
 
 /**
  * @fileoverview The Babel settings that let a component's `async/await` run under Hermes.
@@ -75,5 +77,68 @@ describe('HERMES_COMPILER_CONFIG', () => {
     it('does not include transform-regenerator', () => {
         // Guards the finding above: adding it back silently breaks real components.
         expect(HERMES_COMPILER_CONFIG.babel.plugins).not.toContain('transform-regenerator');
+    });
+
+    it('preserves ComponentCompiler presets including the TypeScript preset for TSX specs', () => {
+        expect(HERMES_COMPILER_CONFIG.babel.presets).toEqual(
+            expect.arrayContaining([...DEFAULT_PRESETS, TSX_BABEL_PRESET]),
+        );
+
+        const merged = CreateHermesCompilerConfig(['react', 'custom-preset']);
+        expect(merged.babel.presets).toEqual(['react', 'custom-preset', TSX_BABEL_PRESET]);
+        expect(merged.babel.plugins).toContain('transform-async-to-generator');
+    });
+
+    it('strips TypeScript syntax and transpiles async/await in TSX specs', () => {
+        const out = transform(
+            `
+            interface AccountRow {
+                ID: string;
+                Name: string;
+            }
+            function AccountList({ utilities }: { utilities: { rv: { RunView: (p: { EntityName: string }) => Promise<{ Results: AccountRow[] }> } } }) {
+                async function load(): Promise<AccountRow[]> {
+                    const res = await utilities.rv.RunView({ EntityName: 'Accounts' });
+                    return res.Results;
+                }
+                return <div>{load.name}</div>;
+            }
+            `,
+            {
+                presets: HERMES_COMPILER_CONFIG.babel.presets,
+                plugins: HERMES_COMPILER_CONFIG.babel.plugins,
+                filename: 'AccountList.tsx',
+            },
+        ).code as string;
+
+        expect(out).not.toContain('interface AccountRow');
+        expect(out).not.toMatch(/\basync\b/);
+        expect(out).not.toMatch(/\bawait\b/);
+        expect(out).toContain('createElement');
+    });
+
+    it('compiles TSX specs cleanly through ComponentCompiler with HERMES_COMPILER_CONFIG', async () => {
+        const compiler = new ComponentCompiler({
+            ...HERMES_COMPILER_CONFIG,
+            cache: false,
+            sourceMaps: false,
+        });
+        compiler.SetBabelInstance(Babel);
+
+        const tsxRes = await compiler.Compile({
+            componentName: 'HermesTsxCard',
+            codeLanguage: 'tsx',
+            componentCode: `
+                interface CardProps { title: string; }
+                function HermesTsxCard({ title }: CardProps) {
+                    const load = async (): Promise<string> => await Promise.resolve(title);
+                    return <span>{typeof load}</span>;
+                }
+            `,
+            allLibraries: [],
+        });
+
+        expect(tsxRes.success).toBe(true);
+        expect(tsxRes.component).toBeDefined();
     });
 });

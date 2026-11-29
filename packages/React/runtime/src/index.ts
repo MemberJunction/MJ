@@ -15,13 +15,21 @@ export * from './types';
 
 // Export compiler APIs
 export { ComponentCompiler } from './compiler';
-export { 
+export {
   DEFAULT_PRESETS,
+  TSX_BABEL_PRESET,
   DEFAULT_PLUGINS,
   PRODUCTION_CONFIG,
   DEVELOPMENT_CONFIG,
+  BabelPresetRegistry,
+  ResolveBabelPresetsForLanguage,
+  ResolveBabelFilename,
+  ResolveSpecCodeLanguage,
+  GetBabelConfig,
   getBabelConfig,
+  ValidateBabelPresets,
   validateBabelPresets,
+  GetJSXConfig,
   getJSXConfig
 } from './compiler';
 
@@ -90,7 +98,9 @@ export {
   SetupStyles,
   CreateDefaultComponentStyles, createDefaultComponentStyles,
   BuildStylesFromTheme,
-  ApplyStyleOverrides
+  ApplyStyleOverrides,
+  ThemeTokenReader,
+  ThemeStyleSourceElement
 } from './utilities/component-styles';
 
 export {

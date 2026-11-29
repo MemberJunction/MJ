@@ -5,6 +5,29 @@
  * and therefore React Native — into a unit test.
  */
 
+import {
+    DEFAULT_PRESETS,
+    ResolveBabelPresetsForLanguage,
+    type BabelPresetConfig,
+    type CompilerConfig,
+} from '@memberjunction/react-runtime';
+
+/**
+ * Merges Hermes-required Babel presets and transforms with `ComponentCompiler` defaults,
+ * preserving the `react` and `typescript` (`isTSX: true, allExtensions: true`) presets
+ * so both legacy JSX and typed TSX specs transpile without clobbering presets.
+ */
+export function CreateHermesCompilerConfig(
+    basePresets: readonly BabelPresetConfig[] = DEFAULT_PRESETS,
+): Pick<CompilerConfig, 'babel'> {
+    return {
+        babel: {
+            presets: ResolveBabelPresetsForLanguage('tsx', basePresets),
+            plugins: ['transform-async-to-generator'],
+        },
+    };
+}
+
 /**
  * Babel settings this host needs on top of the runtime's defaults.
  *
@@ -17,17 +40,7 @@
  * — which is how essentially every data-backed component loads — therefore failed to compile with
  * an error that named neither the cause nor a remedy.
  *
- * The browser has no such limit, so this is not a change to the runtime's defaults; it is one host
- * declaring what its JavaScript engine can accept. The two plugins run in order: async becomes a
- * generator, then the generator becomes a plain state machine, leaving output with neither `async`
- * nor `function*` in it. Babel inlines the regenerator helper into each compiled component, so
- * nothing has to be present globally at runtime.
- *
- * `react` is restated because this replaces the default preset list rather than extending it.
+ * The preset list preserves `ComponentCompiler` defaults (`react` + TypeScript TSX preset) so both
+ * legacy JSX and typed TSX specs strip types and transform `async` functions into generators cleanly.
  */
-export const HERMES_COMPILER_CONFIG = {
-    babel: {
-        presets: ['react'],
-        plugins: ['transform-async-to-generator'],
-    },
-};
+export const HERMES_COMPILER_CONFIG: Pick<CompilerConfig, 'babel'> = CreateHermesCompilerConfig();
