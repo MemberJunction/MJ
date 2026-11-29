@@ -38,7 +38,7 @@ All 9 Wave 0 slices were executed via the isolated Project 2 `bizapps-software-f
 
 - **Resolved in Wave 0 Round 2 (per `AN-BC` `7254798637`)**:
   1. **D41**: Per-graph autonomy modes moved to `GraphDecisionClass` (`MJ: Graph Decision Classes`); `canon.autonomy.defaultMode` and `canon.autonomy.class.*` removed from `ApplicationSetting`.
-  2. **D42**: Added server-owned `ApprovalMode` (`'Person' | 'Policy' | 'AIReview' | 'Autonomous'`), `ApprovedByUserID`, and `ApprovedAt` columns to `GraphConcept` & `GraphEdge`, enforced by `MJGraphConceptEntityServer` & `MJGraphEdgeEntityServer`.
+  2. **D42**: Added server-owned `ApprovalMode` (`'Person' | 'Policy' | 'AI Reviewer'`), `ApprovedByUserID`, and `ApprovedAt` columns to `GraphConcept` & `GraphEdge`, enforced by `MJGraphConceptEntityServer` & `MJGraphEdgeEntityServer`.
   3. **D43**: Added `'Source Retraction'` to `CK_AIAgentProposal_SamplerStrategy`; `GraphEvidenceRetractor` preserves `Approved` Canon concepts while retracting orphaned Knowledge concepts (Wave 4 creates the proposal).
   4. **Owners**: Removed `@cmbrock-BC` from all Canon `.github/CODEOWNERS` entries (retaining `@AN-BC @jordanfanapour`).
 - **Deferred non-blocking items from `AN-BC` reviews**:
