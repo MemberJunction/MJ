@@ -62,7 +62,7 @@ interface DirectReportRow {
             [Form]="FormComponent"
             [FormContext]="FormContext"
             [DefaultExpanded]="true">
-            <mj-surface Level="base" Padding="md" Radius="surface">
+            <mj-surface Level="bare" [Frameless]="true" Padding="none">
                 <div class="mj-emp-overview-stats">
                     <mj-stat-tile
                         Label="Direct Reports"

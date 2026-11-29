@@ -1,212 +1,211 @@
 @if (!isExplorerLoading && entity) {
-  <div class="entity-explorer" [class.panel-open]="detailPanelOpen">
-    <mj-record-form-container
-      #formContainer
-      [Record]="record"
-      [FormComponent]="this"
-      [WidthMode]="EffectiveEntityWidthMode"
-      (Navigate)="OnFormNavigate($event)"
-      (DeleteRequested)="OnDeleteRequested()"
-      (FavoriteToggled)="OnFavoriteToggled()"
-      (HistoryRequested)="OnHistoryRequested()"
-      (ListManagementRequested)="OnListManagementRequested()"
-      (AfterSectionActivated)="OnContainerSectionActivated($event)">
-
-      <!-- ============================================================ -->
-      <!-- STICKY HEADER BAR ([before-toolbar]) -->
-      <!-- ============================================================ -->
-      <div before-toolbar>
-        <header class="explorer-header">
-          <div class="entity-identity">
-            <div class="entity-icon">
-              <i [class]="entityIcon"></i>
-            </div>
-            <div class="entity-info">
-              <div class="entity-title-row">
-                <h1 class="entity-name">{{ entityDisplayName }}</h1>
-                <mj-badge [Tone]="entity.Status === 'Active' ? 'success' : 'warning'" Variant="subtle" Pill>
-                  {{ entity.Status }}
-                </mj-badge>
-                @if (IsVirtualEntity) {
-                  <mj-badge Tone="info" Variant="subtle" Pill>
-                    <i class="fa-solid fa-eye"></i> Virtual
-                  </mj-badge>
-                }
-                @if (IsChildType) {
-                  <span class="status-badge isa-badge child-type" (click)="NavigateToEntity(ParentChain[0])" title="Click to navigate to parent entity">
-                    <i class="fa-solid fa-arrow-up"></i> IS-A {{ ParentChain[0]?.Name }}
-                  </span>
-                }
-                @if (IsParentType) {
-                  <mj-badge Tone="info" Variant="subtle" Pill>
-                    <i class="fa-solid fa-sitemap"></i> {{ ChildEntities.length }} child type{{ ChildEntities.length !== 1 ? 's' : '' }}
-                  </mj-badge>
-                  @if (HasOverlappingSubtypes) {
-                    <mj-badge Tone="warning" Variant="subtle" Pill title="Multiple child types can coexist for a single parent record">
-                      <i class="fa-solid fa-clone"></i> Overlapping Subtypes
-                    </mj-badge>
-                  }
-                }
-              </div>
-              @if (IsChildType) {
-                <div class="isa-breadcrumb">
-                  <i class="fa-solid fa-layer-group"></i>
-                  {{ IsaBreadcrumb }}
-                </div>
+  <div class="entity-explorer">
+    <!-- ============================================================ -->
+    <!-- HEADER BAR -->
+    <!-- ============================================================ -->
+    <header class="explorer-header">
+      <div class="entity-identity">
+        <div class="entity-icon" [style.background-color]="'var(--mj-brand-primary)'">
+          <i [class]="entityIcon"></i>
+        </div>
+        <div class="entity-info">
+          <div class="entity-title-row">
+            <h1 class="entity-name">{{ entityDisplayName }}</h1>
+            <span class="status-badge" [ngClass]="statusClass">
+              {{ entity.Status }}
+            </span>
+            @if (IsVirtualEntity) {
+              <span class="status-badge isa-badge virtual">
+                <i class="fa-solid fa-eye"></i> Virtual
+              </span>
+            }
+            @if (IsChildType) {
+              <span class="status-badge isa-badge child-type" (click)="NavigateToEntity(ParentChain[0])" title="Click to navigate to parent entity">
+                <i class="fa-solid fa-arrow-up"></i> IS-A {{ ParentChain[0]?.Name }}
+              </span>
+            }
+            @if (IsParentType) {
+              <span class="status-badge isa-badge parent-type">
+                <i class="fa-solid fa-sitemap"></i> {{ ChildEntities.length }} child type{{ ChildEntities.length !== 1 ? 's' : '' }}
+              </span>
+              @if (HasOverlappingSubtypes) {
+                <span class="status-badge isa-badge overlapping" title="Multiple child types can coexist for a single parent record">
+                  <i class="fa-solid fa-clone"></i> Overlapping Subtypes
+                </span>
               }
-              <div class="entity-subtitle">
-                <span class="schema-table">{{ entity.SchemaName }}.{{ entity.BaseTable }}</span>
-                <span class="separator">|</span>
-                @if (entity.Description) {
-                  <span class="entity-description" [title]="entity.Description">
-                    {{ entity.Description | slice:0:80 }}{{ entity.Description.length > 80 ? '...' : '' }}
-                  </span>
-                }
-              </div>
+            }
+          </div>
+          @if (IsChildType) {
+            <div class="isa-breadcrumb">
+              <i class="fa-solid fa-layer-group"></i>
+              {{ IsaBreadcrumb }}
             </div>
+          }
+          <div class="entity-subtitle">
+            <span class="schema-table">{{ entity.SchemaName }}.{{ entity.BaseTable }}</span>
+            <span class="separator">|</span>
+            @if (entity.Description) {
+              <span class="entity-description" [title]="entity.Description">
+                {{ entity.Description | slice:0:80 }}{{ entity.Description.length > 80 ? '...' : '' }}
+              </span>
+            }
           </div>
-          <div class="header-stats">
-            <mj-stat-tile
-              Label="Fields"
-              [Value]="stats.fieldCount"
-              IconName="activity"
-              IconTone="info"
-              Tone="info"
-              Size="sm"
-              Level="elevated"
-              Elevation="sm"
-              Interactive
-              (AfterActivate)="setActiveSection('fields')" />
-            <mj-stat-tile
-              Label="Relations"
-              [Value]="stats.relationshipCount"
-              IconName="chart-line"
-              IconTone="info"
-              Tone="info"
-              Size="sm"
-              Level="elevated"
-              Elevation="sm"
-              Interactive
-              (AfterActivate)="setActiveSection('relationships')" />
-            <mj-stat-tile
-              Label="Roles"
-              [Value]="stats.permissionCount"
-              IconName="user"
-              IconTone="success"
-              Tone="success"
-              Size="sm"
-              Level="elevated"
-              Elevation="sm"
-              Interactive
-              (AfterActivate)="setActiveSection('permissions')" />
-            <mj-stat-tile
-              Label="Rows"
-              [Value]="isRowCountLoading ? '…' : formattedRowCount"
-              IconName="circle"
-              IconTone="neutral"
-              Tone="neutral"
-              Size="sm"
-              Level="elevated"
-              Elevation="sm"
-              Interactive
-              (AfterActivate)="setActiveSection('data')" />
-          </div>
-        </header>
+        </div>
       </div>
-
-      <!-- ============================================================ -->
-      <!-- 1. OVERVIEW SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="overview"
-        SectionName="Overview"
-        Icon="fa-solid fa-house"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section overview-section">
-          <div class="section-content">
-            <!-- Stats Cards Row - Clickable to navigate to sections -->
-            <div class="stats-cards">
-              <mj-stat-tile
-                class="overview-stat-tile clickable"
-                Label="Fields"
-                [Value]="stats.fieldCount"
-                [Unit]="stats.primaryKeyCount + ' PKs · ' + stats.foreignKeyCount + ' FKs' + (stats.encryptedFieldCount ? ' · ' + stats.encryptedFieldCount + ' Enc' : '')"
-                IconName="activity"
-                IconTone="info"
-                Tone="info"
-                Level="elevated"
-                Elevation="sm"
-                Interactive
-                title="View all fields"
-                (AfterActivate)="setActiveSection('fields')" />
-              <mj-stat-tile
-                class="overview-stat-tile clickable"
-                Label="Relationships"
-                [Value]="stats.relationshipCount"
-                [Unit]="groupedOutgoingRelationships.length + ' Out · ' + groupedIncomingRelationships.length + ' In'"
-                IconName="chart-line"
-                IconTone="info"
-                Tone="info"
-                Level="elevated"
-                Elevation="sm"
-                Interactive
-                title="View relationships"
-                (AfterActivate)="setActiveSection('relationships')" />
-              <mj-stat-tile
-                class="overview-stat-tile clickable"
-                Label="Security"
-                [Value]="stats.permissionCount"
-                Unit="Roles configured"
-                IconName="user"
-                IconTone="success"
-                Tone="success"
-                Level="elevated"
-                Elevation="sm"
-                Interactive
-                title="View security settings"
-                (AfterActivate)="setActiveSection('permissions')" />
-              <mj-stat-tile
-                class="overview-stat-tile clickable"
-                Label="Data"
-                [Value]="formattedRowCount"
-                [Unit]="entity.RowCountRunAt ? 'Updated' : 'Row count'"
-                IconName="circle"
-                IconTone="neutral"
-                Tone="neutral"
-                Level="elevated"
-                Elevation="sm"
-                Interactive
-                title="Browse entity data"
-                (AfterActivate)="setActiveSection('data')" />
-            </div>
-            <!-- Capabilities -->
-            <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="info-panel capabilities-panel">
-              <div mjCardHeader>
+      <div class="header-stats">
+        <div class="stat-item" (click)="setActiveSection('fields')">
+          <i class="fa-solid fa-table-columns"></i>
+          <span class="stat-value">{{ stats.fieldCount }}</span>
+          <span class="stat-label">Fields</span>
+        </div>
+        <div class="stat-item" (click)="setActiveSection('relationships')">
+          <i class="fa-solid fa-link"></i>
+          <span class="stat-value">{{ stats.relationshipCount }}</span>
+          <span class="stat-label">Relations</span>
+        </div>
+        <div class="stat-item" (click)="setActiveSection('permissions')">
+          <i class="fa-solid fa-shield-halved"></i>
+          <span class="stat-value">{{ stats.permissionCount }}</span>
+          <span class="stat-label">Roles</span>
+        </div>
+        <div class="stat-item" (click)="setActiveSection('data')">
+          <i class="fa-solid fa-database"></i>
+          @if (!isRowCountLoading) {
+            <span class="stat-value">{{ formattedRowCount }}</span>
+          }
+          @if (isRowCountLoading) {
+            <span class="stat-value loading">
+              <i class="fa-solid fa-spinner fa-spin"></i>
+            </span>
+          }
+          <span class="stat-label">Rows</span>
+        </div>
+      </div>
+    </header>
+    <!-- ============================================================ -->
+    <!-- MAIN CONTENT AREA -->
+    <!-- ============================================================ -->
+    <div class="explorer-body">
+      <!-- Phone: the rail becomes one button that opens the Sections sheet -->
+      <mj-section-picker class="phone-section-picker"
+                         [Items]="SectionPickerItems"
+                         [ActiveKey]="ActiveSection"
+                         (ActiveKeyChange)="OnSectionPicked($event)"></mj-section-picker>
+      <!-- Navigation Rail -->
+      <nav class="nav-rail">
+        @for (item of navItems; track item) {
+          <button
+            class="nav-item"
+            [class.active]="activeSection === item.id"
+            (click)="setActiveSection(item.id)"
+            [title]="item.label">
+            <i [class]="item.icon"></i>
+            <span class="nav-label">{{ item.label }}</span>
+            @if (item.badge) {
+              <span class="nav-badge">{{ item.badge }}</span>
+            }
+          </button>
+        }
+      </nav>
+      <!-- Main Canvas -->
+      <main class="main-canvas" [class.panel-open]="detailPanelOpen">
+        <!-- ============================================================ -->
+        <!-- OVERVIEW SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'overview') {
+          <section class="section overview-section">
+            <div class="section-content">
+              <!-- Stats Cards Row - Clickable to navigate to sections -->
+              <div class="stats-cards">
+                <div class="stat-card clickable" (click)="setActiveSection('fields')" title="View all fields">
+                  <div class="stat-card-header">
+                    <i class="fa-solid fa-table-cells"></i>
+                    <span>Fields</span>
+                  </div>
+                  <div class="stat-card-body">
+                    <div class="stat-main">{{ stats.fieldCount }}</div>
+                    <div class="stat-details">
+                      <span>{{ stats.primaryKeyCount }} PKs</span>
+                      <span>{{ stats.foreignKeyCount }} FKs</span>
+                      @if (stats.encryptedFieldCount) {
+                        <span>{{ stats.encryptedFieldCount }} Encrypted</span>
+                      }
+                    </div>
+                  </div>
+                  <div class="stat-card-action">
+                    <i class="fa-solid fa-arrow-right"></i>
+                  </div>
+                </div>
+                <div class="stat-card clickable" (click)="setActiveSection('relationships')" title="View relationships">
+                  <div class="stat-card-header">
+                    <i class="fa-solid fa-diagram-project"></i>
+                    <span>Relationships</span>
+                  </div>
+                  <div class="stat-card-body">
+                    <div class="stat-main">{{ stats.relationshipCount }}</div>
+                    <div class="stat-details">
+                      <span>{{ groupedOutgoingRelationships.length }} Out</span>
+                      <span>{{ groupedIncomingRelationships.length }} In</span>
+                    </div>
+                  </div>
+                  <div class="stat-card-action">
+                    <i class="fa-solid fa-arrow-right"></i>
+                  </div>
+                </div>
+                <div class="stat-card clickable" (click)="setActiveSection('permissions')" title="View security settings">
+                  <div class="stat-card-header">
+                    <i class="fa-solid fa-lock"></i>
+                    <span>Security</span>
+                  </div>
+                  <div class="stat-card-body">
+                    <div class="stat-main">{{ stats.permissionCount }}</div>
+                    <div class="stat-details">
+                      <span>Roles configured</span>
+                    </div>
+                  </div>
+                  <div class="stat-card-action">
+                    <i class="fa-solid fa-arrow-right"></i>
+                  </div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-card-header">
+                    <i class="fa-solid fa-database"></i>
+                    <span>Data</span>
+                  </div>
+                  <div class="stat-card-body">
+                    <div class="stat-main">{{ formattedRowCount }}</div>
+                    <div class="stat-details">
+                      @if (entity.RowCountRunAt) {
+                        <span>Updated {{ entity.RowCountRunAt | date:'short' }}</span>
+                      }
+                      @if (!entity.RowCountRunAt) {
+                        <span>Row count</span>
+                      }
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <!-- Capabilities -->
+              <div class="info-panel capabilities-panel">
                 <h3 class="panel-title">
                   <i class="fa-solid fa-bolt"></i>
                   Capabilities
                 </h3>
-              </div>
-              <div mjCardBody>
                 <div class="capability-tags">
                   @for (cap of capabilitySummary; track cap) {
-                    <mj-badge Tone="success" Variant="subtle" Pill>
+                    <span class="capability-tag">
                       <i class="fa-solid fa-check"></i>
                       {{ cap }}
-                    </mj-badge>
+                    </span>
                   }
                   @if (!entity.IncludeInAPI) {
-                    <mj-badge Tone="error" Variant="subtle" Pill>
+                    <span class="capability-tag disabled">
                       <i class="fa-solid fa-xmark"></i>
                       No API
-                    </mj-badge>
+                    </span>
                   }
                 </div>
               </div>
-            </mj-card>
               <!-- IS-A Type Hierarchy -->
               @if (HasISARelationship || IsVirtualEntity) {
                 <div class="info-panel isa-panel">
@@ -378,26 +377,17 @@
                   }
                 </div>
               </div>
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 2. FIELDS SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="fields"
-        SectionName="Fields"
-        Icon="fa-solid fa-table-cells"
-        Variant="related-entity"
-        [BadgeCount]="stats.fieldCount > 0 ? stats.fieldCount : undefined"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section fields-section">
-          <div class="section-header">
-            <div class="search-box">
-              <i class="fa-solid fa-magnifying-glass"></i>
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- FIELDS SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'fields') {
+          <section class="section fields-section">
+            <div class="section-header">
+              <div class="search-box">
+                <i class="fa-solid fa-search"></i>
                 <input
                   type="text"
                   placeholder="Search fields..."
@@ -616,23 +606,14 @@
                   }
                 </div>
               }
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 3. RELATIONSHIPS SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="relationships"
-        SectionName="Relations"
-        Icon="fa-solid fa-diagram-project"
-        Variant="related-entity"
-        [BadgeCount]="stats.relationshipCount > 0 ? stats.relationshipCount : undefined"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section relationships-section">
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- RELATIONSHIPS SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'relationships') {
+          <section class="section relationships-section">
             <div class="section-header">
               <div class="view-toggle">
                 <button
@@ -761,23 +742,14 @@
                   </div>
                 </div>
               }
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 4. ORGANIC KEYS SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="organicKeys"
-        SectionName="Organic Keys"
-        Icon="fa-solid fa-fingerprint"
-        Variant="related-entity"
-        [BadgeCount]="organicKeyTotalCount > 0 ? organicKeyTotalCount : undefined"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section organic-keys-section">
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- ORGANIC KEYS SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'organicKeys') {
+          <section class="section organic-keys-section">
             <div class="section-content">
               @if (organicKeysOutgoing.length === 0 && organicKeysIncoming.length === 0) {
                 <mj-empty-state
@@ -887,23 +859,14 @@
                   </div>
                 }
               }
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 5. PERMISSIONS SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="permissions"
-        SectionName="Security"
-        Icon="fa-solid fa-lock"
-        Variant="related-entity"
-        [BadgeCount]="stats.permissionCount > 0 ? stats.permissionCount : undefined"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section permissions-section">
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- PERMISSIONS SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'permissions') {
+          <section class="section permissions-section">
             <div class="section-content">
               <div class="permissions-matrix">
                 <table class="matrix-table">
@@ -1026,47 +989,31 @@
                   (EnabledChange)="OnFieldSecurityChange($event)">
                 </mj-entity-field-security-panel>
               </div>
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 6. DATA SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="data"
-        SectionName="Data"
-        Icon="fa-solid fa-table-list"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section data-section">
-          <div class="data-viewer-container">
-            @if (entity && (activeSection === 'data' || HasVisitedData)) {
-              <mj-entity-viewer
-                [Entity]="entity"
-                [Provider]="Provider"
-                (RecordOpened)="OnRecordOpened($event)"
-                (CreateRecordRequested)="OnAddRequested()">
-              </mj-entity-viewer>
-            }
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 7. LINEAGE SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="lineage"
-        SectionName="Lineage"
-        Icon="fa-solid fa-code-branch"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section lineage-section">
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- DATA SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'data') {
+          <section class="section data-section">
+            <div class="data-viewer-container">
+              @if (entity) {
+                <mj-entity-viewer
+                  [Entity]="entity"
+                  [Provider]="Provider"
+                  (RecordOpened)="OnRecordOpened($event)"
+                  (CreateRecordRequested)="OnAddRequested()">
+                </mj-entity-viewer>
+              }
+            </div>
+          </section>
+        }
+                <!-- ============================================================ -->
+        <!-- LINEAGE SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'lineage') {
+          <section class="section lineage-section">
             <div class="section-content">
               <div class="lineage-diagram">
                 <div class="lineage-stage sources">
@@ -1163,22 +1110,14 @@
                   </div>
                 </div>
               </div>
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 8. HISTORY SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="history"
-        SectionName="History"
-        Icon="fa-solid fa-clock-rotate-left"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section history-section">
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- HISTORY SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'history') {
+          <section class="section history-section">
             <div class="section-content">
               <div class="history-config">
                 <div class="config-status" [class.enabled]="entity.TrackRecordChanges">
@@ -1231,22 +1170,14 @@
                   </div>
                 }
               </div>
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-
-      <!-- ============================================================ -->
-      <!-- 9. SETTINGS SECTION -->
-      <!-- ============================================================ -->
-      <mj-collapsible-panel
-        SectionKey="settings"
-        SectionName="Settings"
-        Icon="fa-solid fa-sliders"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [DefaultExpanded]="true">
-        <mj-surface Level="base" Padding="md" Radius="surface" class="section settings-section">
+            </div>
+          </section>
+        }
+        <!-- ============================================================ -->
+        <!-- SETTINGS SECTION -->
+        <!-- ============================================================ -->
+        @if (activeSection === 'settings') {
+          <section class="section settings-section">
             <div class="section-content">
               <!-- IS-A Type Relationship Configuration -->
               @if (HasISARelationship || IsVirtualEntity) {
@@ -1313,7 +1244,7 @@
                       <span class="config-label">Disjoint Subtypes</span>
                       <span class="config-value">
                         @if (IsParentType || IsChildType) {
-                          <i class="fa-solid fa-circle-check" style="color: var(--mj-status-success);"></i> Enforced — a parent record can only be one child type
+                          <i class="fa-solid fa-circle-check" style="color: #059669;"></i> Enforced — a parent record can only be one child type
                         } @else {
                           <span class="muted">N/A</span>
                         }
@@ -1467,14 +1398,14 @@
                   }
                 </div>
               </div>
-          </div>
-        </mj-surface>
-      </mj-collapsible-panel>
-    </mj-record-form-container>
-    <!-- ============================================================ -->
-    <!-- DETAIL PANEL (Slides in from right) -->
-    <!-- ============================================================ -->
-    <aside class="detail-panel" [class.open]="detailPanelOpen">
+            </div>
+          </section>
+        }
+      </main>
+      <!-- ============================================================ -->
+      <!-- DETAIL PANEL (Slides in from right) -->
+      <!-- ============================================================ -->
+      <aside class="detail-panel" [class.open]="detailPanelOpen">
         <div class="panel-header">
           @if (selectedField) {
             <h3>Field Details</h3>
@@ -1673,6 +1604,7 @@
           </div>
         }
       </aside>
+    </div>
   </div>
 } @else {
   @if (isExplorerLoading) {

@@ -28,7 +28,7 @@ import { BaseFormsModule, MjFormDialogComponent } from '@memberjunction/ng-base-
 import { LinkDirectivesModule } from '@memberjunction/ng-link-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
-import { MJEntityFormComponentExtended, LoadMJEntityFormComponentExtended } from "./Entities/entity-form.component";
+import { MJEntityFormComponentExtended } from "./Entities/entity-form.component";
 import { MJFileFormComponentExtended } from "./Files/file-form.component";
 import { MJTabStripModule } from "@memberjunction/ng-tabstrip";
 import { MJEntityActionFormComponentExtended } from "./EntityActions/entityaction.form.component";
@@ -159,7 +159,6 @@ LoadMJAIAgentFormComponentExtended();
 LoadAIAgentToolbarActions();
 LoadAgentRealtimePanel();
 LoadMJListFormComponentExtended();
-LoadMJEntityFormComponentExtended();
 
 @NgModule({
     declarations: [

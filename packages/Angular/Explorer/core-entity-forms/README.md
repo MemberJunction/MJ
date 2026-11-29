@@ -515,10 +515,9 @@ Five core entity overview panels render as standalone Lead Overview dashboards i
 - **Users** (`UserOverviewPanel`, `MJ: Users`)
 - **Conversations** (`ConversationOverviewPanel`, `MJ: Conversations`)
 
-### Standardized Multi-Section Forms (`MJ: Lists` and `MJ: Entities`)
+### Standardized Multi-Section Form (`MJ: Lists`)
 
 - **`MJListFormComponentExtended` + `MJListFormPolicy` (`MJ: Lists`)**: Renders inside `<mj-record-form-container>` with sticky `[before-toolbar]` header (inline name editing + clickable stat tiles), left-nav policy across all 6 `<mj-collapsible-panel Variant="related-entity">` sections (`overview`, `items`, `refresh`, `sharing`, `activity`, `settings`), full dialog support, and MJ UI Primitives cards/rows/badges.
-- **`MJEntityFormComponentExtended` + `MJEntityFormPolicy` (`MJ: Entities`)**: Renders inside `<mj-record-form-container [WidthMode]="EffectiveEntityWidthMode">` defaulting to `'full-width'` via `getDefaultFormWidthMode()` / `getFormWidthMode()` with toolbar width-toggle persistence through `FormStateService` (`UserInfoEngine`). Preserves IS-A hierarchy badges/breadcrumbs, clickable stat tiles, lazy-mounted live data viewer, slide-over field/relationship inspector, and left-nav policy ordering across all 9 `<mj-collapsible-panel Variant="related-entity">` sections.
-- **Studio Form Preservation**: Bespoke full-body studios (`OwnsEntireFormBody = true` — Queries, AI Agent Sessions, Actions, Entity Actions, Templates, AI Prompts, AI Prompt Runs) remain untouched and guarded by `src/__tests__/form-ngondestroy-super.test.ts`.
+- **Studio & Bespoke Form Preservation**: Bespoke full-body studios (`OwnsEntireFormBody = true` — Entities, Queries, AI Agent Sessions, Actions, Entity Actions, Templates, AI Prompts, AI Prompt Runs) remain untouched and guarded by `src/__tests__/form-ngondestroy-super.test.ts`.
 
 

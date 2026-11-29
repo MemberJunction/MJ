@@ -60,7 +60,7 @@ interface UserRoleRow {
             [Form]="FormComponent"
             [FormContext]="FormContext"
             [DefaultExpanded]="true">
-            <mj-surface Level="base" Padding="md" Radius="surface">
+            <mj-surface Level="bare" [Frameless]="true" Padding="none">
                 <div class="mj-user-overview-stats">
                     <mj-stat-tile
                         Label="Assigned Roles"

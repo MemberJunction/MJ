@@ -65,7 +65,7 @@ const RECENT_MESSAGE_COUNT = 4;
             [Form]="FormComponent"
             [FormContext]="FormContext"
             [DefaultExpanded]="true">
-            <mj-surface Level="base" Padding="md" Radius="surface">
+            <mj-surface Level="bare" [Frameless]="true" Padding="none">
                 <div class="mj-convo-overview-stats">
                     <mj-stat-tile
                         Label="Total Messages"
