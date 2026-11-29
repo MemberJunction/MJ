@@ -22,6 +22,7 @@ import type {
     ElectronContextBridgeHost,
     ElectronDisplay,
     ElectronGlobalShortcutHost,
+    ElectronIpcMainHost,
     ElectronIpcRendererHost,
     ElectronNotificationFactory,
     ElectronNotificationInstance,
@@ -549,5 +550,57 @@ export class FakeShellExternalHost implements ElectronShellExternalHost {
     public async OpenExternal(url: string): Promise<boolean> {
         this.OpenedUrls.push(url);
         return true;
+    }
+}
+
+export class FakeIpcMainHost implements ElectronIpcMainHost {
+    public readonly Invocations: Array<{ Channel: string; Payload?: JsonValue }> = [];
+    public readonly RemovedHandlers: string[] = [];
+    private readonly handlers = new Map<
+        string,
+        (payload: JsonValue | undefined) => Promise<JsonValue | void> | JsonValue | void
+    >();
+    private readonly listeners = new Map<string, Set<(payload: JsonValue | undefined) => void>>();
+
+    public Handle(
+        channel: string,
+        listener: (payload: JsonValue | undefined) => Promise<JsonValue | void> | JsonValue | void
+    ): void {
+        this.handlers.set(channel, listener);
+    }
+
+    public RemoveHandler(channel: string): void {
+        this.handlers.delete(channel);
+        this.RemovedHandlers.push(channel);
+    }
+
+    public On(channel: string, listener: (payload: JsonValue | undefined) => void): () => void {
+        const set = this.listeners.get(channel) ?? new Set();
+        set.add(listener);
+        this.listeners.set(channel, set);
+        return () => set.delete(listener);
+    }
+
+    public HasHandler(channel: string): boolean {
+        return this.handlers.has(channel);
+    }
+
+    public ListRegisteredHandlers(): string[] {
+        return Array.from(this.handlers.keys());
+    }
+
+    public async Invoke(channel: string, payload?: JsonValue): Promise<JsonValue | void> {
+        this.Invocations.push({ Channel: channel, Payload: payload });
+        const handler = this.handlers.get(channel);
+        if (!handler) {
+            throw new Error(`No IPC handler registered for channel "${channel}".`);
+        }
+        return handler(payload);
+    }
+
+    public Emit(channel: string, payload?: JsonValue): void {
+        for (const listener of Array.from(this.listeners.get(channel) ?? [])) {
+            listener(payload);
+        }
     }
 }
