@@ -287,6 +287,12 @@ The seven Core Ops feature areas in `@memberjunction/ng-dashboards` compose stan
 
 Every widget exposes `static readonly WidgetDiscoveryMetadata` via `BuildWidgetDiscoveryFromCompiledClass(...)`, queries projected records with `RunView.FromMetadataProvider(...)` (`ResultType: 'simple'`), and includes tree-shake retention helpers (`LoadActionsSummaryWidget`, `LoadDataExplorerEntitiesWidget`, `LoadSchedulingHealthWidget`) exported by their feature modules.
 
+## AI, Admin, Diagnostics, Component Studio & Knowledge Hub Primitives (Wave S5 Slice 3)
+
+- **`AIAgentActivityWidgetComponent`** (`src/AI/components/widgets/`): standalone `BaseDashboardPart` (`SupportedSurfaces: ['home', 'dashboard', 'companion']`) exported and retained via `src/ai-dashboards.module.ts`, composing `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, and `<mj-icon>`.
+- **`SystemHealthWidgetComponent`** (`src/SystemDiagnostics/`): standalone `BaseDashboardPart` (`SupportedSurfaces: ['home', 'dashboard', 'tray']`) exported and retained via `src/core-dashboards.module.ts`, combining `BaseEngineRegistry`, `LocalCacheManager`, `TelemetryManager`, and `MJ: Error Logs` signals.
+- **Upgraded Dashboards**: `AI/` (Overview Hub, Analytics cards/KPIs, Models, Prompts, Agents), `Admin/` (`admin-container.component.html`), `SystemDiagnostics/`, `HealthObservatory/`, `ComponentStudio/` (`component-studio-dashboard`, `component-browser`), and `KnowledgeHub/` (`analytics`, `config`, `feature-pipelines`) compose `@memberjunction/ui-primitives-core/angular` elements with semantic `--mj-*` tokens. See [`src/AI/README.md`](src/AI/README.md) and [`src/SystemDiagnostics/README.md`](src/SystemDiagnostics/README.md).
+
 ## Build
 
 ```bash
