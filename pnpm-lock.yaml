@@ -6046,6 +6046,9 @@ importers:
       '@angular/service-worker':
         specifier: ^21.2.22
         version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@memberjunction/interactive-component-types':
+        specifier: 6.3.0-edge.2
+        version: link:../../../InteractiveComponents
       rxjs:
         specifier: ^7.8.0
         version: 7.8.2
