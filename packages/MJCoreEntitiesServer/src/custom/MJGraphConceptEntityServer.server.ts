@@ -23,11 +23,40 @@ import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 
 /**
+ * Server-owned D42 approval stamp columns on `MJ: Graph Concepts`.
+ * These are governed fields maintained exclusively by the server and refused when supplied or modified by a client.
+ */
+export const CONCEPT_APPROVAL_STAMP_FIELDS = ['ApprovalMode', 'ApprovedByUserID', 'ApprovedAt'] as const;
+export type ConceptApprovalStampField = (typeof CONCEPT_APPROVAL_STAMP_FIELDS)[number];
+
+interface ServerApprovalStampSnapshot {
+    readonly ApprovalMode: MJGraphConceptEntity['ApprovalMode'];
+    readonly ApprovedByUserID: string | null;
+    readonly ApprovedAtMs: number | null;
+}
+
+function isApprovedOrProvisionalConceptStatus(status: MJGraphConceptEntity['Status'] | null | undefined): boolean {
+    return status === 'Approved' || status === 'Provisional';
+}
+
+function dateToMillis(value: unknown): number | null {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value.getTime();
+    }
+    if (typeof value === 'string' && value.trim().length > 0) {
+        const parsed = Date.parse(value);
+        return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
+}
+
+/**
  * Columns exempt from field-edit governance on an existing `Approved`, `Deprecated`, or
  * `Provisional` `MJ: Graph Concepts` row: only `Status` (governed by status transition rules)
  * and `__mj*` system audit columns (plus read-only/virtual/primary-key metadata fields).
  *
- * Every other business column — including any newly added schema column — is governed by default.
+ * Every other business column — including D42 approval stamp columns and any newly added schema column —
+ * is governed by default.
  */
 export const CONCEPT_UNGOVERNED_EXCLUSIONS = ['Status'] as const;
 const CONCEPT_UNGOVERNED_EXCLUSIONS_LOWER: ReadonlySet<string> = new Set(
@@ -276,6 +305,8 @@ export function IsInGraphConceptPipelineRetractionScope(user: UserInfo | undefin
  */
 @RegisterClass(BaseEntity, 'MJ: Graph Concepts')
 export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
+    private _serverStampedApproval: ServerApprovalStampSnapshot | null = null;
+
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
     }
@@ -286,23 +317,42 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             return result;
         }
 
+        const stampError = this.evaluateClientApprovalStampError();
+        if (stampError) {
+            result.Errors.push(stampError);
+            result.Success = false;
+            return result;
+        }
+
         const error = this.evaluateApprovalError();
         if (error) {
             result.Errors.push(error);
             result.Success = false;
+            return result;
         }
+
+        this.applyServerApprovalStamp();
         return result;
     }
 
-    /** Enforces the same governance gate when `ReplayOnly` or `SkipAsyncValidation` would skip `ValidateAsync`. */
+    /** Enforces the same governance gate and D42 stamp lifecycle when `ReplayOnly` or `SkipAsyncValidation` would skip `ValidateAsync`. */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+            const stampError = this.evaluateClientApprovalStampError();
+            if (stampError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', stampError.Message);
+            }
             const error = this.evaluateApprovalError();
             if (error) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', error.Message);
             }
+            this.applyServerApprovalStamp();
         }
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (saved) {
+            this._serverStampedApproval = null;
+        }
+        return saved;
     }
 
     /**
@@ -384,6 +434,123 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             oldValue === 'Provisional'
             ? oldValue
             : null;
+    }
+
+    private evaluateClientApprovalStampError(): ValidationErrorInfo | null {
+        if (IsSetByTransactionVariable(this, [...CONCEPT_APPROVAL_STAMP_FIELDS])) {
+            return new ValidationErrorInfo(
+                'ApprovalMode',
+                'ApprovalMode, ApprovedByUserID, and ApprovedAt are maintained by the server and cannot be bound via transaction variables.',
+                this.ApprovalMode,
+                ValidationErrorType.Failure,
+            );
+        }
+
+        if (this.matchesLastServerStamp()) {
+            return null;
+        }
+
+        if (!this.IsSaved) {
+            if (this.ApprovalMode != null || this.GetFieldByName('ApprovalMode')?.Dirty) {
+                return this.clientStampError('ApprovalMode', this.ApprovalMode);
+            }
+            if (this.ApprovedByUserID != null || this.GetFieldByName('ApprovedByUserID')?.Dirty) {
+                return this.clientStampError('ApprovedByUserID', this.ApprovedByUserID);
+            }
+            if (this.ApprovedAt != null || this.GetFieldByName('ApprovedAt')?.Dirty) {
+                return this.clientStampError('ApprovedAt', this.ApprovedAt);
+            }
+            return null;
+        }
+
+        for (const fieldName of CONCEPT_APPROVAL_STAMP_FIELDS) {
+            const field = this.GetFieldByName(fieldName);
+            if (field?.Dirty) {
+                const value = fieldName === 'ApprovalMode'
+                    ? this.ApprovalMode
+                    : fieldName === 'ApprovedByUserID'
+                        ? this.ApprovedByUserID
+                        : this.ApprovedAt;
+                return this.clientStampError(fieldName, value);
+            }
+        }
+        return null;
+    }
+
+    private matchesLastServerStamp(): boolean {
+        if (!this._serverStampedApproval) {
+            return false;
+        }
+        return (
+            (this.ApprovalMode ?? null) === (this._serverStampedApproval.ApprovalMode ?? null) &&
+            (this.ApprovedByUserID ?? null) === (this._serverStampedApproval.ApprovedByUserID ?? null) &&
+            dateToMillis(this.ApprovedAt) === this._serverStampedApproval.ApprovedAtMs
+        );
+    }
+
+    private clientStampError(field: ConceptApprovalStampField, value: unknown): ValidationErrorInfo {
+        return new ValidationErrorInfo(
+            field,
+            `"${field}" is a server-maintained approval stamp (D42) and cannot be set or modified by a client.`,
+            value,
+            ValidationErrorType.Failure,
+        );
+    }
+
+    /**
+     * Applies D42 approval stamp lifecycle rules after validation passes:
+     * - Entering `Approved` or `Provisional` (or editing governed fields on one as a person):
+     *   stamps `ApprovalMode = 'Policy'` (pipeline policy create) or `'Person'` (authorized human)
+     *   along with `ApprovedByUserID` (null when non-human) and `ApprovedAt`.
+     * - Leaving `Approved` or `Provisional` (e.g. `Draft`, `Proposed`, `Deprecated`):
+     *   clears all three columns to `null`.
+     */
+    private applyServerApprovalStamp(): void {
+        const previousStatus = this.IsSaved ? this.previousStatus() : null;
+        const effectiveNextStatus = !this.IsSaved && this.Status == null ? 'Draft' : this.Status;
+        const enteringOrStayingApproved = isApprovedOrProvisionalConceptStatus(effectiveNextStatus);
+        const leavingApproved = this.IsSaved && isApprovedOrProvisionalConceptStatus(previousStatus) && !enteringOrStayingApproved;
+
+        if (enteringOrStayingApproved) {
+            const inPipelineScope = IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser);
+            const isPipelineCreate = !this.IsSaved && effectiveNextStatus === 'Approved' && inPipelineScope;
+            const statusChanged = !this.IsSaved || previousStatus !== effectiveNextStatus;
+            const governedChanged = this.IsSaved && HasGovernedConceptFieldChanges(this);
+
+            if (isPipelineCreate) {
+                const now = new Date();
+                this.ApprovalMode = 'Policy';
+                this.ApprovedByUserID = null;
+                this.ApprovedAt = now;
+                this._serverStampedApproval = {
+                    ApprovalMode: 'Policy',
+                    ApprovedByUserID: null,
+                    ApprovedAtMs: now.getTime(),
+                };
+            } else if ((statusChanged || governedChanged) && this.ContextCurrentUser?.ID) {
+                const now = new Date();
+                this.ApprovalMode = 'Person';
+                this.ApprovedByUserID = this.ContextCurrentUser.ID;
+                this.ApprovedAt = now;
+                this._serverStampedApproval = {
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: this.ContextCurrentUser.ID,
+                    ApprovedAtMs: now.getTime(),
+                };
+            }
+            return;
+        }
+
+        if (leavingApproved) {
+            this.ApprovalMode = null;
+            this.ApprovedByUserID = null;
+            this.ApprovedAt = null;
+            this._serverStampedApproval = {
+                ApprovalMode: null,
+                ApprovedByUserID: null,
+                ApprovedAtMs: null,
+            };
+        }
     }
 
     private previousOrigin(): MJGraphConceptEntity['Origin'] | null {

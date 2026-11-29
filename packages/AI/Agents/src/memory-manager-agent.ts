@@ -1,5 +1,5 @@
 import { BaseAgent } from './base-agent';
-import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
@@ -13,6 +13,7 @@ import {
 import {
     BuildScopedContradictionCandidatePairs,
     DetermineExtractedNotePersistence,
+    EnrichNotesWithConversationContext,
     FindScopedConsolidationClusters,
     GetLastMaintenanceRunTime,
     HasCachedScopeContentDuplicate,
@@ -20,9 +21,10 @@ import {
     IsSourceRunTainted,
     LoadExpiredPendingNotes,
     ReconcileConversationDetailRatings,
+    ResolveAuthoritativeExtractionOrigin,
     RevokeSameScopeMergeTargets,
-    RoutePendingNotes,
     WithExtractionWriteLock,
+    type LoadedConversationOrigin,
 } from './memory-manager-hardening';
 import {
     AIPromptRunner,
@@ -756,19 +758,23 @@ export class MemoryManagerAgent extends BaseAgent {
         runCache: Map<string, SourceRunScope | null>,
         contextUser: UserInfo
     ): Promise<SourceRunScope | null> {
-        if (!runCache.has(sourceAgentRunId)) {
+        if (!IsValidUUID(sourceAgentRunId)) {
+            return null;
+        }
+        const normalizedId = NormalizeUUID(sourceAgentRunId);
+        if (!runCache.has(normalizedId)) {
             const rv = new RunView();
             const runResult = await rv.RunView<SourceRunScope>({
                 EntityName: 'MJ: AI Agent Runs',
-                ExtraFilter: `ID='${sourceAgentRunId}'`,
+                ExtraFilter: `ID='${EscapeSQLString(sourceAgentRunId)}'`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 Fields: [...SOURCE_RUN_SCOPE_FIELDS],
                 ResultType: 'simple'
             }, contextUser);
-            runCache.set(sourceAgentRunId, runResult.Success && runResult.Results?.length > 0 ? runResult.Results[0] : null);
+            runCache.set(normalizedId, runResult.Success && runResult.Results?.length > 0 ? runResult.Results[0] : null);
         }
-        return runCache.get(sourceAgentRunId) || null;
+        return runCache.get(normalizedId) || null;
     }
 
     /** Load agents with effective InjectNotes or InjectExamples enabled. */
@@ -1806,29 +1812,11 @@ export class MemoryManagerAgent extends BaseAgent {
         };
     }
 
-    /**
-     * Populate userId and sourceAgentRunId on approved notes from the source
-     * conversation's context. Only fills fields the LLM didn't already set.
-     */
     private enrichWithConversationContext(
         notes: ExtractedNote[],
         conversationThreads: ConversationThread[]
     ): void {
-        const conversationContext = new Map<string, { userId: string | null; agentRunId: string | null }>();
-        for (const thread of conversationThreads) {
-            conversationContext.set(thread.conversationId, {
-                userId: (thread as { userId?: string | null }).userId || null,
-                agentRunId: (thread as { agentRunId?: string | null }).agentRunId || null
-            });
-        }
-
-        for (const note of notes) {
-            if (!note.sourceConversationId) continue;
-            const ctx = conversationContext.get(note.sourceConversationId);
-            if (!ctx) continue;
-            if (!note.userId && ctx.userId) note.userId = ctx.userId;
-            if (!note.sourceAgentRunId && ctx.agentRunId) note.sourceAgentRunId = ctx.agentRunId;
-        }
+        EnrichNotesWithConversationContext(notes, conversationThreads as Array<ConversationThread & { userId?: string | null; agentRunId?: string | null }>);
     }
 
     /**
@@ -1923,12 +1911,12 @@ export class MemoryManagerAgent extends BaseAgent {
 
         // Process each candidate example with LLM-based deduplication
         for (const candidate of candidateExamples) {
-            // Find similar existing examples using semantic search
+            // Do not pass model-emitted scope IDs into similarity lookup; authoritative scope is bound after extraction.
             const similarExamples = await AIEngine.Instance.FindSimilarAgentExamples(
                 candidate.exampleInput,
-                candidate.agentId,
-                candidate.userId,
-                candidate.companyId,
+                undefined,
+                undefined,
+                undefined,
                 5, // Top 5 similar
                 0.7 // 70% similarity threshold
             );
@@ -1980,6 +1968,8 @@ export class MemoryManagerAgent extends BaseAgent {
         extractedNotes: ExtractedNote[],
         contextUser: UserInfo,
         options?: {
+            loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
+            allowedRunIds?: ReadonlySet<string>;
             conversationOwners?: ReadonlyMap<string, string | null>;
             taintedConversationIds?: ReadonlySet<string>;
         }
@@ -2009,9 +1999,13 @@ export class MemoryManagerAgent extends BaseAgent {
             return 0;
         }
 
-        // Pre-warm source run scope cache in parallel for all distinct sourceAgentRunIds
+        // Pre-warm source run scope cache in parallel for all authoritative sourceAgentRunIds
         const uniqueRunIds = Array.from(
-            new Set(extractedNotes.map(n => n.sourceAgentRunId).filter((id): id is string => Boolean(id)))
+            new Set(
+                extractedNotes
+                    .map(n => ResolveAuthoritativeExtractionOrigin(n, options).AgentRunId)
+                    .filter((id): id is string => Boolean(id))
+            )
         );
         if (uniqueRunIds.length > 0) {
             await Promise.all(uniqueRunIds.map(id => this.loadSourceRunScope(id, runCache, contextUser)));
@@ -2023,16 +2017,16 @@ export class MemoryManagerAgent extends BaseAgent {
 
             for (const extracted of extractedNotes) {
                 try {
-                    const sourceRun = extracted.sourceAgentRunId
-                        ? await this.loadSourceRunScope(extracted.sourceAgentRunId, runCache, contextUser)
+                    const origin = ResolveAuthoritativeExtractionOrigin(extracted, options);
+                    const sourceRun = origin.AgentRunId
+                        ? await this.loadSourceRunScope(origin.AgentRunId, runCache, contextUser)
                         : null;
-                    const normalizedConvId = extracted.sourceConversationId ? NormalizeUUID(extracted.sourceConversationId) : null;
-                    const conversationOwnerUserId = normalizedConvId ? (options?.conversationOwners?.get(normalizedConvId) ?? null) : null;
-                    // Authoritative scope comes ONLY from sourceRun / conversation owner — never model output.
-                    const agentId: string | null = sourceRun?.AgentID ?? (MemoryManagerAgent.isValidUUID(extracted.agentId) ? extracted.agentId! : null);
+                    const normalizedConvId = origin.ConversationId ? NormalizeUUID(origin.ConversationId) : null;
+                    // Authoritative scope comes ONLY from sourceRun / loaded conversation owner — never model output.
+                    const agentId: string | null = sourceRun?.AgentID ?? null;
                     const companyId: string | null = sourceRun?.CompanyID ?? null;
                     const scopeLevel = extracted.scopeLevel || 'user';
-                    const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID ?? conversationOwnerUserId ?? null) : null;
+                    const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID ?? origin.OwnerUserId ?? null) : null;
                     const normalizedContent = (extracted.content || '').trim().toLowerCase();
                     const dedupeKey = `${agentId ? NormalizeUUID(agentId) : ''}|${userId ? NormalizeUUID(userId) : ''}|${companyId ? NormalizeUUID(companyId) : ''}|${normalizedContent}`;
 
@@ -2046,7 +2040,7 @@ export class MemoryManagerAgent extends BaseAgent {
                         const mergeOutcome = await RevokeSameScopeMergeTargets({
                             mergeWithExistingIds: extracted.mergeWithExistingIds,
                             candidateScope,
-                            sourceConversationId: extracted.sourceConversationId,
+                            sourceConversationId: origin.ConversationId ?? undefined,
                             revokedTargetIds,
                             md,
                             contextUser,
@@ -2079,9 +2073,9 @@ export class MemoryManagerAgent extends BaseAgent {
                     note.AccessCount = 1;
                     note.ConsolidationCount = 0;
                     note.ProtectionTier = extracted.protectionTierHint || 'Standard';
-                    note.SourceConversationID = extracted.sourceConversationId || null;
-                    note.SourceConversationDetailID = MemoryManagerAgent.isValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
-                    note.SourceAIAgentRunID = extracted.sourceAgentRunId || null;
+                    note.SourceConversationID = origin.ConversationId;
+                    note.SourceConversationDetailID = IsValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
+                    note.SourceAIAgentRunID = origin.AgentRunId;
                     note.UserID = userId;
                     if (scopeLevel === 'global') {
                         note.PrimaryScopeEntityID = null;
@@ -3577,13 +3571,6 @@ export class MemoryManagerAgent extends BaseAgent {
         return LoadExpiredPendingNotes(nowISO, contextUser);
     }
 
-    protected async routePendingNotes(
-        contextUser: UserInfo,
-        defaultAgentId?: string
-    ): Promise<{ routed: number; expired: number; skipped: number; failed: number }> {
-        return RoutePendingNotes(this.ProviderToUse, contextUser, defaultAgentId || this.AgentRun?.AgentID || undefined);
-    }
-
     /**
      * Find notes and examples whose explicit `ExpiresAt` timestamp has passed, so the
      * archival pass can expire them regardless of decay score.
@@ -4130,7 +4117,15 @@ export class MemoryManagerAgent extends BaseAgent {
      * Create example records from extracted data.
      * Inherits scope from source agent run and applies scopeLevel to determine scope specificity.
      */
-    private async createExampleRecords(extractedExamples: ExtractedExample[], contextUser: UserInfo): Promise<number> {
+    private async createExampleRecords(
+        extractedExamples: ExtractedExample[],
+        contextUser: UserInfo,
+        options?: {
+            loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
+            allowedRunIds?: ReadonlySet<string>;
+            conversationOwners?: ReadonlyMap<string, string | null>;
+        }
+    ): Promise<number> {
         // Step 8: Create Example Records
         const step8 = await this.createRunStep('Decision', 'Create Example Records', {
             exampleCount: extractedExamples.length
@@ -4144,7 +4139,11 @@ export class MemoryManagerAgent extends BaseAgent {
         // Cache source agent runs (scope fields only) to avoid repeated lookups
         const runCache = new Map<string, SourceRunScope | null>();
         const uniqueRunIds = Array.from(
-            new Set(extractedExamples.map(e => e.sourceAgentRunId).filter((id): id is string => Boolean(id)))
+            new Set(
+                extractedExamples
+                    .map(e => ResolveAuthoritativeExtractionOrigin(e, options).AgentRunId)
+                    .filter((id): id is string => Boolean(id))
+            )
         );
         if (uniqueRunIds.length > 0) {
             await Promise.all(uniqueRunIds.map(id => this.loadSourceRunScope(id, runCache, contextUser)));
@@ -4152,52 +4151,46 @@ export class MemoryManagerAgent extends BaseAgent {
 
         await Promise.all(extractedExamples.map(async (extracted) => {
             try {
-                // Load source agent run for scope inheritance (if available)
-                let sourceRun: SourceRunScope | null = null;
-                if (extracted.sourceAgentRunId) {
-                    sourceRun = await this.loadSourceRunScope(extracted.sourceAgentRunId, runCache, contextUser);
-                }
+                const origin = ResolveAuthoritativeExtractionOrigin(extracted, options);
+                const sourceRun = origin.AgentRunId
+                    ? await this.loadSourceRunScope(origin.AgentRunId, runCache, contextUser)
+                    : null;
 
                 const example = await md.GetEntityObject<MJAIAgentExampleEntity>('MJ: AI Agent Examples', contextUser);
 
-                // AgentID must come from source run - LLM doesn't know real agent IDs
+                // AgentID, UserID, and CompanyID MUST come strictly from sourceRun / loaded conversation — never model output.
                 if (!sourceRun?.AgentID) {
                     skipped++;
                     if (this._verbose) {
-                        LogStatus(`Memory Manager: Skipping example - no source run to inherit AgentID from`);
+                        LogStatus(`Memory Manager: Skipping example - no authoritative source run to inherit scope from`);
                     }
                     return;
                 }
+                const scopeLevel = extracted.scopeLevel || 'user';
                 example.AgentID = sourceRun.AgentID;
-                example.UserID = extracted.userId || null;
-                example.CompanyID = extracted.companyId || null;
+                example.CompanyID = sourceRun.CompanyID ?? null;
+                example.UserID = scopeLevel === 'user' ? (sourceRun.UserID ?? origin.OwnerUserId ?? null) : null;
                 example.Type = extracted.type;
                 example.ExampleInput = extracted.exampleInput;
                 example.ExampleOutput = extracted.exampleOutput;
                 example.IsAutoGenerated = true;
                 example.SuccessScore = extracted.successScore;
                 example.Status = 'Active'; // Auto-approve high-confidence examples
-                example.SourceConversationID = extracted.sourceConversationId || null;
-                // Only use if it's a valid UUID
-                example.SourceConversationDetailID = MemoryManagerAgent.isValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
-                example.SourceAIAgentRunID = extracted.sourceAgentRunId || null;
+                example.SourceConversationID = origin.ConversationId;
+                example.SourceConversationDetailID = IsValidUUID(extracted.sourceConversationDetailId) ? extracted.sourceConversationDetailId! : null;
+                example.SourceAIAgentRunID = origin.AgentRunId;
 
                 // Apply scope from source agent run based on scopeLevel hint
-                if (sourceRun && sourceRun.PrimaryScopeEntityID) {
-                    const scopeLevel = extracted.scopeLevel || 'user'; // Default to most specific
-
+                if (sourceRun.PrimaryScopeEntityID) {
                     if (scopeLevel === 'global') {
-                        // Global example - no scope fields set
                         example.PrimaryScopeEntityID = null;
                         example.PrimaryScopeRecordID = null;
                         example.SecondaryScopes = null;
                     } else if (scopeLevel === 'company') {
-                        // Company-level example - primary scope only, no secondary
                         example.PrimaryScopeEntityID = sourceRun.PrimaryScopeEntityID;
                         example.PrimaryScopeRecordID = sourceRun.PrimaryScopeRecordID;
                         example.SecondaryScopes = null;
                     } else {
-                        // Fully-scoped example (user level) - inherit full scope
                         example.PrimaryScopeEntityID = sourceRun.PrimaryScopeEntityID;
                         example.PrimaryScopeRecordID = sourceRun.PrimaryScopeRecordID;
                         example.SecondaryScopes = sourceRun.SecondaryScopes;
@@ -4368,57 +4361,50 @@ export class MemoryManagerAgent extends BaseAgent {
                     LogStatus(`Memory Manager: Extracted ${extractedExamples.length} potential examples`);
                 }
 
-                // Enrich examples with userId and agentRunId from conversation context
-                const conversationContextForExamples = new Map<string, { userId: string | null; agentRunId: string | null }>();
-                for (const conv of conversations) {
-                    conversationContextForExamples.set(conv.conversationId, {
-                        userId: conv.userId || null,
-                        agentRunId: conv.agentRunId || null
-                    });
-                }
-
-                for (const example of extractedExamples) {
-                    if (example.sourceConversationId) {
-                        const ctx = conversationContextForExamples.get(example.sourceConversationId);
-                        if (ctx) {
-                            if (!example.userId && ctx.userId) {
-                                example.userId = ctx.userId;
-                                if (this._verbose) {
-                                    LogStatus(`Memory Manager: Enriched example with userId from conversation: ${ctx.userId}`);
-                                }
-                            }
-                            if (!example.sourceAgentRunId && ctx.agentRunId) {
-                                example.sourceAgentRunId = ctx.agentRunId;
-                                if (this._verbose) {
-                                    LogStatus(`Memory Manager: Enriched example with agentRunId from conversation: ${ctx.agentRunId}`);
-                                }
-                            }
-                        }
-                    }
-                    if (example.agentId && !MemoryManagerAgent.isValidUUID(example.agentId)) {
-                        if (this._verbose) {
-                            LogStatus(`Memory Manager: Clearing invalid agentId "${example.agentId}" from example`);
-                        }
-                        example.agentId = '';
-                    }
-                }
-
-                const conversationOwners = new Map<string, string | null>();
+                // Build authoritative server-loaded conversation & run sets so model output can never name outside IDs
+                const loadedConversations = new Map<string, LoadedConversationOrigin>();
+                const allowedRunIds = new Set<string>();
                 const taintedConversationIds = new Set<string>();
                 for (const conv of conversations) {
+                    if (!IsValidUUID(conv.conversationId)) continue;
                     const normalizedConvId = NormalizeUUID(conv.conversationId);
-                    conversationOwners.set(normalizedConvId, conv.userId || null);
+                    const validRunId = conv.agentRunId && IsValidUUID(conv.agentRunId) ? conv.agentRunId : null;
+                    loadedConversations.set(normalizedConvId, {
+                        conversationId: conv.conversationId,
+                        userId: conv.userId || null,
+                        agentRunId: validRunId,
+                    });
+                    if (validRunId) {
+                        allowedRunIds.add(NormalizeUUID(validRunId));
+                    }
                     if (HasTaintedConversationContent(conv.messages)) {
                         taintedConversationIds.add(normalizedConvId);
                     }
+                }
+                for (const run of agentRuns) {
+                    if (run.ID && IsValidUUID(run.ID)) {
+                        allowedRunIds.add(NormalizeUUID(run.ID));
+                    }
+                }
+
+                for (const example of extractedExamples) {
+                    const origin = ResolveAuthoritativeExtractionOrigin(example, { loadedConversations, allowedRunIds });
+                    example.sourceConversationId = origin.ConversationId ?? undefined;
+                    example.userId = origin.OwnerUserId ?? undefined;
+                    example.sourceAgentRunId = origin.AgentRunId ?? undefined;
+                    example.agentId = '';
+                    example.companyId = undefined;
                 }
 
                 notesCreated = await this.createNoteRecords(
                     [...extractedNotes, ...correctiveNotes],
                     params.contextUser!,
-                    { conversationOwners, taintedConversationIds }
+                    { loadedConversations, allowedRunIds, taintedConversationIds }
                 );
-                examplesCreated = await this.createExampleRecords(extractedExamples, params.contextUser!);
+                examplesCreated = await this.createExampleRecords(extractedExamples, params.contextUser!, {
+                    loadedConversations,
+                    allowedRunIds,
+                });
 
                 if (this._verbose) LogStatus(`Memory Manager: Created ${notesCreated} notes and ${examplesCreated} examples`);
             }
@@ -4427,7 +4413,7 @@ export class MemoryManagerAgent extends BaseAgent {
             // become Active and participate in this same cycle's maintenance phases
             // (importance, consolidation, contradiction, decay) when those fire.
             const hardening = await this.runHardeningPhase(params.contextUser!);
-            const pendingRouting = await this.routePendingNotes(params.contextUser!, params.agent.ID);
+            const pendingExpiry = await this.archiveExpiredItems(params.contextUser!);
             const hardeningSummary = hardening.hardened + hardening.deduped + hardening.failed > 0
                 ? ` Hardened ${hardening.hardened} provisional notes (${hardening.deduped} deduped, ${hardening.failed} failed).`
                 : '';
@@ -4450,8 +4436,7 @@ export class MemoryManagerAgent extends BaseAgent {
                     conversationsProcessed: conversations.length,
                     messagesProcessed: totalMessages,
                     agentRunsProcessed: agentRuns.length,
-                    pendingNotesRouted: pendingRouting.routed,
-                    pendingNotesExpired: pendingRouting.expired,
+                    pendingNotesExpired: pendingExpiry.notesExpired,
                     maintenanceRan: triggerDecision.shouldRun,
                     ...maintenance
                 } as unknown as P

@@ -5,12 +5,12 @@
  * canonical question ID, equipped with deterministic Canon-ON/Canon-OFF regression fixtures, and
  * serialized into a per-graph evaluation set without mutating inputs in place.
  *
- * @module @memberjunction/core-entities/graph/evaluation/answer-eval
+ * @module @memberjunction/content-pipeline
  */
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { UUIDsEqual } from '@memberjunction/global';
-import { NormalizeAnswerText } from './AnswerEvalScorer';
+import { NormalizeAnswerText } from './AnswerEvalScorer.js';
 import {
     ANSWER_EVAL_SCHEMA_VERSION,
     type AddUserCorrectionResult,
@@ -21,7 +21,7 @@ import {
     type ExpectedAmbiguityBehavior,
     type PerGraphAnswerEvalSet,
     type UserCorrectionInput,
-} from './AnswerEvalTypes';
+} from './AnswerEvalTypes.js';
 
 /** Padding width for deterministic sequential correction case IDs (e.g., `001`, `002`). */
 const CORRECTION_SEQUENCE_PAD_WIDTH = 3; // 3-digit zero-padded sequence keeps IDs human-readable and lexicographically sorted

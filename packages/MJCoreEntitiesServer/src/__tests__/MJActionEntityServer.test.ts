@@ -39,7 +39,16 @@ const storedStateRef: {
     } | null;
 } = { current: null };
 
+interface MockRecordChangeRow {
+    UserID: string | null;
+    Type?: string | null;
+    ChangesJSON?: string | null;
+}
+
 const lastAuthorRef: { current: string | null } = { current: null };
+const recordChangesOverrideRef: {
+    current: { Success: boolean; ErrorMessage?: string; Results: MockRecordChangeRow[] } | null;
+} = { current: null };
 
 vi.mock('@memberjunction/actions-base', () => {
     class MockActionEntityExtended {
@@ -66,9 +75,12 @@ vi.mock('@memberjunction/actions-base', () => {
         public RunViewProviderToUse = {
             RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
                 if (params.EntityName === 'MJ: Record Changes') {
+                    if (recordChangesOverrideRef.current) {
+                        return recordChangesOverrideRef.current;
+                    }
                     return {
                         Success: true,
-                        Results: lastAuthorRef.current ? [{ UserID: lastAuthorRef.current }] : [],
+                        Results: lastAuthorRef.current ? [{ UserID: lastAuthorRef.current, Type: 'Create', ChangesJSON: null }] : [],
                     };
                 }
                 return {
@@ -132,6 +144,7 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
     beforeEach(() => {
         storedStateRef.current = null;
         lastAuthorRef.current = null;
+        recordChangesOverrideRef.current = null;
         action = new MJActionEntityServer({} as never, null) as ActionTestHarness;
         action.Type = 'Generated';
         action.CodeLocked = true;
@@ -341,5 +354,78 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
         expect(await action.Save()).toBe(true);
         expect(action.CodeApprovalStatus).toBe('Approved');
         expect(action.CodeApprovedByUserID).toBe('reviewer-user-2');
+    });
+
+    it('fails closed and refuses approval when MJ: Record Changes history query fails', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        recordChangesOverrideRef.current = {
+            Success: false,
+            ErrorMessage: 'Record Changes table unavailable',
+            Results: [],
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+
+        await expect(action.Save()).rejects.toThrow(/Cannot verify code authorship history.*refusing approval/);
+    });
+
+    it('ignores trivial non-code edits by another user so the last Code/UserPrompt/Type/RuntimeActionConfiguration author still cannot self-approve', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        recordChangesOverrideRef.current = {
+            Success: true,
+            Results: [
+                // Most recent edit is a trivial Description update by reviewer-user-2
+                {
+                    UserID: 'reviewer-user-2',
+                    Type: 'Update',
+                    ChangesJSON: JSON.stringify({
+                        Description: { field: 'Description', oldValue: 'old', newValue: 'new' },
+                    }),
+                },
+                // Preceding edit actually modified RuntimeActionConfiguration by approver-user-1
+                {
+                    UserID: 'approver-user-1',
+                    Type: 'Update',
+                    ChangesJSON: JSON.stringify({
+                        RuntimeActionConfiguration: { field: 'RuntimeActionConfiguration', oldValue: '{}', newValue: '{"limits":{"networkAccess":true}}' },
+                    }),
+                },
+            ],
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.ContextCurrentUser = makeUser('approver-user-1');
+
+        await expect(action.Save()).rejects.toThrow(/Self-approval is not permitted/);
+
+        // Once reviewer-user-2 modifies Code itself, approver-user-1 may approve reviewer-user-2's change
+        recordChangesOverrideRef.current = {
+            Success: true,
+            Results: [
+                {
+                    UserID: 'reviewer-user-2',
+                    Type: 'Update',
+                    ChangesJSON: JSON.stringify({
+                        Code: { field: 'Code', oldValue: 'return 1;', newValue: 'return 2;' },
+                    }),
+                },
+                {
+                    UserID: 'approver-user-1',
+                    Type: 'Create',
+                    ChangesJSON: null,
+                },
+            ],
+        };
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Approved');
+        expect(action.CodeApprovedByUserID).toBe('approver-user-1');
     });
 });

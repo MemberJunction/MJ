@@ -31,7 +31,7 @@ import {
     type LiveModelAnswerAdapter,
     type LiveModelInvocationContext,
     type PerGraphAnswerEvalSet,
-} from '../../../../graph/evaluation/answer-eval/index';
+} from '../../../evaluation/answer-eval/index.js';
 
 const TEST_GRAPH_ID = '90000000-0000-4000-8000-000000000001';
 const TEST_GRAPH_NAME = 'Unit Test Finance Graph';

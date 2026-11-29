@@ -23,7 +23,6 @@
 import { randomUUID } from 'node:crypto';
 import { IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, type MJLimitsOverride, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GetGlobalObjectStore, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { HasNoWakeOnResolution } from './memory-manager-hardening';
 import {
     MJAIAgentEntity,
     MJAIAgentRequestEntity,
@@ -330,8 +329,8 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'No contextUser available for agent request resolution wake.');
         }
 
-        if (request.OriginatingAgentRunID != null || request.OriginatingTaskID != null || !request.AgentID || HasNoWakeOnResolution(request.Comments)) {
-            return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'Request is handled by standard resumption or carries noWakeOnResolution=true.');
+        if (request.OriginatingAgentRunID != null || request.OriginatingTaskID != null || !request.AgentID) {
+            return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'Request is handled by standard resumption rather than AgentWake.');
         }
 
         const resolvedStatuses: ReadonlyArray<MJAIAgentRequestEntity['Status']> = ['Approved', 'Rejected', 'Responded'];

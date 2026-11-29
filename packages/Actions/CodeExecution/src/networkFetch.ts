@@ -492,15 +492,19 @@ export async function ExecuteSandboxFetch(
         const nextIsCrossOrigin = nextUrl.origin !== originalOrigin;
 
         // Per Fetch / RFC 9110: 303 always switches non-GET/HEAD to GET without body;
-        // 301/302 downgrade POST to GET (and on cross-origin hops, never resend any request body or non-GET/HEAD method).
+        // 301/302 downgrade POST to GET; and on any cross-origin redirect (including 307/308),
+        // never resend a request body or non-GET/HEAD method to another origin.
         const upperMethod = (currentMethod ?? 'GET').toUpperCase();
         const shouldDowngradeToGet =
             (status === 303 && upperMethod !== 'GET' && upperMethod !== 'HEAD') ||
-            (METHOD_DOWNGRADE_REDIRECT_CODES.has(status) &&
-                (upperMethod === 'POST' || (nextIsCrossOrigin && upperMethod !== 'GET' && upperMethod !== 'HEAD')));
+            (METHOD_DOWNGRADE_REDIRECT_CODES.has(status) && upperMethod === 'POST') ||
+            (nextIsCrossOrigin && upperMethod !== 'GET' && upperMethod !== 'HEAD');
 
         if (shouldDowngradeToGet) {
             currentMethod = 'GET';
+            currentBody = undefined;
+            currentHeaders = stripHeaders(currentHeaders, BODY_HEADERS);
+        } else if (nextIsCrossOrigin && currentBody !== undefined) {
             currentBody = undefined;
             currentHeaders = stripHeaders(currentHeaders, BODY_HEADERS);
         }

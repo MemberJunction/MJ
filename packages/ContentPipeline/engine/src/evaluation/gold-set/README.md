@@ -17,18 +17,20 @@ flowchart LR
     REP --> DIFF["CompareAgainstBaseline"]
 ```
 
-## Resolution & Scoring Semantics (`GOLD_SET_SCORER_VERSION = 1.1.0`)
+## Resolution & Scoring Semantics (`GOLD_SET_SCORER_VERSION = 1.2.0`)
 
 1. **Surface Normalization (`NormalizeConceptSurfaceLabel`)**:
    - Trims, lowercases, expands `&` to `and`, normalizes punctuation/hyphens/underscores to spaces, and collapses whitespace.
-2. **Gold-First Equivalence & Anti-Collapse Guard (`EquivalenceResolver` + `GoldSetScorer`)**:
+2. **Gold-First Equivalence & One-to-One Matching (`EquivalenceResolver` + `GoldSetScorer`)**:
    - Gold concepts and gold edges are resolved and counted strictly from gold labels (`GoldConcept.Synonyms` + corpus/document `SameAsLinks`) **before** any candidate synonyms or candidate `Same As` links are evaluated.
-   - Candidate synonyms and candidate `Same As` edges are evaluated in a separate candidate index; if any candidate equivalence class bridges two or more distinct gold canonical concepts, an `EquivalenceCollision` is recorded and the document scores `0` (preventing a candidate from asserting `Same As` across all gold concepts to game recall/F1).
+   - Candidate synonyms and candidate `Same As` edges are evaluated in a separate candidate index; if any candidate equivalence class bridges two or more distinct gold canonical concepts, an `EquivalenceCollision` is counted and reported (never zeroing the entire document), and colliding candidate aliases are prevented from collapsing distinct gold concepts.
+   - Concept matching is strictly one-to-one: each predicted concept matches at most one gold concept and each gold concept matches at most one predicted concept.
 3. **Concept Scoring**:
    - Deduplicates predicted concepts after canonical resolution.
    - When `MatchTypeOnConcepts: true` (default), matches `(CanonicalKey, ConceptType)` and surfaces `ConceptTypeMismatches` when canonical identity matches but `ConceptType` differs.
 4. **Edge Scoring (Directed + Undirected)**:
    - Resolves `SourceName` and `TargetName` and normalizes `EdgeTypeName` via `NormalizeEdgeTypeLabel`.
+   - Follows MJ's edge direction contract (`artifact -> concept` for `Describes`, `Defines`, `Measures`, `Implements`; `policy/concept -> target` for `Governs`).
    - Undirected edge types (`RelatedTo`, `SharesConceptWith`, `Same As` per `metadata/graph-edge-types/.graph-edge-types.json`) are scored symmetrically so reversed undirected edges are not double-penalized.
    - Excludes `Same As` edges (`ExcludeSameAsFromScoredEdges: true`) and optionally provenance edges (`SourcedFrom`, `Mentions`).
    - Filters accidental self-loops created by synonym collapse unless explicitly present in gold.
@@ -38,21 +40,22 @@ flowchart LR
 
 ## Wave 0 Real-Pipeline Baseline (`Canon-Wave0-RealDocs-10`)
 
-Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage` `Structural` → `TagStage` `DeterministicMarkdownKeyword` → `GraphStage` `Deterministic`) on **10 real MJ repository guides** under `guides/*.md` spanning 5 domains (2 documents per domain) and persisted in [`wave0-real-pipeline-baseline.json`](./wave0-real-pipeline-baseline.json).
+Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage` `Structural` → `TagStage` `DeterministicMarkdownKeyword` → `GraphStage` `Deterministic`) on **10 real MJ repository guides** under `guides/*.md` spanning 5 domains (2 documents per domain) and persisted with per-document predictions and collisions in [`wave0-real-pipeline-baseline.json`](./wave0-real-pipeline-baseline.json).
 
 - **Provenance**:
   - `DraftedByModel`: `claude-opus-4-6 (distinct from Wave 0 deterministic Segment/Tag/Graph extractor)`
   - `SponsorSpotCheckStatus`: `Pending` (3-document sample `real-doc-01`, `real-doc-04`, `real-doc-07` posted on PR `#7002` for sponsor review)
   - `CorpusKind`: `real-pipeline-corpus`
+  - `CollisionCount`: `1` (reported in `real-doc-08-content-pipeline`)
 
 | Metric Scope | TP | FP | FN | Gold | Predicted | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|---|
-| **Concepts (Micro)** | 3 | 120 | 30 | 33 | 123 | **0.0244** | **0.0909** | **0.0385** |
-| **Concepts (Macro)** | — | — | — | — | — | **0.1000** | **0.0833** | **0.0905** |
-| **Edges (Micro)** | 0 | 49 | 23 | 23 | 49 | **0.0000** | **0.0000** | **0.0000** |
-| **Edges (Macro)** | — | — | — | — | — | **0.0000** | **0.0000** | **0.0000** |
+| **Concepts (Micro)** | 3 | 58 | 30 | 33 | 61 | **0.0492** | **0.0909** | **0.0638** |
+| **Concepts (Macro)** | — | — | — | — | — | **0.1167** | **0.0917** | **0.1019** |
+| **Edges (Micro)** | 1 | 39 | 22 | 23 | 40 | **0.0250** | **0.0435** | **0.0317** |
+| **Edges (Macro)** | — | — | — | — | — | **0.0333** | **0.0500** | **0.0400** |
 
-> **Why Wave 0's real-pipeline floor is intentionally low**: Wave 0 runs the rule-based `DeterministicConceptSynthesizer` (no LLM synthesis yet). On real Markdown guides it over-generates heading-derived concepts (122 predicted vs 33 gold) and copies document-level `TagStage` tags into every concept's `Synonyms` array, triggering 6 candidate equivalence collisions where distinct gold concepts get bridged by shared document tags. Measuring this honest baseline before Wave 1 gives Wave 1+ LLM extractors a concrete floor to beat.
+> **Why Wave 0's real-pipeline floor is intentionally low**: Wave 0 runs the rule-based `DeterministicConceptSynthesizer` (no LLM synthesis yet). On real Markdown guides it emits 61 heading-derived concepts vs 33 gold concepts and 40 grounding edges vs 23 gold edges (1 exact `Describes` match on `real-doc-05`, while `Governs` and most semantic edges remain honest misses until LLM synthesis arrives in Wave 1), with 1 candidate equivalence collision in `real-doc-08-content-pipeline`. Per-document predictions and collisions are recorded in `wave0-real-pipeline-baseline.json` so Wave 1+ extractors have a verifiable floor to beat.
 
 ## Rule-Based Synthesizer Unit Fixtures (`Canon-Wave0-GoldSet-15`)
 

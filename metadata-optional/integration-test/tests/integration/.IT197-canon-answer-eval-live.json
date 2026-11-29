@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT197 - Canon Live-Model Per-Graph Answer Evaluation",
+    "Description": "Live-model evaluation (CAEL1) for Canon Slice 0.6 (D34/D35): runs real questions over MJ's seeded graphs (MJ Canon and Library Knowledge) through the real Get Graph Context action for Canon-ON vs omitted for Canon-OFF using a live answering LLM, and scores every pair in both presentation orders with a strictly distinct cross-family judge LLM. Self-cleaning ActionExecutionLog and AuditLog rows.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "CAEL1 executes paired Canon-ON vs Canon-OFF live-model evaluation across MJ Canon and Library Knowledge with cross-family both-order judging and cleans up its execution logs, or skips loudly when fewer than two distinct vendor API keys are configured."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-answer-eval-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "f5115243-c0e8-4eed-9ca6-05d7a92c618d"
+  }
+}

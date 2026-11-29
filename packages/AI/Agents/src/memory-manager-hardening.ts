@@ -3,26 +3,22 @@
  * - Process-wide async extraction write lock (`WithExtractionWriteLock`)
  * - Strict `(UserID, CompanyID, AgentID)` boundary matching & bucket grouping for
  *   consolidation clustering and contradiction pairing
- * - In-flight write guards mirrored onto extraction (`IsSourceRunTainted`,
- *   `HasTaintedConversationContent`, `DetermineExtractedNotePersistence`)
+ * - Real persisted run taint provenance (`AttachTaintProvenanceToRunData`,
+ *   `ReadTaintProvenanceFromRunData`, `IsSourceRunTainted`, `HasTaintedConversationContent`,
+ *   `DetermineExtractedNotePersistence`)
  * - Maintenance-performing run timestamp lookup (`GetLastMaintenanceRunTime`)
  * - Direct `ConversationDetail.UserRating` / `UserFeedback` reconciliation
- * - DB-backed `Pending` note expiration loading & gated, keyset-paged, non-waking
- *   `MJ: AI Agent Requests` routing
+ * - DB-backed `Pending` note expiration loading (`LoadExpiredPendingNotes`)
  */
 
 import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { CleanAndParseJSON, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { CleanAndParseJSON, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import type { AgentTaintedSource } from '@memberjunction/ai-core-plus';
 import {
-    ApplicationSettingEngine,
     IsInjectableNoteStatus,
     MJAIAgentNoteEntity,
-    MJAIAgentRequestEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
-
-/** Setting name controlling whether `RoutePendingNotes` creates human-review requests. Ships OFF (`'false'`). */
-export const PENDING_NOTE_ROUTING_ENABLED_SETTING = 'canon.memory.pendingNoteRoutingEnabled';
 
 /** Number of recent completed runs scanned when falling back from `maintenanceRan` JSON filtering. Bounds lookback query cost while covering >1 day of hourly extraction runs. */
 export const RECENT_MAINTENANCE_LOOKBACK_RUNS = 25;
@@ -32,15 +28,6 @@ export const RATING_RECONCILIATION_BATCH_SIZE = 100;
 
 /** Maximum expired `Pending` notes loaded per maintenance archival pass so one run cannot exhaust memory on a large backlog. */
 export const EXPIRED_PENDING_NOTES_BATCH_LIMIT = 200;
-
-/** Page size for keyset-paged (`ID > lastId ORDER BY ID ASC`) `Pending` note routing queries. */
-export const PENDING_NOTE_ROUTING_PAGE_SIZE = 200;
-
-/** Cap on keyset pages scanned in a single `RoutePendingNotes` invocation so routing remains bounded per Memory Manager cycle. */
-export const MAX_PENDING_ROUTING_PAGES_PER_CYCLE = 5;
-
-/** Medium/default queue priority for human review requests generated from `Pending` notes (on the 1–100 `AIAgentRequest.Priority` scale). */
-export const PENDING_NOTE_REVIEW_REQUEST_PRIORITY = 50;
 
 /** Default TTL (days) applied to extracted notes held in `Pending` status (matching `MemoryWriteManager`'s 7-day safety net). */
 export const EXTRACTED_PENDING_NOTE_TTL_DAYS = 7;
@@ -66,21 +53,79 @@ export interface SourceRunTaintSnapshot {
     Data?: string | null;
 }
 
+export interface PersistedRunTaintProvenance {
+    IsRunTainted: boolean;
+    TaintedSources: AgentTaintedSource[];
+}
+
 export interface ExtractedNotePersistenceDecision {
     Status: MJAIAgentNoteEntity['Status'];
     ExpiresAt: Date | null;
     ReasonComment: string | null;
 }
 
-/** Returns true when a request's JSON Comments carry `noWakeOnResolution: true`. */
-export function HasNoWakeOnResolution(comments: string | null | undefined): boolean {
-    if (!comments) return false;
-    try {
-        const parsed = JSON.parse(comments) as { noWakeOnResolution?: boolean } | null;
-        return parsed?.noWakeOnResolution === true;
-    } catch {
-        return false;
+interface RunDataWithSecurityEnvelope {
+    SecurityEnvelope?: {
+        IsRunTainted?: boolean;
+        TaintedSources?: AgentTaintedSource[];
+        [key: string]: unknown;
+    };
+    [key: string]: unknown;
+}
+
+/**
+ * Merges real runtime taint provenance (`ctx.TaintedSources`) into `AIAgentRun.Data` JSON
+ * under `SecurityEnvelope` while preserving all existing run-data keys (e.g. budget attribution
+ * and progress diagnostics).
+ */
+export function AttachTaintProvenanceToRunData(
+    existingDataJson: string | null | undefined,
+    taintedSources: ReadonlyArray<AgentTaintedSource>
+): string {
+    const base: RunDataWithSecurityEnvelope = {};
+    if (existingDataJson && existingDataJson.trim().length > 0) {
+        const parsed = CleanAndParseJSON<RunDataWithSecurityEnvelope>(existingDataJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            Object.assign(base, parsed);
+        } else {
+            LogError('Memory Manager: Failed to parse existing AIAgentRun.Data JSON while attaching taint provenance; overwriting with SecurityEnvelope.');
+        }
     }
+    const existingEnvelope =
+        base.SecurityEnvelope && typeof base.SecurityEnvelope === 'object' && !Array.isArray(base.SecurityEnvelope)
+            ? base.SecurityEnvelope
+            : {};
+    base.SecurityEnvelope = {
+        ...existingEnvelope,
+        IsRunTainted: taintedSources.length > 0,
+        TaintedSources: taintedSources.map(s => ({
+            stepNumber: s.stepNumber,
+            sourceName: s.sourceName,
+            trustLevel: s.trustLevel,
+        })),
+    };
+    return JSON.stringify(base);
+}
+
+/**
+ * Reads persisted run taint provenance written by {@link AttachTaintProvenanceToRunData}
+ * from `AIAgentRun.Data`.
+ */
+export function ReadTaintProvenanceFromRunData(dataJson: string | null | undefined): PersistedRunTaintProvenance {
+    if (!dataJson || dataJson.trim().length === 0) {
+        return { IsRunTainted: false, TaintedSources: [] };
+    }
+    const parsed = CleanAndParseJSON<RunDataWithSecurityEnvelope>(dataJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { IsRunTainted: false, TaintedSources: [] };
+    }
+    const env = parsed.SecurityEnvelope;
+    const sources = Array.isArray(env?.TaintedSources) ? env.TaintedSources : [];
+    const isTainted = env?.IsRunTainted === true || sources.length > 0;
+    return {
+        IsRunTainted: isTainted,
+        TaintedSources: sources,
+    };
 }
 
 /**
@@ -98,6 +143,10 @@ export async function RevokeSameScopeMergeTargets(params: {
     let merged = 0;
     let failed = 0;
     for (const mergeTargetId of params.mergeWithExistingIds) {
+        if (!IsValidUUID(mergeTargetId)) {
+            LogError(`Memory Manager: Refused merge target with invalid UUID "${mergeTargetId}"`);
+            continue;
+        }
         const normalizedTarget = NormalizeUUID(mergeTargetId);
         if (params.revokedTargetIds.has(normalizedTarget)) continue;
         const existingNote = await params.md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', params.contextUser);
@@ -127,12 +176,6 @@ export async function RevokeSameScopeMergeTargets(params: {
         }
     }
     return { Merged: merged, Failed: failed };
-}
-
-const VALID_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isValidUuid(id: string | undefined | null): boolean {
-    return typeof id === 'string' && VALID_UUID_REGEX.test(id);
 }
 
 let extractionWriteQueue: Promise<void> = Promise.resolve();
@@ -194,34 +237,14 @@ export function ScopeBucketKey(
 
 /**
  * Detects whether a mined source `AIAgentRun` recorded untrusted external data taint in its
- * persisted `FinalPayload` or `Data` JSON.
+ * persisted `Data.SecurityEnvelope` (written by {@link AgentRunFinalizationHelper} via
+ * {@link AttachTaintProvenanceToRunData}).
  */
 export function IsSourceRunTainted(sourceRun: SourceRunTaintSnapshot | null | undefined): boolean {
     if (!sourceRun) return false;
-    for (const raw of [sourceRun.FinalPayload, sourceRun.Data]) {
-        if (!raw) continue;
-        const parsed = CleanAndParseJSON<{
-            isRunTainted?: boolean;
-            IsRunTainted?: boolean;
-            taintedSources?: unknown[];
-            TaintedSources?: unknown[];
-            SecurityEnvelope?: { IsRunTainted?: boolean };
-        }>(raw);
-        if (!parsed) continue;
-        if (parsed.isRunTainted === true || parsed.IsRunTainted === true || parsed.SecurityEnvelope?.IsRunTainted === true) {
-            return true;
-        }
-        if (Array.isArray(parsed.taintedSources) && parsed.taintedSources.length > 0) {
-            return true;
-        }
-        if (Array.isArray(parsed.TaintedSources) && parsed.TaintedSources.length > 0) {
-            return true;
-        }
-    }
-    return false;
+    return ReadTaintProvenanceFromRunData(sourceRun.Data).IsRunTainted;
 }
 
-const TAINTED_CONVERSATION_ROLES = new Set(['tool', 'function', 'external']);
 const TAINTED_CONTENT_MARKERS = [
     '<untrusted_content',
     'tainted run provenance:',
@@ -230,15 +253,12 @@ const TAINTED_CONTENT_MARKERS = [
 ];
 
 /**
- * Detects whether a mined conversation thread contains tool/external role messages or
- * explicit untrusted-content markers so extracted notes from that thread are held in `Pending`.
+ * Detects whether a mined conversation thread (`ConversationDetail.Role` in `'AI' | 'Error' | 'User'`)
+ * contains explicit untrusted-content fence/provenance markers so extracted notes from that thread
+ * are held in `Pending`.
  */
 export function HasTaintedConversationContent(messages: ReadonlyArray<{ role: string; message: string }>): boolean {
     for (const msg of messages) {
-        const normalizedRole = (msg.role || '').trim().toLowerCase();
-        if (TAINTED_CONVERSATION_ROLES.has(normalizedRole)) {
-            return true;
-        }
         const lowerText = (msg.message || '').toLowerCase();
         if (TAINTED_CONTENT_MARKERS.some(marker => lowerText.includes(marker))) {
             return true;
@@ -298,6 +318,10 @@ export function DetermineExtractedNotePersistence(args: {
  * resetting the daily consolidation window.
  */
 export async function GetLastMaintenanceRunTime(agentId: string, contextUser: UserInfo): Promise<Date | null> {
+    if (!IsValidUUID(agentId)) {
+        LogError(`Memory Manager: Refused GetLastMaintenanceRunTime with invalid agentId "${agentId}"`);
+        return null;
+    }
     try {
         const rv = new RunView();
         const safeAgentId = EscapeSQLString(agentId);
@@ -339,7 +363,11 @@ export async function GetLastMaintenanceRunTime(agentId: string, contextUser: Us
             }
         }
 
-        const runIds = recentRuns.Results.map(r => `'${EscapeSQLString(r.ID)}'`).join(',');
+        const validRunIds = recentRuns.Results.map(r => r.ID).filter(id => IsValidUUID(id));
+        if (validRunIds.length === 0) {
+            return null;
+        }
+        const runIds = validRunIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
         const stepsResult = await rv.RunView<{ AgentRunID: string; StartedAt: Date | string }>({
             EntityName: 'MJ: AI Agent Run Steps',
             ExtraFilter: `AgentRunID IN (${runIds}) AND StepName='Consolidate Related Notes' AND Status='Completed'`,
@@ -372,7 +400,7 @@ export async function ReconcileConversationDetailRatings(
 ): Promise<void> {
     if (conversations.length === 0) return;
     const validConvIds = Array.from(
-        new Set(conversations.map(c => c.conversationId).filter(id => isValidUuid(id)))
+        new Set(conversations.map(c => c.conversationId).filter(id => IsValidUUID(id)))
     );
     if (validConvIds.length === 0) return;
 
@@ -608,129 +636,60 @@ export async function LoadExpiredPendingNotes(
     }
 }
 
-/**
- * Checks whether pending-note review routing is explicitly enabled via
- * `canon.memory.pendingNoteRoutingEnabled`. Fails closed (`false`) when unset or on error.
- */
-export async function IsPendingNoteRoutingEnabled(contextUser: UserInfo): Promise<boolean> {
-    try {
-        await ApplicationSettingEngine.Instance.Config(false, contextUser);
-        const value = ApplicationSettingEngine.Instance.GetSetting(PENDING_NOTE_ROUTING_ENABLED_SETTING);
-        return typeof value === 'string' && value.trim().toLowerCase() === 'true';
-    } catch {
-        return false;
-    }
+export interface LoadedConversationOrigin {
+    conversationId: string;
+    userId: string | null;
+    agentRunId: string | null;
+}
+
+export interface AuthoritativeExtractionOrigin {
+    ConversationId: string | null;
+    OwnerUserId: string | null;
+    AgentRunId: string | null;
 }
 
 /**
- * Expires past-deadline `Pending` notes and — ONLY when `canon.memory.pendingNoteRoutingEnabled`
- * is explicitly `'true'` — routes unrouted non-expired `Pending` notes into non-waking
- * `MJ: AI Agent Requests` using keyset pagination (`ID > lastId ORDER BY ID ASC`) so already-routed
- * notes can never starve newer pending notes or expiration.
- *
- * Created review requests carry `{"noWakeOnResolution":true}` in `Comments` and omit raw untrusted
- * note text from `Request`, guaranteeing that settling a request never wakes or re-runs an agent.
+ * Resolves authoritative `(ConversationId, OwnerUserId, AgentRunId)` strictly from the
+ * conversations and agent runs loaded by the extraction pass, rejecting any model-emitted
+ * ID outside the loaded sets or failing `IsValidUUID`.
  */
-export async function RoutePendingNotes(
-    md: IMetadataProvider,
-    contextUser: UserInfo,
-    fallbackAgentId?: string
-): Promise<{ routed: number; expired: number; skipped: number; failed: number }> {
-    const counters = { routed: 0, expired: 0, skipped: 0, failed: 0 };
-    if (!(await IsPendingNoteRoutingEnabled(contextUser))) {
-        return counters;
+export function ResolveAuthoritativeExtractionOrigin(
+    extracted: { sourceConversationId?: string; sourceAgentRunId?: string },
+    options?: {
+        loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
+        allowedRunIds?: ReadonlySet<string>;
+        conversationOwners?: ReadonlyMap<string, string | null>;
     }
+): AuthoritativeExtractionOrigin {
+    const rawConvId = extracted.sourceConversationId;
+    const validConvId = rawConvId && IsValidUUID(rawConvId) ? rawConvId : null;
+    const normalizedConvId = validConvId ? NormalizeUUID(validConvId) : null;
+    const loadedConv = normalizedConvId ? options?.loadedConversations?.get(normalizedConvId) : undefined;
+    const conversationId = options?.loadedConversations
+        ? (loadedConv ? loadedConv.conversationId : null)
+        : validConvId;
+    const ownerUserId = loadedConv
+        ? loadedConv.userId
+        : (normalizedConvId ? (options?.conversationOwners?.get(normalizedConvId) ?? null) : null);
 
-    try {
-        const rv = new RunView();
-        const nowMs = Date.now();
-        const approvalTypeId = await AIEngine.Instance.ResolveAgentRequestTypeID('Approval', contextUser, md);
-        let lastSeenId: string | null = null;
-
-        for (let page = 0; page < MAX_PENDING_ROUTING_PAGES_PER_CYCLE; page++) {
-            const unroutedClause = `(Comments IS NULL OR Comments NOT LIKE '%[Review requested:%')`;
-            const keysetClause = lastSeenId ? ` AND ID > '${EscapeSQLString(lastSeenId)}'` : '';
-            const pendingResult = await rv.RunView<MJAIAgentNoteEntity>({
-                EntityName: 'MJ: AI Agent Notes',
-                ExtraFilter: `Status='Pending' AND (${unroutedClause} OR (ExpiresAt IS NOT NULL AND ExpiresAt < '${EscapeSQLString(new Date(nowMs).toISOString())}'))${keysetClause}`,
-                OrderBy: 'ID ASC',
-                MaxRows: PENDING_NOTE_ROUTING_PAGE_SIZE,
-                ResultType: 'entity_object'
-            }, contextUser);
-
-            if (!pendingResult.Success || !pendingResult.Results || pendingResult.Results.length === 0) {
-                break;
+    let agentRunId: string | null = null;
+    if (loadedConv?.agentRunId && IsValidUUID(loadedConv.agentRunId)) {
+        agentRunId = loadedConv.agentRunId;
+    } else if (extracted.sourceAgentRunId && IsValidUUID(extracted.sourceAgentRunId)) {
+        const normRun = NormalizeUUID(extracted.sourceAgentRunId);
+        if (options?.allowedRunIds) {
+            const matchedAllowed =
+                options.allowedRunIds.has(normRun) ||
+                Array.from(options.allowedRunIds).some(id => UUIDsEqual(id, extracted.sourceAgentRunId));
+            if (matchedAllowed) {
+                agentRunId = extracted.sourceAgentRunId;
             }
-
-            for (const note of pendingResult.Results) {
-                lastSeenId = note.ID;
-
-                const isExpired = note.ExpiresAt != null && new Date(note.ExpiresAt).getTime() < nowMs;
-                if (isExpired) {
-                    if ((note.ProtectionTier || 'Standard') === 'Immutable') {
-                        counters.skipped++;
-                        continue;
-                    }
-                    note.Status = 'Archived';
-                    note.Comments = `${note.Comments || ''} [Archived by Memory Manager: expired while Pending on ${note.ExpiresAt instanceof Date ? note.ExpiresAt.toISOString() : String(note.ExpiresAt)}]`.trim();
-                    if (await note.Save()) {
-                        counters.expired++;
-                    } else {
-                        counters.failed++;
-                    }
-                    continue;
-                }
-
-                if (note.Comments?.includes('[Review requested:')) {
-                    counters.skipped++;
-                    continue;
-                }
-
-                const targetAgentId = note.AgentID || fallbackAgentId || null;
-                if (!targetAgentId) {
-                    counters.skipped++;
-                    continue;
-                }
-
-                const request = await md.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
-                request.AgentID = targetAgentId;
-                request.RequestedAt = new Date();
-                request.RequestForUserID = note.UserID ?? null;
-                request.Status = 'Requested';
-                request.Priority = PENDING_NOTE_REVIEW_REQUEST_PRIORITY;
-                if (approvalTypeId) {
-                    request.RequestTypeID = approvalTypeId;
-                }
-                // Never copy untrusted note text into the request body; reviewers inspect the note record directly.
-                request.Request = `Review Pending AI Agent Note (${note.Type || 'Note'}, ID ${note.ID}). Open the note record to inspect content and provenance before approving.`;
-                request.Comments = JSON.stringify({
-                    pendingNoteReview: true,
-                    noteId: note.ID,
-                    noWakeOnResolution: true,
-                });
-
-                if (await request.Save()) {
-                    note.Comments = `${note.Comments || ''} [Review requested: ${request.ID}]`.trim();
-                    if (await note.Save()) {
-                        counters.routed++;
-                    } else {
-                        counters.failed++;
-                        LogError(`Memory Manager: Failed to annotate Pending note ${note.ID} after routing request ${request.ID}: ${note.LatestResult?.CompleteMessage || 'unknown error'}`);
-                    }
-                } else {
-                    counters.failed++;
-                    LogError(`Memory Manager: Failed to save MJ: AI Agent Request for Pending note ${note.ID}: ${request.LatestResult?.CompleteMessage || 'unknown error'}`);
-                }
-            }
-
-            if (pendingResult.Results.length < PENDING_NOTE_ROUTING_PAGE_SIZE) {
-                break;
-            }
+        } else if (!options?.loadedConversations) {
+            agentRunId = extracted.sourceAgentRunId;
         }
-    } catch (error) {
-        LogError('Memory Manager: Failed while routing Pending notes:', error);
     }
-    return counters;
+
+    return { ConversationId: conversationId, OwnerUserId: ownerUserId, AgentRunId: agentRunId };
 }
 
 /**
@@ -752,4 +711,52 @@ export function HasCachedScopeContentDuplicate(
         SameOptionalUUID(existing.UserID, userId) &&
         SameOptionalUUID(existing.CompanyID, companyId)
     );
+}
+
+/**
+ * Overwrites `userId`, `sourceAgentRunId`, and `sourceConversationId` on extracted notes
+ * strictly from the conversations loaded by this extraction pass, clearing model-emitted
+ * `agentId`/`companyId` and any conversation/user/run ID outside the loaded set (Finding #13).
+ */
+export function EnrichNotesWithConversationContext<
+    TNote extends {
+        agentId?: string;
+        companyId?: string;
+        userId?: string;
+        sourceConversationId?: string;
+        sourceAgentRunId?: string;
+    },
+    TThread extends {
+        conversationId: string;
+        userId?: string | null;
+        agentRunId?: string | null;
+    }
+>(notes: TNote[], conversationThreads: ReadonlyArray<TThread>): void {
+    const conversationContext = new Map<string, { conversationId: string; userId: string | null; agentRunId: string | null }>();
+    for (const thread of conversationThreads) {
+        if (!IsValidUUID(thread.conversationId)) continue;
+        conversationContext.set(NormalizeUUID(thread.conversationId), {
+            conversationId: thread.conversationId,
+            userId: thread.userId || null,
+            agentRunId: thread.agentRunId || null,
+        });
+    }
+
+    for (const note of notes) {
+        note.agentId = undefined;
+        note.companyId = undefined;
+        const rawConvId = note.sourceConversationId;
+        const ctx = rawConvId && IsValidUUID(rawConvId)
+            ? conversationContext.get(NormalizeUUID(rawConvId))
+            : undefined;
+        if (!ctx) {
+            note.sourceConversationId = undefined;
+            note.userId = undefined;
+            note.sourceAgentRunId = undefined;
+            continue;
+        }
+        note.sourceConversationId = ctx.conversationId;
+        note.userId = ctx.userId ?? undefined;
+        note.sourceAgentRunId = ctx.agentRunId ?? undefined;
+    }
 }

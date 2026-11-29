@@ -2,13 +2,14 @@
  * @fileoverview Strongly-typed contracts for the Canon Per-Graph Answer Evaluation Harness (D35 / Slice 0.6).
  *
  * Defines the unified `canon-answer-eval/v1` schema shared across fixed per-graph evaluation sets,
- * deterministic CI fixture execution, weekly live-model tier adapters, user-correction case ingestion,
- * rubric scoring, Canon-ON vs Canon-OFF lift metrics, and Wave 0 baseline snapshots.
+ * deterministic harness unit-test fixtures, live-model runs with both-order pairwise judging (D34),
+ * user-correction case ingestion, rubric scoring, Canon-ON vs Canon-OFF lift metrics, and Wave 0
+ * live-model baseline snapshots.
  *
- * @module @memberjunction/core-entities/graph/evaluation/answer-eval
+ * @module @memberjunction/content-pipeline
  */
 
-import type { MJGraphConceptEntity } from '../../../generated/entity_subclasses';
+import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
 
 /** Canonical schema version shared across evaluation sets, drivers, corrections, and baselines. */
 export const ANSWER_EVAL_SCHEMA_VERSION = 'canon-answer-eval/v1' as const;

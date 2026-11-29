@@ -217,8 +217,12 @@ export class MJActionEntityServer extends MJActionEntityExtended {
     }
 
     /**
-     * Reads the UserID of the most recent `MJ: Record Changes` entry for this action so the
-     * author who last modified code or runtime configuration cannot self-approve in a second save.
+     * Reads the UserID of the most recent `MJ: Record Changes` entry that created this action or
+     * modified any executable/security-relevant field (`Code`, `UserPrompt`, `Type`,
+     * `RuntimeActionConfiguration`) so the author cannot self-approve in a second save, and a
+     * trivial metadata edit (e.g., `Description`) by a second user cannot clear the check.
+     *
+     * Fails closed: throws when `MJ: Record Changes` cannot be read.
      */
     private async readLastCodeAuthorUserId(): Promise<string | null> {
         if (!this.ID) {
@@ -239,23 +243,57 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         const entityFilter = this.EntityInfo?.ID
             ? `EntityID='${EscapeSQLString(this.EntityInfo.ID)}' AND ${recordFilter}`
             : recordFilter;
-        const result = await this.RunViewProviderToUse.RunView<{ UserID: string | null }>(
+        const result = await this.RunViewProviderToUse.RunView<{
+            UserID: string | null;
+            Type?: string | null;
+            ChangesJSON?: string | null;
+        }>(
             {
                 EntityName: 'MJ: Record Changes',
                 ExtraFilter: entityFilter,
                 OrderBy: 'ChangedAt DESC',
-                MaxRows: 1,
+                MaxRows: 50,
                 SkipTotalRowCount: true,
-                Fields: ['UserID'],
+                Fields: ['UserID', 'Type', 'ChangesJSON'],
                 ResultType: 'simple',
                 BypassCache: true
             },
             this.ContextCurrentUser
         );
-        if (!result.Success || !result.Results || result.Results.length === 0) {
+        if (!result.Success) {
+            throw new Error(
+                `Cannot verify code authorship history for action ${this.ID} (MJ: Record Changes query failed: ${result.ErrorMessage ?? 'Unknown error'}); refusing approval.`
+            );
+        }
+        if (!result.Results || result.Results.length === 0) {
             return null;
         }
-        return result.Results[0].UserID ?? null;
+        const codeRelevantFields = new Set(['code', 'userprompt', 'type', 'runtimeactionconfiguration']);
+        for (const row of result.Results) {
+            if (row.Type === 'Create') {
+                return row.UserID ?? null;
+            }
+            if (!row.ChangesJSON) {
+                // Fail closed when an Update history row lacks structured diff details.
+                return row.UserID ?? null;
+            }
+            try {
+                const parsed = JSON.parse(row.ChangesJSON) as Record<string, unknown> | null;
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    return row.UserID ?? null;
+                }
+                const touchedRelevant = Object.keys(parsed).some((key) =>
+                    codeRelevantFields.has(key.trim().toLowerCase())
+                );
+                if (touchedRelevant) {
+                    return row.UserID ?? null;
+                }
+            } catch {
+                // Fail closed on unparseable ChangesJSON.
+                return row.UserID ?? null;
+            }
+        }
+        return null;
     }
 
     /** Reads the authoritative pre-save approval columns directly from the provider, bypassing cache. */

@@ -179,12 +179,21 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
         expect(savedBaseline.DocumentCount).toBe(10);
         expect(savedBaseline.Provenance?.CorpusKind).toBe('real-pipeline-corpus');
         expect(savedBaseline.ExtractorName).toBe('Wave0-RealPipeline-Segment-Tag-Graph');
+        expect(savedBaseline.PerDocumentSummary.every((d) => Array.isArray(d.PredictedConcepts) && Array.isArray(d.PredictedEdges))).toBe(true);
+        expect(typeof savedBaseline.CollisionCount).toBe('number');
+        expect(Array.isArray(savedBaseline.EquivalenceCollisions)).toBe(true);
 
-        // Compare live real-pipeline run against saved Wave 0 snapshot without breaking on unrelated future guide prose edits
+        // Live real-pipeline scores must match the recorded Wave 0 baseline exactly (Finding #20)
+        expect(report1.MicroConceptMetrics).toEqual(savedBaseline.MicroConceptMetrics);
+        expect(report1.MacroConceptMetrics).toEqual(savedBaseline.MacroConceptMetrics);
+        expect(report1.MicroEdgeMetrics).toEqual(savedBaseline.MicroEdgeMetrics);
+        expect(report1.MacroEdgeMetrics).toEqual(savedBaseline.MacroEdgeMetrics);
+        expect(report1.EquivalenceCollisions.length).toBe(savedBaseline.CollisionCount);
+
         const diff = CompareAgainstBaseline(report1, savedBaseline);
-        expect(diff.BaselineExtractorName).toBe('Wave0-RealPipeline-Segment-Tag-Graph');
-        expect(diff.CandidateExtractorName).toBe('Wave0-RealPipeline-Segment-Tag-Graph');
-        expect(diff.ImprovedDocuments.length + diff.RegressedDocuments.length + diff.UnchangedDocuments.length).toBe(10);
+        expect(diff.MicroConceptDelta).toEqual({ PrecisionDelta: 0, RecallDelta: 0, F1Delta: 0 });
+        expect(diff.MicroEdgeDelta).toEqual({ PrecisionDelta: 0, RecallDelta: 0, F1Delta: 0 });
+        expect(diff.RegressedDocuments).toHaveLength(0);
     });
 
     it('validates the 15-document synthetic unit-test fixture corpus invariants and provenance', () => {

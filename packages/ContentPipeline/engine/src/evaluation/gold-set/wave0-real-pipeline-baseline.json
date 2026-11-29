@@ -1,16 +1,17 @@
 {
   "SchemaVersion": "canon-gold-set-baseline/v1",
-  "ScorerVersion": "1.1.0",
+  "ScorerVersion": "1.2.0",
   "CorpusName": "Canon-Wave0-RealDocs-10",
-  "CorpusVersion": "1.0.0",
+  "CorpusVersion": "1.1.0",
   "Provenance": {
     "DraftedByModel": "claude-opus-4-6 (distinct from Wave 0 deterministic Segment/Tag/Graph extractor)",
     "SponsorSpotCheckStatus": "Pending",
     "CorpusKind": "real-pipeline-corpus",
-    "Notes": "10 real MJ repository guides under guides/*.md across 5 domains (2 docs/domain). Spot-check sample of 3 documents (real-doc-01, real-doc-04, real-doc-07) included in PR #7002 READY FOR REVIEW post."
+    "Notes": "10 real MJ repository guides under guides/*.md across 5 domains (2 docs/domain). Edges follow MJ contract direction (artifact -> concept for Describes/Defines/Measures/Implements; policy/concept -> target for Governs; undirected for RelatedTo). Spot-check sample of 3 documents (real-doc-01, real-doc-04, real-doc-07) included in PR #7002 READY FOR REVIEW post."
   },
   "ExtractorName": "Wave0-RealPipeline-Segment-Tag-Graph",
   "DocumentCount": 10,
+  "CollisionCount": 1,
   "Options": {
     "MatchTypeOnConcepts": true,
     "IncludeSelfLoopsAfterCollapse": false,
@@ -23,35 +24,35 @@
   },
   "MicroConceptMetrics": {
     "TruePositives": 3,
-    "FalsePositives": 120,
+    "FalsePositives": 58,
     "FalseNegatives": 30,
     "GoldCount": 33,
-    "PredictedCount": 123,
-    "Precision": 0.0244,
+    "PredictedCount": 61,
+    "Precision": 0.0492,
     "Recall": 0.0909,
-    "F1": 0.0385
+    "F1": 0.0638
   },
   "MacroConceptMetrics": {
     "DocumentCount": 10,
-    "Precision": 0.1,
-    "Recall": 0.0833,
-    "F1": 0.0905
+    "Precision": 0.1167,
+    "Recall": 0.0917,
+    "F1": 0.1019
   },
   "MicroEdgeMetrics": {
-    "TruePositives": 0,
-    "FalsePositives": 49,
-    "FalseNegatives": 23,
+    "TruePositives": 1,
+    "FalsePositives": 39,
+    "FalseNegatives": 22,
     "GoldCount": 23,
-    "PredictedCount": 49,
-    "Precision": 0,
-    "Recall": 0,
-    "F1": 0
+    "PredictedCount": 40,
+    "Precision": 0.025,
+    "Recall": 0.0435,
+    "F1": 0.0317
   },
   "MacroEdgeMetrics": {
     "DocumentCount": 10,
-    "Precision": 0,
-    "Recall": 0,
-    "F1": 0
+    "Precision": 0.0333,
+    "Recall": 0.05,
+    "F1": 0.04
   },
   "DomainBreakdown": [
     {
@@ -59,20 +60,20 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 42,
+        "FalsePositives": 5,
         "FalseNegatives": 6,
         "GoldCount": 6,
-        "PredictedCount": 42,
+        "PredictedCount": 5,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 20,
+        "FalsePositives": 15,
         "FalseNegatives": 5,
         "GoldCount": 5,
-        "PredictedCount": 20,
+        "PredictedCount": 15,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -83,13 +84,13 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 1,
-        "FalsePositives": 6,
+        "FalsePositives": 4,
         "FalseNegatives": 5,
         "GoldCount": 6,
-        "PredictedCount": 7,
-        "Precision": 0.1429,
+        "PredictedCount": 5,
+        "Precision": 0.2,
         "Recall": 0.1667,
-        "F1": 0.1538
+        "F1": 0.1818
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
@@ -107,20 +108,20 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 1,
-        "FalsePositives": 8,
+        "FalsePositives": 5,
         "FalseNegatives": 6,
         "GoldCount": 7,
-        "PredictedCount": 9,
-        "Precision": 0.1111,
+        "PredictedCount": 6,
+        "Precision": 0.1667,
         "Recall": 0.1429,
-        "F1": 0.125
+        "F1": 0.1538
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 9,
+        "FalsePositives": 7,
         "FalseNegatives": 5,
         "GoldCount": 5,
-        "PredictedCount": 9,
+        "PredictedCount": 7,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -130,38 +131,38 @@
       "Domain": "People & Roles",
       "DocumentCount": 2,
       "MicroConceptMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 25,
-        "FalseNegatives": 7,
+        "TruePositives": 1,
+        "FalsePositives": 4,
+        "FalseNegatives": 6,
         "GoldCount": 7,
-        "PredictedCount": 25,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
+        "PredictedCount": 5,
+        "Precision": 0.2,
+        "Recall": 0.1429,
+        "F1": 0.1667
       },
       "MicroEdgeMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 8,
-        "FalseNegatives": 4,
+        "TruePositives": 1,
+        "FalsePositives": 5,
+        "FalseNegatives": 3,
         "GoldCount": 4,
-        "PredictedCount": 8,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
+        "PredictedCount": 6,
+        "Precision": 0.1667,
+        "Recall": 0.25,
+        "F1": 0.2
       }
     },
     {
       "Domain": "Products & Architecture",
       "DocumentCount": 2,
       "MicroConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 39,
-        "FalseNegatives": 6,
+        "TruePositives": 0,
+        "FalsePositives": 40,
+        "FalseNegatives": 7,
         "GoldCount": 7,
         "PredictedCount": 40,
-        "Precision": 0.025,
-        "Recall": 0.1429,
-        "F1": 0.0426
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "MicroEdgeMetrics": {
         "TruePositives": 0,
@@ -175,19 +176,72 @@
       }
     }
   ],
+  "EquivalenceCollisions": [
+    {
+      "DocumentID": "real-doc-08-content-pipeline",
+      "ComponentCanonicalKey": "five level configuration precedence",
+      "CollidingGoldConcepts": [
+        "Five-Level Configuration Precedence",
+        "Record Set Processing Integration"
+      ],
+      "MemberLabels": [
+        "agents",
+        "architecture schema and execution model",
+        "automated test coverage",
+        "connecting a content source to an agent s search scope",
+        "consolidation of contentautotagging into contentpipeline",
+        "content pipeline training and retrieval guide",
+        "content source configuration and ui panels",
+        "data and views",
+        "database schema er diagram",
+        "default confidencescale",
+        "dryrun",
+        "five level configuration precedence",
+        "five step vector index resolution cascade",
+        "from content training to retrieval search and rag",
+        "full embed vs metadataonly refresh",
+        "incremental discover vs exhaustive sync",
+        "managed content autotagging prompt structure",
+        "overview content training to retrieval",
+        "record set processing integration",
+        "registering a custom source driver",
+        "safeguards in discover and sync",
+        "semantic graphs",
+        "shipped record processes and testing",
+        "stage 1 discover and sync",
+        "stage 2 extract",
+        "stage 3 tag managed prompt classification and taxonomy bridge",
+        "stage 4 segment",
+        "stage 5 embed",
+        "stage 6 graph semantic graph and canon overlay",
+        "stage 7 delete and deletecontentitem",
+        "stage by stage reference",
+        "step 1 session access and fetching accessresolver and contentfetcher",
+        "step 2 file type detection and extractorcascade",
+        "step 3 sha 256 content checksum reconciliation",
+        "strict separation of concerns",
+        "tag weight tiers and response format",
+        "taxonomy bridging contentitemtagbridge vs autotagentity",
+        "the workingrecord and confidence scoring",
+        "uploads",
+        "well known fields and competition on merit"
+      ],
+      "Message": "Candidate equivalence collision in document 'real-doc-08-content-pipeline': candidate Same As / synonyms illegally bridged distinct gold concepts [Five-Level Configuration Precedence, Record Set Processing Integration]"
+    }
+  ],
   "PerDocumentSummary": [
     {
       "DocumentID": "real-doc-01-agent-permissions",
       "Domain": "Governance & Policy",
       "ConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 2,
-        "FalseNegatives": 3,
+        "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 4,
         "GoldCount": 4,
         "PredictedCount": 3,
-        "Precision": 0.3333,
-        "Recall": 0.25,
-        "F1": 0.2857
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
@@ -198,59 +252,344 @@
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Angular UX, Smart `@Mention` & Local Mock Communication Testing",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "core-entities-server`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "L2 …`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Policy Ceilings, Unified Persona & Sibling Memory Isolation",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "ai-core-plus`)",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Conversational Onboarding (`Manage My Agent Instance`) & Angular UX",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "2×2 RBAC Model, Ancestor `CanRun` Invariant & SQL RLS",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Agent Instances, Multi-Level Prototype Inheritance & Permissions Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Ancestor `CanRun` Invariant (Fail-Closed)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Architecture Overview: `BaseAgentID` vs `ParentID`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "CodeGen Hierarchy TVFs, View Columns & Typed Methods",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "core-actions`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Discovery & Name Disambiguation",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Related Guides",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Schema & CodeGen Hierarchy Support",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "SQL Server & PostgreSQL Row-Level Security Filters",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The 2×2 Visibility & Access Matrix",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Angular UX, Smart `@Mention` & Local Mock Communication Testing",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Server-Side Entity Sandbox Guards (`@memberjunction",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "core-entities-server`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "core-entities-server`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "L2 …`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Policy Ceilings, Unified Persona & Sibling Memory Isolation",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "ai-engine-base` & `@memberjunction",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "ai-core-plus`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "ai-core-plus`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Conversational Onboarding (`Manage My Agent Instance`) & Angular UX",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "2×2 RBAC Model, Ancestor `CanRun` Invariant & SQL RLS",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Agent Instances, Multi-Level Prototype Inheritance & Permissions Guide",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Ancestor `CanRun` Invariant (Fail-Closed)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Architecture Overview: `BaseAgentID` vs `ParentID`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "CodeGen Hierarchy TVFs, View Columns & Typed Methods",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Agent Action Usage (`@memberjunction",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "core-actions`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "core-actions`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Discovery & Name Disambiguation",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Related Guides",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Schema & CodeGen Hierarchy Support",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "SQL Server & PostgreSQL Row-Level Security Filters",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The 2×2 Visibility & Access Matrix",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-02-base-entity-server-patterns",
       "Domain": "Governance & Policy",
-      "ConceptMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 6,
-        "FalseNegatives": 3,
-        "GoldCount": 3,
-        "PredictedCount": 6,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
-      },
-      "EdgeMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 5,
-        "FalseNegatives": 2,
-        "GoldCount": 2,
-        "PredictedCount": 5,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
-      }
-    },
-    {
-      "DocumentID": "real-doc-03-ai-usage-cost-analytics",
-      "Domain": "Finance & Metrics",
-      "ConceptMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 4,
-        "FalseNegatives": 3,
-        "GoldCount": 3,
-        "PredictedCount": 4,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
-      },
-      "EdgeMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 0,
-        "FalseNegatives": 2,
-        "GoldCount": 2,
-        "PredictedCount": 0,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
-      }
-    },
-    {
-      "DocumentID": "real-doc-04-alternate-base-views",
-      "Domain": "Finance & Metrics",
       "ConceptMetrics": {
         "TruePositives": 1,
         "FalsePositives": 2,
@@ -263,6 +602,210 @@
       },
       "EdgeMetrics": {
         "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 3,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "`ValidateAsync` (not DB triggers)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Vectorized entities — persisted embeddings + in-memory cache",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Things to remember (CLAUDE.md cross-reference)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Quick recipe — adding a new vectorized entity",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "BaseEntity Server-Side Patterns",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "FK cleanup before `Delete()`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "BaseEntity",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`ValidateAsync` (not DB triggers)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1. Vectorized entities",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Vectorized entities — persisted embeddings + in-memory cache",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Quick recipe",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Quick recipe — adding a new vectorized entity",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "BaseEntity",
+          "EdgeTypeName": "Describes",
+          "TargetName": "BaseEntity Server-Side Patterns",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "BaseEntity",
+          "EdgeTypeName": "Describes",
+          "TargetName": "FK cleanup before `Delete()`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "real-doc-03-ai-usage-cost-analytics",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 3,
+        "PredictedCount": 2,
+        "Precision": 0.5,
+        "Recall": 0.3333,
+        "F1": 0.4
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 0,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 0,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Non-Negotiable Cost Basis Doctrine",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Consumer Audit: How Each Layer Reads Cost",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Existing Guard Tests and References",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "AI Usage and Cost Analytics Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": []
+    },
+    {
+      "DocumentID": "real-doc-04-alternate-base-views",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 3,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
         "FalsePositives": 4,
         "FalseNegatives": 2,
         "GoldCount": 2,
@@ -270,31 +813,766 @@
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "`MJ: Entity Alternate Base Views` (`__mj.EntityAlternateBaseView`)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Relationship to Other MJ View & Filtering Mechanisms",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The Non-Negotiable Contract: 100% Column Parity",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`RunView` and `RunViews`",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Step 1: Create the SQL View in a Migration",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": ".alternate-base-views.json`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "*` — schema `__mj`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`BaseEngine` Property Configs",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`MJ: Query Entities.AlternateBaseViewID` (`__mj.QueryEntity.AlternateBaseViewID`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Alternate Base Views Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Architecture & Mental Model",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Cache Isolation & Invalidation",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Metadata Schema",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Out-of-the-Box Alternate Base Views & Domain Reference Patterns",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Reference Pattern: BizApps Common (`__mj_BizAppsCommon`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Reference Pattern: BizApps Orders (`__mj_BizAppsOrders`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Reference Pattern: BizApps Sales (`__mj_BizAppsSales`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Saved User Views (`DisplayState.alternateBaseView`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Security & Caching Semantics",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Security Model",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Step 3: Derivation Hierarchies (`ParentID`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Step-by-Step: Authoring an Alternate Base View",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Using Alternate Base Views in Code",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`MJ: Entity Alternate Base Views` (`__mj.EntityAlternateBaseView`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Relationship to Other MJ View & Filtering Mechanisms",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The Non-Negotiable Contract: 100% Column Parity",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`RunView` and `RunViews`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Step 1: Create the SQL View in a Migration",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "entities",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": ".alternate-base-views.json`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": ".alternate-base-views.json`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "*`",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "*` — schema `__mj`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "*` — schema `__mj`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`BaseEngine` Property Configs",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Query Entities",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`MJ: Query Entities.AlternateBaseViewID` (`__mj.QueryEntity.AlternateBaseViewID`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`MJ: Query Entities.AlternateBaseViewID` (`__mj.QueryEntity.AlternateBaseViewID`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Alternate Base Views Guide",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Architecture & Mental Model",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Cache Isolation & Invalidation",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Metadata Schema",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Out-of-the-Box Alternate Base Views & Domain Reference Patterns",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Reference Pattern: BizApps Common (`__mj_BizAppsCommon`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Reference Pattern: BizApps Orders (`__mj_BizAppsOrders`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Reference Pattern: BizApps Sales (`__mj_BizAppsSales`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Saved User Views (`DisplayState.alternateBaseView`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Security & Caching Semantics",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Security Model",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Step 3: Derivation Hierarchies (`ParentID`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Step-by-Step: Authoring an Alternate Base View",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Entity Alternate Base Views",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Using Alternate Base Views in Code",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-05-agent-administrator",
       "Domain": "People & Roles",
       "ConceptMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 23,
-        "FalseNegatives": 4,
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
         "GoldCount": 4,
-        "PredictedCount": 23,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
       },
       "EdgeMetrics": {
-        "TruePositives": 0,
-        "FalsePositives": 5,
-        "FalseNegatives": 2,
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
         "GoldCount": 2,
-        "PredictedCount": 5,
-        "Precision": 0,
-        "Recall": 0,
-        "F1": 0
-      }
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.5,
+        "F1": 0.4
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "`BaseAgentID` Prototype Inheritance & Narrow-Only Invariants",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`IAgentConfiguration` Section Reference",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Governance Controls for Custom OpenApp Step Types",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Non-Admin (`UI` Role) Ownership & RLS Sandbox (`#6852`)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Resolution Order (`AIEngineBase.ResolveEffectiveAgentProperties`)",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`MJ: AI Agents` (49 Deprecated Columns — Slated for Removal in `v7.0`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Always-On Liveness Streaming & Node `undici` `headersTimeout` Tuning",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Code-Only Security Seams",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Security Model, Sandboxing & Governance Invariants",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`v7.0` Upgrade Checklist for Administrators",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": ".agent-step-types.json`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`IAgentConfiguration` Deprecation Map",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`v6.x` Bidirectional Dirty-Field Sync & `v7.0` Removal Roadmap",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "5-Tier Limits Hierarchy & `mj.config.cjs` Ceilings",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Administering `MJ: AI Agent Step Types`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "How Bidirectional Dirty-Field Sync Works (`v6.x`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Long-Running Execution: Sliding Liveness Watchdog, `undici` Tuning & `StuckDetector`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "MemberJunction AI Agent Administrator Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Operational Troubleshooting Quick Reference",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Opt-In Admin Rebase Escape Hatch (`Configuration.allowWidenFromBase`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Semantic Stuck-Run Detection (`AgentStuckDetector`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Sliding Forward-Progress Watchdog (`AgentLivenessWatchdog`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Three-Table `IAgentConfiguration` Cascade",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "`MJ: AI Agents` (49 Deprecated Columns",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "`MJ: AI Agents` (49 Deprecated Columns — Slated for Removal in `v7.0`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`MJ: AI Agents` (49 Deprecated Columns — Slated for Removal in `v7.0`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`v7.0` Upgrade Checklist for Administrators",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "agent-step-types",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": ".agent-step-types.json`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Administering `MJ: AI Agent Step Types`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-06-agent-end-user",
@@ -318,20 +1596,164 @@
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Your Personal Policy Controls (`MJ: AI Agent User Policies`)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Catalog Agents vs. Your Personal Agent Instances",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Customizing Your Agent: Personas, Presets & Standing Instructions",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "How Agent Memory & Personal Notes Work",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "MemberJunction AI Agent End-User Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Plan Mode: Review Before the Agent Acts",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Resume & Human-in-the-Loop",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Seamless Handoffs & Sub-Agent Specialists",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "skill`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Skills & Specialist Handoffs",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Why Personal Instances Stay Automatically Up to Date",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "MJ: AI Agent User Policies",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Your Personal Policy Controls (`MJ: AI Agent User Policies`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent User Policies",
+          "EdgeTypeName": "Describes",
+          "TargetName": "MemberJunction AI Agent End-User Guide",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "6. Long-Running Tasks, Pause",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Resume & Human-in-the-Loop",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Using Skills (`",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "skill`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-07-canon-semantic-graphs",
       "Domain": "Products & Architecture",
       "ConceptMetrics": {
-        "TruePositives": 1,
-        "FalsePositives": 2,
-        "FalseNegatives": 3,
+        "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 4,
         "GoldCount": 4,
         "PredictedCount": 3,
-        "Precision": 0.3333,
-        "Recall": 0.25,
-        "F1": 0.2857
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
@@ -342,7 +1764,827 @@
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": ".graph-types.json`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The Semantic Graph Schema (`__mj.Graph*`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Wave 0.2 Canon Metadata (`AuthoritativeFor`, Graph Permissions, D4, D30)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Collapsing Canon to Markdown (`CanonGraphEngine.RenderCanonDocument`)",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Saved Workflow Canon Health & Drift Telemetry (`workflow-telemetry.ts`)",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Automated Test Coverage",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Concept Ambiguity Resolution & Gap Alerts (`AMBIGUOUS_CONCEPT`, `NO_MATCH`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "How `GraphStage` Layers onto the Content Pipeline",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Path Finding (`Find Graph Path`, `Graph.FindPath`, `FindPathBetween`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Redaction & Provenance Access Policies",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The path",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Concept Governance (`MJGraphConceptEntityServer`)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Edge Governance (`MJGraphEdgeEntityServer`)",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Executable Canon: Deterministic DAG Similarity, Promotion Discovery, & Workflow Telemetry",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Host Upgrade Procedure",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Onboarding Manuals & Corpora via Content Pipeline `GraphStage`",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`MJ: Graph Concepts` vs. `MJ: AI Agent Notes`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Canon-First Methodology & Semantic Graphs Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Concept Edge Direction Contract",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Configuring `GraphOverlay` on `MJ: Content Sources`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Content Pipeline Server Operation Scopes",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "D19)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Deterministic `TaskGraph` Fingerprinting & Promotion Discovery (`dag-similarity.ts`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "MJ Docs in the Graph",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Post-Upgrade Edge-Flip & Retype Record Processes",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Reading relations",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Seeded",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Single-Source vs. Multi-Source Shared Graphs",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Tests",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The Three Promotion Discovery Dispositions",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "What Is MJ Canon (and How Does It Generalize to Semantic Graphs)?",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Who sees what",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Content Pipeline",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "graph-types",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": ".graph-types.json`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": ".graph-types.json`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": ".graph-types.json`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The Semantic Graph Schema (`__mj.Graph*`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The Semantic Graph Schema (`__mj.Graph*`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Wave 0.2 Canon Metadata (`AuthoritativeFor`, Graph Permissions, D4, D30)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Wave 0.2 Canon Metadata (`AuthoritativeFor`, Graph Permissions, D4, D30)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Collapsing Canon to Markdown (`CanonGraphEngine.RenderCanonDocument`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Collapsing Canon to Markdown (`CanonGraphEngine.RenderCanonDocument`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Saved Workflow Canon Health & Drift Telemetry (`workflow-telemetry.ts`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Saved Workflow Canon Health & Drift Telemetry (`workflow-telemetry.ts`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Automated Test Coverage",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Automated Test Coverage",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Concept Ambiguity Resolution & Gap Alerts (`AMBIGUOUS_CONCEPT`, `NO_MATCH`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Concept Ambiguity Resolution & Gap Alerts (`AMBIGUOUS_CONCEPT`, `NO_MATCH`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "How `GraphStage` Layers onto the Content Pipeline",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "How `GraphStage` Layers onto the Content Pipeline",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Path Finding (`Find Graph Path`, `Graph.FindPath`, `FindPathBetween`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Path Finding (`Find Graph Path`, `Graph.FindPath`, `FindPathBetween`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Redaction & Provenance Access Policies",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Redaction & Provenance Access Policies",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The path",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The path",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Concept Governance (`MJGraphConceptEntityServer`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Concept Governance (`MJGraphConceptEntityServer`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Edge Governance (`MJGraphEdgeEntityServer`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Edge Governance (`MJGraphEdgeEntityServer`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Executable Canon: Deterministic DAG Similarity, Promotion Discovery, & Workflow Telemetry",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Executable Canon: Deterministic DAG Similarity, Promotion Discovery, & Workflow Telemetry",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Host Upgrade Procedure",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Host Upgrade Procedure",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Onboarding Manuals & Corpora via Content Pipeline `GraphStage`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Onboarding Manuals & Corpora via Content Pipeline `GraphStage`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`MJ: Graph Concepts` vs. `MJ: AI Agent Notes`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "`MJ: Graph Concepts` vs. `MJ: AI Agent Notes`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Canon-First Methodology & Semantic Graphs Guide",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Canon-First Methodology & Semantic Graphs Guide",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Concept Edge Direction Contract",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Concept Edge Direction Contract",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Configuring `GraphOverlay` on `MJ: Content Sources`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Configuring `GraphOverlay` on `MJ: Content Sources`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Content Pipeline Server Operation Scopes",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Content Pipeline Server Operation Scopes",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "11. Concept & Edge Approval Gate (Workstream 5a & D18",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "D19)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "D19)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "D19)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Deterministic `TaskGraph` Fingerprinting & Promotion Discovery (`dag-similarity.ts`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Deterministic `TaskGraph` Fingerprinting & Promotion Discovery (`dag-similarity.ts`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "MJ Docs in the Graph",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "MJ Docs in the Graph",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Post-Upgrade Edge-Flip & Retype Record Processes",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Post-Upgrade Edge-Flip & Retype Record Processes",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Reading relations",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Reading relations",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Seeded",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Seeded",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Single-Source vs. Multi-Source Shared Graphs",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Single-Source vs. Multi-Source Shared Graphs",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Tests",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Tests",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The Three Promotion Discovery Dispositions",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The Three Promotion Discovery Dispositions",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "What Is MJ Canon (and How Does It Generalize to Semantic Graphs)?",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "What Is MJ Canon (and How Does It Generalize to Semantic Graphs)?",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Who sees what",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Edges",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Who sees what",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-08-content-pipeline",
@@ -366,55 +2608,1108 @@
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 1,
+      "EquivalenceCollisions": [
+        {
+          "DocumentID": "real-doc-08-content-pipeline",
+          "ComponentCanonicalKey": "five level configuration precedence",
+          "CollidingGoldConcepts": [
+            "Five-Level Configuration Precedence",
+            "Record Set Processing Integration"
+          ],
+          "MemberLabels": [
+            "agents",
+            "architecture schema and execution model",
+            "automated test coverage",
+            "connecting a content source to an agent s search scope",
+            "consolidation of contentautotagging into contentpipeline",
+            "content pipeline training and retrieval guide",
+            "content source configuration and ui panels",
+            "data and views",
+            "database schema er diagram",
+            "default confidencescale",
+            "dryrun",
+            "five level configuration precedence",
+            "five step vector index resolution cascade",
+            "from content training to retrieval search and rag",
+            "full embed vs metadataonly refresh",
+            "incremental discover vs exhaustive sync",
+            "managed content autotagging prompt structure",
+            "overview content training to retrieval",
+            "record set processing integration",
+            "registering a custom source driver",
+            "safeguards in discover and sync",
+            "semantic graphs",
+            "shipped record processes and testing",
+            "stage 1 discover and sync",
+            "stage 2 extract",
+            "stage 3 tag managed prompt classification and taxonomy bridge",
+            "stage 4 segment",
+            "stage 5 embed",
+            "stage 6 graph semantic graph and canon overlay",
+            "stage 7 delete and deletecontentitem",
+            "stage by stage reference",
+            "step 1 session access and fetching accessresolver and contentfetcher",
+            "step 2 file type detection and extractorcascade",
+            "step 3 sha 256 content checksum reconciliation",
+            "strict separation of concerns",
+            "tag weight tiers and response format",
+            "taxonomy bridging contentitemtagbridge vs autotagentity",
+            "the workingrecord and confidence scoring",
+            "uploads",
+            "well known fields and competition on merit"
+          ],
+          "Message": "Candidate equivalence collision in document 'real-doc-08-content-pipeline': candidate Same As / synonyms illegally bridged distinct gold concepts [Five-Level Configuration Precedence, Record Set Processing Integration]"
+        }
+      ],
+      "PredictedConcepts": [
+        {
+          "Name": "Content Source Configuration & UI Panels",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Uploads",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Automated Test Coverage",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Consolidation of `ContentAutotagging` into `ContentPipeline`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Shipped Record Processes & Testing",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 6: `Graph` (Semantic Graph & Canon Overlay)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Well-Known Fields and Competition on Merit",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Step 2: File-Type Detection & `ExtractorCascade`",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Connecting a Content Source to an Agent's Search Scope",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Five-Level Configuration Precedence",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Overview: Content Training to Retrieval",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Registering a Custom Source Driver",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 3: `Tag` (Managed Prompt Classification & Taxonomy Bridge)",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 4: `Segment`",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Step 1: Session Access & Fetching (`AccessResolver` & `ContentFetcher`)",
+          "ConceptType": "Process",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`DryRun`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Architecture, Schema, & Execution Model",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Content Pipeline, Training, and Retrieval Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Database Schema (ER Diagram)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Default `ConfidenceScale`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Five-Step Vector Index Resolution Cascade",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "From Content Training to Retrieval (Search & RAG+)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Full Embed vs `MetadataOnly` Refresh",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Incremental `Discover` vs Exhaustive `Sync`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Managed `\"Content Autotagging\"` Prompt Structure",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Record Set Processing Integration",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Safeguards in `Discover` and `Sync`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 1: `Discover` and `Sync`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 2: `Extract`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 5: `Embed`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage 7: `Delete` and `DeleteContentItem`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Stage-by-Stage Reference",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Step 3: SHA-256 Content Checksum Reconciliation",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Strict Separation of Concerns",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Tag Weight Tiers & Response Format",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Taxonomy Bridging (`ContentItemTagBridge` vs `AutotagEntity`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The `WorkingRecord` & Confidence Scoring",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Semantic Graphs"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "MJ: Content Items",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Overview: Content Training to Retrieval",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Content Items",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Stage 4: `Segment`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Test & Dry-Run Mode (`IsTest`",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "`DryRun`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Content Items",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The `WorkingRecord` & Confidence Scoring",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-09-agent-memory",
       "Domain": "Cross-Domain Operations",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 15,
+        "FalsePositives": 2,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 15,
+        "PredictedCount": 2,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 4,
+        "FalsePositives": 2,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 4,
+        "PredictedCount": 2,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "What the model actually sees",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "`AuthorType`: note provenance",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Agent Memory Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Configuration reference",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Examples",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Gating: `AIAgent.AllowMemoryWrite`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Operational guidance & troubleshooting",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Pointers",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Reading memory: injection at run start",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Retrieval strategies (`AIAgent.NoteInjectionStrategy`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Scoping: who sees which notes",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The guard pipeline — \"dumb agent, smart framework\"",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The Memory Manager: the asynchronous reconciler",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The mental model",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Writing memory in-flight: `memoryWrites`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents",
+            "Data & Views",
+            "Governance"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "MJ: AI Agent Notes",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Agent Memory Guide",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "The guard pipeline",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "The guard pipeline — \"dumb agent, smart framework\"",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent Notes",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The Memory Manager: the asynchronous reconciler",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent Notes",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Writing memory in-flight: `memoryWrites`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     },
     {
       "DocumentID": "real-doc-10-agent-skills-plan-mode",
       "Domain": "Cross-Domain Operations",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 27,
+        "FalsePositives": 3,
         "FalseNegatives": 3,
         "GoldCount": 3,
-        "PredictedCount": 27,
+        "PredictedCount": 3,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
       },
       "EdgeMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 16,
+        "FalsePositives": 13,
         "FalseNegatives": 2,
         "GoldCount": 2,
-        "PredictedCount": 16,
+        "PredictedCount": 13,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
-      }
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "The runtime flow (Loop agent)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Where to look",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The double activation gate (v5.45) — availability vs. trigger",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The HITL flow",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The mental model",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "export",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Permissions: full agent-parity, open-by-default",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Schema at a glance",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Two-Stage Hybrid Skill Prioritization (`maxSkillsInPrompt`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Component design rules",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Layering an application policy — `filterAvailableSkills`",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "skill` invocation — user-requested pre-activation",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Skills and Scoped Search — the principal comes from the run",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The three-layer gate",
+          "ConceptType": "Policy",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Built-in Skill Example: `GitHub Engineering & Repository Steward`",
+          "ConceptType": "Role",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Agent Skills & Plan Mode Guide",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Conversation-scoped skills — a mode that survives the turn",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "core-actions`)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Observability — `AIAgentRunStep.Skills` (v5.45)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Plan Mode",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Prompt template",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Realtime and proxy agents",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Scaling to Hundreds or Thousands of Skills — Semantic Discovery & Hybrid Prioritization",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Semantic Index (`\"AI Skills Search\"` Entity Document)",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Skills",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Templated instructions — `{# mj:template #}`",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "The gate",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Agents"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "1.2a The double activation gate (v5.45)",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "The double activation gate (v5.45) — availability vs. trigger",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "portable import",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "export",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1.2b Layering an application policy",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Layering an application policy — `filterAvailableSkills`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "skill` invocation",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "skill` invocation — user-requested pre-activation",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1.6b Skills and Scoped Search",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Skills and Scoped Search — the principal comes from the run",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent Skills",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The three-layer gate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1.6c Conversation-scoped skills",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Conversation-scoped skills — a mode that survives the turn",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "2. Skill Discovery Actions (`@memberjunction",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "core-actions`)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1.3a Observability",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Observability — `AIAgentRunStep.Skills` (v5.45)",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Part 2",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Plan Mode",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent Skills",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Plan Mode",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1.8 Scaling to Hundreds or Thousands of Skills",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Scaling to Hundreds or Thousands of Skills — Semantic Discovery & Hybrid Prioritization",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Part 1",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Skills",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent Skills",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Skills",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "1.3b Templated instructions",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Templated instructions — `{# mj:template #}`",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agent Skills",
+          "EdgeTypeName": "Describes",
+          "TargetName": "The gate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
     }
   ]
 }

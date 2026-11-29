@@ -17375,6 +17375,9 @@ importers:
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.2
         version: link:../../AuthProviders
+      '@memberjunction/code-execution':
+        specifier: 6.3.0-edge.2
+        version: link:../../Actions/CodeExecution
       '@memberjunction/codegen-lib':
         specifier: 6.3.0-edge.2
         version: link:../../CodeGenLib
@@ -17414,6 +17417,9 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.2
         version: link:../../MJCore
+      '@memberjunction/core-actions':
+        specifier: 6.3.0-edge.2
+        version: link:../../Actions/CoreActions
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.2
         version: link:../../MJCoreEntities

@@ -214,7 +214,10 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         try {
             const source = MJGlobal.Instance.ClassFactory.CreateInstance<WellKnownUserSource>(WellKnownUserSource);
             return (await source?.GetSystemUser(provider)) ?? null;
-        } catch {
+        } catch (error) {
+            LogError(
+                `${this.constructor.name}.resolveSystemUser: failed to resolve server system user: ${error instanceof Error ? error.message : String(error)}`
+            );
             return null;
         }
     }

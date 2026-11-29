@@ -15,7 +15,9 @@ export class MJGraphPermissionFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
+            { sectionKey: 'graphInformation', sectionName: 'Graph Information', isExpanded: true },
+            { sectionKey: 'permissionAssignment', sectionName: 'Permission Assignment', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }
 }

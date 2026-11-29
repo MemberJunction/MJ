@@ -4,7 +4,7 @@
  * Applies one shared, deterministic rubric across both offline CI fixture responses and weekly
  * live-model answers so Canon-ON vs Canon-OFF lift metrics remain directly comparable across tiers.
  *
- * @module @memberjunction/core-entities/graph/evaluation/answer-eval
+ * @module @memberjunction/content-pipeline
  */
 
 import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
@@ -28,7 +28,7 @@ import {
     type SingleModeAnswerScore,
     type Wave0AnswerEvalBaselineSnapshot,
     type Wave0BaselineQuestionSummary,
-} from './AnswerEvalTypes';
+} from './AnswerEvalTypes.js';
 
 /** Semantic version of the deterministic answer evaluation rubric. */
 export const ANSWER_EVAL_SCORER_VERSION = '1.0.0';

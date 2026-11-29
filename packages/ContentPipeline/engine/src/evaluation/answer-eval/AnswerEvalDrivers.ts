@@ -8,7 +8,7 @@
  * 2. {@link LiveModelWeeklyAnswerDriver} — fail-closed weekly live-model tier driver wrapping a
  *    pluggable {@link LiveModelAnswerAdapter} with concurrency limits, retry/backoff, and token caps.
  *
- * @module @memberjunction/core-entities/graph/evaluation/answer-eval
+ * @module @memberjunction/content-pipeline
  */
 
 import { NormalizeUUID } from '@memberjunction/global';
@@ -23,7 +23,7 @@ import type {
     LiveModelAnswerAdapter,
     LiveModelWeeklyDriverConfig,
     PerGraphAnswerEvalSet,
-} from './AnswerEvalTypes';
+} from './AnswerEvalTypes.js';
 
 /** Explicit confirmation string required to unlock {@link LiveModelWeeklyAnswerDriver}. */
 export const WEEKLY_LIVE_MODEL_OPT_IN_TOKEN = 'WEEKLY_LIVE_MODEL_CONFIRMED' as const;

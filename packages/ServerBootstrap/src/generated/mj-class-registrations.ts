@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (543 classes)
+// @memberjunction/core-entities (544 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -569,6 +569,7 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
@@ -2486,14 +2487,15 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
-    MJGraphEdgeTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJGraphEdgeTypeEntity,
     MJGraphEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
@@ -2693,11 +2695,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
-    MJVersionLabelRestoreEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
@@ -2897,11 +2899,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ExcelAddinGetCatalogServerOperation,
     ExcelAddinGetEntityViewsServerOperation,
     ExcelAddinGetStatusServerOperation,
-    ExcelAddinResolveSourceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ExcelAddinResolveSourceServerOperation,
     ExcelAddinServerExtension,
     ExternalDataSourceReadRouterImpl,
     DatabricksExternalDataSourceDriver,
@@ -3101,11 +3103,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
-    SlideDeckToolLibrary,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     SubAgentStepHandler,
     SuccessStepHandler,
@@ -3305,11 +3307,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
-    MJUserRoutineRecipientEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
     MJVectorIndexEntityServer,
     QueryRefreshExtractionServerOperation,
@@ -3509,11 +3511,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
-    MCPToolAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MCPToolAction,
     ManageAgentSuggestionsAction,
     ManageMyAgentInstanceAction,
     ManageMyCalendarEventAction,
@@ -3658,7 +3660,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1526;
+export const CLASS_REGISTRATIONS_COUNT = 1527;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

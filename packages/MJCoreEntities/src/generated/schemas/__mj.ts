@@ -623,22 +623,22 @@ export const MJAIAgentContextItemSchema = z.object({
         * * Default Value: newsequentialid()`),
     AgentRunID: z.string().nullable().describe(`
         * * Field Name: AgentRunID
-        * * Display Name: Agent Run ID
+        * * Display Name: Agent Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
     AgentRunStepID: z.string().nullable().describe(`
         * * Field Name: AgentRunStepID
-        * * Display Name: Agent Run Step ID
+        * * Display Name: Agent Run Step
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Run Steps (vwAIAgentRunSteps.ID)`),
     AgentSessionID: z.string().nullable().describe(`
         * * Field Name: AgentSessionID
-        * * Display Name: Agent Session ID
+        * * Display Name: Agent Session
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Sessions (vwAIAgentSessions.ID)`),
     ConversationDetailID: z.string().nullable().describe(`
         * * Field Name: ConversationDetailID
-        * * Display Name: Conversation Detail ID
+        * * Display Name: Conversation Detail
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)`),
     EventType: z.union([z.literal('Cited'), z.literal('Injected'), z.literal('Other'), z.literal('Retrieved'), z.literal('Withheld')]).describe(`
@@ -668,27 +668,27 @@ export const MJAIAgentContextItemSchema = z.object({
         * * Description: Context item classification: Note, Example, Skill, Graph Concept, Scoped Prompt Part, or Other.`),
     AgentNoteID: z.string().nullable().describe(`
         * * Field Name: AgentNoteID
-        * * Display Name: Agent Note ID
+        * * Display Name: Agent Note
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
     AgentExampleID: z.string().nullable().describe(`
         * * Field Name: AgentExampleID
-        * * Display Name: Agent Example ID
+        * * Display Name: Agent Example
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Examples (vwAIAgentExamples.ID)`),
     SkillID: z.string().nullable().describe(`
         * * Field Name: SkillID
-        * * Display Name: Skill ID
+        * * Display Name: Skill
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Skills (vwAISkills.ID)`),
     GraphConceptID: z.string().nullable().describe(`
         * * Field Name: GraphConceptID
-        * * Display Name: Graph Concept ID
+        * * Display Name: Graph Concept
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)`),
     ScopedPromptPartID: z.string().nullable().describe(`
         * * Field Name: ScopedPromptPartID
-        * * Display Name: Scoped Prompt Part ID
+        * * Display Name: Scoped Prompt Part
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Scoped Prompt Parts (vwScopedPromptParts.ID)`),
     ItemEntityID: z.string().nullable().describe(`
@@ -713,7 +713,7 @@ export const MJAIAgentContextItemSchema = z.object({
         * * Description: Zero-based or 1-based display rank position within the assembled context block.`),
     Similarity: z.number().nullable().describe(`
         * * Field Name: Similarity
-        * * Display Name: Similarity
+        * * Display Name: Similarity Score
         * * SQL Data Type: decimal(5, 4)
         * * Description: Vector similarity score captured during semantic retrieval when available.`),
     Details: z.any().nullable().describe(`
@@ -734,39 +734,39 @@ export const MJAIAgentContextItemSchema = z.object({
         * * Default Value: getutcdate()`),
     AgentRun: z.string().nullable().describe(`
         * * Field Name: AgentRun
-        * * Display Name: Agent Run
+        * * Display Name: Agent Run Text
         * * SQL Data Type: nvarchar(255)`),
     AgentRunStep: z.string().nullable().describe(`
         * * Field Name: AgentRunStep
-        * * Display Name: Agent Run Step
+        * * Display Name: Agent Run Step Text
         * * SQL Data Type: nvarchar(255)`),
     ConversationDetail: z.string().nullable().describe(`
         * * Field Name: ConversationDetail
-        * * Display Name: Conversation Detail
+        * * Display Name: Conversation Detail Text
         * * SQL Data Type: nvarchar(100)`),
     AgentNote: z.string().nullable().describe(`
         * * Field Name: AgentNote
-        * * Display Name: Agent Note
+        * * Display Name: Agent Note Text
         * * SQL Data Type: nvarchar(20)`),
     AgentExample: z.string().nullable().describe(`
         * * Field Name: AgentExample
-        * * Display Name: Agent Example
+        * * Display Name: Agent Example Text
         * * SQL Data Type: nvarchar(20)`),
     Skill: z.string().nullable().describe(`
         * * Field Name: Skill
-        * * Display Name: Skill
+        * * Display Name: Skill Text
         * * SQL Data Type: nvarchar(255)`),
     GraphConcept: z.string().nullable().describe(`
         * * Field Name: GraphConcept
-        * * Display Name: Graph Concept
+        * * Display Name: Graph Concept Text
         * * SQL Data Type: nvarchar(255)`),
     ScopedPromptPart: z.string().nullable().describe(`
         * * Field Name: ScopedPromptPart
-        * * Display Name: Scoped Prompt Part
+        * * Display Name: Scoped Prompt Part Text
         * * SQL Data Type: nvarchar(255)`),
     ItemEntity: z.string().nullable().describe(`
         * * Field Name: ItemEntity
-        * * Display Name: Item Entity
+        * * Display Name: Item Entity Text
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -1277,7 +1277,7 @@ export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
         * * Default Value: newsequentialid()`),
     ProposalID: z.string().describe(`
         * * Field Name: ProposalID
-        * * Display Name: Proposal ID
+        * * Display Name: Proposal
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
     Role: z.union([z.literal('Bridge Node'), z.literal('Contradicting Note'), z.literal('Exemplar Run'), z.literal('Failed Run'), z.literal('Other'), z.literal('Supporting Note'), z.literal('User Correction')]).describe(`
@@ -1307,32 +1307,32 @@ export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
         * * Description: Trust tier snapshot recorded when the source was attached to the proposal.`),
     SourceNoteID: z.string().nullable().describe(`
         * * Field Name: SourceNoteID
-        * * Display Name: Source Note ID
+        * * Display Name: Source Note
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
     SourceAgentRunID: z.string().nullable().describe(`
         * * Field Name: SourceAgentRunID
-        * * Display Name: Source Agent Run ID
+        * * Display Name: Source Agent Run
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
     SourceConversationDetailID: z.string().nullable().describe(`
         * * Field Name: SourceConversationDetailID
-        * * Display Name: Source Conversation Detail ID
+        * * Display Name: Source Conversation Detail
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)`),
     SourceGraphConceptID: z.string().nullable().describe(`
         * * Field Name: SourceGraphConceptID
-        * * Display Name: Source Graph Concept ID
+        * * Display Name: Source Graph Concept
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)`),
     SourceGraphEdgeID: z.string().nullable().describe(`
         * * Field Name: SourceGraphEdgeID
-        * * Display Name: Source Graph Edge ID
+        * * Display Name: Source Graph Edge
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Edges (vwGraphEdges.ID)`),
     SourceEntityID: z.string().nullable().describe(`
         * * Field Name: SourceEntityID
-        * * Display Name: Source Entity ID
+        * * Display Name: Source Entity
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
     SourceRecordID: z.string().nullable().describe(`
@@ -1350,29 +1350,25 @@ export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
-    Proposal: z.string().nullable().describe(`
-        * * Field Name: Proposal
-        * * Display Name: Proposal
-        * * SQL Data Type: nvarchar(255)`),
     SourceNote: z.string().nullable().describe(`
         * * Field Name: SourceNote
-        * * Display Name: Source Note
+        * * Display Name: Source Note Details
         * * SQL Data Type: nvarchar(20)`),
     SourceAgentRun: z.string().nullable().describe(`
         * * Field Name: SourceAgentRun
-        * * Display Name: Source Agent Run
+        * * Display Name: Source Agent Run Details
         * * SQL Data Type: nvarchar(255)`),
     SourceConversationDetail: z.string().nullable().describe(`
         * * Field Name: SourceConversationDetail
-        * * Display Name: Source Conversation Detail
+        * * Display Name: Source Conversation Details
         * * SQL Data Type: nvarchar(100)`),
     SourceGraphConcept: z.string().nullable().describe(`
         * * Field Name: SourceGraphConcept
-        * * Display Name: Source Graph Concept
+        * * Display Name: Source Graph Concept Details
         * * SQL Data Type: nvarchar(255)`),
     SourceEntity: z.string().nullable().describe(`
         * * Field Name: SourceEntity
-        * * Display Name: Source Entity
+        * * Display Name: Source Entity Details
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -1389,27 +1385,27 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Default Value: newsequentialid()`),
     LearningCycleID: z.string().nullable().describe(`
         * * Field Name: LearningCycleID
-        * * Display Name: Learning Cycle ID
+        * * Display Name: Learning Cycle
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycles (vwAIAgentLearningCycles.ID)`),
     TargetAgentID: z.string().nullable().describe(`
         * * Field Name: TargetAgentID
-        * * Display Name: Target Agent ID
+        * * Display Name: Target Agent
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)`),
     CompanyID: z.string().nullable().describe(`
         * * Field Name: CompanyID
-        * * Display Name: Company ID
+        * * Display Name: Company
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)`),
     UserID: z.string().nullable().describe(`
         * * Field Name: UserID
-        * * Display Name: User ID
+        * * Display Name: User
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
     PrimaryScopeEntityID: z.string().nullable().describe(`
         * * Field Name: PrimaryScopeEntityID
-        * * Display Name: Primary Scope Entity ID
+        * * Display Name: Primary Scope Entity
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
     PrimaryScopeRecordID: z.string().nullable().describe(`
@@ -1443,7 +1439,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Supersede Notes
     *   * Update Concept Profile
         * * Description: Kind of change proposed (Create Note, Supersede Notes, Promote To Canon, Draft Skill, Create Graph Edge, Create Canon Concept, Promote Workflow, Evolve Workflow, Resolve Graph Contradiction, Prompt Revision).`),
-    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Resolution By Meaning'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
+    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
         * * Field Name: SamplerStrategy
         * * Display Name: Sampler Strategy
         * * SQL Data Type: nvarchar(40)
@@ -1460,6 +1456,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Graph Overlay Conflict
     *   * Harness Refiner Probe
     *   * Resolution By Meaning
+    *   * Source Retraction
     *   * Successful Trajectory
     *   * Taxonomy Import
     *   * Usage Retrospective
@@ -1627,7 +1624,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Description: JSON snapshot of model, vendor, prompt version, agent config, cohort, and sample size under which effects were measured.`),
     SupersedesProposalID: z.string().nullable().describe(`
         * * Field Name: SupersedesProposalID
-        * * Display Name: Supersedes Proposal ID
+        * * Display Name: Supersedes Proposal
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
     ImpactLevel: z.union([z.literal('Critical'), z.literal('High'), z.literal('Low'), z.literal('Medium')]).nullable().describe(`
@@ -1679,12 +1676,12 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Description: JSON or structured markdown review brief presenting evidence, dependents, and pros/cons to reviewers.`),
     ProposingModelID: z.string().nullable().describe(`
         * * Field Name: ProposingModelID
-        * * Display Name: Proposing Model ID
+        * * Display Name: Proposing Model
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)`),
     AIReviewerModelID: z.string().nullable().describe(`
         * * Field Name: AIReviewerModelID
-        * * Display Name: AI Reviewer Model ID
+        * * Display Name: AI Reviewer Model
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)`),
     AIReviewerDecision: z.union([z.literal('Approve'), z.literal('Needs Revision'), z.literal('Reject')]).nullable().describe(`
@@ -1736,7 +1733,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Description: Proposal lifecycle status (Draft, Filtered Out, Verifying, Verification Failed, Awaiting Approval, Approved, Applied, Rejected, or Rolled Back).`),
     ApprovalRequestID: z.string().nullable().describe(`
         * * Field Name: ApprovalRequestID
-        * * Display Name: Approval Request ID
+        * * Display Name: Approval Request
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)`),
     AppliedNoteID: z.string().nullable().describe(`
@@ -1786,51 +1783,47 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Default Value: getutcdate()`),
     LearningCycle: z.string().nullable().describe(`
         * * Field Name: LearningCycle
-        * * Display Name: Learning Cycle
-        * * SQL Data Type: nvarchar(30)`),
+        * * Display Name: Learning Cycle Name
+        * * SQL Data Type: nvarchar(255)`),
     TargetAgent: z.string().nullable().describe(`
         * * Field Name: TargetAgent
-        * * Display Name: Target Agent
+        * * Display Name: Target Agent Name
         * * SQL Data Type: nvarchar(255)`),
     Company: z.string().nullable().describe(`
         * * Field Name: Company
-        * * Display Name: Company
+        * * Display Name: Company Name
         * * SQL Data Type: nvarchar(50)`),
     User: z.string().nullable().describe(`
         * * Field Name: User
-        * * Display Name: User
+        * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
     PrimaryScopeEntity: z.string().nullable().describe(`
         * * Field Name: PrimaryScopeEntity
-        * * Display Name: Primary Scope Entity
-        * * SQL Data Type: nvarchar(255)`),
-    SupersedesProposal: z.string().nullable().describe(`
-        * * Field Name: SupersedesProposal
-        * * Display Name: Supersedes Proposal
+        * * Display Name: Primary Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
     ProposingModel: z.string().nullable().describe(`
         * * Field Name: ProposingModel
-        * * Display Name: Proposing Model
+        * * Display Name: Proposing Model Name
         * * SQL Data Type: nvarchar(50)`),
     AIReviewerModel: z.string().nullable().describe(`
         * * Field Name: AIReviewerModel
-        * * Display Name: AI Reviewer Model
+        * * Display Name: AI Reviewer Model Name
         * * SQL Data Type: nvarchar(50)`),
     AppliedNote: z.string().nullable().describe(`
         * * Field Name: AppliedNote
-        * * Display Name: Applied Note
+        * * Display Name: Applied Note Name
         * * SQL Data Type: nvarchar(20)`),
     AppliedSkill: z.string().nullable().describe(`
         * * Field Name: AppliedSkill
-        * * Display Name: Applied Skill
+        * * Display Name: Applied Skill Name
         * * SQL Data Type: nvarchar(255)`),
     AppliedGraphConcept: z.string().nullable().describe(`
         * * Field Name: AppliedGraphConcept
-        * * Display Name: Applied Graph Concept
+        * * Display Name: Applied Graph Concept Name
         * * SQL Data Type: nvarchar(255)`),
     AppliedEntity: z.string().nullable().describe(`
         * * Field Name: AppliedEntity
-        * * Display Name: Applied Entity
+        * * Display Name: Applied Entity Name
         * * SQL Data Type: nvarchar(255)`),
 });
 
@@ -1903,7 +1896,7 @@ export const MJAIAgentLearningCycleSchema = z.object({
         * * Description: Classification of the learning cycle pass: Consolidation, Dreaming, Skill Extraction, Harness Refinement, or Mixed.`),
     CompanyID: z.string().nullable().describe(`
         * * Field Name: CompanyID
-        * * Display Name: Company ID
+        * * Display Name: Company
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)`),
     ExecutedByAgentRunID: z.string().nullable().describe(`
@@ -1931,7 +1924,7 @@ export const MJAIAgentLearningCycleSchema = z.object({
         * * Description: Count of proposals materialized/applied to live records during this learning cycle.`),
     TotalCostUSD: z.number().nullable().describe(`
         * * Field Name: TotalCostUSD
-        * * Display Name: Total Cost USD
+        * * Display Name: Total Cost (USD)
         * * SQL Data Type: decimal(10, 4)
         * * Description: Total LLM and execution cost in USD incurred by this learning cycle.`),
     Agent: z.string().nullable().describe(`
@@ -1940,7 +1933,7 @@ export const MJAIAgentLearningCycleSchema = z.object({
         * * SQL Data Type: nvarchar(255)`),
     Company: z.string().nullable().describe(`
         * * Field Name: Company
-        * * Display Name: Company
+        * * Display Name: Company Name
         * * SQL Data Type: nvarchar(50)`),
     ExecutedByAgentRun: z.string().nullable().describe(`
         * * Field Name: ExecutedByAgentRun
@@ -2081,7 +2074,7 @@ export const MJAIAgentNoteSourceSchema = z.object({
         * * Default Value: newsequentialid()`),
     NoteID: z.string().describe(`
         * * Field Name: NoteID
-        * * Display Name: Note ID
+        * * Display Name: Note
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)`),
     SourceNoteID: z.string().describe(`
@@ -2381,7 +2374,7 @@ export const MJAIAgentNoteSchema = z.object({
         * * Description: True when this note has been ratified as authoritative organizational behavioral Canon.`),
     CanonApprovedByUserID: z.string().nullable().describe(`
         * * Field Name: CanonApprovedByUserID
-        * * Display Name: Canon Approved By User ID
+        * * Display Name: Canon Approved By User
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
     CanonApprovedAt: z.date().nullable().describe(`
@@ -2391,7 +2384,7 @@ export const MJAIAgentNoteSchema = z.object({
         * * Description: Timestamp when this note was approved into organizational Canon.`),
     OriginProposalID: z.string().nullable().describe(`
         * * Field Name: OriginProposalID
-        * * Display Name: Origin Proposal ID
+        * * Display Name: Origin Proposal
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)`),
     Agent: z.string().nullable().describe(`
@@ -2436,12 +2429,8 @@ export const MJAIAgentNoteSchema = z.object({
         * * SQL Data Type: nvarchar(20)`),
     CanonApprovedByUser: z.string().nullable().describe(`
         * * Field Name: CanonApprovedByUser
-        * * Display Name: Canon Approved By User
+        * * Display Name: Canon Approved By User Name
         * * SQL Data Type: nvarchar(100)`),
-    OriginProposal: z.string().nullable().describe(`
-        * * Field Name: OriginProposal
-        * * Display Name: Origin Proposal
-        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAIAgentNoteEntityType = z.infer<typeof MJAIAgentNoteSchema>;
@@ -6055,7 +6044,7 @@ if this limit is exceeded.`),
         * * Description: Unified typed JSON configuration bag (IAgentConfiguration) consolidating operational agent settings across execution, contextWindow, memory, payload, subAgentExecution, attachments, artifacts, scope, skills, clientTools, recording, helperPlugins, instantiation, and promptDefaults. Cascades across Instance -> BaseAgent Chain -> Category -> Parent Categories -> AgentType -> System Default.`),
     AllowInFlightMemorySearch: z.boolean().describe(`
         * * Field Name: AllowInFlightMemorySearch
-        * * Display Name: Allow In Flight Memory Search
+        * * Display Name: Allow In-Flight Memory Search
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, permits the agent to invoke in-flight memory search tools during a run; off by default.`),
@@ -9735,10 +9724,6 @@ export const MJAISkillSchema = z.object({
         * * Field Name: CanonApprovedByUser
         * * Display Name: Canon Approved By User
         * * SQL Data Type: nvarchar(100)`),
-    OriginProposal: z.string().nullable().describe(`
-        * * Field Name: OriginProposal
-        * * Display Name: Origin Proposal
-        * * SQL Data Type: nvarchar(255)`),
 });
 
 export type MJAISkillEntityType = z.infer<typeof MJAISkillSchema>;
@@ -28913,6 +28898,27 @@ export const MJGraphConceptSchema = z.object({
         * * Display Name: Effective To
         * * SQL Data Type: datetimeoffset
         * * Description: Optional inclusive end timestamp after which this concept is superseded/expired for date-scoped Canon queries.`),
+    ApprovalMode: z.union([z.literal('AI Reviewer'), z.literal('Person'), z.literal('Policy')]).nullable().describe(`
+        * * Field Name: ApprovalMode
+        * * Display Name: Approval Mode
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AI Reviewer
+    *   * Person
+    *   * Policy
+        * * Description: Server-governed approval mechanism that ratified this concept: Person, Policy, or AI Reviewer.`),
+    ApprovedByUserID: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUserID
+        * * Display Name: Approved By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-governed user ID of the person who approved this concept; NULL when approved without a person or not yet approved.`),
+    ApprovedAt: z.date().nullable().describe(`
+        * * Field Name: ApprovedAt
+        * * Display Name: Approved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-governed timestamp when this concept entered Approved or Provisional status.`),
     Graph: z.string().nullable().describe(`
         * * Field Name: Graph
         * * Display Name: Graph
@@ -28929,9 +28935,76 @@ export const MJGraphConceptSchema = z.object({
         * * Field Name: AuthorityTier
         * * Display Name: Authority Tier
         * * SQL Data Type: nvarchar(100)`),
+    ApprovedByUser: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUser
+        * * Display Name: Approved By User
+        * * SQL Data Type: nvarchar(100)`),
 });
 
 export type MJGraphConceptEntityType = z.infer<typeof MJGraphConceptSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Decision Classes
+ */
+export const MJGraphDecisionClassSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)`),
+    DecisionClass: z.string().describe(`
+        * * Field Name: DecisionClass
+        * * Display Name: Decision Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Identifier of the decision class governed on this graph.`),
+    Mode: z.union([z.literal('Auto'), z.literal('Auto With Audit'), z.literal('Review')]).describe(`
+        * * Field Name: Mode
+        * * Display Name: Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Review
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Auto
+    *   * Auto With Audit
+    *   * Review
+        * * Description: Autonomy mode for this decision class on this graph: Review, Auto With Audit, or Auto.`),
+    LastChangedByUserID: z.string().nullable().describe(`
+        * * Field Name: LastChangedByUserID
+        * * Display Name: Last Changed By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who last changed this decision class autonomy mode.`),
+    LastChangedAt: z.date().nullable().describe(`
+        * * Field Name: LastChangedAt
+        * * Display Name: Last Changed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this decision class autonomy mode was last changed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    LastChangedByUser: z.string().nullable().describe(`
+        * * Field Name: LastChangedByUser
+        * * Display Name: Last Changed By User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJGraphDecisionClassEntityType = z.infer<typeof MJGraphDecisionClassSchema>;
 
 /**
  * zod schema definition for the entity MJ: Graph Edge Providers
@@ -29206,10 +29279,31 @@ export const MJGraphEdgeSchema = z.object({
         * * Default Value: getutcdate()`),
     AuthorityTierID: z.string().nullable().describe(`
         * * Field Name: AuthorityTierID
-        * * Display Name: Authority Tier ID
+        * * Display Name: Authority Tier
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graph Authority Tiers (vwGraphAuthorityTiers.ID)
         * * Description: Optional foreign key to GraphAuthorityTier overriding the source authority tier for this specific edge.`),
+    ApprovalMode: z.union([z.literal('AI Reviewer'), z.literal('Person'), z.literal('Policy')]).nullable().describe(`
+        * * Field Name: ApprovalMode
+        * * Display Name: Approval Mode
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AI Reviewer
+    *   * Person
+    *   * Policy
+        * * Description: Server-governed approval mechanism that ratified this edge: Person, Policy, or AI Reviewer.`),
+    ApprovedByUserID: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUserID
+        * * Display Name: Approved By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-governed user ID of the person who approved this edge; NULL when approved without a person or not yet approved.`),
+    ApprovedAt: z.date().nullable().describe(`
+        * * Field Name: ApprovedAt
+        * * Display Name: Approved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-governed timestamp when this edge entered Approved or Provisional status.`),
     Graph: z.string().nullable().describe(`
         * * Field Name: Graph
         * * Display Name: Graph
@@ -29228,7 +29322,11 @@ export const MJGraphEdgeSchema = z.object({
         * * SQL Data Type: nvarchar(255)`),
     AuthorityTier: z.string().nullable().describe(`
         * * Field Name: AuthorityTier
-        * * Display Name: Authority Tier
+        * * Display Name: Authority Tier Name
+        * * SQL Data Type: nvarchar(100)`),
+    ApprovedByUser: z.string().nullable().describe(`
+        * * Field Name: ApprovedByUser
+        * * Display Name: Approved By User Name
         * * SQL Data Type: nvarchar(100)`),
 });
 
@@ -29245,17 +29343,17 @@ export const MJGraphPermissionSchema = z.object({
         * * Default Value: newsequentialid()`),
     GraphID: z.string().describe(`
         * * Field Name: GraphID
-        * * Display Name: Graph ID
+        * * Display Name: Graph
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)`),
     UserID: z.string().nullable().describe(`
         * * Field Name: UserID
-        * * Display Name: User ID
+        * * Display Name: User
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
     RoleID: z.string().nullable().describe(`
         * * Field Name: RoleID
-        * * Display Name: Role ID
+        * * Display Name: Role
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)`),
     PermissionLevel: z.union([z.literal('Approve'), z.literal('None'), z.literal('Read'), z.literal('Use')]).describe(`
@@ -29281,15 +29379,15 @@ export const MJGraphPermissionSchema = z.object({
         * * Default Value: getutcdate()`),
     Graph: z.string().nullable().describe(`
         * * Field Name: Graph
-        * * Display Name: Graph
+        * * Display Name: Graph Name
         * * SQL Data Type: nvarchar(255)`),
     User: z.string().nullable().describe(`
         * * Field Name: User
-        * * Display Name: User
+        * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
     Role: z.string().nullable().describe(`
         * * Field Name: Role
-        * * Display Name: Role
+        * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
 });
 
@@ -29454,7 +29552,7 @@ export const MJGraphSchema = z.object({
         * * Description: Default handling and ceiling for stale fingerprinted Canon members on this graph: Hide (default) or Show With Warning.`),
     PublishNonHumanApprovals: z.boolean().describe(`
         * * Field Name: PublishNonHumanApprovals
-        * * Display Name: Publish Non Human Approvals
+        * * Display Name: Publish Non-Human Approvals
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, permits concepts approved by policy or AI reviewer to publish to readers who cannot see underlying sources; off by default.`),

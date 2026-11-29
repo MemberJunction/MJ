@@ -359,7 +359,7 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             expect(diff.RegressedDocuments).toHaveLength(0);
         });
 
-        it('rejects a candidate asserting Same As across distinct gold concepts (prevents 1.0 collapse exploit)', () => {
+        it('records collisions and uses one-to-one matching when a candidate asserts Same As across distinct gold concepts (prevents 1.0 collapse exploit)', () => {
             const adversarialCandidate: CandidateExtractionSet = {
                 ExtractorName: 'AdversarialSameAsAllExtractor',
                 Documents: [
@@ -377,8 +377,11 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             const report = ScoreGoldSetExtraction(corpus, adversarialCandidate);
             expect(report.EquivalenceCollisions.length).toBeGreaterThanOrEqual(1);
             expect(report.MicroConceptMetrics.GoldCount).toBe(3); // Gold count is fixed before candidate merging
-            expect(report.MicroConceptMetrics.TruePositives).toBe(0);
-            expect(report.MicroConceptMetrics.F1).toBe(0);
+            // One-to-one matching: 1 predicted concept can match at most 1 gold concept (Membership Governance), never 3
+            expect(report.MicroConceptMetrics.TruePositives).toBe(1);
+            expect(report.MicroConceptMetrics.FalseNegatives).toBe(2);
+            expect(report.MicroConceptMetrics.Recall).toBe(0.3333);
+            expect(report.MicroConceptMetrics.F1).toBe(0.5);
             expect(report.MicroEdgeMetrics.F1).toBe(0);
         });
 

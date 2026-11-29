@@ -190,25 +190,18 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
             }
         });
 
-        it('keeps one source per decision class initialized to Review and excludes D32 code-only invariants and instance-level publishNonHumanApprovals', () => {
-            expect(byName.get('canon.autonomy.defaultMode')?.fields.Value).toBe('Review');
+        it('removes per-class autonomy settings from application settings (D41 moved them to MJ: Graph Decision Classes) and excludes D32/D31 instance-level keys', () => {
+            expect(byName.has('canon.autonomy.defaultMode')).toBe(false);
             expect(byName.has('canon.autonomy.classes')).toBe(false);
             expect(byName.has('canon.autonomy.publishNonHumanApprovals')).toBe(false);
+            expect(byName.has('canon.memory.pendingNoteRoutingEnabled')).toBe(false);
 
-            for (const conceptType of ['Policy', 'Metric', 'Process', 'Role', 'Domain', 'Term', 'Custom']) {
-                expect(byName.get(`canon.autonomy.class.concept.${conceptType}`)?.fields.Value, conceptType).toBe('Review');
-            }
-
-            const expectedProposalTypes = MJAIAgentLearningCycleProposalSchema.shape.ProposalType.options.map(
-                (opt) => opt.value,
-            );
-            for (const proposalType of expectedProposalTypes) {
-                const normalizedKey = `canon.autonomy.class.proposal.${proposalType.replace(/\s+/g, '')}`;
-                expect(byName.get(normalizedKey)?.fields.Value, normalizedKey).toBe('Review');
+            for (const s of settings) {
+                expect(s.fields.Name.startsWith('canon.autonomy.class.'), `D41 forbids ${s.fields.Name} in Application Settings`).toBe(false);
             }
         });
 
-        it("keeps every 'What ships switched off' control explicitly false", () => {
+        it("keeps every 'What ships switched off' capability switch explicitly false", () => {
             const switchedOffFlags = [
                 'canon.autonomy.policyApprovalEnabled',
                 'canon.autonomy.aiReviewerApprovalEnabled',
@@ -217,8 +210,8 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 'canon.autonomy.harnessRefinerEnabled',
                 'canon.autonomy.contextResolverEnabled',
                 'canon.autonomy.retrospectiveProposalsEnabled',
-                'canon.memory.pendingNoteRoutingEnabled',
             ];
+            expect(settings).toHaveLength(switchedOffFlags.length);
             for (const key of switchedOffFlags) {
                 const entry = byName.get(key);
                 expect(entry, `missing switched-off flag ${key}`).toBeDefined();

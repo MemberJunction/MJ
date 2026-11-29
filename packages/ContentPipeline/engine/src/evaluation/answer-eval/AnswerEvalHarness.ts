@@ -6,16 +6,16 @@
  * Canon-ON and Canon-OFF modes, scoring every answer with {@link ScoreQuestionPair}, and
  * aggregating per-graph and corpus-wide Canon lift reports.
  *
- * @module @memberjunction/core-entities/graph/evaluation/answer-eval
+ * @module @memberjunction/content-pipeline
  */
 
 import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
-import { LiveModelWeeklyAnswerDriver } from './AnswerEvalDrivers';
+import { LiveModelWeeklyAnswerDriver } from './AnswerEvalDrivers.js';
 import {
     BuildAnswerEvalRunReport,
     ResolveAnswerEvalScorerOptions,
     ScoreQuestionPair,
-} from './AnswerEvalScorer';
+} from './AnswerEvalScorer.js';
 import type {
     AnswerEvalCorpus,
     AnswerEvalQuestion,
@@ -24,8 +24,8 @@ import type {
     IAnswerEvaluationDriver,
     PerGraphAnswerEvalSet,
     QuestionPairScoreReport,
-} from './AnswerEvalTypes';
-import { ValidateAnswerEvalSet } from './UserCorrectionIngestor';
+} from './AnswerEvalTypes.js';
+import { ValidateAnswerEvalSet } from './UserCorrectionIngestor.js';
 
 /** Default concurrency used when a driver does not declare a stricter concurrency limit. */
 const DEFAULT_HARNESS_CONCURRENCY = 4; // Keeps deterministic async runs fast without unbounded Promise.all fan-out

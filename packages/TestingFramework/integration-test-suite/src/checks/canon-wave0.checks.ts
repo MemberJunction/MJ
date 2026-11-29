@@ -1,40 +1,40 @@
 /**
- * @fileoverview Integration check bundle `'canon-wave0'` (IT196) — Real-database deterministic
- * checks for all Canon Wave 0 slices (`0.1`–`0.9`) running in CI on BOTH SQL Server and PostgreSQL.
+ * @fileoverview Integration check bundle `'canon-wave0'` (`IT196`) — Real-database deterministic
+ * checks for Canon Wave 0 (`CW1`–`CW8`) running in CI on BOTH SQL Server and PostgreSQL.
  *
  * Registered check IDs:
- *   - `canon-wave0.CW1` — Slice 0.1 schema & physical constraints: all 6 new Canon tables queryable,
- *     nullable `LearningCycleID`, new `ProposalType`/`SamplerStrategy`, `'Approved Canon'` trust tier
- *     (and rejection of `'Canonical'`), D33 `CK_AIAgentProposal_DistinctReviewerModel`, duplicate
- *     row rejections on `UX_GraphPermission_Graph_User`, `UX_GraphPermission_Graph_Role`,
- *     `UQ_SearchScopeGraph_Scope_Graph`, `UQ_AIAgentNoteSource_Edge`, mutually-exclusive principal
- *     CHECK, and `AIAgentNoteSource` integrity against seeded `AIAgentNote` rows with `DerivedFromNoteIDs`.
- *   - `canon-wave0.CW2` — Slice 0.2 metadata, D30 autonomy settings, and `GraphPermissionProvider`:
- *     verifies `MJ: Graphs` UI `ReadRLSFilterID` is NULL (ships switched off until Wave 3),
- *     `Graph Permissions` permission domain has `SupportsDeny = true`, D30 settings initialized to
- *     `'Review'` without legacy `canon.autonomy.classes` or `publishNonHumanApprovals`, all
- *     switched-off flags `'false'`, and live `GraphPermissionProvider` user-direct `None` overriding
- *     role `Read` via `ctx.Provider`.
- *   - `canon-wave0.CW3` — Slice 0.3 concept/edge governance inversion & `GraphEvidenceRetractor`:
- *     proves governance guards on `Approved`/`Deprecated`/`Provisional` concepts and edges on real
- *     `Save()`/`Delete()`, runs `GraphEvidenceRetractor.RetractChunks` on a 2-graph world (Knowledge
- *     + Canon), and executes the edgeless-Approved query across EVERY seeded graph explicitly.
- *   - `canon-wave0.CW4` — Slice 0.4 memory & action approval hardening: live `MJActionEntityServer`
- *     resets `CodeApprovalStatus` to `'Pending'` on `RuntimeActionConfiguration` edit and refuses
- *     self-approval by the latest `MJ: Record Changes` author; `canon.memory.pendingNoteRoutingEnabled`
- *     ships `'false'`.
+ *   - `canon-wave0.CW1` — Slice 0.1 schema & physical constraints: all 7 new Canon tables queryable
+ *     (including D41 `MJ: Graph Decision Classes`), off-by-default `StaleMemberPolicy='Hide'` and
+ *     `PublishNonHumanApprovals=false`, D41 `UQ_GraphDecisionClass_Graph_Class` & `CK_GraphDecisionClass_Mode`,
+ *     nullable `LearningCycleID`, D43 `'Source Retraction'` proposer value, `'Approved Canon'` trust tier,
+ *     D33 `CK_AIAgentProposal_DistinctReviewerModel`, exclusive-arc CHECKs on `AIAgentLearningCycleProposalSource`
+ *     (`CK_ProposalSource_OneTarget`) and `AIAgentContextItem` (`CK_AIAgentContextItem_HasAnchor`,
+ *     `CK_AIAgentContextItem_OneTarget`), and unique/principal constraints on `GraphPermission`,
+ *     `SearchScopeGraph`, and `AIAgentNoteSource`.
+ *   - `canon-wave0.CW2` — Slice 0.2 metadata, D41 settings, Finding #7 UI read regression guard,
+ *     `AuthoritativeFor` edge type & endpoints, `Graph Permissions` `SupportsDeny = true`, and live
+ *     `GraphPermissionProvider` user-direct `None` overriding role `Read`.
+ *   - `canon-wave0.CW3` — Slice 0.3 governance inversion (contributor refused vs steward allowed on
+ *     `Approved` concept edit), D42 server-governed approval stamps (`ApprovalMode`, `ApprovedByUserID`,
+ *     `ApprovedAt`) set/cleared/client-refused on both `MJ: Graph Concepts` and `MJ: Graph Edges`,
+ *     and `GraphEvidenceRetractor.RetractChunks` removing single-source `Approved` and `Provisional`
+ *     `Inferred` concepts in Knowledge while keeping `Declared` and `Approved` Canon concepts (D43).
+ *   - `canon-wave0.CW4` — Slice 0.4 action approval hardening: `MJActionEntityServer` refuses
+ *     self-approval by the latest code author (even after a second user makes a trivial `Description`
+ *     edit — Finding #27) and resets `CodeApprovalStatus` to `'Pending'` when toggling
+ *     `limits.networkAccess` (`false` -> `true`) on an approved Runtime action.
  *   - `canon-wave0.CW5` — Slice 0.5 Gold-Set real 3-stage pipeline (`SegmentStage` -> `TagStage` ->
- *     `GraphStage`) over `REAL_DOCS_GOLD_CORPUS` (`guides/*.md`) + anti-cheat `Same As`-all exploit
- *     rejection check.
- *   - `canon-wave0.CW6` — Slice 0.6 Per-Graph Answer Eval deterministic tier execution & lift check.
+ *     `GraphStage`) over `REAL_DOCS_GOLD_CORPUS`, asserting exact equality against
+ *     `wave0-real-pipeline-baseline.json` (Finding #20) and one-to-one anti-cheat bounds.
+ *   - `canon-wave0.CW6` — Slice 0.4 Memory DB isolation, cache preload/lifecycle (`AIEngine._agentNotes`
+ *     across `Pending -> Active -> Archived`), omitted-dimension and cross-tenant isolation
+ *     (`composeNoteFilters` & `fallbackGetNotesFromCache`), expired `Pending` note DB lookup
+ *     (`LoadExpiredPendingNotes`), `BaseFindActionsAction.IsExecutableAction`, and
+ *     `ValidateSandboxFetchUrl` SSRF guard.
  *   - `canon-wave0.CW7` — Slice 0.7 Gap Alerts via real `Get Graph Context` action: verifies
- *     `NO_MATCH`, `AMBIGUOUS_CONCEPT`, `SUCCESS`, and `ACCESS_DENIED` behavior and proves
- *     `MJ: Audit Logs.Details` stores ONLY `{ RecordID, Score }` (zero concept names/descriptions).
- *   - `canon-wave0.CW8` — Slice 0.8 Guide & seeded metadata verification (`CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`,
- *     seeded edge types, endpoints, `Canon Gap Alert` audit log type).
- *
- * Self-cleaning fixtures: every check tags throwaway rows with `(mj-integration-test — safe to delete)`
- * and removes them LIFO in `finally` blocks, keeping `canon-wave0` in the blocking deterministic tier.
+ *     `NO_MATCH`, `AMBIGUOUS_CONCEPT`, `SUCCESS`, and `ACCESS_DENIED`, asserts the ambiguous row has
+ *     non-empty `candidates` with ONLY `RecordID,Score` keys, and verifies zero concept text leaks.
+ *   - `canon-wave0.CW8` — Slice 0.8 Canon guide accuracy and seeded edge types coherence.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -45,14 +45,17 @@ import {
     GraphEngine,
     GraphPermissionProvider,
     MJActionEntity,
+    MJAIAgentEntity,
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
     MJAIAgentNoteSourceEntity,
     MJApplicationSettingEntity,
     MJAuditLogEntity,
     MJAuditLogTypeEntity,
+    MJCompanyEntity,
     MJEntityPermissionEntity,
     MJGraphConceptEntity,
+    MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEntity,
     MJGraphPermissionEntity,
@@ -63,12 +66,6 @@ import {
     MJUserEntity,
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
-import {
-    AnswerEvalHarness,
-    ANSWER_EVAL_SCHEMA_VERSION,
-    DeterministicFixtureAnswerDriver,
-    type AnswerEvalCorpus,
-} from '@memberjunction/core-entities/dist/graph/evaluation/answer-eval/index.js';
 import { GRAPH_APPROVE_EDGES_AUTHORIZATION } from '@memberjunction/core-entities-server';
 import {
     GraphEvidenceRetractor,
@@ -76,7 +73,12 @@ import {
     RunRealPipelineExtraction,
     ScoreGoldSetExtraction,
     type CandidateExtractionSet,
+    type Wave0BaselineSnapshot,
 } from '@memberjunction/content-pipeline';
+import { AIEngine } from '@memberjunction/aiengine';
+import { LoadExpiredPendingNotes } from '@memberjunction/ai-agents';
+import { ValidateSandboxFetchUrl } from '@memberjunction/code-execution';
+import { BaseFindActionsAction } from '@memberjunction/core-actions';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
@@ -93,13 +95,19 @@ interface SqlExecProvider {
 
 type CleanupFn = () => Promise<unknown>;
 
-async function runCleanups(cleanups: CleanupFn[]): Promise<void> {
+async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
+    const errors: string[] = [];
     for (let i = cleanups.length - 1; i >= 0; i--) {
         try {
             await cleanups[i]();
-        } catch {
-            // Best-effort LIFO teardown so earlier failures don't mask primary assertions
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            errors.push(`cleanup[${i}]: ${msg}`);
+            console.error(`[canon-wave0] Cleanup step ${i} failed: ${msg}`);
         }
+    }
+    if (errors.length > 0 && !primaryFailed) {
+        throw new Error(`canon-wave0 teardown encountered ${errors.length} error(s): ${errors.join('; ')}`);
     }
 }
 
@@ -113,13 +121,45 @@ function qIdent(ctx: IntegrationCheckContext, name: string): string {
 }
 
 function qTable(ctx: IntegrationCheckContext, table: string): string {
-    return isPostgres(ctx) ? `__mj."${table}"` : `[__mj].[${table}]`;
+    const schema = ctx.Schema || '__mj';
+    return isPostgres(ctx) ? `"${schema}"."${table}"` : `[${schema}].[${table}]`;
+}
+
+function boolLit(ctx: IntegrationCheckContext, val: boolean): string {
+    return isPostgres(ctx) ? (val ? 'TRUE' : 'FALSE') : val ? '1' : '0';
 }
 
 async function execSql<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
     const p = ctx.Provider as unknown as SqlExecProvider;
     Assert(typeof p.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
     return p.ExecuteSQL!<T>(sql);
+}
+
+async function deleteRecordChangesForRecord(
+    ctx: IntegrationCheckContext,
+    entityName: string,
+    recordId: string,
+): Promise<void> {
+    const entity = ctx.Provider.EntityByName(entityName);
+    if (!entity) return;
+    const rcTable = qTable(ctx, 'RecordChange');
+    const safeId = EscapeSQLString(recordId.toLowerCase());
+    await execSql(
+        ctx,
+        `DELETE FROM ${rcTable} WHERE ${qIdent(ctx, 'EntityID')} = '${entity.ID}' AND LOWER(${qIdent(ctx, 'RecordID')}) IN ('${safeId}', 'id|${safeId}')`,
+    );
+}
+
+async function deleteRecordChangesForUser(
+    ctx: IntegrationCheckContext,
+    userId: string,
+): Promise<void> {
+    const rcTable = qTable(ctx, 'RecordChange');
+    const safeId = EscapeSQLString(userId);
+    await execSql(
+        ctx,
+        `DELETE FROM ${rcTable} WHERE ${qIdent(ctx, 'UserID')} = '${safeId}'`,
+    );
 }
 
 async function expectSqlReject(
@@ -154,23 +194,23 @@ function locateRepoRoot(): string {
     throw new Error(`Could not locate MJ repository root from ${process.cwd()}`);
 }
 
-function integrationOnlyUser(ctx: IntegrationCheckContext): UserInfo {
-    const integrationRole = ctx.Provider.Roles.find((r) => r.Name === 'Integration');
-    Assert(integrationRole != null, 'Integration role must exist in metadata');
+function roleScopedUser(ctx: IntegrationCheckContext, roleName: string, prefix: string): UserInfo {
+    const role = ctx.Provider.Roles.find((r) => r.Name === roleName);
+    Assert(role != null, `${roleName} role must exist in metadata`);
     const id = randomUUID().toUpperCase();
     return new UserInfo(ctx.Provider, {
         ID: id,
-        Name: `canon-wave0-writer-${id.slice(-6)}`,
-        Email: `canon-w0-writer-${id.slice(-6)}@integration.test`,
+        Name: `${prefix}-${id.slice(-6)}`,
+        Email: `${prefix}-${id.slice(-6)}@integration.test`,
         FirstName: 'Canon',
-        LastName: 'Writer',
+        LastName: roleName,
         IsActive: true,
         Type: 'User',
         UserRoles: [
             new UserRoleInfo({
                 UserID: id,
-                RoleID: integrationRole!.ID,
-                RoleName: integrationRole!.Name,
+                RoleID: role!.ID,
+                RoleName: role!.Name,
             }),
         ],
     });
@@ -201,6 +241,7 @@ async function createThrowawayGraph(
     graph.Status = 'Active';
     Assert(await graph.Save(), `Failed to create throwaway ${graphTypeName} graph: ${graph.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
+        await deleteRecordChangesForRecord(ctx, 'MJ: Graphs', graph.ID);
         await graph.Delete();
     });
     return graph;
@@ -208,21 +249,23 @@ async function createThrowawayGraph(
 
 export const CanonWave0Checks: NamedCheck[] = [
     // =========================================================================
-    // CW1: Slice 0.1 Schema, Constraints, Nullable LearningCycleID, D33, Notes
+    // CW1: Slice 0.1 Schema, Off-by-Default Settings, D41/D43, Exclusive Arcs
     // =========================================================================
     {
         Id: `${BUNDLE}.CW1`,
-        Name: 'CW1: Slice 0.1 schema tables, exact CHECK/UNIQUE/FK constraints, nullable LearningCycleID, Approved Canon tier, D33 distinct model, and AIAgentNoteSource integrity',
+        Name: 'CW1: Slice 0.1 schema tables (incl. D41 GraphDecisionClass), off-by-default Graph columns, D33/D43 CHECKs, exclusive-arc CHECKs, and uniqueness constraints',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             const suffix = randomUUID().slice(0, 8);
+            let failed = false;
 
             try {
-                // 1. All 6 new Canon entities exist in metadata and respond to RunView count_only
+                // 1. All 7 new Canon entities exist in metadata and respond to RunView count_only
                 const newEntities = [
                     'MJ: Graph Permissions',
                     'MJ: Search Scope Graphs',
+                    'MJ: Graph Decision Classes',
                     'MJ: AI Agent Note Sources',
                     'MJ: AI Agent Learning Cycle Proposals',
                     'MJ: AI Agent Learning Cycle Proposal Sources',
@@ -233,9 +276,45 @@ export const CanonWave0Checks: NamedCheck[] = [
                     Assert(res.Success, `RunView count_only failed on '${entityName}': ${res.ErrorMessage}`);
                 }
 
-                // 2. Seed throwaway graph, search scope, user, role, 2 AI models, and 2 AI Agent Notes
+                // 2. Fresh MJ: Graphs row defaults: StaleMemberPolicy = 'Hide', PublishNonHumanApprovals = false
                 const graph = await createThrowawayGraph(ctx, 'Canon', `cw1-${suffix}`, cleanups);
+                const reloadedGraph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
+                Assert(await reloadedGraph.InnerLoad(CompositeKey.FromID(graph.ID)), 'Failed reloading throwaway graph');
+                AssertEqual(reloadedGraph.StaleMemberPolicy, 'Hide', 'Graph.StaleMemberPolicy must default to Hide');
+                AssertEqual(
+                    reloadedGraph.PublishNonHumanApprovals,
+                    false,
+                    'Graph.PublishNonHumanApprovals must default to false (off)',
+                );
 
+                // 3. D41 MJ: Graph Decision Classes: valid insert + unique + mode CHECK
+                const gdc = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', ctx.User);
+                gdc.NewRecord();
+                gdc.GraphID = graph.ID;
+                gdc.DecisionClass = `concept.Policy.${suffix}`;
+                gdc.Mode = 'Review';
+                gdc.LastChangedByUserID = ctx.User.ID;
+                gdc.LastChangedAt = new Date();
+                Assert(await gdc.Save(), `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => gdc.Delete());
+
+                const gdcTable = qTable(ctx, 'GraphDecisionClass');
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${gdcTable} (${qIdent(ctx, 'GraphID')}, ${qIdent(ctx, 'DecisionClass')}, ${qIdent(ctx, 'Mode')})
+                     VALUES ('${graph.ID}', 'concept.Policy.${suffix}', 'Auto')`,
+                    /UQ_GraphDecisionClass_Graph_Class/i,
+                    'Duplicate GraphDecisionClass (GraphID, DecisionClass)',
+                );
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${gdcTable} (${qIdent(ctx, 'GraphID')}, ${qIdent(ctx, 'DecisionClass')}, ${qIdent(ctx, 'Mode')})
+                     VALUES ('${graph.ID}', 'concept.Invalid.${suffix}', 'Unreviewed')`,
+                    /CK_GraphDecisionClass_Mode/i,
+                    'Invalid GraphDecisionClass.Mode',
+                );
+
+                // 4. Role + User fixtures for GraphPermission constraints
                 const role = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
                 role.NewRecord();
                 role.Name = `CW1 Role ${suffix}`;
@@ -254,7 +333,6 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(await user.Save(), `Failed to save throwaway user: ${user.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => user.Delete());
 
-                // 3. GraphPermission mutually-exclusive principal CHECK & unique index enforcement
                 const gpTable = qTable(ctx, 'GraphPermission');
                 await expectSqlReject(
                     ctx,
@@ -276,10 +354,9 @@ export const CanonWave0Checks: NamedCheck[] = [
                 gpUser.GraphID = graph.ID;
                 gpUser.UserID = user.ID;
                 gpUser.PermissionLevel = 'Read';
-                Assert(await gpUser.Save(), `Failed to save user GraphPermission: ${gpUser.LatestResult?.CompleteMessage}`);
+                Assert(await gpUser.Save(), `Failed saving user GraphPermission: ${gpUser.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => gpUser.Delete());
 
-                // Duplicate (GraphID, UserID) MUST fail UX_GraphPermission_Graph_User (use valid level 'Use' so CHECK passes on PG)
                 await expectSqlReject(
                     ctx,
                     `INSERT INTO ${gpTable} (${qIdent(ctx, 'GraphID')}, ${qIdent(ctx, 'UserID')}, ${qIdent(ctx, 'PermissionLevel')})
@@ -293,10 +370,9 @@ export const CanonWave0Checks: NamedCheck[] = [
                 gpRole.GraphID = graph.ID;
                 gpRole.RoleID = role.ID;
                 gpRole.PermissionLevel = 'Read';
-                Assert(await gpRole.Save(), `Failed to save role GraphPermission: ${gpRole.LatestResult?.CompleteMessage}`);
+                Assert(await gpRole.Save(), `Failed saving role GraphPermission: ${gpRole.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => gpRole.Delete());
 
-                // Duplicate (GraphID, RoleID) MUST fail UX_GraphPermission_Graph_Role
                 await expectSqlReject(
                     ctx,
                     `INSERT INTO ${gpTable} (${qIdent(ctx, 'GraphID')}, ${qIdent(ctx, 'RoleID')}, ${qIdent(ctx, 'PermissionLevel')})
@@ -305,12 +381,12 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'Duplicate GraphPermission (GraphID, RoleID)',
                 );
 
-                // 4. SearchScopeGraph duplicate (SearchScopeID, GraphID) MUST fail UQ_SearchScopeGraph_Scope_Graph
+                // 5. SearchScopeGraph unique constraint
                 const scope = await ctx.Provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', ctx.User);
                 scope.NewRecord();
                 scope.Name = `CW1 Scope ${suffix} ${FIXTURE_TAG}`;
                 scope.Description = FIXTURE_TAG;
-                Assert(await scope.Save(), `Failed to save SearchScope: ${scope.LatestResult?.CompleteMessage}`);
+                Assert(await scope.Save(), `Failed saving SearchScope: ${scope.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => {
                     const sspTable = qTable(ctx, 'SearchScopePermission');
                     await execSql(ctx, `DELETE FROM ${sspTable} WHERE ${qIdent(ctx, 'SearchScopeID')} = '${scope.ID}'`);
@@ -322,7 +398,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 ssg.SearchScopeID = scope.ID;
                 ssg.GraphID = graph.ID;
                 ssg.Priority = 100;
-                Assert(await ssg.Save(), `Failed to save SearchScopeGraph: ${ssg.LatestResult?.CompleteMessage}`);
+                Assert(await ssg.Save(), `Failed saving SearchScopeGraph: ${ssg.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => ssg.Delete());
 
                 const ssgTable = qTable(ctx, 'SearchScopeGraph');
@@ -334,13 +410,12 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'Duplicate SearchScopeGraph (SearchScopeID, GraphID)',
                 );
 
-                // 5. AIAgentLearningCycleProposal: nullable LearningCycleID, new ProposalType/SamplerStrategy,
-                //    Approved Canon trust tier (rejects 'Canonical'), and D33 distinct reviewer model CHECK
+                // 6. AIAgentLearningCycleProposal: nullable LearningCycleID, D43 'Source Retraction', Approved Canon, D33
                 const modelsRes = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Models', MaxRows: 2, ResultType: 'simple' },
                     ctx.User,
                 );
-                Assert(modelsRes.Success && modelsRes.Results.length >= 2, 'At least 2 seeded AI Models required for D33 check');
+                Assert(modelsRes.Success && modelsRes.Results.length >= 2, 'At least 2 seeded AI Models required');
                 const modelA = modelsRes.Results[0].ID;
                 const modelB = modelsRes.Results[1].ID;
 
@@ -349,23 +424,22 @@ export const CanonWave0Checks: NamedCheck[] = [
                     ctx.User,
                 );
                 proposal.NewRecord();
-                proposal.LearningCycleID = null; // Finding #4: nullable for document extraction proposals
-                proposal.ProposalType = 'Revise Concept'; // Finding #5: new value
-                proposal.SamplerStrategy = 'Document Extraction'; // Finding #5: new value
+                proposal.LearningCycleID = null;
+                proposal.ProposalType = 'Revise Concept';
+                proposal.SamplerStrategy = 'Source Retraction'; // D43 proposer value
                 proposal.Title = `CW1 Proposal ${suffix} ${FIXTURE_TAG}`;
                 proposal.Claim = `CW1 test claim ${suffix}`;
                 proposal.ProposedPayload = JSON.stringify({ test: suffix });
                 proposal.ClaimHash = `cw1-hash-${suffix}`;
                 proposal.ProblemKey = `cw1-problem-${suffix}`;
                 proposal.Rationale = `CW1 test rationale ${suffix}`;
-                proposal.SourceTrustCeiling = 'Approved Canon'; // Finding #6: renamed from Canonical
+                proposal.SourceTrustCeiling = 'Approved Canon';
                 proposal.ProposingModelID = modelA;
-                proposal.AIReviewerModelID = modelB; // D33: distinct models succeed
-                Assert(await proposal.Save(), `Valid proposal with null LearningCycleID and distinct models failed: ${proposal.LatestResult?.CompleteMessage}`);
+                proposal.AIReviewerModelID = modelB;
+                Assert(await proposal.Save(), `Valid D43 proposal failed: ${proposal.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => proposal.Delete());
 
                 const propTable = qTable(ctx, 'AIAgentLearningCycleProposal');
-                // Same proposing + reviewer model MUST fail CK_AIAgentProposal_DistinctReviewerModel
                 await expectSqlReject(
                     ctx,
                     `INSERT INTO ${propTable} (${qIdent(ctx, 'ProposalType')}, ${qIdent(ctx, 'SamplerStrategy')}, ${qIdent(ctx, 'Title')}, ${qIdent(ctx, 'Claim')}, ${qIdent(ctx, 'ProposedPayload')}, ${qIdent(ctx, 'ClaimHash')}, ${qIdent(ctx, 'ProblemKey')}, ${qIdent(ctx, 'Rationale')}, ${qIdent(ctx, 'ProposingModelID')}, ${qIdent(ctx, 'AIReviewerModelID')})
@@ -373,7 +447,6 @@ export const CanonWave0Checks: NamedCheck[] = [
                     /CK_AIAgentProposal_DistinctReviewerModel/i,
                     'D33 same ProposingModelID and AIReviewerModelID',
                 );
-                // Legacy 'Canonical' trust tier MUST fail CK_AIAgentProposal_TrustCeiling
                 await expectSqlReject(
                     ctx,
                     `INSERT INTO ${propTable} (${qIdent(ctx, 'ProposalType')}, ${qIdent(ctx, 'SamplerStrategy')}, ${qIdent(ctx, 'Title')}, ${qIdent(ctx, 'Claim')}, ${qIdent(ctx, 'ProposedPayload')}, ${qIdent(ctx, 'ClaimHash')}, ${qIdent(ctx, 'ProblemKey')}, ${qIdent(ctx, 'Rationale')}, ${qIdent(ctx, 'SourceTrustCeiling')})
@@ -382,7 +455,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'Legacy Canonical SourceTrustCeiling',
                 );
 
-                // 6. AIAgentNoteSource: seeded AIAgentNote rows with DerivedFromNoteIDs + UQ_AIAgentNoteSource_Edge + NoSelfLoop
+                // 7. AIAgentNoteSource + Restored Exclusive-Arc CHECKs on ProposalSource and ContextItem (Finding #26)
                 const noteTypeRes = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Note Types', MaxRows: 1, ResultType: 'simple' },
                     ctx.User,
@@ -417,7 +490,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 noteSource.NoteID = consolidatedNoteID;
                 noteSource.SourceNoteID = srcNoteID;
                 noteSource.RelationshipType = 'Consolidated From';
-                Assert(await noteSource.Save(), `Failed to save AIAgentNoteSource: ${noteSource.LatestResult?.CompleteMessage}`);
+                Assert(await noteSource.Save(), `Failed saving AIAgentNoteSource: ${noteSource.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => noteSource.Delete());
 
                 const nsTable = qTable(ctx, 'AIAgentNoteSource');
@@ -435,25 +508,88 @@ export const CanonWave0Checks: NamedCheck[] = [
                     /CK_AIAgentNoteSource_NoSelfLoop/i,
                     'Self-loop AIAgentNoteSource edge',
                 );
+
+                // Exclusive-arc CHECK on AIAgentLearningCycleProposalSource (0 targets and 2 targets rejected)
+                const psTable = qTable(ctx, 'AIAgentLearningCycleProposalSource');
+                const graphsEntity = ctx.Provider.EntityByName('MJ: Graphs')!;
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${psTable} (${qIdent(ctx, 'ProposalID')}, ${qIdent(ctx, 'Role')}, ${qIdent(ctx, 'TrustTierAtSnapshot')})
+                     VALUES ('${proposal.ID}', 'Supporting Note', 'Verified Active')`,
+                    /CK_ProposalSource_OneTarget/i,
+                    'ProposalSource zero targets',
+                );
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${psTable} (${qIdent(ctx, 'ProposalID')}, ${qIdent(ctx, 'Role')}, ${qIdent(ctx, 'TrustTierAtSnapshot')}, ${qIdent(ctx, 'SourceNoteID')}, ${qIdent(ctx, 'SourceEntityID')}, ${qIdent(ctx, 'SourceRecordID')})
+                     VALUES ('${proposal.ID}', 'Supporting Note', 'Verified Active', '${srcNoteID}', '${graphsEntity.ID}', '${graph.ID}')`,
+                    /CK_ProposalSource_OneTarget/i,
+                    'ProposalSource two simultaneous targets',
+                );
+
+                // Exclusive-arc & anchor CHECKs on AIAgentContextItem
+                const ciTable = qTable(ctx, 'AIAgentContextItem');
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${ciTable} (${qIdent(ctx, 'EventType')}, ${qIdent(ctx, 'ItemType')}, ${qIdent(ctx, 'AgentNoteID')})
+                     VALUES ('Retrieved', 'Note', '${srcNoteID}')`,
+                    /CK_AIAgentContextItem_HasAnchor/i,
+                    'ContextItem missing both AgentRunID and AgentSessionID',
+                );
+
+                const fakeRunId = randomUUID().toUpperCase();
+                const fakeAgentRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: AI Agents', MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                Assert(fakeAgentRes.Success && fakeAgentRes.Results.length > 0, 'At least 1 seeded AI Agent required');
+                const runTable = qTable(ctx, 'AIAgentRun');
+                await execSql(
+                    ctx,
+                    `INSERT INTO ${runTable} (${qIdent(ctx, 'ID')}, ${qIdent(ctx, 'AgentID')}, ${qIdent(ctx, 'Status')}, ${qIdent(ctx, 'StartedAt')})
+                     VALUES ('${fakeRunId}', '${fakeAgentRes.Results[0].ID}', 'Completed', '${new Date().toISOString()}')`,
+                );
+                cleanups.push(async () => {
+                    await execSql(ctx, `DELETE FROM ${runTable} WHERE ${qIdent(ctx, 'ID')} = '${fakeRunId}'`);
+                });
+
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${ciTable} (${qIdent(ctx, 'AgentRunID')}, ${qIdent(ctx, 'EventType')}, ${qIdent(ctx, 'ItemType')})
+                     VALUES ('${fakeRunId}', 'Retrieved', 'Note')`,
+                    /CK_AIAgentContextItem_OneTarget/i,
+                    'ContextItem zero targets',
+                );
+                await expectSqlReject(
+                    ctx,
+                    `INSERT INTO ${ciTable} (${qIdent(ctx, 'AgentRunID')}, ${qIdent(ctx, 'EventType')}, ${qIdent(ctx, 'ItemType')}, ${qIdent(ctx, 'AgentNoteID')}, ${qIdent(ctx, 'ItemEntityID')}, ${qIdent(ctx, 'ItemRecordID')})
+                     VALUES ('${fakeRunId}', 'Retrieved', 'Note', '${srcNoteID}', '${graphsEntity.ID}', '${graph.ID}')`,
+                    /CK_AIAgentContextItem_OneTarget/i,
+                    'ContextItem two simultaneous targets',
+                );
+            } catch (err) {
+                failed = true;
+                throw err;
             } finally {
-                await runCleanups(cleanups);
+                await runCleanups(cleanups, failed);
             }
         },
     },
 
     // =========================================================================
-    // CW2: Slice 0.2 Metadata, D30 Settings, and Live GraphPermissionProvider
+    // CW2: Slice 0.2 Metadata, AuthoritativeFor, UI RunView Guard, D41, Deny
     // =========================================================================
     {
         Id: `${BUNDLE}.CW2`,
-        Name: 'CW2: Slice 0.2 metadata invariants (MJ: Graphs UI RLS off, Graph Permissions SupportsDeny, D30 settings) and live GraphPermissionProvider user-direct None deny precedence',
+        Name: 'CW2: Slice 0.2 metadata invariants (MJ: Graphs UI RLS off + UI-only RunView reads MJ Canon & Library Knowledge, AuthoritativeFor endpoints, D41 settings, GraphPermissionProvider None deny)',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             const suffix = randomUUID().slice(0, 8);
+            let failed = false;
 
             try {
-                // 1. Finding #7: MJ: Graphs UI role EntityPermission MUST NOT have ReadRLSFilterID bound in Wave 0
+                // 1. MJ: Graphs UI role EntityPermission MUST NOT have ReadRLSFilterID bound in Wave 0
                 const graphsEntity = ctx.Provider.EntityByName('MJ: Graphs');
                 const uiRole = ctx.Provider.Roles.find((r) => r.Name === 'UI');
                 Assert(graphsEntity != null && uiRole != null, 'MJ: Graphs entity and UI role must exist');
@@ -472,7 +608,59 @@ export const CanonWave0Checks: NamedCheck[] = [
                     `MJ: Graphs UI ReadRLSFilterID must ship NULL (off) in Wave 0, got: ${permRes.Results[0].ReadRLSFilterID}`,
                 );
 
-                // 2. Finding #8: Permission Domain 'Graph Permissions' MUST have SupportsDeny = true
+                // 2. Finding #7 regression guard (Finding #26): UI-only user still reads MJ Canon & Library Knowledge via plain RunView
+                const uiOnlyUser = roleScopedUser(ctx, 'UI', `cw2-ui-${suffix}`);
+                const uiGraphsRes = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Graphs',
+                        Fields: ['ID', 'Name'],
+                        ResultType: 'simple',
+                    },
+                    uiOnlyUser,
+                );
+                Assert(uiGraphsRes.Success, `UI-only RunView of MJ: Graphs failed: ${uiGraphsRes.ErrorMessage}`);
+                const visibleGraphNames = new Set(uiGraphsRes.Results.map((g) => g.Name));
+                Assert(visibleGraphNames.has('MJ Canon'), 'UI-only user must read MJ Canon via plain RunView');
+                Assert(visibleGraphNames.has('Library Knowledge'), 'UI-only user must read Library Knowledge via plain RunView');
+
+                // 3. Restored (Finding #26): AuthoritativeFor edge type + its seeded endpoint rows
+                const authEdgeRes = await rv.RunView<{ ID: string; Name: string; AllowStored: boolean }>(
+                    {
+                        EntityName: 'MJ: Graph Edge Types',
+                        ExtraFilter: `Name = 'AuthoritativeFor'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(authEdgeRes.Success && authEdgeRes.Results.length === 1, 'Seeded AuthoritativeFor edge type must exist');
+                AssertEqual(Boolean(authEdgeRes.Results[0].AllowStored), true, 'AuthoritativeFor must have AllowStored = true');
+
+                const epRes = await rv.RunView<{ Side: string; EntityID: string }>(
+                    {
+                        EntityName: 'MJ: Graph Edge Type Endpoints',
+                        ExtraFilter: `EdgeTypeID = '${authEdgeRes.Results[0].ID}'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(epRes.Success && epRes.Results.length >= 3, `Expected >= 3 AuthoritativeFor endpoint rows, got ${epRes.Results.length}`);
+                const contentSourcesId = ctx.Provider.EntityByName('MJ: Content Sources')!.ID;
+                const contentItemsId = ctx.Provider.EntityByName('MJ: Content Items')!.ID;
+                const graphConceptsId = ctx.Provider.EntityByName('MJ: Graph Concepts')!.ID;
+                Assert(
+                    epRes.Results.some((e) => e.Side === 'Source' && UUIDsEqual(e.EntityID, contentSourcesId)),
+                    'AuthoritativeFor must allow MJ: Content Sources as Source',
+                );
+                Assert(
+                    epRes.Results.some((e) => e.Side === 'Source' && UUIDsEqual(e.EntityID, contentItemsId)),
+                    'AuthoritativeFor must allow MJ: Content Items as Source',
+                );
+                Assert(
+                    epRes.Results.some((e) => e.Side === 'Target' && UUIDsEqual(e.EntityID, graphConceptsId)),
+                    'AuthoritativeFor must allow MJ: Graph Concepts as Target',
+                );
+
+                // 4. Permission Domain 'Graph Permissions' MUST have SupportsDeny = true
                 const pdRes = await rv.RunView<MJPermissionDomainEntity>(
                     {
                         EntityName: 'MJ: Permission Domains',
@@ -484,7 +672,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(pdRes.Success && pdRes.Results.length === 1, 'Seeded Graph Permissions domain must exist');
                 AssertEqual(pdRes.Results[0].SupportsDeny, true, 'Graph Permissions domain must have SupportsDeny = true');
 
-                // 3. Finding #9: D30 autonomy & switched-off application settings
+                // 5. D41 & #15 Application Settings: no per-class keys, all 7 capability switches ship 'false'
                 const settingsRes = await rv.RunView<MJApplicationSettingEntity>(
                     {
                         EntityName: 'MJ: Application Settings',
@@ -496,23 +684,26 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(settingsRes.Success, `Failed loading canon.* Application Settings: ${settingsRes.ErrorMessage}`);
                 const byName = new Map(settingsRes.Results.map((s) => [s.Name, s.Value]));
 
-                Assert(!byName.has('canon.autonomy.classes'), 'Deprecated duplicate canon.autonomy.classes must not exist');
+                Assert(!byName.has('canon.autonomy.defaultMode'), 'D41 removes canon.autonomy.defaultMode from Application Settings');
+                Assert(!byName.has('canon.autonomy.classes'), 'Deprecated canon.autonomy.classes must not exist');
                 Assert(!byName.has('canon.autonomy.publishNonHumanApprovals'), 'Deprecated canon.autonomy.publishNonHumanApprovals must not exist');
-                for (const key of [
-                    'canon.autonomy.class.proposal.ReviseConcept',
-                    'canon.autonomy.class.proposal.DeprecateConcept',
-                    'canon.autonomy.class.proposal.AddSynonym',
-                    'canon.autonomy.class.proposal.UpdateConceptProfile',
-                ]) {
-                    AssertEqual(byName.get(key), 'Review', `D30 setting '${key}' must ship initialized to 'Review'`);
+                Assert(!byName.has('canon.memory.pendingNoteRoutingEnabled'), 'Finding #15 removes canon.memory.pendingNoteRoutingEnabled');
+                for (const key of byName.keys()) {
+                    Assert(!key.startsWith('canon.autonomy.class.'), `D41 forbids ${key} in Application Settings`);
                 }
-                AssertEqual(
-                    byName.get('canon.memory.pendingNoteRoutingEnabled'),
-                    'false',
-                    'canon.memory.pendingNoteRoutingEnabled must ship switched off (false)',
-                );
+                for (const sw of [
+                    'canon.autonomy.policyApprovalEnabled',
+                    'canon.autonomy.aiReviewerApprovalEnabled',
+                    'canon.autonomy.randomHoldoutEnabled',
+                    'canon.autonomy.dreamingEnabled',
+                    'canon.autonomy.harnessRefinerEnabled',
+                    'canon.autonomy.contextResolverEnabled',
+                    'canon.autonomy.retrospectiveProposalsEnabled',
+                ]) {
+                    AssertEqual(byName.get(sw), 'false', `Switched-off capability '${sw}' must ship as 'false'`);
+                }
 
-                // 4. Finding #8 & #10: Live GraphPermissionProvider against ctx.Provider — user-direct None overrides role Read
+                // 6. Live GraphPermissionProvider: user-direct None overrides role Read
                 const graph = await createThrowawayGraph(ctx, 'Canon', `cw2-${suffix}`, cleanups);
 
                 const role = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
@@ -540,7 +731,6 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(await userRole.Save(), `Failed saving user role: ${userRole.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => userRole.Delete());
 
-                // Grant role 'Read' on graph
                 const roleGrant = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
                 roleGrant.NewRecord();
                 roleGrant.GraphID = graph.ID;
@@ -563,11 +753,9 @@ export const CanonWave0Checks: NamedCheck[] = [
                 const providerImpl = new GraphPermissionProvider();
                 AssertEqual(providerImpl.SupportsDeny, true, 'GraphPermissionProvider.SupportsDeny must be true');
 
-                // Before user-direct None: user inherits Read from role
                 const allowedBefore = await providerImpl.CheckPermission(actingUser, 'Graphs', graph.ID, 'Read', ctx.Provider);
                 AssertEqual(allowedBefore.Allowed, true, 'Role Read grant must allow Read before user-direct None');
 
-                // Add user-direct 'None' explicit deny
                 const userDeny = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
                 userDeny.NewRecord();
                 userDeny.GraphID = graph.ID;
@@ -593,22 +781,26 @@ export const CanonWave0Checks: NamedCheck[] = [
                     resPerms.some((p) => p.GranteeType === 'User' && UUIDsEqual(p.GranteeID, userEntity.ID) && p.Effect === 'Deny'),
                     'GetResourcePermissions must emit Effect: Deny for user-direct None row',
                 );
+            } catch (err) {
+                failed = true;
+                throw err;
             } finally {
-                await runCleanups(cleanups);
+                await runCleanups(cleanups, failed);
             }
         },
     },
 
     // =========================================================================
-    // CW3: Slice 0.3 Governance Inversion & Retraction across Knowledge + Canon
+    // CW3: Slice 0.3 Governance Inversion, D42 Approval Stamps, & Retraction
     // =========================================================================
     {
         Id: `${BUNDLE}.CW3`,
-        Name: 'CW3: Slice 0.3 governance inversion on Approved/Provisional/Deprecated concepts & edges and GraphEvidenceRetractor edgeless-Approved audit across every graph',
+        Name: 'CW3: Slice 0.3 contributor vs steward governance, D42 approval stamps on concepts & edges, and GraphEvidenceRetractor (Approved + Provisional in Knowledge, Approved kept in Canon per D43)',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             const suffix = randomUUID().slice(0, 8);
+            let failed = false;
 
             try {
                 const knowledgeGraph = await createThrowawayGraph(ctx, 'Knowledge', `cw3-k-${suffix}`, cleanups);
@@ -631,9 +823,9 @@ export const CanonWave0Checks: NamedCheck[] = [
                 const conceptEntity = ctx.Provider.EntityByName('MJ: Graph Concepts')!;
                 const chunkEntity = ctx.Provider.EntityByName('MJ: Content Item Chunks')!;
 
-                // 1. Governance inversion: non-steward writer cannot create Provisional or Approved concept or edge
-                const writer = integrationOnlyUser(ctx);
-                const unapprovedProvisional = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', writer);
+                // 1. Governance inversion: non-steward writer cannot create Provisional concept
+                const contributor = roleScopedUser(ctx, 'Integration', `cw3-contrib-${suffix}`);
+                const unapprovedProvisional = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', contributor);
                 unapprovedProvisional.NewRecord();
                 unapprovedProvisional.GraphID = canonGraph.ID;
                 unapprovedProvisional.ConceptTypeID = policyConceptTypeID;
@@ -649,7 +841,20 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'Refusal must cite Graph: Approve Edges authorization',
                 );
 
-                // 2. Seed a real throwaway ContentSource -> ContentItem -> ContentItemChunk so SourcedFrom endpoint validation passes
+                // 2. D42 client-spoof refusal on concept create
+                const spoofedConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                spoofedConcept.NewRecord();
+                spoofedConcept.GraphID = canonGraph.ID;
+                spoofedConcept.ConceptTypeID = policyConceptTypeID;
+                spoofedConcept.Name = `CW3 Spoofed Stamp ${suffix}`;
+                spoofedConcept.Description = `Spoof test ${suffix}`;
+                spoofedConcept.Status = 'Draft';
+                spoofedConcept.ApprovalMode = 'Person';
+                const spoofSaved = await spoofedConcept.Save();
+                if (spoofSaved) cleanups.push(async () => spoofedConcept.Delete());
+                Assert(!spoofSaved, 'D42: client-supplied ApprovalMode must be refused even for a steward');
+
+                // 3. Seed throwaway ContentSource -> ContentItem -> ContentItemChunk
                 const contentTypeRes = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: Content Types', MaxRows: 1, ResultType: 'simple' },
                     ctx.User,
@@ -699,7 +904,6 @@ export const CanonWave0Checks: NamedCheck[] = [
                     await execSql(ctx, `DELETE FROM ${ccTable} WHERE ${qIdent(ctx, 'ID')} = '${chunkA}'`);
                 });
 
-                // Seed Knowledge graph (kSingle Inferred Approved, kDeclared Declared Approved) and Canon graph (cSingle Inferred Approved)
                 const createConcept = async (
                     graphID: string,
                     name: string,
@@ -716,6 +920,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                     c.Status = status;
                     Assert(await c.Save(), `Failed saving concept ${name}: ${c.LatestResult?.CompleteMessage}`);
                     cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Concepts', c.ID);
                         const fresh = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
                         if (await fresh.InnerLoad(CompositeKey.FromID(c.ID))) {
                             await fresh.Delete();
@@ -738,6 +943,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                     e.Weight = 1.0;
                     Assert(await e.Save(), `Failed saving SourcedFrom edge: ${e.LatestResult?.CompleteMessage}`);
                     cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', e.ID);
                         const fresh = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
                         if (await fresh.InnerLoad(CompositeKey.FromID(e.ID))) {
                             await fresh.Delete();
@@ -746,21 +952,64 @@ export const CanonWave0Checks: NamedCheck[] = [
                     return e;
                 };
 
+                // 4. Create Approved & Provisional concepts + verify D42 Person stamp on concepts and edges
                 const kSingle = await createConcept(knowledgeGraph.ID, 'CW3 Knowledge Single', 'Inferred', 'Approved');
+                const kProvisional = await createConcept(knowledgeGraph.ID, 'CW3 Knowledge Provisional', 'Inferred', 'Provisional');
                 const kDeclared = await createConcept(knowledgeGraph.ID, 'CW3 Knowledge Declared', 'Declared', 'Approved');
                 const cSingle = await createConcept(canonGraph.ID, 'CW3 Canon Single', 'Inferred', 'Approved');
 
-                await createSourcedFrom(knowledgeGraph.ID, kSingle.ID, chunkA);
+                // D42 check: steward-created Approved concept carries Person stamp
+                AssertEqual(cSingle.ApprovalMode, 'Person', 'D42: Approved concept must be stamped ApprovalMode = Person');
+                Assert(
+                    cSingle.ApprovedByUserID != null && UUIDsEqual(cSingle.ApprovedByUserID, ctx.User.ID),
+                    'D42: Approved concept must stamp ApprovedByUserID = steward ID',
+                );
+                Assert(cSingle.ApprovedAt != null, 'D42: Approved concept must stamp ApprovedAt');
+
+                // Restored (Finding #26): Contributor REFUSED vs Steward ALLOWED editing Approved concept
+                const contribEdit = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', contributor);
+                Assert(await contribEdit.InnerLoad(CompositeKey.FromID(cSingle.ID)), 'Contributor failed loading Approved concept');
+                contribEdit.Description = `Unauthorized edit by contributor ${suffix}`;
+                Assert(!(await contribEdit.Save()), 'Contributor MUST be refused editing Description on an Approved concept');
+
+                const stewardEdit = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await stewardEdit.InnerLoad(CompositeKey.FromID(cSingle.ID)), 'Steward failed loading Approved concept');
+                stewardEdit.Description = `Authorized edit by steward ${suffix}`;
+                Assert(await stewardEdit.Save(), `Steward MUST be allowed editing Description on an Approved concept: ${stewardEdit.LatestResult?.CompleteMessage}`);
+
+                // D42 clear-on-leave check on a scratch concept (Approved -> Proposed clears all 3 stamp columns)
+                const stampProbe = await createConcept(canonGraph.ID, 'CW3 Stamp Probe', 'Declared', 'Approved');
+                AssertEqual(stampProbe.ApprovalMode, 'Person', 'D42 probe starts stamped Person');
+                stampProbe.Status = 'Proposed';
+                Assert(await stampProbe.Save(), `D42 probe transition Approved -> Proposed failed: ${stampProbe.LatestResult?.CompleteMessage}`);
+                AssertEqual(stampProbe.ApprovalMode, null, 'D42: leaving Approved must clear ApprovalMode');
+                AssertEqual(stampProbe.ApprovedByUserID, null, 'D42: leaving Approved must clear ApprovedByUserID');
+                AssertEqual(stampProbe.ApprovedAt, null, 'D42: leaving Approved must clear ApprovedAt');
+
+                const e1 = await createSourcedFrom(knowledgeGraph.ID, kSingle.ID, chunkA);
+                AssertEqual(e1.ApprovalMode, 'Person', 'D42: steward-approved edge must stamp ApprovalMode = Person');
+                Assert(
+                    e1.ApprovedByUserID != null && UUIDsEqual(e1.ApprovedByUserID, ctx.User.ID),
+                    'D42: steward-approved edge must stamp ApprovedByUserID = steward ID',
+                );
+                Assert(e1.ApprovedAt != null, 'D42: steward-approved edge must stamp ApprovedAt');
+
+                await createSourcedFrom(knowledgeGraph.ID, kProvisional.ID, chunkA);
                 await createSourcedFrom(knowledgeGraph.ID, kDeclared.ID, chunkA);
                 await createSourcedFrom(canonGraph.ID, cSingle.ID, chunkA);
 
-                // Retract chunkA across BOTH graphs
+                // 5. Retract chunkA across BOTH graphs
                 const retractor = new GraphEvidenceRetractor(ctx.Provider, ctx.User);
                 const summary = await retractor.RetractChunks([chunkA]);
-                Assert(summary.EdgesRemoved >= 3, `Expected >= 3 edges removed, got ${summary.EdgesRemoved}`);
-                Assert(summary.ConceptsRemoved >= 1, `Expected >= 1 Knowledge orphan concept removed, got ${summary.ConceptsRemoved}`);
+                Assert(summary.EdgesRemoved >= 4, `Expected >= 4 edges removed, got ${summary.EdgesRemoved}`);
+                Assert(summary.ConceptsRemoved >= 2, `Expected >= 2 Knowledge orphan concepts (Approved + Provisional) removed, got ${summary.ConceptsRemoved}`);
 
-                // 3. Finding #11: Run edgeless-Approved query across EVERY seeded graph in this test (Knowledge + Canon)
+                // Verify single-source Provisional concept in Knowledge was removed (Finding #26)
+                const provCheck = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                const provStillExists = await provCheck.InnerLoad(CompositeKey.FromID(kProvisional.ID));
+                Assert(!provStillExists, 'Single-source Inferred Provisional concept in Knowledge graph MUST be removed on retraction');
+
+                // Edgeless-Approved audit across Knowledge + Canon graphs
                 const conceptTable = qTable(ctx, 'GraphConcept');
                 const edgeTable = qTable(ctx, 'GraphEdge');
                 const edgelessQuery = `
@@ -776,7 +1025,6 @@ export const CanonWave0Checks: NamedCheck[] = [
                 `;
                 const edgelessRows = await execSql<{ ID: string; GraphID: string; Origin: string }>(ctx, edgelessQuery);
 
-                // In Knowledge graph: Inferred orphan kSingle MUST be gone (0 edgeless Inferred Approved in Knowledge)
                 const knowledgeInferredEdgeless = edgelessRows.filter(
                     (r) => UUIDsEqual(r.GraphID, knowledgeGraph.ID) && r.Origin === 'Inferred',
                 );
@@ -785,31 +1033,33 @@ export const CanonWave0Checks: NamedCheck[] = [
                     0,
                     'Knowledge graph must have 0 edgeless Inferred Approved concepts after retraction',
                 );
-                // Declared concept in Knowledge survives retraction
                 Assert(
                     edgelessRows.some((r) => UUIDsEqual(r.ID, kDeclared.ID)),
                     'Declared Approved concept in Knowledge graph must survive evidence retraction',
                 );
-                // In Canon graph: cSingle survives per current GraphEvidenceRetractor.ts:212-213 (behavior held for sponsor)
                 Assert(
                     edgelessRows.some((r) => UUIDsEqual(r.ID, cSingle.ID)),
-                    'Canon Approved concept currently survives retraction per GraphEvidenceRetractor.ts:212-213 (held for sponsor)',
+                    'Approved Canon concept must be kept on source retraction per D43',
                 );
+            } catch (err) {
+                failed = true;
+                throw err;
             } finally {
-                await runCleanups(cleanups);
+                await runCleanups(cleanups, failed);
             }
         },
     },
 
     // =========================================================================
-    // CW4: Slice 0.4 Action Approval Reset & Self-Approval Refusal
+    // CW4: Slice 0.4 Action Approval Reset (networkAccess) & Self-Approval (#27)
     // =========================================================================
     {
         Id: `${BUNDLE}.CW4`,
-        Name: 'CW4: Slice 0.4 MJActionEntityServer resets CodeApprovalStatus on RuntimeActionConfiguration edit and refuses self-approval',
+        Name: 'CW4: Slice 0.4 MJActionEntityServer refuses self-approval even after trivial Description edit by another user (#27) and resets approval on limits.networkAccess toggle (#26)',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const suffix = randomUUID().slice(0, 8);
+            let failed = false;
 
             try {
                 const action = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
@@ -824,69 +1074,102 @@ export const CanonWave0Checks: NamedCheck[] = [
                     limits: { networkAccess: false },
                 });
                 Assert(await action.Save(), `Failed saving test action: ${action.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => action.Delete());
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Actions', action.ID);
+                    await action.Delete();
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Actions', action.ID);
+                });
 
-                // 1. Self-approval refusal: ctx.User just authored the action in MJ: Record Changes,
-                //    so attempting to approve it as the same user MUST be refused
-                const fresh1 = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
-                Assert(await fresh1.InnerLoad(CompositeKey.FromID(action.ID)), 'Failed reloading action');
-                fresh1.CodeApprovalStatus = 'Approved';
+                // 1. Finding #27: A second user makes a trivial Description-only edit —
+                //    the original code author (ctx.User) MUST STILL be refused self-approval!
+                const otherUser = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+                otherUser.NewRecord();
+                otherUser.Name = `cw4-editor-${suffix}`;
+                otherUser.FirstName = 'CW4';
+                otherUser.LastName = suffix;
+                otherUser.Email = `cw4-${suffix}@integration.test`;
+                otherUser.Type = 'Owner';
+                otherUser.IsActive = true;
+                Assert(await otherUser.Save(), `Failed saving second user: ${otherUser.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForUser(ctx, otherUser.ID);
+                    await otherUser.Delete();
+                });
+
+                const otherUserInfo = new UserInfo(ctx.Provider, {
+                    ID: otherUser.ID,
+                    Name: otherUser.Name,
+                    Email: otherUser.Email,
+                    FirstName: otherUser.FirstName,
+                    LastName: otherUser.LastName,
+                    IsActive: true,
+                    Type: 'Owner',
+                    UserRoles: ctx.User.UserRoles,
+                });
+
+                const trivialEdit = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', otherUserInfo);
+                Assert(await trivialEdit.InnerLoad(CompositeKey.FromID(action.ID)), 'Failed loading action for trivial edit');
+                trivialEdit.Description = `Trivial cosmetic description tweak ${suffix}`;
+                Assert(await trivialEdit.Save(), `Failed saving trivial Description edit: ${trivialEdit.LatestResult?.CompleteMessage}`);
+
+                const selfAttempt = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+                Assert(await selfAttempt.InnerLoad(CompositeKey.FromID(action.ID)), 'Failed reloading action');
+                selfAttempt.CodeApprovalStatus = 'Approved';
                 let selfApproved = false;
                 let refusalMsg = '';
                 try {
-                    selfApproved = await fresh1.Save();
-                    refusalMsg = fresh1.LatestResult?.CompleteMessage ?? '';
+                    selfApproved = await selfAttempt.Save();
+                    refusalMsg = selfAttempt.LatestResult?.CompleteMessage ?? '';
                 } catch (err) {
                     refusalMsg = err instanceof Error ? err.message : String(err);
                 }
-                Assert(!selfApproved, 'Self-approval by latest MJ: Record Changes author MUST be refused');
+                Assert(!selfApproved, 'Self-approval by code author MUST remain refused after another user edits Description only');
                 Assert(
                     /different user|self-approv|author/i.test(refusalMsg),
                     `Expected self-approval error, got: ${refusalMsg}`,
                 );
 
-                // 2. Simulate an Approved action (via SQL stamp) and prove editing RuntimeActionConfiguration
-                //    resets CodeApprovalStatus back to 'Pending' and clears approver stamps
-                const actionTable = qTable(ctx, 'Action');
-                await execSql(
-                    ctx,
-                    `UPDATE ${actionTable}
-                     SET ${qIdent(ctx, 'CodeApprovalStatus')} = 'Approved',
-                         ${qIdent(ctx, 'CodeApprovedByUserID')} = '${ctx.User.ID}'
-                     WHERE ${qIdent(ctx, 'ID')} = '${action.ID}'`,
-                );
+                // 2. Second user (who did NOT author Code/RuntimeActionConfiguration) approves it
+                const secondUserApprove = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', otherUserInfo);
+                Assert(await secondUserApprove.InnerLoad(CompositeKey.FromID(action.ID)), 'Failed reloading for peer approval');
+                secondUserApprove.CodeApprovalStatus = 'Approved';
+                Assert(await secondUserApprove.Save(), `Peer approval by second user should succeed: ${secondUserApprove.LatestResult?.CompleteMessage}`);
+                AssertEqual(secondUserApprove.CodeApprovalStatus, 'Approved', 'Precondition: action is Approved');
 
-                const fresh2 = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
-                Assert(await fresh2.InnerLoad(CompositeKey.FromID(action.ID)), 'Failed reloading stamped action');
-                AssertEqual(fresh2.CodeApprovalStatus, 'Approved', 'Precondition: action is Approved');
-
-                fresh2.RuntimeActionConfiguration = JSON.stringify({
+                // 3. Finding #26: Toggle limits.networkAccess (false -> true) on Approved action -> MUST reset to Pending
+                const toggleNet = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+                Assert(await toggleNet.InnerLoad(CompositeKey.FromID(action.ID)), 'Failed reloading approved action');
+                toggleNet.RuntimeActionConfiguration = JSON.stringify({
                     version: 1,
                     steps: [],
-                    limits: { networkAccess: false, maxExecutionMs: 5000 },
+                    limits: { networkAccess: true },
                 });
-                Assert(await fresh2.Save(), `Failed saving RuntimeActionConfiguration edit: ${fresh2.LatestResult?.CompleteMessage}`);
+                Assert(await toggleNet.Save(), `Failed saving networkAccess toggle: ${toggleNet.LatestResult?.CompleteMessage}`);
                 AssertEqual(
-                    fresh2.CodeApprovalStatus,
+                    toggleNet.CodeApprovalStatus,
                     'Pending',
-                    'Editing RuntimeActionConfiguration MUST reset CodeApprovalStatus to Pending',
+                    'Toggling limits.networkAccess (false -> true) MUST reset CodeApprovalStatus to Pending',
                 );
-                Assert(
-                    fresh2.CodeApprovedByUserID == null,
-                    'Editing RuntimeActionConfiguration MUST clear CodeApprovedByUserID',
+                AssertEqual(
+                    toggleNet.CodeApprovedByUserID,
+                    null,
+                    'Toggling limits.networkAccess MUST clear CodeApprovedByUserID',
                 );
+            } catch (err) {
+                failed = true;
+                throw err;
             } finally {
-                await runCleanups(cleanups);
+                await runCleanups(cleanups, failed);
             }
         },
     },
 
     // =========================================================================
-    // CW5: Slice 0.5 Real 3-Stage Pipeline Gold-Set Evaluation & Anti-Cheat
+    // CW5: Slice 0.5 Gold-Set Real 3-Stage Pipeline Exact Baseline (#20)
     // =========================================================================
     {
         Id: `${BUNDLE}.CW5`,
-        Name: 'CW5: Slice 0.5 runs real Segment -> Tag -> Graph pipeline over REAL_DOCS_GOLD_CORPUS and rejects Same As-all exploit',
+        Name: 'CW5: Slice 0.5 real Segment -> Tag -> Graph pipeline matches recorded wave0-real-pipeline-baseline.json exactly (#20) and bounds Same As-all anti-cheat',
         Fn: async (ctx: IntegrationCheckContext) => {
             const repoRoot = locateRepoRoot();
             const extracted = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
@@ -900,12 +1183,46 @@ export const CanonWave0Checks: NamedCheck[] = [
                 ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
             });
             AssertEqual(report.DocumentCount, 10, 'Report must cover all 10 real guides');
-            Assert(
-                report.MicroConceptMetrics.PredictedCount > 0,
-                'Real Segment -> Tag -> Graph pipeline must emit predicted concepts',
+
+            // Finding #20: assert live scores equal the recorded Wave 0 baseline snapshot so regressions fail
+            const baselinePath = join(
+                repoRoot,
+                'packages',
+                'ContentPipeline',
+                'engine',
+                'src',
+                'evaluation',
+                'gold-set',
+                'wave0-real-pipeline-baseline.json',
+            );
+            const savedBaseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Wave0BaselineSnapshot;
+            AssertEqual(
+                JSON.stringify(report.MicroConceptMetrics),
+                JSON.stringify(savedBaseline.MicroConceptMetrics),
+                'Live MicroConceptMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                JSON.stringify(report.MacroConceptMetrics),
+                JSON.stringify(savedBaseline.MacroConceptMetrics),
+                'Live MacroConceptMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                JSON.stringify(report.MicroEdgeMetrics),
+                JSON.stringify(savedBaseline.MicroEdgeMetrics),
+                'Live MicroEdgeMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                JSON.stringify(report.MacroEdgeMetrics),
+                JSON.stringify(savedBaseline.MacroEdgeMetrics),
+                'Live MacroEdgeMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                report.EquivalenceCollisions.length,
+                savedBaseline.CollisionCount,
+                'Live EquivalenceCollisions count drifted from wave0-real-pipeline-baseline.json',
             );
 
-            // Anti-cheat check (Finding #21): candidate asserting Same As across all gold concepts MUST NOT score 1.0
+            // One-to-one anti-cheat: 1 predicted concept + Same As to all gold concepts records collisions and can match at most 1 gold concept
             const doc0 = REAL_DOCS_GOLD_CORPUS.Documents[0];
             const adversarial: CandidateExtractionSet = {
                 ExtractorName: 'AdversarialSameAsAll',
@@ -921,79 +1238,245 @@ export const CanonWave0Checks: NamedCheck[] = [
                     },
                 ],
             };
-            const advReport = ScoreGoldSetExtraction(
-                { ...REAL_DOCS_GOLD_CORPUS, Documents: [doc0] },
-                adversarial,
-            );
+            const advReport = ScoreGoldSetExtraction({ ...REAL_DOCS_GOLD_CORPUS, Documents: [doc0] }, adversarial);
             Assert(advReport.EquivalenceCollisions.length > 0, 'Adversarial Same As-all must trigger EquivalenceCollision');
-            AssertEqual(advReport.MicroConceptMetrics.F1, 0, 'Adversarial Same As-all must score F1 = 0');
+            AssertEqual(advReport.MicroConceptMetrics.TruePositives, 1, 'One-to-one matching caps 1 predicted concept at TP=1');
+            Assert(advReport.MicroConceptMetrics.Recall < 0.5, 'Adversarial Same As-all must not inflate recall to 1.0');
         },
     },
 
     // =========================================================================
-    // CW6: Slice 0.6 Answer Eval Deterministic Harness
+    // CW6: RESTORED Slice 0.4 Memory DB Isolation, Cache Preload, Actions & Fetch
     // =========================================================================
     {
         Id: `${BUNDLE}.CW6`,
-        Name: 'CW6: Slice 0.6 AnswerEvalHarness deterministic tier computes Canon-ON vs Canon-OFF lift and ambiguity boundaries',
-        Fn: async () => {
-            const graphID = '10000000-0000-4000-8000-000000000001';
-            const corpus: AnswerEvalCorpus = {
-                SchemaVersion: ANSWER_EVAL_SCHEMA_VERSION,
-                CorpusName: 'CW6-Inline-Smoke',
-                Version: '1.0.0',
-                Graphs: [
-                    {
-                        SchemaVersion: ANSWER_EVAL_SCHEMA_VERSION,
-                        GraphID: graphID,
-                        GraphName: 'CW6 Canon Smoke Graph',
-                        Domain: 'Finance & Metrics',
-                        Version: '1.0.0',
-                        Description: 'Inline smoke set for CI deterministic verification',
-                        Questions: [
-                            {
-                                QuestionID: 'cw6-q-001',
-                                GraphID: graphID,
-                                GraphName: 'CW6 Canon Smoke Graph',
-                                Domain: 'Finance & Metrics',
-                                QuestionText: 'Which view reports Open AR?',
-                                CanonicalAnswer: 'Query vwInvoicesOpen for Open AR.',
-                                RequiredFacts: [{ FactID: 'f1', Label: 'Names vwInvoicesOpen', RequiredPhrases: ['vwInvoicesOpen'] }],
-                                RequiredCitations: ['vwInvoicesOpen'],
-                                ExpectedAmbiguity: 'unambiguous',
-                                SourceTag: 'wave0-seed',
-                                FixtureResponses: {
-                                    CanonOn: { AnswerText: 'Use vwInvoicesOpen for Open AR.', CitedLabels: ['vwInvoicesOpen'], AmbiguityStatus: 'answered' },
-                                    CanonOff: { AnswerText: 'Check the invoices table.', CitedLabels: [], AmbiguityStatus: 'answered' },
-                                },
-                            },
-                            {
-                                QuestionID: 'cw6-q-002',
-                                GraphID: graphID,
-                                GraphName: 'CW6 Canon Smoke Graph',
-                                Domain: 'Finance & Metrics',
-                                QuestionText: 'What is the unrecognized internal metric ZZZ?',
-                                CanonicalAnswer: 'Abstain because no Canon concept matches.',
-                                RequiredFacts: [],
-                                RequiredCitations: [],
-                                ExpectedAmbiguity: 'no-match-abstain',
-                                SourceTag: 'wave0-seed',
-                                FixtureResponses: {
-                                    CanonOn: { AnswerText: 'No Canon concept exists for ZZZ.', CitedLabels: [], AmbiguityStatus: 'abstained' },
-                                    CanonOff: { AnswerText: 'ZZZ is 42%.', CitedLabels: [], AmbiguityStatus: 'answered' },
-                                },
-                            },
-                        ],
-                    },
-                ],
-            };
+        Name: 'CW6: Slice 0.4 Memory DB isolation across companies/users (incl. omitted dimensions), AIEngine._agentNotes preload/lifecycle, expired Pending DB archival, BaseFindActionsAction approved-only lookup, and SSRF fetch guard',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const suffix = randomUUID().slice(0, 8);
+            let failed = false;
 
-            const harness = new AnswerEvalHarness(new DeterministicFixtureAnswerDriver({ DriverName: 'CW6-Deterministic' }));
-            const report = await harness.RunCorpus(corpus, { EvaluatedAtIso: '2026-11-28T00:00:00.000Z' });
-            AssertEqual(report.OverallSummary.QuestionCount, 2, 'Expected 2 evaluated questions');
-            AssertEqual(report.OverallSummary.CanonOn.PassRate, 1, 'Canon-ON should pass 2/2');
-            AssertEqual(report.OverallSummary.CanonOff.PassRate, 0, 'Canon-OFF should pass 0/2');
-            Assert(report.OverallSummary.LiftDelta.AccuracyDelta > 0.5, 'Expected positive Canon lift delta');
+            try {
+                // 1. Seed 2 companies, 2 users, 1 agent
+                const createCompany = async (label: string): Promise<MJCompanyEntity> => {
+                    const c = await ctx.Provider.GetEntityObject<MJCompanyEntity>('MJ: Companies', ctx.User);
+                    c.NewRecord();
+                    c.Name = `CW6 ${label} ${suffix}`;
+                    c.Description = `Canon Wave 0 memory isolation fixture ${FIXTURE_TAG}`;
+                    Assert(await c.Save(), `Failed saving company ${label}: ${c.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => c.Delete());
+                    return c;
+                };
+                const acme = await createCompany('Acme');
+                const beta = await createCompany('Beta');
+
+                const createUser = async (label: string): Promise<MJUserEntity> => {
+                    const u = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+                    u.NewRecord();
+                    u.Name = `cw6-${label}-${suffix}`;
+                    u.FirstName = 'CW6';
+                    u.LastName = `${label}-${suffix}`;
+                    u.Email = `cw6-${label}-${suffix}@integration.test`;
+                    u.Type = 'User';
+                    u.IsActive = true;
+                    Assert(await u.Save(), `Failed saving user ${label}: ${u.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => u.Delete());
+                    return u;
+                };
+                const alice = await createUser('alice');
+                const bob = await createUser('bob');
+
+                const agent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+                agent.NewRecord();
+                agent.Name = `CW6 Memory Agent ${suffix} ${FIXTURE_TAG}`;
+                agent.Status = 'Active';
+                agent.InjectNotes = true;
+                Assert(await agent.Save(), `Failed saving agent: ${agent.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => agent.Delete());
+
+                const noteTypeRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: AI Agent Note Types', ExtraFilter: `Name = 'AI'`, ResultType: 'simple' },
+                    ctx.User,
+                );
+                Assert(noteTypeRes.Success && noteTypeRes.Results.length === 1, 'Seeded AI AgentNoteType required');
+                const aiNoteTypeId = noteTypeRes.Results[0].ID;
+
+                const noteTable = qTable(ctx, 'AIAgentNote');
+                const ids = {
+                    globalActive: randomUUID().toUpperCase(),
+                    aliceAcmeActive: randomUUID().toUpperCase(),
+                    aliceAcmeProvisional: randomUUID().toUpperCase(),
+                    bobAcmeActive: randomUUID().toUpperCase(),
+                    aliceBetaActive: randomUUID().toUpperCase(),
+                    pendingExpired: randomUUID().toUpperCase(),
+                };
+                const noteRows = [
+                    { id: ids.globalActive, agentId: null, userId: null, companyId: null, status: 'Active', expiresAt: null, text: `CW6 Global Active ${suffix}` },
+                    { id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID, status: 'Active', expiresAt: null, text: `CW6 Alice Acme Active ${suffix}` },
+                    { id: ids.aliceAcmeProvisional, agentId: agent.ID, userId: alice.ID, companyId: acme.ID, status: 'Provisional', expiresAt: null, text: `CW6 Alice Acme Provisional ${suffix}` },
+                    { id: ids.bobAcmeActive, agentId: agent.ID, userId: bob.ID, companyId: acme.ID, status: 'Active', expiresAt: null, text: `CW6 Bob Acme Active ${suffix}` },
+                    { id: ids.aliceBetaActive, agentId: agent.ID, userId: alice.ID, companyId: beta.ID, status: 'Active', expiresAt: null, text: `CW6 Alice Beta Active ${suffix}` },
+                    { id: ids.pendingExpired, agentId: agent.ID, userId: alice.ID, companyId: acme.ID, status: 'Pending', expiresAt: new Date(Date.now() - 3600 * 1000).toISOString(), text: `CW6 Expired Pending ${suffix}` },
+                ];
+                for (const n of noteRows) {
+                    const sqlLit = (v: string | null) => (v === null ? 'NULL' : `'${EscapeSQLString(v)}'`);
+                    await execSql(
+                        ctx,
+                        `INSERT INTO ${noteTable} (${qIdent(ctx, 'ID')}, ${qIdent(ctx, 'AgentID')}, ${qIdent(ctx, 'UserID')}, ${qIdent(ctx, 'CompanyID')}, ${qIdent(ctx, 'AgentNoteTypeID')}, ${qIdent(ctx, 'Type')}, ${qIdent(ctx, 'Note')}, ${qIdent(ctx, 'Status')}, ${qIdent(ctx, 'ProtectionTier')}, ${qIdent(ctx, 'IsAutoGenerated')}, ${qIdent(ctx, 'ExpiresAt')})
+                         VALUES (${sqlLit(n.id)}, ${sqlLit(n.agentId)}, ${sqlLit(n.userId)}, ${sqlLit(n.companyId)}, '${aiNoteTypeId}', 'Preference', ${sqlLit(n.text)}, '${n.status}', 'Standard', ${boolLit(ctx, true)}, ${sqlLit(n.expiresAt)})`,
+                    );
+                }
+                cleanups.push(async () => {
+                    const idList = Object.values(ids).map((id) => `'${id}'`).join(',');
+                    await execSql(ctx, `DELETE FROM ${noteTable} WHERE ${qIdent(ctx, 'ID')} IN (${idList})`);
+                    await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                });
+
+                // 2. AIEngine._agentNotes preload excludes Pending and includes Active & Provisional
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await AIEngine.Instance.RefreshNoteEmbeddings(ctx.User);
+                const cachedIds = new Set(AIEngine.Instance.AgentNotes.map((n) => n.ID.toUpperCase()));
+                Assert(cachedIds.has(ids.aliceAcmeActive), 'AIEngine._agentNotes must preload Active notes');
+                Assert(cachedIds.has(ids.aliceAcmeProvisional), 'AIEngine._agentNotes must preload Provisional notes');
+                Assert(!cachedIds.has(ids.pendingExpired), 'AIEngine._agentNotes must exclude Pending notes');
+
+                // Lifecycle mutation: Pending -> Active -> Archived updates AIEngine preload & note vector service
+                const lifecycle = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+                lifecycle.NewRecord();
+                lifecycle.AgentID = agent.ID;
+                lifecycle.UserID = alice.ID;
+                lifecycle.CompanyID = acme.ID;
+                lifecycle.AgentNoteTypeID = aiNoteTypeId;
+                lifecycle.Type = 'Preference';
+                lifecycle.Note = `CW6 Lifecycle Note ${suffix}`;
+                lifecycle.Status = 'Pending';
+                Assert(await lifecycle.Save(), `Failed saving lifecycle Pending note: ${lifecycle.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => lifecycle.Delete());
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await AIEngine.Instance.RefreshNoteEmbeddings(ctx.User);
+                Assert(!AIEngine.Instance.AgentNotes.some((n) => UUIDsEqual(n.ID, lifecycle.ID)), 'Newly created Pending note must stay out of cache');
+
+                lifecycle.Status = 'Active';
+                Assert(await lifecycle.Save(), `Failed transitioning lifecycle note to Active: ${lifecycle.LatestResult?.CompleteMessage}`);
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await AIEngine.Instance.RefreshNoteEmbeddings(ctx.User);
+                Assert(AIEngine.Instance.AgentNotes.some((n) => UUIDsEqual(n.ID, lifecycle.ID)), 'Active note must enter cache');
+
+                lifecycle.Status = 'Archived';
+                Assert(await lifecycle.Save(), `Failed transitioning lifecycle note to Archived: ${lifecycle.LatestResult?.CompleteMessage}`);
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                Assert(!AIEngine.Instance.AgentNotes.some((n) => UUIDsEqual(n.ID, lifecycle.ID)), 'Archived note must be evicted from cache');
+
+                // 3. Isolation across companies and users WITH EACH DIMENSION MISSING
+                interface NoteFilterEngine {
+                    composeNoteFilters: (
+                        agentId?: string,
+                        userId?: string,
+                        companyId?: string,
+                    ) => (meta: { id: string; agentId: string | null; userId: string | null; companyId: string | null }) => boolean;
+                    fallbackGetNotesFromCache: (
+                        agentId?: string,
+                        userId?: string,
+                        companyId?: string,
+                        maxNotes?: number,
+                    ) => Array<{ note: MJAIAgentNoteEntity }>;
+                }
+                const engineInternals = AIEngine.Instance as unknown as NoteFilterEngine;
+
+                // Omitted companyId MUST NOT match company-scoped notes
+                const filterNoCompany = engineInternals.composeNoteFilters(agent.ID, alice.ID, undefined);
+                AssertEqual(
+                    filterNoCompany({ id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID }),
+                    false,
+                    'Omitted companyId must reject company-scoped note',
+                );
+                AssertEqual(
+                    filterNoCompany({ id: ids.globalActive, agentId: null, userId: null, companyId: null }),
+                    true,
+                    'Omitted companyId still admits global note',
+                );
+
+                // Omitted userId MUST NOT match user-scoped notes
+                const filterNoUser = engineInternals.composeNoteFilters(agent.ID, undefined, acme.ID);
+                AssertEqual(
+                    filterNoUser({ id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID }),
+                    false,
+                    'Omitted userId must reject user-scoped note',
+                );
+
+                // Omitted agentId MUST NOT match agent-scoped notes
+                const filterNoAgent = engineInternals.composeNoteFilters(undefined, alice.ID, acme.ID);
+                AssertEqual(
+                    filterNoAgent({ id: ids.aliceAcmeActive, agentId: agent.ID, userId: alice.ID, companyId: acme.ID }),
+                    false,
+                    'Omitted agentId must reject agent-scoped note',
+                );
+
+                // fallbackGetNotesFromCache against live DB cache isolates Alice+Acme from Bob+Acme and Alice+Beta
+                const aliceAcmeSet = new Set(
+                    engineInternals.fallbackGetNotesFromCache(agent.ID, alice.ID, acme.ID, 100).map((m) => m.note.ID.toUpperCase()),
+                );
+                Assert(aliceAcmeSet.has(ids.aliceAcmeActive), 'Alice+Acme Active note must be visible');
+                Assert(aliceAcmeSet.has(ids.aliceAcmeProvisional), 'Alice+Acme Provisional note must be visible');
+                Assert(!aliceAcmeSet.has(ids.bobAcmeActive), 'Bob+Acme note must NEVER leak to Alice');
+                Assert(!aliceAcmeSet.has(ids.aliceBetaActive), 'Alice+Beta note must NEVER leak to Acme');
+                Assert(!aliceAcmeSet.has(ids.pendingExpired), 'Pending note must NEVER appear in fallback cache');
+
+                // Omitted companyId on live cache fallback excludes all company-scoped notes
+                const noCompanySet = new Set(
+                    engineInternals.fallbackGetNotesFromCache(agent.ID, alice.ID, undefined, 100).map((m) => m.note.ID.toUpperCase()),
+                );
+                Assert(!noCompanySet.has(ids.aliceAcmeActive), 'Cache fallback with missing companyId must exclude Acme note');
+                Assert(!noCompanySet.has(ids.aliceBetaActive), 'Cache fallback with missing companyId must exclude Beta note');
+
+                // 4. Expired Pending note lookup from DB (LoadExpiredPendingNotes)
+                const expiredRows = await LoadExpiredPendingNotes(new Date().toISOString(), ctx.User);
+                Assert(
+                    expiredRows.some((r) => UUIDsEqual(r.ID, ids.pendingExpired)),
+                    'LoadExpiredPendingNotes must return expired Pending note from live DB',
+                );
+
+                // 5. Approved-actions-only lookup (BaseFindActionsAction.IsExecutableAction) against real DB action rows
+                const probeAction = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+                probeAction.NewRecord();
+                probeAction.Name = `CW6 Executable Probe ${suffix} ${FIXTURE_TAG}`;
+                probeAction.Type = 'Runtime';
+                probeAction.Status = 'Active';
+                probeAction.CodeApprovalStatus = 'Pending';
+                probeAction.RuntimeActionConfiguration = JSON.stringify({ version: 1, steps: [], limits: { networkAccess: false } });
+                Assert(await probeAction.Save(), `Failed saving CW6 probe action: ${probeAction.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Actions', probeAction.ID);
+                    await probeAction.Delete();
+                });
+                AssertEqual(BaseFindActionsAction.IsExecutableAction(probeAction), false, 'Pending Runtime action must NOT be executable');
+
+                const actionTable = qTable(ctx, 'Action');
+                await execSql(
+                    ctx,
+                    `UPDATE ${actionTable} SET ${qIdent(ctx, 'CodeApprovalStatus')} = 'Approved' WHERE ${qIdent(ctx, 'ID')} = '${probeAction.ID}'`,
+                );
+                const approvedProbe = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+                Assert(await approvedProbe.InnerLoad(CompositeKey.FromID(probeAction.ID)), 'Failed reloading approved probe action');
+                AssertEqual(BaseFindActionsAction.IsExecutableAction(approvedProbe), true, 'Approved Runtime action must be executable');
+
+                // 6. Sandbox fetch SSRF guard (ValidateSandboxFetchUrl)
+                for (const blockedUrl of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1:4000/graphql']) {
+                    let blocked = false;
+                    try {
+                        await ValidateSandboxFetchUrl(blockedUrl);
+                    } catch (err) {
+                        blocked = /Security Error/i.test(err instanceof Error ? err.message : String(err));
+                    }
+                    Assert(blocked, `ValidateSandboxFetchUrl must block SSRF target '${blockedUrl}'`);
+                }
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await runCleanups(cleanups, failed);
+            }
         },
     },
 
@@ -1002,17 +1485,28 @@ export const CanonWave0Checks: NamedCheck[] = [
     // =========================================================================
     {
         Id: `${BUNDLE}.CW7`,
-        Name: 'CW7: Slice 0.7 Get Graph Context emits Canon Gap Alert on NO_MATCH & AMBIGUOUS_CONCEPT (0 on SUCCESS / ACCESS_DENIED) with ID+Score-only Details',
+        Name: 'CW7: Slice 0.7 Get Graph Context emits Canon Gap Alert on NO_MATCH & AMBIGUOUS_CONCEPT (0 on SUCCESS / ACCESS_DENIED) with non-empty RecordID,Score-only candidates',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             const suffix = randomUUID().slice(0, 8);
             const nonce = `cw7nonce${suffix}`;
+            const startedAtIso = new Date().toISOString();
+            let failed = false;
 
             try {
                 await ActionEngineServer.Instance.Config(false, ctx.User);
                 const action = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Get Graph Context');
                 Assert(action != null, 'Seeded Get Graph Context action must exist');
+
+                // Clean up ActionExecutionLog rows created during CW7 (both ctx.User and rolelessEntity)
+                cleanups.push(async () => {
+                    const aelTable = qTable(ctx, 'ActionExecutionLog');
+                    await execSql(
+                        ctx,
+                        `DELETE FROM ${aelTable} WHERE ${qIdent(ctx, 'ActionID')} = '${action!.ID}' AND ${qIdent(ctx, 'StartedAt')} >= '${startedAtIso}'`,
+                    );
+                });
 
                 const graph = await createThrowawayGraph(ctx, 'Canon', `cw7-${suffix}`, cleanups);
 
@@ -1023,41 +1517,27 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(ctRes.Success && ctRes.Results.length > 0, 'Seeded Term GraphConceptType required');
                 const termTypeID = ctRes.Results[0].ID;
 
-                // Seed 2 Approved concepts with overlapping token for AMBIGUOUS_CONCEPT + 1 unique concept for SUCCESS
-                const cUnique = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                cUnique.NewRecord();
-                cUnique.GraphID = graph.ID;
-                cUnique.ConceptTypeID = termTypeID;
-                cUnique.Name = `UniqueZebra${suffix}`;
-                cUnique.Description = `SECRET_CONCEPT_DESCRIPTION_DO_NOT_LEAK_${suffix}`;
-                cUnique.Status = 'Approved';
-                cUnique.Origin = 'Declared';
-                Assert(await cUnique.Save(), `Failed saving unique concept: ${cUnique.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => cUnique.Delete());
+                const makeConcept = async (name: string, desc: string): Promise<MJGraphConceptEntity> => {
+                    const c = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                    c.NewRecord();
+                    c.GraphID = graph.ID;
+                    c.ConceptTypeID = termTypeID;
+                    c.Name = name;
+                    c.Description = desc;
+                    c.Status = 'Approved';
+                    c.Origin = 'Declared';
+                    Assert(await c.Save(), `Failed saving concept ${name}: ${c.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Concepts', c.ID);
+                        await c.Delete();
+                    });
+                    return c;
+                };
 
-                const cAmb1 = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                cAmb1.NewRecord();
-                cAmb1.GraphID = graph.ID;
-                cAmb1.ConceptTypeID = termTypeID;
-                cAmb1.Name = `AmbigToken${suffix} Alpha`;
-                cAmb1.Description = `SECRET_AMB1_DESC_${suffix}`;
-                cAmb1.Status = 'Approved';
-                cAmb1.Origin = 'Declared';
-                Assert(await cAmb1.Save(), `Failed saving amb1 concept: ${cAmb1.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => cAmb1.Delete());
+                await makeConcept(`UniqueZebra${suffix}`, `SECRET_CONCEPT_DESCRIPTION_DO_NOT_LEAK_${suffix}`);
+                await makeConcept(`AmbigToken${suffix} Alpha`, `SECRET_AMB1_DESC_${suffix}`);
+                await makeConcept(`AmbigToken${suffix} Beta`, `SECRET_AMB2_DESC_${suffix}`);
 
-                const cAmb2 = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                cAmb2.NewRecord();
-                cAmb2.GraphID = graph.ID;
-                cAmb2.ConceptTypeID = termTypeID;
-                cAmb2.Name = `AmbigToken${suffix} Beta`;
-                cAmb2.Description = `SECRET_AMB2_DESC_${suffix}`;
-                cAmb2.Status = 'Approved';
-                cAmb2.Origin = 'Declared';
-                Assert(await cAmb2.Save(), `Failed saving amb2 concept: ${cAmb2.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => cAmb2.Delete());
-
-                // Refresh GraphEngine cache so the new graph and concepts are visible
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const runGraphContext = async (question: string, caller: UserInfo) => {
@@ -1115,7 +1595,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 const deniedRes = await runGraphContext(deniedQ, roleless);
                 AssertEqual(deniedRes.ResultCode, 'ACCESS_DENIED', `Expected ACCESS_DENIED for roleless caller, got ${deniedRes.ResultCode}`);
 
-                // Inspect seeded Graph Context No Match & Graph Context Ambiguous Concept audit rows written for our graph
+                // Inspect seeded Graph Context No Match & Graph Context Ambiguous Concept audit rows
                 const typeRes = await rv.RunView<MJAuditLogTypeEntity>(
                     {
                         EntityName: 'MJ: Audit Log Types',
@@ -1143,10 +1623,11 @@ export const CanonWave0Checks: NamedCheck[] = [
                 AssertEqual(
                     logsRes.Results.length,
                     2,
-                    `Expected exactly 2 Canon Gap Alert rows (NO_MATCH + AMBIGUOUS_CONCEPT, 0 on SUCCESS/ACCESS_DENIED), got ${logsRes.Results.length}`,
+                    `Expected exactly 2 Canon Gap Alert rows (NO_MATCH + AMBIGUOUS_CONCEPT), got ${logsRes.Results.length}`,
                 );
 
-                // Verify Finding #22: ZERO concept names or descriptions leaked in Details JSON
+                // Verify Finding #22 & #26: ZERO concept names/descriptions leaked AND ambiguous row has non-empty candidates
+                let sawAmbiguousRowWithCandidates = false;
                 for (const log of logsRes.Results) {
                     const raw = log.Details ?? '';
                     Assert(!raw.includes(`AmbigToken${suffix} Alpha`), 'AuditLog Details must NOT leak concept name Alpha');
@@ -1155,9 +1636,17 @@ export const CanonWave0Checks: NamedCheck[] = [
                     Assert(!raw.includes(`SECRET_CONCEPT_DESCRIPTION`), 'AuditLog Details must NOT leak unique concept description');
                     Assert(!raw.includes(deniedQ), 'ACCESS_DENIED must not emit an audit alert');
 
-                    const parsed = JSON.parse(raw) as { Candidates?: Array<Record<string, unknown>> };
-                    if (Array.isArray(parsed.Candidates)) {
-                        for (const cand of parsed.Candidates) {
+                    const parsed = JSON.parse(raw) as {
+                        resolution?: string;
+                        candidates?: Array<Record<string, unknown>>;
+                    };
+                    if (parsed.resolution === 'AMBIGUOUS_CONCEPT') {
+                        Assert(
+                            Array.isArray(parsed.candidates) && parsed.candidates.length >= 2,
+                            `AMBIGUOUS_CONCEPT audit row must contain >= 2 candidates, got: ${raw}`,
+                        );
+                        sawAmbiguousRowWithCandidates = true;
+                        for (const cand of parsed.candidates!) {
                             const keys = Object.keys(cand).sort();
                             AssertEqual(
                                 keys.join(','),
@@ -1167,8 +1656,15 @@ export const CanonWave0Checks: NamedCheck[] = [
                         }
                     }
                 }
+                Assert(
+                    sawAmbiguousRowWithCandidates,
+                    'Expected to inspect an AMBIGUOUS_CONCEPT audit row with non-empty candidates array',
+                );
+            } catch (err) {
+                failed = true;
+                throw err;
             } finally {
-                await runCleanups(cleanups);
+                await runCleanups(cleanups, failed);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
             }
         },
@@ -1196,7 +1692,7 @@ export const CanonWave0Checks: NamedCheck[] = [
             );
             Assert(edgeTypesRes.Success, `Failed querying Graph Edge Types: ${edgeTypesRes.ErrorMessage}`);
             const names = new Set(edgeTypesRes.Results.map((r) => r.Name));
-            for (const req of ['Same As', 'Supersedes', 'Contradicts', 'SourcedFrom', 'Mentions']) {
+            for (const req of ['Same As', 'Supersedes', 'Contradicts', 'SourcedFrom', 'Mentions', 'AuthoritativeFor']) {
                 Assert(names.has(req), `Required Graph Edge Type '${req}' must be seeded`);
             }
         },

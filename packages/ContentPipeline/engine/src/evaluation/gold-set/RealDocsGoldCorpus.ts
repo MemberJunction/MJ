@@ -16,13 +16,15 @@ import type { RealPipelineGoldCorpus } from './RealPipelineExtractionRunner.js';
 
 export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
     CorpusName: 'Canon-Wave0-RealDocs-10',
-    Version: '1.0.0',
+    Version: '1.1.0',
     Provenance: {
         DraftedByModel: 'claude-opus-4-6 (distinct from Wave 0 deterministic Segment/Tag/Graph extractor)',
         SponsorSpotCheckStatus: 'Pending',
         CorpusKind: 'real-pipeline-corpus',
         Notes:
             '10 real MJ repository guides under guides/*.md across 5 domains (2 docs/domain). ' +
+            'Edges follow MJ contract direction (artifact -> concept for Describes/Defines/Measures/Implements; ' +
+            'policy/concept -> target for Governs; undirected for RelatedTo). ' +
             'Spot-check sample of 3 documents (real-doc-01, real-doc-04, real-doc-07) included in PR #7002 READY FOR REVIEW post.',
     },
     GlobalSameAsLinks: [
@@ -61,7 +63,7 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Row-Level Security Filters',
                     ConceptType: 'Policy',
-                    Synonyms: ['SQL RLS', 'SQL Server & PostgreSQL Row-Level Security Filters'],
+                    Synonyms: ['SQL RLS', 'RLS Filters'],
                 },
                 {
                     CanonicalName: 'Server-Side Entity Sandbox Guards',
@@ -70,7 +72,7 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 },
             ],
             Edges: [
-                { SourceName: 'Multi-Level Prototype Inheritance', EdgeTypeName: 'Describes', TargetName: 'MJ: AI Agents' },
+                { SourceName: 'MJ: AI Agents', EdgeTypeName: 'Describes', TargetName: 'Multi-Level Prototype Inheritance' },
                 { SourceName: 'Ancestor CanRun Invariant', EdgeTypeName: 'Governs', TargetName: 'MJ: AI Agent Permissions' },
                 { SourceName: 'Row-Level Security Filters', EdgeTypeName: 'Governs', TargetName: 'MJ: AI Agent Permissions' },
             ],
@@ -91,22 +93,22 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Vectorized Entities',
                     ConceptType: 'Process',
-                    Synonyms: ['Persisted Embeddings', 'Vectorized entities — persisted embeddings + in-memory cache'],
+                    Synonyms: ['Persisted Embeddings', 'Embedded Entities'],
                 },
                 {
                     CanonicalName: 'Cross-Record Invariants',
                     ConceptType: 'Policy',
-                    Synonyms: ['ValidateAsync Invariants', 'Cross-record invariants → ValidateAsync'],
+                    Synonyms: ['ValidateAsync Invariants', 'Server-Side Invariants'],
                 },
                 {
                     CanonicalName: 'FK Cleanup Before Delete',
                     ConceptType: 'Process',
-                    Synonyms: ['FK cleanup before Delete()'],
+                    Synonyms: ['Foreign Key Cleanup', 'Pre-Delete FK Cleanup'],
                 },
             ],
             Edges: [
                 { SourceName: 'Cross-Record Invariants', EdgeTypeName: 'Governs', TargetName: 'BaseEntity' },
-                { SourceName: 'FK Cleanup Before Delete', EdgeTypeName: 'Implements', TargetName: 'BaseEntity' },
+                { SourceName: 'BaseEntity', EdgeTypeName: 'Implements', TargetName: 'FK Cleanup Before Delete' },
             ],
         },
 
@@ -132,17 +134,17 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Consumer Audit',
                     ConceptType: 'Process',
-                    Synonyms: ['Consumer Audit: How Each Layer Reads Cost'],
+                    Synonyms: ['Cost Consumer Audit', 'Layer Cost Audit'],
                 },
                 {
                     CanonicalName: 'AI Usage Cost Analytics',
                     ConceptType: 'Metric',
-                    Synonyms: ['AI Usage and Cost Analytics Guide', 'Cost Analytics'],
+                    Synonyms: ['Cost Analytics', 'AI Cost Analytics'],
                 },
             ],
             Edges: [
                 { SourceName: 'Non-Negotiable Cost Basis Doctrine', EdgeTypeName: 'Governs', TargetName: 'MJ: AI Prompt Runs' },
-                { SourceName: 'AI Usage Cost Analytics', EdgeTypeName: 'Measures', TargetName: 'MJ: AI Prompt Runs' },
+                { SourceName: 'MJ: AI Prompt Runs', EdgeTypeName: 'Measures', TargetName: 'AI Usage Cost Analytics' },
             ],
         },
         {
@@ -167,17 +169,17 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Column Parity Contract',
                     ConceptType: 'Policy',
-                    Synonyms: ['100% Column Parity', 'The Non-Negotiable Contract: 100% Column Parity'],
+                    Synonyms: ['100% Column Parity', 'View Column Parity'],
                 },
                 {
                     CanonicalName: 'Derivation Hierarchies',
                     ConceptType: 'Process',
-                    Synonyms: ['ParentID Derivation', 'Step 3: Derivation Hierarchies'],
+                    Synonyms: ['ParentID Derivation', 'View Derivation Hierarchy'],
                 },
             ],
             Edges: [
                 { SourceName: 'Column Parity Contract', EdgeTypeName: 'Governs', TargetName: 'MJ: Entity Alternate Base Views' },
-                { SourceName: 'Alternate Base Views', EdgeTypeName: 'Describes', TargetName: 'MJ: Query Entities' },
+                { SourceName: 'MJ: Query Entities', EdgeTypeName: 'Describes', TargetName: 'Alternate Base Views' },
             ],
         },
 
@@ -198,7 +200,7 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'AI Agent Administrator',
                     ConceptType: 'Role',
-                    Synonyms: ['Agent Administrator', 'MemberJunction AI Agent Administrator Guide'],
+                    Synonyms: ['Agent Administrator', 'Agent Admin'],
                 },
                 {
                     CanonicalName: 'Five-Tier Limits Hierarchy',
@@ -213,12 +215,12 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Non-Admin Ownership Sandbox',
                     ConceptType: 'Policy',
-                    Synonyms: ['UI Role Ownership', 'Non-Admin (UI Role) Ownership & RLS Sandbox'],
+                    Synonyms: ['UI Role Ownership', 'Non-Admin RLS Sandbox'],
                 },
             ],
             Edges: [
                 { SourceName: 'Five-Tier Limits Hierarchy', EdgeTypeName: 'Governs', TargetName: 'MJ: AI Agents' },
-                { SourceName: 'Three-Table Configuration Cascade', EdgeTypeName: 'Describes', TargetName: 'MJ: AI Agents' },
+                { SourceName: 'MJ: AI Agents', EdgeTypeName: 'Describes', TargetName: 'Three-Table Configuration Cascade' },
             ],
         },
         {
@@ -242,12 +244,12 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Plan Mode',
                     ConceptType: 'Process',
-                    Synonyms: ['Plan Mode: Review Before the Agent Acts'],
+                    Synonyms: ['Agent Plan Mode', 'Pre-Execution Plan Review'],
                 },
                 {
                     CanonicalName: 'Personal Policy Controls',
                     ConceptType: 'Policy',
-                    Synonyms: ['Your Personal Policy Controls', 'AI Agent User Policies'],
+                    Synonyms: ['AI Agent User Policies', 'User Policy Controls'],
                 },
             ],
             Edges: [
@@ -274,28 +276,28 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Semantic Graph Schema',
                     ConceptType: 'Domain',
-                    Synonyms: ['The Semantic Graph Schema', 'Canon Graph Schema'],
+                    Synonyms: ['Canon Graph Schema', 'Graph Schema'],
                 },
                 {
                     CanonicalName: 'GraphStage',
                     ConceptType: 'Process',
-                    Synonyms: ['Onboarding Manuals & Corpora via Content Pipeline GraphStage', 'Graph Overlay Stage'],
+                    Synonyms: ['Graph Overlay Stage', 'Pipeline Graph Stage'],
                 },
                 {
                     CanonicalName: 'Executable Canon',
                     ConceptType: 'Domain',
-                    Synonyms: ['DAG Similarity', 'Promotion Discovery'],
+                    Synonyms: ['Promoted Workflows', 'Actionable Canon'],
                 },
                 {
                     CanonicalName: 'Canon-First Methodology',
                     ConceptType: 'Policy',
-                    Synonyms: ['What Is MJ Canon', 'MJ Canon'],
+                    Synonyms: ['MJ Canon', 'Canon-First Approach'],
                 },
             ],
             Edges: [
-                { SourceName: 'Semantic Graph Schema', EdgeTypeName: 'Describes', TargetName: 'MJ: Graph Concepts' },
-                { SourceName: 'GraphStage', EdgeTypeName: 'Implements', TargetName: 'MJ: Graph Concepts' },
-                { SourceName: 'Semantic Graph Schema', EdgeTypeName: 'Describes', TargetName: 'MJ: Graph Edges' },
+                { SourceName: 'MJ: Graph Concepts', EdgeTypeName: 'Describes', TargetName: 'Semantic Graph Schema' },
+                { SourceName: 'MJ: Graph Concepts', EdgeTypeName: 'Implements', TargetName: 'GraphStage' },
+                { SourceName: 'MJ: Graph Edges', EdgeTypeName: 'Describes', TargetName: 'Semantic Graph Schema' },
             ],
         },
         {
@@ -314,12 +316,12 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'WorkingRecord',
                     ConceptType: 'Term',
-                    Synonyms: ['The WorkingRecord & Confidence Scoring', 'Confidence Scoring'],
+                    Synonyms: ['Pipeline Working Record', 'Working Record'],
                 },
                 {
                     CanonicalName: 'Five-Level Configuration Precedence',
                     ConceptType: 'Policy',
-                    Synonyms: ['Configuration Precedence'],
+                    Synonyms: ['Configuration Precedence', '5-Level Configuration Precedence'],
                 },
                 {
                     CanonicalName: 'Record Set Processing Integration',
@@ -328,7 +330,7 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 },
             ],
             Edges: [
-                { SourceName: 'WorkingRecord', EdgeTypeName: 'Describes', TargetName: 'MJ: Content Items' },
+                { SourceName: 'MJ: Content Items', EdgeTypeName: 'Describes', TargetName: 'WorkingRecord' },
                 { SourceName: 'Five-Level Configuration Precedence', EdgeTypeName: 'Governs', TargetName: 'MJ: Content Items' },
             ],
         },
@@ -350,23 +352,23 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Note Injection Strategy',
                     ConceptType: 'Process',
-                    Synonyms: ['Reading memory: injection at run start', 'Retrieval strategies'],
+                    Synonyms: ['Memory Injection Strategy', 'Run-Start Note Injection'],
                 },
                 {
                     CanonicalName: 'Memory Write Guard Pipeline',
                     ConceptType: 'Policy',
-                    Synonyms: ['Writing memory in-flight', 'The guard pipeline'],
+                    Synonyms: ['In-Flight Memory Guard', 'Memory Write Guard'],
                 },
                 {
                     CanonicalName: 'Memory Manager Reconciler',
                     ConceptType: 'Process',
-                    Synonyms: ['The Memory Manager: the asynchronous reconciler', 'Memory Manager'],
+                    Synonyms: ['Memory Manager', 'Asynchronous Memory Reconciler'],
                 },
             ],
             Edges: [
-                { SourceName: 'Note Injection Strategy', EdgeTypeName: 'Describes', TargetName: 'MJ: AI Agent Notes' },
+                { SourceName: 'MJ: AI Agent Notes', EdgeTypeName: 'Describes', TargetName: 'Note Injection Strategy' },
                 { SourceName: 'Memory Write Guard Pipeline', EdgeTypeName: 'Governs', TargetName: 'MJ: AI Agent Notes' },
-                { SourceName: 'Memory Manager Reconciler', EdgeTypeName: 'Implements', TargetName: 'MJ: AI Agent Notes' },
+                { SourceName: 'MJ: AI Agent Notes', EdgeTypeName: 'Implements', TargetName: 'Memory Manager Reconciler' },
             ],
         },
         {
@@ -385,22 +387,22 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
                 {
                     CanonicalName: 'Three-Layer Skill Gate',
                     ConceptType: 'Policy',
-                    Synonyms: ['The three-layer gate', 'Double Activation Gate'],
+                    Synonyms: ['Double Activation Gate', '3-Layer Skill Gate'],
                 },
                 {
                     CanonicalName: 'Application Skill Policy',
                     ConceptType: 'Policy',
-                    Synonyms: ['filterAvailableSkills', 'Layering an application policy'],
+                    Synonyms: ['filterAvailableSkills', 'App Skill Policy'],
                 },
                 {
                     CanonicalName: 'Loop Agent Skill Runtime Flow',
                     ConceptType: 'Process',
-                    Synonyms: ['The runtime flow (Loop agent)', 'Skill Runtime Flow'],
+                    Synonyms: ['Skill Runtime Flow', 'Loop Skill Execution Flow'],
                 },
             ],
             Edges: [
                 { SourceName: 'Three-Layer Skill Gate', EdgeTypeName: 'Governs', TargetName: 'MJ: AI Agent Skills' },
-                { SourceName: 'Loop Agent Skill Runtime Flow', EdgeTypeName: 'Implements', TargetName: 'MJ: AI Agent Skills' },
+                { SourceName: 'MJ: AI Agent Skills', EdgeTypeName: 'Implements', TargetName: 'Loop Agent Skill Runtime Flow' },
             ],
         },
     ],

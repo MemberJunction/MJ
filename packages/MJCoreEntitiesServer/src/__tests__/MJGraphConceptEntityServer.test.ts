@@ -42,6 +42,9 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public EffectiveFrom: Date | null = null;
         public EffectiveTo: Date | null = null;
         public Status: MJGraphConceptEntity['Status'] = 'Draft';
+        public ApprovalMode: MJGraphConceptEntity['ApprovalMode'] = null;
+        public ApprovedByUserID: string | null = null;
+        public ApprovedAt: Date | null = null;
         public IsSaved = false;
         public ContextCurrentUser: UserInfo | undefined;
         public ProviderToUse: object | undefined;
@@ -416,11 +419,12 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
     });
 
     it('governs every non-Status, non-__mj, non-PK, non-virtual schema column on MJGraphConceptEntity across Approved, Deprecated, and Provisional', async () => {
-        const nonEditableSchemaColumns = new Set(['ID', 'Status', '__mj_CreatedAt', '__mj_UpdatedAt', 'Graph', 'Parent', 'ConceptType', 'AuthorityTier']);
+        const nonEditableSchemaColumns = new Set(['ID', 'Status', '__mj_CreatedAt', '__mj_UpdatedAt', 'Graph', 'Parent', 'ConceptType', 'AuthorityTier', 'ApprovedByUser']);
+        const serverOwnedStampColumns = new Set(['ApprovalMode', 'ApprovedByUserID', 'ApprovedAt']);
         const updatableColumns = Object.keys(MJGraphConceptSchema.shape).filter((col) => !nonEditableSchemaColumns.has(col));
 
         expect(updatableColumns).toEqual(
-            expect.arrayContaining(['GraphID', 'ParentID', 'Name', 'ConceptTypeID', 'AuthorityTierID', 'Description', 'Specification', 'Synonyms', 'Origin', 'EffectiveFrom', 'EffectiveTo']),
+            expect.arrayContaining(['GraphID', 'ParentID', 'Name', 'ConceptTypeID', 'AuthorityTierID', 'Description', 'Specification', 'Synonyms', 'Origin', 'EffectiveFrom', 'EffectiveTo', 'ApprovalMode', 'ApprovedByUserID', 'ApprovedAt']),
         );
 
         for (const governedStatus of ['Approved', 'Deprecated', 'Provisional'] as const) {
@@ -432,9 +436,76 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
 
                 const byCurator = makeConcept(governedStatus, curator);
                 markSaved(byCurator, governedStatus, [field]);
-                const allowed = await byCurator.ValidateAsync();
-                expect(allowed.Success, `Expected ${governedStatus}.${field} edit to be allowed for curator`).toBe(true);
+                const curatorResult = await byCurator.ValidateAsync();
+                if (serverOwnedStampColumns.has(field)) {
+                    // D42: server-owned approval stamp columns are refused even for curators
+                    expect(curatorResult.Success, `Expected ${governedStatus}.${field} client edit to be refused for curator (D42)`).toBe(false);
+                } else {
+                    expect(curatorResult.Success, `Expected ${governedStatus}.${field} edit to be allowed for curator`).toBe(true);
+                }
             }
+        }
+    });
+
+    it('enforces D42 approval stamps: stamps Person on approve/provisional, Policy on pipeline create, clears on leaving Approved/Provisional, and refuses client spoofing', async () => {
+        // 1. Curator creating Approved or Provisional concept gets Person stamp
+        for (const targetStatus of ['Approved', 'Provisional'] as const) {
+            const created = makeConcept(targetStatus, curator);
+            const res = await created.ValidateAsync();
+            expect(res.Success).toBe(true);
+            expect(created.ApprovalMode).toBe('Person');
+            expect(created.ApprovedByUserID).toBe(curator.ID);
+            expect(created.ApprovedAt).toBeInstanceOf(Date);
+            // Calling ValidateAsync a second time on the same server-stamped instance succeeds
+            expect((await created.ValidateAsync()).Success).toBe(true);
+        }
+
+        // 2. Pipeline policy-approved create gets Policy stamp with null ApprovedByUserID
+        const pipelineConcept = makeConcept('Approved', staff, makeApproveAuthorizations(), 'Inferred');
+        const pipelineRes = await inConceptPipelineScope(staff, () => pipelineConcept.ValidateAsync());
+        expect(pipelineRes.Success).toBe(true);
+        expect(pipelineConcept.ApprovalMode).toBe('Policy');
+        expect(pipelineConcept.ApprovedByUserID).toBeNull();
+        expect(pipelineConcept.ApprovedAt).toBeInstanceOf(Date);
+
+        // 3. Leaving Approved or Provisional clears all three stamp columns
+        for (const fromStatus of ['Approved', 'Provisional'] as const) {
+            for (const toStatus of ['Draft', 'Proposed', 'Deprecated'] as const) {
+                const concept = makeConcept(toStatus, curator);
+                concept.ApprovalMode = 'Person';
+                concept.ApprovedByUserID = curator.ID;
+                concept.ApprovedAt = new Date('2026-11-28T00:00:00Z');
+                markSaved(concept, fromStatus);
+                const res = await concept.ValidateAsync();
+                expect(res.Success).toBe(true);
+                expect(concept.ApprovalMode).toBeNull();
+                expect(concept.ApprovedByUserID).toBeNull();
+                expect(concept.ApprovedAt).toBeNull();
+            }
+        }
+
+        // 4. Client setting any stamp column on create is refused for BOTH staff and curator
+        for (const actor of [staff, curator]) {
+            const spoofMode = makeConcept('Draft', actor);
+            spoofMode.ApprovalMode = 'Person';
+            expect((await spoofMode.ValidateAsync()).Success).toBe(false);
+
+            const spoofUser = makeConcept('Proposed', actor);
+            spoofUser.ApprovedByUserID = curator.ID;
+            expect((await spoofUser.ValidateAsync()).Success).toBe(false);
+
+            const spoofAt = makeConcept('Proposed', actor);
+            spoofAt.ApprovedAt = new Date();
+            expect((await spoofAt.ValidateAsync()).Success).toBe(false);
+        }
+
+        // 5. TransactionGroup Use variable on any stamp column is refused
+        for (const stampField of ['ApprovalMode', 'ApprovedByUserID', 'ApprovedAt'] as const) {
+            const txConcept = makeConcept('Approved', curator);
+            asInternal(txConcept).TransactionGroup = {
+                Variables: [{ EntityObject: txConcept, Type: 'Use', FieldName: stampField }],
+            };
+            expect((await txConcept.ValidateAsync()).Success).toBe(false);
         }
     });
 

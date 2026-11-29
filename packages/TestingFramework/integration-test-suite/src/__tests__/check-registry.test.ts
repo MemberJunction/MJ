@@ -446,6 +446,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cache-gauntlet': 8,
         'cache-immutability': 15,
         'calendar-event-links': 2,
+        'canon-answer-eval-live': 1,
         'canon-wave0': 8,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
@@ -721,7 +722,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(295);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(296);
     });
 });
 
@@ -1346,6 +1347,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'agent-skills-live.SL5',
         'agent-wire-callback.WC1',
         'agent-wire-callback.WC2',
+        'canon-answer-eval-live.CAEL1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',

@@ -54,7 +54,7 @@ import type {
 } from './GoldSetTypes.js';
 
 /** Semantic version of the deterministic gold-set scorer algorithm. */
-export const GOLD_SET_SCORER_VERSION = '1.1.0';
+export const GOLD_SET_SCORER_VERSION = '1.2.0';
 
 /** Precision rounding factor (4 decimal places = 10_000) for deterministic floating-point stability across runtimes. */
 const METRIC_ROUNDING_SCALE = 10_000;
@@ -219,17 +219,23 @@ export function CreateWave0BaselineSnapshot(report: GoldSetScoreReport): Wave0Ba
         ...(report.Provenance ? { Provenance: report.Provenance } : {}),
         ExtractorName: report.ExtractorName,
         DocumentCount: report.DocumentCount,
+        CollisionCount: report.EquivalenceCollisions.length,
         Options: report.Options,
         MicroConceptMetrics: report.MicroConceptMetrics,
         MacroConceptMetrics: report.MacroConceptMetrics,
         MicroEdgeMetrics: report.MicroEdgeMetrics,
         MacroEdgeMetrics: report.MacroEdgeMetrics,
         DomainBreakdown: report.DomainBreakdown,
+        EquivalenceCollisions: report.EquivalenceCollisions,
         PerDocumentSummary: report.PerDocument.map((doc) => ({
             DocumentID: doc.DocumentID,
             Domain: doc.Domain,
             ConceptMetrics: doc.ConceptMetrics,
             EdgeMetrics: doc.EdgeMetrics,
+            CollisionCount: doc.Diagnostics.EquivalenceCollisions.length,
+            EquivalenceCollisions: doc.Diagnostics.EquivalenceCollisions,
+            PredictedConcepts: doc.PredictedConcepts,
+            PredictedEdges: doc.PredictedEdges,
         })),
     };
 }
@@ -501,12 +507,16 @@ function buildCandidateResolutionContext(
     return {
         Collisions: collisions,
         ResolveLabel: (rawLabel: string): string => {
+            const directGold = goldIndex.Resolve(rawLabel);
+            if (directGold.IsGoldKnown) {
+                return directGold.CanonicalKey;
+            }
             const normalized = NormalizeConceptSurfaceLabel(rawLabel);
             const fromCandidate = memberToCanonicalKey.get(normalized);
-            if (fromCandidate !== undefined) {
+            if (fromCandidate !== undefined && !fromCandidate.startsWith('__collision__::')) {
                 return fromCandidate;
             }
-            return goldIndex.Resolve(rawLabel).CanonicalKey;
+            return normalized;
         },
     };
 }
@@ -543,19 +553,9 @@ function scoreDocumentConcepts(
         typeSet.add(gold.ConceptType);
     }
 
-    // 2. If candidate produced any equivalence collision bridging distinct gold concepts, fail the document
-    if (candidateResolution.Collisions.length > 0) {
-        const allPredicted = [...(candDoc?.Concepts ?? [])];
-        const allGold = Array.from(goldConceptMap.values());
-        return {
-            Metrics: ComputePrecisionRecallF1(0, allPredicted.length, allGold.length),
-            MatchedConceptKeys: [],
-            MissedGoldConcepts: allGold,
-            UnmatchedPredictedConcepts: allPredicted,
-            TypeMismatches: [],
-        };
-    }
-
+    // 2. One-to-one concept matching: each predicted concept matches at most one gold concept
+    //    and each gold concept matches at most one predicted concept. Collisions are counted and
+    //    reported in EquivalenceCollisions rather than zeroing the entire document.
     const predictedConceptMap = new Map<string, ExtractedConcept>();
     const typeMismatches: ConceptTypeMismatch[] = [];
     for (const ext of candDoc?.Concepts ?? []) {
@@ -578,29 +578,35 @@ function scoreDocumentConcepts(
         }
     }
 
-    const matchedConceptKeys: string[] = [];
+    const matchedGoldKeys = new Set<string>();
+    const matchedPredictedKeys = new Set<string>();
+    for (const [predKey] of predictedConceptMap) {
+        if (goldConceptMap.has(predKey) && !matchedGoldKeys.has(predKey)) {
+            matchedGoldKeys.add(predKey);
+            matchedPredictedKeys.add(predKey);
+        }
+    }
+
     const missedGoldConcepts: GoldConcept[] = [];
     for (const [key, gold] of goldConceptMap) {
-        if (predictedConceptMap.has(key)) {
-            matchedConceptKeys.push(key);
-        } else {
+        if (!matchedGoldKeys.has(key)) {
             missedGoldConcepts.push(gold);
         }
     }
     const unmatchedPredictedConcepts: ExtractedConcept[] = [];
     for (const [key, ext] of predictedConceptMap) {
-        if (!goldConceptMap.has(key)) {
+        if (!matchedPredictedKeys.has(key)) {
             unmatchedPredictedConcepts.push(ext);
         }
     }
 
     return {
         Metrics: ComputePrecisionRecallF1(
-            matchedConceptKeys.length,
+            matchedGoldKeys.size,
             unmatchedPredictedConcepts.length,
             missedGoldConcepts.length,
         ),
-        MatchedConceptKeys: matchedConceptKeys.sort(),
+        MatchedConceptKeys: Array.from(matchedGoldKeys).sort(),
         MissedGoldConcepts: missedGoldConcepts,
         UnmatchedPredictedConcepts: unmatchedPredictedConcepts,
         TypeMismatches: typeMismatches,
@@ -637,20 +643,6 @@ function scoreDocumentEdges(
         if (!goldEdgeMap.has(key)) {
             goldEdgeMap.set(key, goldEdge);
         }
-    }
-
-    if (candidateResolution.Collisions.length > 0) {
-        const keptPredicted = (candDoc?.Edges ?? []).filter(
-            (e) => !shouldSkipEdge(e.EdgeTypeName, options, excludedEdgeTypes),
-        );
-        const allGoldEdges = Array.from(goldEdgeMap.values());
-        return {
-            Metrics: ComputePrecisionRecallF1(0, keptPredicted.length, allGoldEdges.length),
-            MatchedEdgeKeys: [],
-            MissedGoldEdges: allGoldEdges,
-            UnmatchedPredictedEdges: keptPredicted,
-            CollapsedSelfLoopEdges: [],
-        };
     }
 
     const predictedEdgeMap = new Map<string, ExtractedEdge>();
@@ -727,6 +719,10 @@ function scoreSingleDocument(
     );
     const conceptResult = scoreDocumentConcepts(goldDoc, candDoc, goldIndex, candidateResolution, options);
     const edgeResult = scoreDocumentEdges(goldDoc, candDoc, goldIndex, candidateResolution, options);
+    const excludedEdgeTypes = new Set(options.ExcludeProvenanceEdgeTypes);
+    const scoredPredictedEdges = (candDoc?.Edges ?? []).filter(
+        (e) => !shouldSkipEdge(e.EdgeTypeName, options, excludedEdgeTypes),
+    );
 
     return {
         DocumentID: goldDoc.DocumentID,
@@ -734,6 +730,8 @@ function scoreSingleDocument(
         Domain: goldDoc.Domain,
         ConceptMetrics: conceptResult.Metrics,
         EdgeMetrics: edgeResult.Metrics,
+        PredictedConcepts: [...(candDoc?.Concepts ?? [])],
+        PredictedEdges: scoredPredictedEdges,
         EquivalenceClasses: goldIndex.Classes,
         Diagnostics: {
             MatchedConceptKeys: conceptResult.MatchedConceptKeys,

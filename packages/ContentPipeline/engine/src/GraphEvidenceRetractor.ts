@@ -121,12 +121,24 @@ export class GraphEvidenceRetractor {
         });
     }
 
+    /**
+     * Formats an endpoint record-ID column comparison so SQL Server preserves index seeks
+     * (case-insensitive collation by default) while PostgreSQL's case-sensitive VARCHAR matches
+     * normalized lowercase UUID lists.
+     */
+    private endpointRecordColumnExpr(columnName: 'SourceRecordID' | 'TargetRecordID'): string {
+        const platform = (this.provider as { PlatformKey?: string }).PlatformKey;
+        return platform === 'postgresql' ? `LOWER([${columnName}])` : `[${columnName}]`;
+    }
+
     /** Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits to non-`Proposed` `Inferred` `SourcedFrom`/`Mentions` evidence edges. */
     private async loadEdgesTouching(entityID: string, recordIDs: readonly string[], inferredOnly: boolean): Promise<MJGraphEdgeEntity[]> {
         const entity = `'${EscapeSQLString(entityID)}'`;
         const ids = inList(recordIDs);
+        const srcExpr = this.endpointRecordColumnExpr('SourceRecordID');
+        const tgtExpr = this.endpointRecordColumnExpr('TargetRecordID');
         const filter =
-            `(([SourceEntityID] = ${entity} AND LOWER([SourceRecordID]) IN (${ids})) OR ([TargetEntityID] = ${entity} AND LOWER([TargetRecordID]) IN (${ids})))` +
+            `(([SourceEntityID] = ${entity} AND ${srcExpr} IN (${ids})) OR ([TargetEntityID] = ${entity} AND ${tgtExpr} IN (${ids})))` +
             (inferredOnly ? ` AND [Origin] = 'Inferred' AND [EdgeType] IN ('SourcedFrom', 'Mentions') AND [Status] <> 'Proposed'` : '');
         const result = await RunView.FromMetadataProvider(this.provider).RunView<MJGraphEdgeEntity>(
             { EntityName: EDGES_ENTITY, ExtraFilter: filter, ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true },
@@ -189,7 +201,7 @@ export class GraphEvidenceRetractor {
                 {
                     EntityName: EDGES_ENTITY,
                     Fields: ['ID', 'SourceRecordID'],
-                    ExtraFilter: `[SourceEntityID] = '${EscapeSQLString(conceptEntityID)}' AND [EdgeType] = '${SOURCED_FROM}' AND LOWER([SourceRecordID]) IN (${list})`,
+                    ExtraFilter: `[SourceEntityID] = '${EscapeSQLString(conceptEntityID)}' AND [EdgeType] = '${SOURCED_FROM}' AND ${this.endpointRecordColumnExpr('SourceRecordID')} IN (${list})`,
                     ResultType: 'simple',
                     IgnoreMaxRows: true,
                     BypassCache: true,

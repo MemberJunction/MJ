@@ -2176,6 +2176,17 @@
           "primaryKey": {
             "ID": "E5058DEF-D4C4-4C13-86C5-4364E862EDAF"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT197 - Canon Live-Model Per-Graph Answer Evaluation",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "834FB70B-FFED-4D41-A97B-982E0DD3D2A3"
+          }
         }
       ]
     },

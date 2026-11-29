@@ -16,11 +16,18 @@ export class MJAIAgentLearningCycleProposalFormComponent extends BaseFormCompone
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
+            { sectionKey: 'relationshipsScoping', sectionName: 'Relationships & Scoping', isExpanded: true },
+            { sectionKey: 'proposalCore', sectionName: 'Proposal Core', isExpanded: true },
+            { sectionKey: 'generatorMetrics', sectionName: 'Generator Metrics', isExpanded: true },
+            { sectionKey: 'verificationFalsification', sectionName: 'Verification & Falsification', isExpanded: true },
+            { sectionKey: 'evaluationMetrics', sectionName: 'Evaluation & Metrics', isExpanded: true },
+            { sectionKey: 'promotionReview', sectionName: 'Promotion & Review', isExpanded: true },
+            { sectionKey: 'lifecycleMaterialization', sectionName: 'Lifecycle & Materialization', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentNotes', sectionName: 'AI Agent Notes', isExpanded: false },
+            { sectionKey: 'mJAISkills', sectionName: 'AI Skills', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalSources', sectionName: 'AI Agent Learning Cycle Proposal Sources', isExpanded: false },
-            { sectionKey: 'mJAISkills', sectionName: 'AI Skills', isExpanded: false }
+            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false }
         ]);
     }
 }

@@ -249,5 +249,50 @@ describe('Sandbox Network Fetch Guard (SSRF & Host Allowlist/Denylist)', () => {
             expect(secondHeaders.get('authorization')).toBeNull();
             expect(secondHeaders.get('content-type')).toBeNull();
         });
+
+        it('downgrades POST to GET and drops body + content headers on cross-origin 307 and 308 redirects', async () => {
+            for (const status of [307, 308]) {
+                const fetchSpy = vi
+                    .fn<typeof globalThis.fetch>()
+                    .mockResolvedValueOnce(
+                        new Response(null, {
+                            status,
+                            headers: { location: 'https://other.example.net/hook' }
+                        })
+                    )
+                    .mockResolvedValueOnce(
+                        new Response('ok', {
+                            status: 200,
+                            statusText: 'OK'
+                        })
+                    );
+
+                const res = await ExecuteSandboxFetch(
+                    'https://api.example.com/submit',
+                    {
+                        method: 'POST',
+                        headers: {
+                            Authorization: 'Bearer top-secret',
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({ secret: 'must-not-leak' })
+                    },
+                    {
+                        TimeoutMs: 5000,
+                        FetchImpl: fetchSpy,
+                        AssertPublicUrlImpl: allowPublicDns
+                    }
+                );
+
+                expect(res.Ok).toBe(true);
+                expect(fetchSpy).toHaveBeenCalledTimes(2);
+                const secondCallInit = fetchSpy.mock.calls[1][1] as RequestInit;
+                expect(secondCallInit.method).toBe('GET');
+                expect(secondCallInit.body).toBeUndefined();
+                const secondHeaders = new Headers(secondCallInit.headers);
+                expect(secondHeaders.get('authorization')).toBeNull();
+                expect(secondHeaders.get('content-type')).toBeNull();
+            }
+        });
     });
 });

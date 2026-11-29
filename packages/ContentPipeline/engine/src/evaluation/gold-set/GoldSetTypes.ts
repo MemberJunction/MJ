@@ -205,6 +205,8 @@ export interface DocumentScoreReport {
     readonly Domain: GoldSetDomain;
     readonly ConceptMetrics: PrecisionRecallF1;
     readonly EdgeMetrics: PrecisionRecallF1;
+    readonly PredictedConcepts: readonly ExtractedConcept[];
+    readonly PredictedEdges: readonly ExtractedEdge[];
     readonly EquivalenceClasses: readonly EquivalenceClass[];
     readonly Diagnostics: DocumentDiagnosticDiff;
 }
@@ -264,6 +266,10 @@ export interface BaselineDocumentSummary {
     readonly Domain: GoldSetDomain;
     readonly ConceptMetrics: PrecisionRecallF1;
     readonly EdgeMetrics: PrecisionRecallF1;
+    readonly CollisionCount: number;
+    readonly EquivalenceCollisions: readonly EquivalenceCollision[];
+    readonly PredictedConcepts: readonly ExtractedConcept[];
+    readonly PredictedEdges: readonly ExtractedEdge[];
 }
 
 /** Machine-readable Wave 0 baseline snapshot persisted under `evaluation/gold-set/wave0-baseline.json`. */
@@ -275,12 +281,14 @@ export interface Wave0BaselineSnapshot {
     readonly Provenance?: GoldSetProvenance;
     readonly ExtractorName: string;
     readonly DocumentCount: number;
+    readonly CollisionCount: number;
     readonly Options: ResolvedGoldSetScorerOptions;
     readonly MicroConceptMetrics: PrecisionRecallF1;
     readonly MacroConceptMetrics: MacroPrecisionRecallF1;
     readonly MicroEdgeMetrics: PrecisionRecallF1;
     readonly MacroEdgeMetrics: MacroPrecisionRecallF1;
     readonly DomainBreakdown: readonly DomainScoreSummary[];
+    readonly EquivalenceCollisions: readonly EquivalenceCollision[];
     readonly PerDocumentSummary: readonly BaselineDocumentSummary[];
 }
 
