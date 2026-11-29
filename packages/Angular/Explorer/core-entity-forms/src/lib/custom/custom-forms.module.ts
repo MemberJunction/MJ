@@ -4,13 +4,31 @@ import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { DragDropModule } from '@angular/cdk/drag-drop';
 import { HIERARCHY_FORM_PANELS } from './HierarchyPanels/hierarchy-form-panels';
 import { MJButtonDirective, MJAccordionModule, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDialogComponent, MJDialogTitlebarComponent, MJDialogActionsComponent, MJNumericInputComponent, MJWindowComponent, MJWindowTitlebarComponent, MJProgressBarComponent, MjSlidePanelComponent, MJEmptyStateComponent, MJAlertComponent, MJTabNavComponent, MJSectionPickerComponent, MJAccordionSectionsComponent } from '@memberjunction/ng-ui-components';
+import {
+    MJSurfaceComponent,
+    MJSurfaceHeaderDirective,
+    MJSurfaceBodyDirective,
+    MJSurfaceFooterDirective,
+    MJCardComponent,
+    MJCardHeaderDirective,
+    MJCardBodyDirective,
+    MJCardFooterDirective,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    MJMetricComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { AngularSplitModule } from 'angular-split';
 import { AgGridModule } from 'ag-grid-angular';
 import { BaseFormsModule, MjFormDialogComponent } from '@memberjunction/ng-base-forms';
 import { LinkDirectivesModule } from '@memberjunction/ng-link-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
-import { MJEntityFormComponentExtended } from "./Entities/entity-form.component";
+import { MJEntityFormComponentExtended, LoadMJEntityFormComponentExtended } from "./Entities/entity-form.component";
 import { MJFileFormComponentExtended } from "./Files/file-form.component";
 import { MJTabStripModule } from "@memberjunction/ng-tabstrip";
 import { MJEntityActionFormComponentExtended } from "./EntityActions/entityaction.form.component";
@@ -74,7 +92,7 @@ import { MJTestSuiteFormComponentExtended } from "./Tests/test-suite-form.compon
 import { MJTestRunFeedbackFormComponentExtended } from "./Tests/test-run-feedback-form.component";
 import { MJTestRubricFormComponentExtended } from "./Tests/test-rubric-form.component";
 import { EntityLinkPillComponent } from "./Tests/entity-link-pill.component";
-import { MJListFormComponentExtended } from "./Lists/list-form.component";
+import { MJListFormComponentExtended, LoadMJListFormComponentExtended } from "./Lists/list-form.component";
 // ContentSources: the custom-form override was removed once dynamic
 // BaseFormPanel slots landed. Slot-registered panels live in
 // `../panels/content-sources/` and self-mount into the generated form via
@@ -140,6 +158,8 @@ LoadDiagnosticSenderRegistrationToolbarActions();
 LoadMJAIAgentFormComponentExtended();
 LoadAIAgentToolbarActions();
 LoadAgentRealtimePanel();
+LoadMJListFormComponentExtended();
+LoadMJEntityFormComponentExtended();
 
 @NgModule({
     declarations: [
@@ -296,7 +316,23 @@ LoadAgentRealtimePanel();
         FeaturePipelineBuilderComponent,
         RecordProcessHistoryComponent,
         ResourcePermissionsModule,
-        ...HIERARCHY_FORM_PANELS
+        ...HIERARCHY_FORM_PANELS,
+        MJSurfaceComponent,
+        MJSurfaceHeaderDirective,
+        MJSurfaceBodyDirective,
+        MJSurfaceFooterDirective,
+        MJCardComponent,
+        MJCardHeaderDirective,
+        MJCardBodyDirective,
+        MJCardFooterDirective,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowLeadingDirective,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
+        MJIconComponent,
+        MJMetricComponent
     ],
     exports: [
         ...HIERARCHY_FORM_PANELS,
