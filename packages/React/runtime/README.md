@@ -114,6 +114,26 @@ if (result.success) {
 }
 ```
 
+### TSX Compilation & JSX Parity (Gate G9)
+
+Components with `codeLanguage: 'tsx'` are compiled with Babel's TypeScript preset (`{ isTSX: true, allExtensions: true }`) enabled before React JSX transformation, stripping TypeScript syntax cleanly while keeping `'jsx'` and omitted `codeLanguage` compilation bit-for-bit identical:
+
+```typescript
+import {
+  ComponentCompiler,
+  BuildStylesFromTheme,
+  ResolveSpecCodeLanguage,
+} from '@memberjunction/react-runtime';
+
+const compiled = compiler.compileComponent({
+  componentName: 'InvoiceCard',
+  componentCode: tsxSource,
+  codeLanguage: ResolveSpecCodeLanguage(spec),
+});
+
+const styles = BuildStylesFromTheme(themeSource);
+```
+
 ### Library Management & Host Asset Resolution (P7 + Gate G10)
 
 ```typescript
