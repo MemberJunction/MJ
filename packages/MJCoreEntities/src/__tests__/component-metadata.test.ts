@@ -264,6 +264,20 @@ describe('ComponentMetadataEngine.FindComponent (options + backward compatibilit
     expect(calls[0].contextUser).toBe(mockUser);
   });
 
+  it('falls back to engine ProviderToUse when options.provider is omitted', async () => {
+    const engine = ComponentMetadataEngine.Instance;
+    const engineProvider = new TestMetadataProvider();
+    const prevProvider = Reflect.get(engine, '_provider');
+    Reflect.set(engine, '_provider', engineProvider);
+    try {
+      await engine.FindComponent('TenantWidget', { approvalStatus: 'Approved' });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].provider).toBe(engineProvider);
+    } finally {
+      Reflect.set(engine, '_provider', prevProvider);
+    }
+  });
+
   it('preserves 100% backward compatibility with legacy positional arguments and returns undefined when missing or failed', async () => {
     const mockUser = new UserInfo(null, {
       ID: 'USER-2',

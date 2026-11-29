@@ -95,6 +95,23 @@ function boolLit(platform, val) {
     return val ? '1' : '0';
 }
 
+function translateFilterOutsideStrings(rawFilter, platform) {
+    // Split on SQL single-quoted string literals (handling '' escapes) so column quoting never mutates literal values.
+    return rawFilter
+        .split(/('(?:''|[^'])*')/g)
+        .map((part, idx) => {
+            if (idx % 2 === 1) {
+                return part;
+            }
+            return part
+                .replace(/\bN$/g, '')
+                .replace(/\b(ID|Name|Namespace|SourceRegistry|Version|VersionSequence|ApprovalStatus)\b/g, (m) =>
+                    col(platform, m)
+                );
+        })
+        .join('');
+}
+
 export async function runS1LibsComponentResolutionCheck(dbOverride = null) {
     const db = dbOverride ?? createDbClient();
     const p = db.platform;
@@ -246,11 +263,7 @@ export async function runS1LibsComponentResolutionCheck(dbOverride = null) {
                             : p === 'sqlserver'
                               ? params.ExtraFilter.sqlserver
                               : params.ExtraFilter.default;
-                    const translatedFilter = rawFilter
-                        .replace(/\bN'/g, "'")
-                        .replace(/\b(ID|Name|Namespace|SourceRegistry|Version|VersionSequence|ApprovalStatus)\b/g, (m) =>
-                            col(p, m)
-                        );
+                    const translatedFilter = translateFilterOutsideStrings(rawFilter, p);
                     const orderClause = params.OrderBy
                         ? ` ORDER BY ${params.OrderBy.replace(/\bVersionSequence\b/g, () => col(p, 'VersionSequence'))}`
                         : '';

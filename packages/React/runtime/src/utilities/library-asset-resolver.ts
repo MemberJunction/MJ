@@ -390,7 +390,7 @@ export function IsPublicCdnUrl(url: string): boolean {
   const urlToParse = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
   try {
     const parsed = new URL(urlToParse);
-    const hostname = parsed.hostname.toLowerCase();
+    const hostname = trimTrailingChar(parsed.hostname.toLowerCase(), 46); // strip trailing DNS FQDN dot
     return PUBLIC_CDN_HOSTS.some((cdnHost) => hostname === cdnHost || hostname.endsWith(`.${cdnHost}`));
   } catch {
     return false;
@@ -787,8 +787,12 @@ function trimLeadingSlashes(value: string): string {
 }
 
 function trimTrailingSlashes(value: string): string {
+  return trimTrailingChar(value, 47);
+}
+
+function trimTrailingChar(value: string, charCode: number): string {
   let end = value.length;
-  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+  while (end > 0 && value.charCodeAt(end - 1) === charCode) {
     end--;
   }
   return end === value.length ? value : value.slice(0, end);

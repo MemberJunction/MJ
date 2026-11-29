@@ -80,10 +80,15 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
 
     it('rejects public CDN hosts by default per P7', () => {
       expect(IsPublicCdnUrl('https://unpkg.com/react@18.2.0/umd/react.production.min.js')).toBe(true);
+      expect(IsPublicCdnUrl('https://unpkg.com./react@18.2.0/umd/react.production.min.js')).toBe(true);
       expect(IsPublicCdnUrl('https://cdn.jsdelivr.net/npm/apexcharts@3.45.1/dist/apexcharts.min.js')).toBe(true);
+      expect(IsPublicCdnUrl('https://cdn.jsdelivr.net./npm/apexcharts@3.45.1/dist/apexcharts.min.js')).toBe(true);
       expect(IsPublicCdnUrl('//unpkg.com/react@18.2.0/umd/react.production.min.js')).toBe(true);
       expect(() =>
         NormalizeAssetBaseUrl('https://unpkg.com/mj-libs')
+      ).toThrow(/P7 policy violation/);
+      expect(() =>
+        NormalizeAssetBaseUrl('https://unpkg.com./mj-libs')
       ).toThrow(/P7 policy violation/);
       expect(() =>
         ResolveLibraryAssetUrl('react/18.2.0/react.js', { assetBaseUrl: 'https://cdn.jsdelivr.net/npm' })
@@ -392,6 +397,12 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
           reactVersion: '17' as '18',
         })
       ).toThrow(/Unsupported reactVersion/);
+
+      expect(() =>
+        GetCoreRuntimeLibrariesForHost({
+          integrityByLibraryId: { react: '' },
+        })
+      ).toThrow(/Gate G10 violation/);
 
       const react18Pinned = GetCoreRuntimeLibrariesForHost({
         reactVersion: '18',

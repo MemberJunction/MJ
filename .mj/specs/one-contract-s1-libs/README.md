@@ -52,6 +52,11 @@ Wave S1-Libs eliminates mandatory reliance on public CDNs (`unpkg.com`, `cdn.jsd
   - `provider?: IMetadataProvider` — routes through `RunView.FromMetadataProvider(provider)` for multi-provider isolation
 - Preserves positional `FindComponent(name, namespace?, registry?, contextUser?)` overload 100% unchanged.
 
+### 2.4 World Integration Fixture & Cross-Stack Check
+
+- `packages/IntegrationTests/world/s1-libs-component-world.mjs`: Seeds 27 realistic records across 3 `Company` organizations, 3 `Role`s + 3 `EntityPermission` grants (`MJ: Components`), 4 `User`s + 4 `UserRole` assignments, 2 `ComponentRegistry` records, 4 `ComponentLibrary` records (`ApexCharts`, `ag-grid`, `leaflet`, `mapbox-gl`), and 4 `Component` versions (`Approved` v1.0.0 & v2.0.0, `Pending` v3.0.0-rc.1, `Rejected` v4.0.0-alpha).
+- `packages/IntegrationTests/checks/s1-libs-component-resolution.check.mjs` (registered in `test-harnesses/integration.mjs` as `s1-libs-component-resolution`): Executes `ComponentMetadataEngine.Instance.FindComponent` version/approval/registry resolution, fail-closed RLS permission enforcement, React 19 `app://mj-libs` Gate G10 SHA-384 verification (including byte-tamper rejection), and multi-asset manifest resolution across both SQL Server and PostgreSQL dialects.
+
 ---
 
 ## 3. Verification Commands
@@ -61,6 +66,7 @@ cd packages/MJCoreEntities && pnpm run build
 cd packages/React/runtime && pnpm run build
 cd packages/React/runtime && pnpm test
 cd packages/MJCoreEntities && npx vitest run src/__tests__/component-metadata.test.ts src/__tests__/ComponentMetadataEngine.test.ts
+node test-harnesses/integration.mjs --check s1-libs-component-resolution
 npm run check:guards
 npm run check:standards
 npm run check:esm

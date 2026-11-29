@@ -179,9 +179,10 @@ export function GetDeprecatedAxiosLibraryConfig(options?: {
   if (integrity) {
     ValidateSriHash(integrity, 'axios');
   }
-  const hasExplicitBase = options?.assetBaseUrl !== undefined;
+  const explicitBase = options?.assetBaseUrl;
+  const hasExplicitBase = explicitBase !== undefined;
   const cdnUrl = hasExplicitBase
-    ? ResolveLibraryAssetUrl('axios/1.6.5/dist/axios.min.js', { assetBaseUrl: options!.assetBaseUrl! })
+    ? ResolveLibraryAssetUrl('axios/1.6.5/dist/axios.min.js', { assetBaseUrl: explicitBase })
     : DEPRECATED_AXIOS_LIBRARY_CONFIG.cdnUrl;
 
   return {
@@ -287,7 +288,7 @@ export function IsDeprecatedCoreOrLegacyLibrary(libraryId: string): boolean {
 
 function validateConfiguredIntegrities(integrityMap: Readonly<Record<string, string>>): void {
   for (const [libId, hash] of Object.entries(integrityMap)) {
-    if (hash) {
+    if (hash !== undefined) {
       ValidateSriHash(hash, libId);
     }
   }
