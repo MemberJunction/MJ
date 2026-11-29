@@ -557,7 +557,8 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 const seedCtx = await loadLookupSeedContext(ctx, suffix, cleanups);
                 const graphA = await createGraph(ctx, seedCtx, `CW1 L1 Action A ${suffix} ${FIXTURE_TAG}`, 'Active', cleanups);
                 const graphB = await createGraph(ctx, seedCtx, `CW1 L1 Action B ${suffix} ${FIXTURE_TAG}`, 'Active', cleanups);
-                createdGraphIds.push(graphA.ID, graphB.ID);
+                const graphInactive = await createGraph(ctx, seedCtx, `CW1 L1 Action Off ${suffix} ${FIXTURE_TAG}`, 'Disabled', cleanups);
+                createdGraphIds.push(graphA.ID, graphB.ID, graphInactive.ID);
 
                 const queryA = await createApprovedQuery(ctx, seedCtx, `CW1 L1 ActQuery A ${suffix} ${FIXTURE_TAG}`, `qa-${suffix}`, cleanups);
                 const queryB = await createApprovedQuery(ctx, seedCtx, `CW1 L1 ActQuery B ${suffix} ${FIXTURE_TAG}`, `qb-${suffix}`, cleanups);
@@ -610,6 +611,30 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     ctx.Provider,
                 );
                 AssertEqual(pathCross.ResultCode, 'NO_PATH', 'Find Graph Path(Graph A -> Query B) must find NO_PATH');
+
+                const missingGraph = `NoSuchGraph_${suffix}`;
+                for (const mixedNames of [
+                    [graphB.Name, missingGraph],
+                    [missingGraph, graphB.Name],
+                    [graphB.Name, graphInactive.Name],
+                    [graphInactive.Name, graphB.Name],
+                ]) {
+                    const mixedPath = await runCoreAction(
+                        'Find Graph Path',
+                        [
+                            { Name: 'GraphNames', Value: mixedNames },
+                            { Name: 'From', Value: sharedName },
+                            { Name: 'To', Value: { EntityName: 'MJ: Queries', RecordID: queryB.ID } },
+                        ],
+                        ctx.User,
+                        ctx.Provider,
+                    );
+                    AssertEqual(
+                        mixedPath.ResultCode,
+                        'GRAPH_NOT_FOUND',
+                        `Find Graph Path(${mixedNames.join(', ')}) must fail closed with GRAPH_NOT_FOUND regardless of ordering`,
+                    );
+                }
 
                 // 3. Get Entity Details scoped by GraphName / GraphNames
                 const detA = await runCoreAction(
