@@ -80,8 +80,10 @@ class PanelManagerStub {
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
 class PanelSlotStub {
     @Input() Entity: unknown;
+    @Input() Slot: unknown;
     @Input() Record: unknown;
     @Input() FormComponent: unknown;
+    @Input() FormContext: unknown;
 }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub {

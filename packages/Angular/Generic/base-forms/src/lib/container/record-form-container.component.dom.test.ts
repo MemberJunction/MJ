@@ -101,7 +101,7 @@ class PanelManagerStub {
   @Output() FormChosen = new EventEmitter<string | null>();
 }
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
-class PanelSlotStub { @Input() Entity: unknown; @Input() Record: unknown; @Input() FormComponent: unknown; }
+class PanelSlotStub { @Input() Entity: unknown; @Input() Slot: unknown; @Input() Record: unknown; @Input() FormComponent: unknown; @Input() FormContext: unknown; }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub { @Input() Message = ''; }
 @Component({ standalone: true, selector: 'mj-isa-related-panel', template: '' })

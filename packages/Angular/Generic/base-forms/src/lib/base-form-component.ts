@@ -28,6 +28,7 @@ import {
   FormContext,
   FormModeSwitch,
   FormNotificationEvent,
+  FormWidthMode,
   RecordSavedEvent,
   RecordRefreshedEvent,
   RecordDeletedEvent,
@@ -1649,21 +1650,29 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   }
 
   /**
-   * Component-level default width mode, used when the user has NOT
-   * explicitly chosen a width for this entity yet (first visit, nothing
-   * persisted in User Settings). Subclasses can override this — for
-   * example, custom forms with full-bleed layouts should return
-   * `'full-width'` here and the container will respect it on first open.
-   *
-   * Once the user toggles the width via the toolbar, their choice
-   * persists via `setFormWidthMode()` and takes priority over this
-   * default on subsequent opens.
+   * Component-level default width mode, used when neither entity metadata
+   * (`EntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode`) nor a user
+   * override persisted via `UserInfoEngine` specifies one.
+   * Subclasses (for example, custom full-bleed forms) can set this property or
+   * override `getDefaultFormWidthMode()`.
    */
-  public getDefaultFormWidthMode(): 'centered' | 'full-width' {
-    return this.Config?.WidthMode ?? 'centered';
+  public DefaultWidthMode: FormWidthMode = 'centered';
+
+  /**
+   * Effective default width mode when the user has NOT explicitly chosen a width
+   * for this entity yet (first visit, nothing persisted in User Settings).
+   *
+   * Once the user toggles the width via the toolbar, their choice persists via
+   * `setFormWidthMode()` (`UserInfoEngine`) and takes priority over this default.
+   */
+  public getDefaultFormWidthMode(): FormWidthMode {
+    return this.Config?.WidthMode
+      ?? this.EntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode
+      ?? this.DefaultWidthMode
+      ?? 'centered';
   }
 
-  public getFormWidthMode(): 'centered' | 'full-width' {
+  public getFormWidthMode(): FormWidthMode {
     const entityName = this.getEntityName();
     if (entityName && this.formStateService.hasExplicitWidthMode(entityName)) {
       return this.formStateService.getWidthMode(entityName);
@@ -1671,7 +1680,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     return this.getDefaultFormWidthMode();
   }
 
-  public setFormWidthMode(widthMode: 'centered' | 'full-width'): void {
+  public setFormWidthMode(widthMode: FormWidthMode): void {
     const entityName = this.getEntityName();
     if (entityName) {
       this.formStateService.setWidthMode(entityName, widthMode);
@@ -1681,7 +1690,8 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public toggleFormWidthMode(): void {
     const entityName = this.getEntityName();
     if (entityName) {
-      this.formStateService.toggleWidthMode(entityName);
+      const current = this.getFormWidthMode();
+      this.formStateService.setWidthMode(entityName, current === 'centered' ? 'full-width' : 'centered');
     }
   }
 
