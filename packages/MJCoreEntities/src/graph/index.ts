@@ -1,4 +1,5 @@
 export * from './BaseGraphEdgeProvider';
+export * from './canon-members';
 export * from './GraphExpansion';
 export * from './GraphEngine';
 export * from './CanonDocumentRenderer';
@@ -25,12 +26,14 @@ import { LoadQueryMetadataEdgeProvider } from './providers/QueryMetadataEdgeProv
 import { LoadAlternateBaseViewEdgeProvider } from './providers/AlternateBaseViewEdgeProvider';
 import { LoadSharedConceptEdgeProvider } from './providers/SharedConceptEdgeProvider';
 import { LoadProvenanceAccessPolicies } from './policies/ProvenanceAccessPolicies';
+import { LoadCoreCanonMemberAdapters } from './canon-members';
 
 /**
- * Tree-shaking anchor registering the built-in {@link BaseGraphEdgeProvider} subclasses and graph
- * access policies.
+ * Tree-shaking anchor registering the built-in {@link BaseGraphEdgeProvider} subclasses,
+ * {@link BaseCanonMemberAdapter} implementations, and graph access policies.
  */
 export function LoadGraphEdgeProviders(): void {
+    LoadCoreCanonMemberAdapters();
     LoadForeignKeyEdgeProvider();
     LoadJoinEntityEdgeProvider();
     LoadQueryEdgeProvider();
