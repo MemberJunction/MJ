@@ -945,8 +945,8 @@ export class RunAIAgentResolver extends ResolverBase {
         conversationId: string,
         conversationDetailId: string,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         try {
             // Get agent info for notification message
@@ -994,19 +994,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 if (result.deliveryChannels.sms) channels.push('SMS');
                 const channelList = channels.length > 0 ? channels.join(', ') : 'None';
                 LogStatus(`📬 Notification sent via ${channelList} (ID: ${result.inAppNotificationId})`);
-
-                // Publish real-time notification event so client updates immediately
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: result.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} completed your request`,
-                    message: message,
-                    conversationId: conversationId
-                }), userPayload);
-
-                LogStatus(`📡 Published notification event to client`);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge when the MJ: User Notifications
+                // entity is created — no duplicate single-tab publish needed here.
             } else if (!result.success) {
                 LogError(`Notification failed: ${result.errors?.join(', ')}`);
             }
@@ -1141,8 +1131,8 @@ export class RunAIAgentResolver extends ResolverBase {
     private async sendFeedbackRequestNotification(
         result: ExecuteAgentResult,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         if (!result.feedbackRequestId) {
             return;
@@ -1173,16 +1163,8 @@ export class RunAIAgentResolver extends ResolverBase {
 
             if (notifResult.success && notifResult.inAppNotificationId) {
                 LogStatus(`📬 Feedback request notification sent (ID: ${notifResult.inAppNotificationId})`);
-
-                // Publish real-time notification event
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: notifResult.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} needs your input`,
-                    message: truncatedMessage
-                }), userPayload);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge on notification creation.
             } else if (!notifResult.success) {
                 LogError(`Feedback request notification failed: ${notifResult.errors?.join(', ')}`);
             }
