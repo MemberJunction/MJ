@@ -126,6 +126,7 @@ export * from './agent-audience';
 export * from './action-audience-support';
 export * from './memory-manager-agent';
 export * from './memory-manager-hardening';
+export * from './memory-note-sources';
 export * from './memory-note-gate';
 export * from './memory-decision-uses';
 export * from './query-builder-agent';

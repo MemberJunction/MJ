@@ -197,11 +197,22 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT198 - Canon Wave 1 Core Member Adapters, Fingerprinted Staleness, and D20 Stale Policy",
-            "Sequence": 49,
+            "Sequence": 50,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "C0A10700-F012-4A9E-B198-5017E0198001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT200 - Canon Wave 1 Relational Note Sources, Two-Lane Selection, and 5-Tier Precedence",
+            "Sequence": 51,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B200-5017E0200001"
           }
         },
         {

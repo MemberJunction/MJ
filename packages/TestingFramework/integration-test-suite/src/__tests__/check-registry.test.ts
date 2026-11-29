@@ -449,6 +449,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-answer-eval-live': 1,
         'canon-wave0': 8,
         'canon-wave1-u1': 2,
+        'canon-wave1-memory': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -723,7 +724,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(297);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(298);
     });
 });
 

@@ -29,6 +29,11 @@ import {
     type AuthoritativeExtractionOptions,
 } from './memory-manager-hardening';
 import {
+    PersistNoteSources,
+    ResolveOriginalSources,
+    type ResolvedNoteRecord,
+} from './memory-note-sources';
+import {
     AIPromptRunner,
     AIDecisionRunResult,
     AIDecisionParams,
@@ -225,7 +230,9 @@ const OUTLIER_PROMOTION_MIN_COHORT = 20;
 const VALID_NOTE_TYPES = ['Constraint', 'Context', 'Example', 'Issue', 'Preference'] as const;
 type ValidNoteType = typeof VALID_NOTE_TYPES[number];
 
-function isValidNoteType(value: unknown): value is ValidNoteType {
+type RunStepPayloadMap = ReturnType<MemoryManagerAgent['buildAgentTypePromptParams']>;
+
+function isValidNoteType(value: RunStepPayloadMap[string]): value is ValidNoteType {
     return typeof value === 'string' && (VALID_NOTE_TYPES as readonly string[]).includes(value);
 }
 
@@ -341,7 +348,7 @@ interface ConsolidationNoteProjection {
     companyId: string | null;
 }
 
-interface ConsolidationPromptData extends Record<string, unknown> {
+interface ConsolidationPromptData extends RunStepPayloadMap {
     anchoredMode: boolean;
     notesToConsolidate: ConsolidationNoteProjection[];
 }
@@ -410,32 +417,6 @@ interface MaintenancePhaseResults {
     importanceScored: number;
     tierPromotions: number;
 }
-
-/**
- * Fields needed from notes resolved by `resolveOriginalSources`.
- * Used instead of full `MJAIAgentNoteEntity` for read-only resolution.
- */
-interface ResolvedNoteRecord {
-    ID: string;
-    ConsolidationCount: number | null;
-    DerivedFromNoteIDs: string | null;
-    Note: string | null;
-    Type: string;
-    AccessCount: number | null;
-    ImportanceScore: number | null;
-    AgentID: string;
-    UserID: string | null;
-    CompanyID: string | null;
-    __mj_CreatedAt: Date;
-}
-
-/**
- * Hard cap on `resolveOriginalSources()` recursion depth.
- * The `visited` set already prevents cycles, but a depth limit protects against
- * runaway recursion if `DerivedFromNoteIDs` chains are corrupted in a way that
- * passes the visited check (e.g., extremely deep legitimate chains from a bug).
- */
-const MAX_SOURCE_RESOLUTION_DEPTH = 10;
 
 /**
  * Read-only projection of a source agent run used for scope inheritance when creating
@@ -600,7 +581,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * The run's merged agent-type prompt params, read when the run starts. They carry the master
      * switch for decision-model use ({@link DecisionsEnabled}), which the note gate needs.
      */
-    private _runPromptParams: Record<string, unknown> | undefined;
+    private _runPromptParams: ReturnType<MemoryManagerAgent['buildAgentTypePromptParams']> | undefined;
     /** The run's cancellation signal, passed to the decision gate's calls */
     private _cancellationToken: AbortSignal | undefined;
 
@@ -632,7 +613,7 @@ export class MemoryManagerAgent extends BaseAgent {
     protected async createRunStep(
         stepType: 'Prompt' | 'Decision' | 'Validation',
         stepName: string,
-        inputData?: Record<string, unknown>,
+        inputData?: object,
         targetId?: string
     ): Promise<MJAIAgentRunStepEntityExtended | null> {
         if (!this._agentRunID || !this._contextUser) {
@@ -676,7 +657,7 @@ export class MemoryManagerAgent extends BaseAgent {
     private async finalizeRunStep(
         step: MJAIAgentRunStepEntity | null,
         success: boolean,
-        outputData?: Record<string, unknown>,
+        outputData?: RunStepPayloadMap,
         targetLogId?: string,
         errorMessage?: string
     ): Promise<void> {
@@ -2061,6 +2042,7 @@ export class MemoryManagerAgent extends BaseAgent {
                         IsSourceRunTainted(sourceRun) ||
                         Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
                     const candidateScope = { AgentID: agentId, UserID: userId, CompanyID: companyId };
+                    let revokedMergeTargetIds: string[] = [];
                     if (!isTainted && extracted.mergeWithExistingIds?.length) {
                         const mergeOutcome = await RevokeSameScopeMergeTargets({
                             mergeWithExistingIds: extracted.mergeWithExistingIds,
@@ -2072,6 +2054,7 @@ export class MemoryManagerAgent extends BaseAgent {
                         });
                         merged += mergeOutcome.Merged;
                         failed += mergeOutcome.Failed;
+                        revokedMergeTargetIds = mergeOutcome.RevokedIDs;
                     }
 
                     const persistence = DetermineExtractedNotePersistence({
@@ -2115,6 +2098,9 @@ export class MemoryManagerAgent extends BaseAgent {
                     }
                     if (await note.Save()) {
                         created++;
+                        if (revokedMergeTargetIds.length > 0) {
+                            await PersistNoteSources({ NoteID: note.ID, SourceNoteIDs: revokedMergeTargetIds, RelationshipType: 'Supersedes', MetadataProvider: md, ContextUser: contextUser });
+                        }
                     } else {
                         failed++;
                         LogError(`Memory Manager: Failed to save note - Validation errors: ${JSON.stringify(note.LatestResult)}`);
@@ -2608,130 +2594,11 @@ export class MemoryManagerAgent extends BaseAgent {
     }
 
     /**
-     * Walk DerivedFromNoteIDs chains breadth-first to find all generation-0 (original) source notes.
-     * Batches each depth level into a single `ID IN (...)` query instead of one query per ID.
+     * Walk relational `MJ: AI Agent Note Sources` (with legacy `DerivedFromNoteIDs` fallback)
+     * breadth-first to find all generation-0 original source notes.
      */
     private async resolveOriginalSources(noteIds: string[], contextUser: UserInfo): Promise<ResolvedNoteRecord[]> {
-        const originals: ResolvedNoteRecord[] = [];
-        const visited = new Set<string>();
-
-        let currentIds = noteIds.filter(id => !visited.has(id));
-        currentIds.forEach(id => visited.add(id));
-        let depth = 0;
-
-        while (currentIds.length > 0 && depth <= MAX_SOURCE_RESOLUTION_DEPTH) {
-            if (depth > MAX_SOURCE_RESOLUTION_DEPTH) {
-                LogError(`Memory Manager: resolveOriginalSources() exceeded max depth ${MAX_SOURCE_RESOLUTION_DEPTH} — treating remaining ${currentIds.length} IDs as terminal to prevent runaway recursion`);
-                break;
-            }
-
-            const results = await this.loadResolvedNotes(currentIds, contextUser);
-            if (results.length === 0) break;
-
-            currentIds = this.collectNextLevelSourceIds(results, originals, visited);
-            depth++;
-        }
-
-        return originals;
-    }
-
-    /**
-     * Load a batch of notes by ID with the fields needed for source resolution.
-     *
-     * AIEngineBase caches `MJ: AI Agent Notes` unfiltered as full entity objects
-     * (`AIEngine.Instance.AgentNotes`), so source-chain ancestors — which are pre-existing
-     * notes, never ones created earlier in this same cycle — are already in memory. We serve
-     * those from the cache and only issue a RunView for IDs the cache doesn't have, instead of
-     * a DB round-trip per BFS depth level. This resolves the redundancy telemetry's
-     * "Entity Already in Engine" warning for AIEngineBase while preserving exact behavior
-     * (the projection shape and field set are unchanged).
-     */
-    private async loadResolvedNotes(noteIds: string[], contextUser: UserInfo): Promise<ResolvedNoteRecord[]> {
-        const cachedById = new Map<string, MJAIAgentNoteEntity>();
-        for (const note of AIEngine.Instance.AgentNotes) {
-            if (note.ID) cachedById.set(note.ID.toLowerCase(), note);
-        }
-
-        const resolved: ResolvedNoteRecord[] = [];
-        const missingIds: string[] = [];
-        for (const id of noteIds) {
-            const cached = cachedById.get(id.toLowerCase());
-            if (cached) {
-                resolved.push(this.projectResolvedNote(cached));
-            } else {
-                missingIds.push(id);
-            }
-        }
-
-        if (missingIds.length > 0) {
-            resolved.push(...await this.loadResolvedNotesFromDatabase(missingIds, contextUser));
-        }
-        return resolved;
-    }
-
-    /** Project a cached note entity into the read-only shape used by source resolution. */
-    private projectResolvedNote(note: MJAIAgentNoteEntity): ResolvedNoteRecord {
-        return {
-            ID: note.ID,
-            ConsolidationCount: note.ConsolidationCount,
-            DerivedFromNoteIDs: note.DerivedFromNoteIDs,
-            Note: note.Note,
-            Type: note.Type,
-            AccessCount: note.AccessCount,
-            ImportanceScore: note.ImportanceScore,
-            AgentID: note.AgentID,
-            UserID: note.UserID,
-            CompanyID: note.CompanyID,
-            __mj_CreatedAt: note.__mj_CreatedAt
-        };
-    }
-
-    /** RunView fallback for note IDs not present in the AIEngine cache. */
-    private async loadResolvedNotesFromDatabase(noteIds: string[], contextUser: UserInfo): Promise<ResolvedNoteRecord[]> {
-        const resolvedFields: (keyof ResolvedNoteRecord)[] = [
-            'ID', 'ConsolidationCount', 'DerivedFromNoteIDs', 'Note', 'Type',
-            'AccessCount', 'ImportanceScore', 'AgentID', 'UserID', 'CompanyID', '__mj_CreatedAt'
-        ];
-        const inClause = noteIds.map(id => `'${id}'`).join(',');
-        const rv = new RunView();
-        const result = await rv.RunView<ResolvedNoteRecord>({
-            EntityName: 'MJ: AI Agent Notes',
-            ExtraFilter: `ID IN (${inClause})`,
-            Fields: resolvedFields as string[],
-        }, contextUser);
-        return result.Success && result.Results ? result.Results : [];
-    }
-
-    /**
-     * Partition a batch of resolved notes into terminal originals (pushed into `originals`)
-     * and parent IDs that need further resolution. Mutates `originals` and `visited`.
-     */
-    private collectNextLevelSourceIds(
-        notes: ResolvedNoteRecord[],
-        originals: ResolvedNoteRecord[],
-        visited: Set<string>
-    ): string[] {
-        const nextLevelIds: string[] = [];
-        for (const note of notes) {
-            const consolidationCount = note.ConsolidationCount || 0;
-            if (consolidationCount === 0 || !note.DerivedFromNoteIDs) {
-                originals.push(note);
-                continue;
-            }
-            try {
-                const parentIds = JSON.parse(note.DerivedFromNoteIDs) as string[];
-                for (const parentId of parentIds) {
-                    if (!visited.has(parentId)) {
-                        visited.add(parentId);
-                        nextLevelIds.push(parentId);
-                    }
-                }
-            } catch {
-                LogError(`Memory Manager: Malformed DerivedFromNoteIDs on note ${note.ID} — treating as terminal source`);
-                originals.push(note);
-            }
-        }
-        return nextLevelIds;
+        return ResolveOriginalSources(noteIds, contextUser, this.ProviderToUse);
     }
 
     /**
@@ -2947,6 +2814,8 @@ export class MemoryManagerAgent extends BaseAgent {
         noteToRevoke.Comments = `[Contradiction resolved: superseded by note ${keepId}. ${llmResult.reason}]`;
         if (!(await noteToRevoke.Save())) return 'skipped';
 
+        await PersistNoteSources({ NoteID: keepId, SourceNoteIDs: [revokeId], RelationshipType: 'Supersedes', MetadataProvider: md, ContextUser: contextUser });
+
         if (this._verbose) {
             LogStatus(`Memory Manager: Contradiction resolved — revoked note ${revokeId} in favor of ${keepId}`);
         }
@@ -3014,7 +2883,7 @@ export class MemoryManagerAgent extends BaseAgent {
             newNoteId: null,
             verification: null
         };
-        let stepOutput: Record<string, unknown> = { clusterSize: cluster.length };
+        let stepOutput: RunStepPayloadMap = { clusterSize: cluster.length };
 
         try {
             const { notesForPrompt, promptData } = await this.buildConsolidationPromptData(cluster, contextUser);
@@ -3192,6 +3061,7 @@ export class MemoryManagerAgent extends BaseAgent {
             LogError(`Memory Manager: Failed to save consolidated note: ${JSON.stringify(newNote.LatestResult)}`);
             return null;
         }
+        await PersistNoteSources({ NoteID: newNote.ID, SourceNoteIDs: cluster.map(n => n.ID), RelationshipType: 'Consolidated From', MetadataProvider: md, ContextUser: contextUser });
         return newNote;
     }
 
@@ -4260,7 +4130,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * agent's own `AgentTypePromptParams`, then the run's `data.__agentTypePromptParams`. This agent
      * renders no Loop prompt, so it merges them itself, once per run.
      */
-    private runPromptParams(params: ExecuteAgentParams): Record<string, unknown> {
+    private runPromptParams(params: ExecuteAgentParams) {
         const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, params.agent.TypeID));
         const override = params.data?.__agentTypePromptParams;
         return this.buildAgentTypePromptParams(agentType, params.agent, IsPlainObject(override) ? override : undefined);
@@ -4269,7 +4139,7 @@ export class MemoryManagerAgent extends BaseAgent {
     /**
      * Main execution method called by scheduler
      */
-    protected async executeAgentInternal<P = any>(
+    protected async executeAgentInternal<P = RunStepPayloadMap>(
         params: ExecuteAgentParams,
         config: AgentConfiguration
     ): Promise<{finalStep: BaseAgentNextStep<P>, stepCount: number}> {
@@ -4441,21 +4311,23 @@ export class MemoryManagerAgent extends BaseAgent {
 
             const maintenanceSummary = this.buildMaintenanceSummary(maintenance);
 
-            const finalStep: BaseAgentNextStep<P> = {
+            const payloadSummary: RunStepPayloadMap = {
+                notesCreated,
+                examplesCreated,
+                conversationsProcessed: conversations.length,
+                messagesProcessed: totalMessages,
+                agentRunsProcessed: agentRuns.length,
+                pendingNotesExpired: pendingExpiry.notesExpired,
+                maintenanceRan: triggerDecision.shouldRun,
+                ...maintenance
+            };
+            const summaryStep: BaseAgentNextStep<RunStepPayloadMap> = {
                 terminate: true,
                 step: 'Success',
                 message: `Processed ${conversations.length} conversations (${totalMessages} messages) and ${agentRuns.length} agent runs. Created ${notesCreated} notes and ${examplesCreated} examples.${hardeningSummary}${maintenanceSummary}`,
-                newPayload: {
-                    notesCreated,
-                    examplesCreated,
-                    conversationsProcessed: conversations.length,
-                    messagesProcessed: totalMessages,
-                    agentRunsProcessed: agentRuns.length,
-                    pendingNotesExpired: pendingExpiry.notesExpired,
-                    maintenanceRan: triggerDecision.shouldRun,
-                    ...maintenance
-                } as unknown as P
+                newPayload: payloadSummary
             };
+            const finalStep = summaryStep as BaseAgentNextStep<P>;
 
             return { finalStep, stepCount: 1 };
 
