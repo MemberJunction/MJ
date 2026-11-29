@@ -302,6 +302,7 @@ export * from './checks/archive-paging.checks';
 export * from './checks/agent-instances-and-inheritance.checks';
 export * from './checks/agent-extensions-and-config-cascade.checks';
 export * from './checks/canon-wave0.checks';
+export * from './checks/canon-wave1-u1.checks';
 export * from './checks/canon-answer-eval-live.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';
