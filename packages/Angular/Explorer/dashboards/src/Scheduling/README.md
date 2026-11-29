@@ -4,7 +4,7 @@ Angular dashboard components and pluggable Home/Dashboard/Tray health widget for
 
 ## Components & Primitives Adoption
 
-- **Overview (`SchedulingOverviewComponent`)**: Renders the system health banner in `<mj-surface>`, four KPI cards (`Active Jobs`, `Recent Runs`, `Success Rate`, `Active Locks`) using `<mj-stat-tile>`, live/upcoming panels inside `<mj-card>`, execution/lock rows using `<mj-row>`, and status indicators with `<mj-badge>`.
+- **Overview (`SchedulingOverviewComponent`)**: Renders the system health banner in `<mj-surface>`, four KPI cards (`Active Jobs`, `Due Next Hour`, `Runs (24h)`, `Running Now`) using `<mj-stat-tile>`, live/upcoming panels inside `<mj-card>`, execution/lock rows using `<mj-row>`, and status indicators with `<mj-badge>`.
 - **Jobs (`SchedulingJobsComponent`) & Activity (`SchedulingActivityComponent`)**: Render job and job-type cards using `<mj-card>` and status/count chips using `<mj-badge>`.
 
 ## Pluggable Widget (`SchedulingHealthWidgetComponent`)

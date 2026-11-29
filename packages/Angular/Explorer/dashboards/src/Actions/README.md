@@ -4,7 +4,7 @@ Angular dashboard components and pluggable Home/Dashboard/Desktop widget for Mem
 
 ## Components & Primitives Adoption
 
-- **Overview (`ActionsOverviewComponent`)**: Extends `BaseResourceComponent`, wraps metrics inside `<mj-surface>` + five `<mj-stat-tile>` cards (`Total Actions`, `Executions`, `Action Categories`, `Success Rate`, `Action Types`), organizes lists (`CategoryStats`, `RecentActions`, `RecentExecutions`) in `<mj-card>` + `<mj-row>`, and renders status pills using `<mj-badge>`.
+- **Overview (`ActionsOverviewComponent`)**: Extends `BaseResourceComponent`, wraps metrics inside `<mj-surface>` + five `<mj-stat-tile>` cards (`Total Actions`, `Total Executions`, `Categories`, `AI Generated`, `Action Gallery`), organizes lists (`CategoryStats`, `RecentActions`, `RecentExecutions`) in `<mj-card>` + `<mj-row>`, and renders status pills using `<mj-badge>`.
 - **Execution Monitoring (`ActionExecutionMonitoringComponent`)**: Extends `BaseResourceComponent`, renders execution summary metrics in `<mj-surface>` + six `<mj-stat-tile>` cards, trend/error panels in `<mj-card>`, and result status chips in `<mj-badge>`.
 
 ## Pluggable Widget (`ActionsSummaryWidgetComponent`)
