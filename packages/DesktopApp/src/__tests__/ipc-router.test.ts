@@ -9,10 +9,12 @@ import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
 import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-shell.js';
 import {
     BuildElectronHostAdapters,
+    CreateElectronAutoUpdaterHost,
     CreateElectronIpcMainHost,
     DEFAULT_PREVIEW_SHELL_URL,
     ParseDesktopLaunchArgs,
     StartDesktopElectronApp,
+    type RawElectronAutoUpdater,
     type RawElectronIpcMain,
     type RawElectronIpcMainEvent,
     type RawElectronMainModule,
@@ -801,5 +803,47 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         ipcMainHost.RemoveHandler(DESKTOP_IPC_CHANNELS.AuthHasSession);
         expect(handleWrappers.size).toBe(0);
         expect(onWrappers.size).toBe(0);
+    });
+
+    it('wraps RawElectronAutoUpdater with typed checkForUpdates, downloadUpdate, quitAndInstall, and event forwarding', async () => {
+        const listeners = new Map<string, Set<(payload?: object) => void>>();
+        let downloadCalls = 0;
+        let quitArgs: [boolean | undefined, boolean | undefined] | null = null;
+        const rawUpdater: RawElectronAutoUpdater = {
+            checkForUpdates: async () => ({ updateInfo: { version: '6.4.0' } }),
+            downloadUpdate: async () => {
+                downloadCalls += 1;
+                return ['memberjunction-6.4.0.dmg'];
+            },
+            quitAndInstall: (isSilent, isForceRunAfter) => {
+                quitArgs = [isSilent, isForceRunAfter];
+            },
+            on: (event, listener) => {
+                const set = listeners.get(event) ?? new Set();
+                set.add(listener);
+                listeners.set(event, set);
+            },
+            removeListener: (event, listener) => {
+                listeners.get(event)?.delete(listener);
+            },
+        };
+
+        const host = CreateElectronAutoUpdaterHost(rawUpdater);
+        expect(await host.CheckForUpdates()).toEqual({ UpdateAvailable: true, Version: '6.4.0' });
+        await host.DownloadUpdate();
+        expect(downloadCalls).toBe(1);
+        host.QuitAndInstall(true, false);
+        expect(quitArgs).toEqual([true, false]);
+
+        const received: Array<{ Version?: string; Percent?: number }> = [];
+        const off = host.On('download-progress', (payload) => {
+            received.push({ Version: payload?.Version, Percent: payload?.Progress?.Percent });
+        });
+        for (const l of listeners.get('download-progress') ?? []) {
+            l({ version: '6.4.0', percent: 75 });
+        }
+        expect(received).toEqual([{ Version: '6.4.0', Percent: 75 }]);
+        off();
+        expect(listeners.get('download-progress')?.size).toBe(0);
     });
 });

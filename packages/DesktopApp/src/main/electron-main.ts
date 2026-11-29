@@ -319,7 +319,7 @@ export interface RawElectronAutoUpdater {
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     checkForUpdates(): Promise<{ updateInfo?: { version?: string } } | null>;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
-    downloadUpdate(): Promise<unknown>;
+    downloadUpdate(): Promise<readonly string[] | void>;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
