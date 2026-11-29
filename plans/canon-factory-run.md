@@ -74,7 +74,11 @@ The pull request's author is `AN-BC`, so GitHub will not record an approval from
 **Out, and why:**
 
 - **Living Canon's connectors, directory sync, screening and delegated agents** ([`living-canon-continuous-ingest.md`](living-canon-continuous-ingest.md), workstreams A to E). They need Slack, Teams and mail credentials the factory's builders do not hold, and they cannot be tested without a live workspace. Its graduated autonomy (workstream F) is in, as part of Rule 6.
-- **Canon over MCP.** It waits on MJ's MCP hosting work, which is not merged.
+- **Canon over MCP** ([MJ 7036](https://github.com/MemberJunction/MJ/issues/7036)). It waits on MJ's MCP hosting work, which is not merged.
+- **Export to Apache Ossie** ([MJ 7034](https://github.com/MemberJunction/MJ/issues/7034)). An exported file leaves MJ's permission system, and the mapping from a Canon metric to an Ossie metric is lossy; both need a ruling first.
+- **Starting from a host's existing assets** ([MJ 7035](https://github.com/MemberJunction/MJ/issues/7035)): proposals mined from dashboards and views, approved queries chosen by similarity, literal value lookup. The last puts row-level data in a prompt and needs a security ruling.
+- **Replaying a staged batch before approving** ([MJ 7037](https://github.com/MemberJunction/MJ/issues/7037)). It depends on replay and the answer evaluation working on real data, so it follows the run.
+- **Confirming undeclared foreign keys and detecting stale table copies** ([MJ 7038](https://github.com/MemberJunction/MJ/issues/7038)). DBAutoDoc proposers, after the run.
 
 ## What ships switched off
 
@@ -86,10 +90,12 @@ Each of these merges with its setting off, so a host behaves as before until som
 - dreaming and the harness refiner (D27)
 - the Canon context resolver replacing the five existing routes (it sits behind a flag and is compared first)
 - retrospective proposals (D36)
+- governing policies shown before an action (D46)
+- Ossie import, which is a dry run unless asked to write (D48)
 
 ## Decision sheet
 
-**Ruled 2026-11-28.** The sponsor accepted D1 to D24 as written and reversed D25 on `cadam11`'s suggestion. D26 to D40 record what the sponsor then agreed in discussion the same day. D41 to D43 were ruled on 2026-11-29, after the first review of wave 0. The sheet replaces the decisions the December 3 review was going to make.
+**Ruled 2026-11-28.** The sponsor accepted D1 to D24 as written and reversed D25 on `cadam11`'s suggestion. D26 to D40 record what the sponsor then agreed in discussion the same day. D41 to D43 were ruled on 2026-11-29, after the first review of wave 0. D44 to D48 were ruled the same day, from a comparison with five other semantic-layer products (NVIDIA Auto Ontology, Palantir Foundry Ontology, Snowflake Semantic Views, Databricks Genie, Microsoft Fabric IQ). The sheet replaces the decisions the December 3 review was going to make.
 
 | # | Question | Ruling | Schema |
 |---|---|---|---|
@@ -136,6 +142,11 @@ Each of these merges with its setting off, so a host behaves as before until som
 | D41 | Where are a graph's classes of decision set, and who sees them? (Amends D30.) | Per graph, in a table, `MJ: Graph Decision Classes`: the graph, the class, its mode (Review, Auto with audit, Auto), who last changed it and when. A class with no row is in Review. A fleet view shows every graph's classes side by side, with volume, how often a person agreed with the AI reviewer, and the reasons for overrules; it shows counts only, and a proposal's text stays behind its graph's permissions. Decisions feed the reviewer: overrules with their reasons become its examples and its confidence is recalibrated per class, with other graphs' history as a starting point that a graph's own history outweighs. The system may suggest switching a class and show the record; only a person switches it (D30). Three guards: a sample of requests hides the recommendation, so agreement is not inflated by it; the random audit stays on for automatic classes; measured outcomes (D35, D36) outrank agreement. | New table |
 | D42 | How is the approver of a concept or edge recorded? | Three columns on concepts and on edges, kept by the server and never set by a client: `ApprovalMode` (Person, Policy, AI Reviewer), `ApprovedByUserID` (the MJ user; empty when no person approved) and `ApprovedAt`. They are set when a row becomes Approved or Provisional and cleared when it leaves, and they are governed fields. D31's read rule reads `ApprovalMode`. | New columns |
 | D43 | An Approved concept in a Canon graph loses its last source document. What happens? | The delete is not blocked, in `BaseEntity` or in the database: a source removed upstream is gone either way, the evidence link is polymorphic so no foreign key can guard it, and a guard would cost a graph lookup on every delete. The delete proceeds. In the same transaction the concept is kept, its evidence edges are removed, and a review request goes to a person to give it a new source or deprecate it. It is never removed or deprecated automatically. A concept approved by policy or by the AI reviewer, with the D31 setting off, then has no source to take permissions from, so it is hidden from everyone without Approve on its graph until a person resolves it. Before an interactive delete, the UI warns when a document is the only source of approved concepts. | One proposer value |
+| D44 | Can a caller learn, before acting, whether Canon can answer a question? | Yes. The context resolver's result says which terms resolved to concepts, which were ambiguous, which matched nothing, and which resolved concepts have an open contradiction. A term that matches only concepts the caller cannot see is reported as matching nothing, so the result never reveals a hidden concept. Gap alerts are written from this result. A coverage score from 0 to 1 is added only when resolution by meaning lands (slice 6.1); under the word-overlap match the number would mean nothing. | None |
+| D45 | Does path search cross stale or retired tables? | No. Path search never crosses an entity whose status is not Active. Confirming undeclared foreign keys by probing, and detecting stale copies of a table, are DBAutoDoc proposers for after the run ([MJ 7038](https://github.com/MemberJunction/MJ/issues/7038)). | None |
+| D46 | Are the policies that govern an action shown before the action runs? | Shown, not enforced. In the hook that runs before an action, an approved Policy concept with a `Governs` edge to that action is placed in the agent's context through the context resolver, so visibility applies. Off as shipped. Nothing is blocked or sent for approval because of a policy: a prose policy cannot be checked deterministically, and enforcement would need its own ruling. | Endpoint row |
+| D47 | Do synonyms belong in the prompt? | Measure before deciding. Retrieval and resolution always use synonyms. Whether they are written into the prompt text is a setting on the context resolver, left as today's behaviour until the scorecard reports answer accuracy and token count for both modes; the sponsor then picks the default. | One setting |
+| D48 | Apache Ossie (the semantic model format formerly called Open Semantic Interchange), and the rest of the ontology comparison. | Import only, in this run, as slice 8.4: an Ossie model becomes proposals through the ledger, dry run by default, pinned to spec 0.1.1. Slice 8.1 builds its importer as a general interface so Ossie is a second implementation of it. After the run, each with its own issue: export to Ossie ([MJ 7034](https://github.com/MemberJunction/MJ/issues/7034)), starting from a host's existing assets ([MJ 7035](https://github.com/MemberJunction/MJ/issues/7035)), Canon over MCP ([MJ 7036](https://github.com/MemberJunction/MJ/issues/7036)), and replaying a staged batch before approving ([MJ 7037](https://github.com/MemberJunction/MJ/issues/7037)). | None |
 
 ## Waves
 
@@ -170,7 +181,7 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 | 2.1 | U2: derived providers for components, approved action code, active skills and saved flow agents. Tags per D22. | Each kind is reachable from a concept in `MJ Canon` with no stored edge. |
 | 2.2 | Authority per concept ([MJ 6757](https://github.com/MemberJunction/MJ/issues/6757)), per D17. | Two sources with opposite authority on two concepts rank correctly for each. |
 | 2.3 | Effective dates in the engine, per D16. | A question as of a past date returns the concept in effect then. |
-| 2.4 | [MJ 6932](https://github.com/MemberJunction/MJ/pull/6932) finished, then [MJ 6956](https://github.com/MemberJunction/MJ/issues/6956): index and cardinality facts on existing `References` edges, an exact weighted path search, the top few paths described for the agent. No new edge type. | The best path by meaning wins; physical cost only breaks ties; the run is over a schema graph, not `MJ Canon`. |
+| 2.4 | [MJ 6932](https://github.com/MemberJunction/MJ/pull/6932) finished, then [MJ 6956](https://github.com/MemberJunction/MJ/issues/6956): index and cardinality facts on existing `References` edges, an exact weighted path search, the top few paths described for the agent. No new edge type. Path search never crosses an entity that is not Active (D45). | The best path by meaning wins; physical cost only breaks ties; the run is over a schema graph, not `MJ Canon`; the top path never crosses an entity that is not Active. |
 
 ### Wave 3: access control
 
@@ -186,7 +197,7 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 |---|---|---|
 | 4.1 | U4: the `Graph` lane and `MJ: Search Scope Graphs`; `ExplainScope` reports graphs. | A scope with no graph rows reaches no graph. |
 | 4.2 | The ledger write path and its materializer: every proposer writes through it; the graph row links back to its proposal; settling a request never wakes or re-runs an agent. The request D43 raises when an approved Canon concept loses its last source. | A proposal from each proposer appears in the ledger and as a linked row; rejecting it leaves the graph row rejected. |
-| 4.3 | U5: `CanonContextResolver`, the five existing routes behind a flag, precedence, one budget, citations per D11, context items per D13. | With the flag on, the deterministic integration tier passes; a fixed fixture's prompt contains each concept once; a shown concept writes an exposure row and a cited one a `Cited` row. |
+| 4.3 | U5: `CanonContextResolver`, the five existing routes behind a flag, precedence, one budget, citations per D11, context items per D13. The answerability result of D44. The synonyms setting of D47. | With the flag on, the deterministic integration tier passes; a fixed fixture's prompt contains each concept once; a shown concept writes an exposure row and a cited one a `Cited` row. A question with one known and one unknown term names the unknown one and writes one gap alert; a term matching only a hidden concept is reported as unknown. |
 
 ### Wave 5: promotion and evidence
 
@@ -203,16 +214,16 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 
 | Slice | What | Done when |
 |---|---|---|
-| 6.1 | Resolution by meaning ([MJ 6996](https://github.com/MemberJunction/MJ/issues/6996)), replacing the word-overlap match, per D14, D15 and D37. | Gold-set recall improves on the wave 0 baseline with no loss of precision; a candidate matching a rejected concept writes nothing. |
+| 6.1 | Resolution by meaning ([MJ 6996](https://github.com/MemberJunction/MJ/issues/6996)), replacing the word-overlap match, per D14, D15 and D37. The coverage score of D44. | Gold-set recall improves on the wave 0 baseline with no loss of precision; a candidate matching a rejected concept writes nothing. |
 | 6.2 | Concept profiles, per D23. | Every fact in a profile links to a source chunk the reviewer can open. |
-| 6.3 | [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213) phases 2 to 4: learning cycles, dreaming, the harness refiner, verification routing, drafted skills, memory search during a run, agent hooks. Off as shipped. | Its own success measures hold on fixtures; a dreaming cycle stops at its cost cap; nothing from an untrusted outside source rises above `Provisional`. |
+| 6.3 | [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213) phases 2 to 4: learning cycles, dreaming, the harness refiner, verification routing, drafted skills, memory search during a run, agent hooks, and the governing policies shown before an action (D46). Off as shipped. | Its own success measures hold on fixtures; a dreaming cycle stops at its cost cap; nothing from an untrusted outside source rises above `Provisional`; with the D46 setting on, an action governed by an approved Policy concept has that policy in its context before it runs, and a policy the user cannot see is not shown. |
 | 6.4 | Learning from usage: query runs and Skip's approved queries as sources of proposed `Measures` edges. | A query run often against a concept's entity produces one proposal, not one per run. |
 
 ### Wave 7: health and scale
 
 | Slice | What | Done when |
 |---|---|---|
-| 7.1 | U6: the Canon scorecard as a scheduled job, with stale approvals, unused members, rejected proposals per proposer, open contradictions, gap alerts, extraction quality and the answer evaluation scores. The workflow health job. | The first report is produced on a database built from the branch. |
+| 7.1 | U6: the Canon scorecard as a scheduled job, with stale approvals, unused members, rejected proposals per proposer, open contradictions, gap alerts, extraction quality and the answer evaluation scores. The workflow health job. The synonyms comparison of D47. | The first report is produced on a database built from the branch, and it gives answer accuracy and token count with synonyms in the prompt and without. |
 | 7.2 | Retrospective proposals, per D36. | Each of the three cases in D36 produces one proposal with a brief, on fixtures. |
 | 7.3 | The load test, per D38. No size limit is added anywhere. | At the test size a two-hop context request and a path search finish within the times recorded as the baseline, and no process holds a whole graph it was not asked for. |
 
@@ -220,9 +231,10 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 
 | Slice | What | Done when |
 |---|---|---|
-| 8.1 | Taxonomy import (SKOS) and portable bundles ([MJ 6811](https://github.com/MemberJunction/MJ/issues/6811)), both writing `Proposed` rows through the ledger, dry run by default. | A graph exported from one database imports into another as proposals and nothing else. |
+| 8.1 | Taxonomy import (SKOS) and portable bundles ([MJ 6811](https://github.com/MemberJunction/MJ/issues/6811)), both writing `Proposed` rows through the ledger, dry run by default. The importer is a general interface with SKOS as its first implementation (D48). | A graph exported from one database imports into another as proposals and nothing else. |
 | 8.2 | Triggers on a Canon metric crossing a threshold. | A metric concept's measuring query crossing its threshold raises one event. |
 | 8.3 | The Canon parts of Skip client 50 and Skip-Brain 677, per D40. | Skip receives Canon through the context resolver, labelled by status, and handles `NO_MATCH` and `AMBIGUOUS_CONCEPT`. |
+| 8.4 | Apache Ossie import, per D48: a second implementation of the 8.1 importer. Datasets, fields, relationships and metrics become proposed concepts and edges through the ledger, checked against the edge type endpoint rows. Dry run by default. No export. | A sample Ossie model imports as `Proposed` rows only, a dry run writes nothing, and a file that fails the pinned schema is refused with the reason. |
 
 ### Final merge
 
@@ -298,6 +310,8 @@ These are written into the frozen plans for waves 3 to 5. The factory may add te
 - [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213): memory, learning cycles, the evidence ladder and Canon precedence
 - [`MemberJunction/bizapps-software-factory`](https://github.com/MemberJunction/bizapps-software-factory): how it works, configuration, and its protected-path and exception rules
 - [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)
+- [Apache Ossie (incubating)](https://ossie.apache.org/), the semantic model format formerly called Open Semantic Interchange (D48)
+- [Snowflake: best practices for modeling semantic views](https://docs.snowflake.com/en/user-guide/views-semantic/best-practices-modeling), the source of the synonyms question (D47)
 
 ## Change log
 
@@ -308,3 +322,4 @@ These are written into the frozen plans for waves 3 to 5. The factory may add te
 | 2026-11-28 | Scope widened to everything open on Canon, on the sponsor's direction: all of MJ 6213, the backlog, and a new promotion and evidence design (unification Rule 6; D26 to D40). The team is paused for the run and tests after the merge; review during the run is by Claude. |
 | 2026-11-28 | The run is built on this plan's own pull request, MJ 7002, not a separate branch: one pull request, one thread, CI on every push. Added the review protocol: the builder acts only on direction from `AN-BC` on MJ 7002, signals when a wave is ready, and waits for Claude's review. The graph size in D38 is a load-test size, not a limit. |
 | 2026-11-29 | After the first review of wave 0 the sponsor ruled D41 (classes of decision per graph, a fleet view, decisions feeding the reviewer), D42 (approval mode, approver and time on concepts and edges) and D43 (an approved Canon concept that loses its last source is kept and sent to a person; the delete is not blocked). Corrected the credit for D25 to `cadam11`. `cmbrock-BC` is a developer who will help test, not a Canon owner. |
+| 2026-11-29 | The sponsor ruled D44 to D48 from a comparison with five other semantic-layer products: an answerability result on the context resolver, path search kept off entities that are not Active, governing policies shown before an action, a measured choice on synonyms in the prompt, and Apache Ossie import as slice 8.4. Slices 2.4, 4.3, 6.1, 6.3, 7.1 and 8.1 amended. Five ideas moved to issues for after the run (MJ 7034 to 7038). Nothing in waves 0 to 1 or 3 changed. |
