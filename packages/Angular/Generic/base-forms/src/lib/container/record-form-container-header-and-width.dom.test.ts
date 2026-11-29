@@ -5,7 +5,7 @@ import { By } from '@angular/platform-browser';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type BaseEntity, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
-import { RegisterClassEx } from '@memberjunction/global';
+import { ClassRegistration, RegisterClassEx } from '@memberjunction/global';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
@@ -77,13 +77,13 @@ vi.mock('../panel-slot/collect-form-contribution-registrations', async (importOr
     ...actual,
     CollectFormContributionRegistrations: (
       entity: EntityInfo | null | undefined,
-      provider: unknown,
+      provider: IMetadataProvider | null | undefined,
       options?: CollectFormContributionOptions,
     ) => {
       if (collector.enabled && entity?.Name === HEADER_ENTITY) {
         return collector.registrations;
       }
-      return actual.CollectFormContributionRegistrations(entity, provider as never, options);
+      return actual.CollectFormContributionRegistrations(entity, provider, options);
     },
   };
 });
@@ -289,7 +289,7 @@ describe('MjRecordFormContainerComponent — Header Slot, DefaultWidthMode & Ini
           contributionKey: 'testHeaderBanner',
           presentation: 'panel',
         },
-        Registration: { SubClass: TestHeaderBannerPanel, Priority: 10 } as never,
+        Registration: Object.assign(new ClassRegistration(), { SubClass: TestHeaderBannerPanel, Priority: 10 }),
       },
       {
         Priority: 10,
@@ -304,7 +304,7 @@ describe('MjRecordFormContainerComponent — Header Slot, DefaultWidthMode & Ini
           sortKey: 100,
           presentation: 'panel',
         },
-        Registration: { SubClass: TestOverviewLeadPanel, Priority: 10 } as never,
+        Registration: Object.assign(new ClassRegistration(), { SubClass: TestOverviewLeadPanel, Priority: 10 }),
       },
     ];
   }
