@@ -226,7 +226,7 @@ export class ActionsSummaryWidgetComponent extends BaseDashboardPart {
   }
 
   public OnOpenAction(item: ActionsSummaryItem): void {
-    if (this.NavigationRequested.observers.length > 0) {
+    if (this.Panel && this.NavigationRequested.observers.length > 0) {
       this.RequestOpenEntityRecord('MJ: Actions', item.ID, 'view');
       return;
     }
@@ -244,7 +244,7 @@ export class ActionsSummaryWidgetComponent extends BaseDashboardPart {
   }
 
   public OnOpenActionsOverview(): void {
-    if (this.NavigationRequested.observers.length > 0) {
+    if (this.Panel && this.NavigationRequested.observers.length > 0) {
       this.RequestOpenNavItem('Overview', 'Actions');
       return;
     }

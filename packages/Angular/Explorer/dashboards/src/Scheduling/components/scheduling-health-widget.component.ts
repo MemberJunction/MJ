@@ -238,7 +238,7 @@ export class SchedulingHealthWidgetComponent extends BaseDashboardPart {
   }
 
   public OnOpenRun(item: SchedulingHealthRunItem): void {
-    if (this.NavigationRequested.observers.length > 0) {
+    if (this.Panel && this.NavigationRequested.observers.length > 0) {
       this.RequestOpenEntityRecord('MJ: Scheduled Job Runs', item.ID, 'view');
       return;
     }

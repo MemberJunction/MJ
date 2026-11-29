@@ -271,6 +271,22 @@ See [/plans/interactive-forms/phase-2-runtime-loop.md](../../../../plans/interac
   - `HomeQuickAccessWidgetComponent`: renders `<mj-card [Interactive]="true">` app tiles, `<mj-badge>` counts/kinds, `<mj-row>` recent items, and `<mj-icon>`.
   - `HomeNotificationsSummaryWidgetComponent`: renders `<mj-card>`, `<mj-badge>`, `<mj-row [Interactive]="true">` notification rows, and `<mj-icon>`.
 
+## Core Ops Primitives Adoption & Pluggable Widgets
+
+The seven Core Ops feature areas in `@memberjunction/ng-dashboards` compose standalone `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with semantic `--mj-*` design tokens and publish three standalone compiled `BaseDashboardPart` widgets without modifying `public-api.ts` (re-exported via their respective feature modules):
+
+| Feature Area | Primitives Adopted | Compiled `BaseDashboardPart` Widget | Supported Surfaces |
+|---|---|---|---|
+| **Actions** ([README](src/Actions/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-row>`, `<mj-badge>` | `ActionsSummaryWidgetComponent` (`ACTIONS_SUMMARY_WIDGET_CLASS = 'ActionsSummaryWidget'`) | `home`, `dashboard`, `desktop-widget` |
+| **Data Explorer** ([README](src/DataExplorer/README.md)) | `<mj-surface>`, `<mj-card>`, `<mj-row>`, `<mj-badge>` | `DataExplorerEntitiesWidgetComponent` (`DATA_EXPLORER_ENTITIES_WIDGET_CLASS = 'DataExplorerEntitiesWidget'`) | `home`, `dashboard` |
+| **Scheduling** ([README](src/Scheduling/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-row>`, `<mj-badge>` | `SchedulingHealthWidgetComponent` (`SCHEDULING_HEALTH_WIDGET_CLASS = 'SchedulingHealthWidget'`) | `home`, `dashboard`, `tray` |
+| **Work Queue** ([README](src/WorkQueue/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-badge>` | — | Explorer app |
+| **Testing** ([README](src/Testing/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-badge>` | — | Explorer app |
+| **API Keys** ([README](src/APIKeys/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-badge>` | — | Explorer app |
+| **Credentials** ([README](src/Credentials/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-badge>` | — | Explorer app |
+
+Every widget exposes `static readonly WidgetDiscoveryMetadata` via `BuildWidgetDiscoveryFromCompiledClass(...)`, queries projected records with `RunView.FromMetadataProvider(...)` (`ResultType: 'simple'`), and includes tree-shake retention helpers (`LoadActionsSummaryWidget`, `LoadDataExplorerEntitiesWidget`, `LoadSchedulingHealthWidget`) exported by their feature modules.
+
 ## Build
 
 ```bash

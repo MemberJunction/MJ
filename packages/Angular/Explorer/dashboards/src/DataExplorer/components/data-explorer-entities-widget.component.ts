@@ -191,7 +191,7 @@ export class DataExplorerEntitiesWidgetComponent extends BaseDashboardPart {
   }
 
   public OnOpenEntity(item: DataExplorerEntityItem): void {
-    if (this.NavigationRequested.observers.length > 0) {
+    if (this.Panel && this.NavigationRequested.observers.length > 0) {
       this.RequestOpenNavItem('Data Explorer', undefined, { entity: item.Name });
       return;
     }
