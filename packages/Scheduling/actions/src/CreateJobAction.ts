@@ -104,9 +104,8 @@ export class CreateScheduledJobAction extends BaseJobAction {
             }
 
             // Create entity object
-            const job = params.Provider
-                ? await params.Provider.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', params.ContextUser)
-                : await new Metadata().GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', params.ContextUser);
+            const md = params.Provider ?? new Metadata();
+            const job = await md.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', params.ContextUser);
 
             // Set required fields
             job.NewRecord();

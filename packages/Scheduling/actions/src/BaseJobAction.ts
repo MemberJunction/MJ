@@ -95,9 +95,8 @@ export abstract class BaseJobAction extends BaseAction {
             };
         }
 
-        const job = provider
-            ? await provider.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser)
-            : await new Metadata().GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser);
+        const md = provider ?? new Metadata();
+        const job = await md.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', contextUser);
 
         const loadResult = await job.Load(jobId);
 

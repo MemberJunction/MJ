@@ -1280,6 +1280,25 @@ describe('LLMDecision', () => {
             expect(result.Answers.q1).toEqual({ Kind: 'Likelihood', Probability: 0.82 });
         });
 
+        it('handles thousands of unclosed <think> repetitions in linear time without backtracking', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            const adversarial = '<think>'.repeat(5000) + 'not valid json';
+            executePromptSpy.mockResolvedValueOnce(makeSuccessRunResult(adversarial));
+
+            const startMs = Date.now();
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'Adversarial input check',
+                Questions: {
+                    q1: { Kind: 'Likelihood', Instructions: 'Is it converging?' },
+                },
+            });
+            const elapsedMs = Date.now() - startMs;
+
+            expect(result.success).toBe(false);
+            expect(elapsedMs).toBeLessThan(200);
+        });
+
         it('propagates Cancelled errorInfo when the underlying chat prompt is cancelled', async () => {
             const decision = new LLMDecision('', PROMPT_ID, mockUser);
             const controller = new AbortController();

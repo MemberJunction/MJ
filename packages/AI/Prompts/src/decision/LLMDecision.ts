@@ -323,6 +323,7 @@ export class LLMDecision extends BaseDecision {
     /**
      * Parses a JSON reply string, tolerating leading reasoning blocks (`<think>...</think>`) and
      * markdown code fences (` ```json ... ``` `) that fast reasoning models occasionally emit.
+     * Uses linear-time O(n) string scanning (no backtracking regular expressions).
      */
     private tryParseJsonString(text: string): unknown {
         try {
@@ -331,11 +332,9 @@ export class LLMDecision extends BaseDecision {
             // Fall through to strip reasoning tags and markdown code fences.
         }
 
-        let cleaned = text.replace(/<(think|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
-        const fenced = cleaned.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/i);
-        if (fenced) {
-            cleaned = fenced[1].trim();
-        }
+        let cleaned = this.stripXmlTagBlocks(text, 'think');
+        cleaned = this.stripXmlTagBlocks(cleaned, 'reasoning').trim();
+        cleaned = this.stripMarkdownCodeFence(cleaned);
         if (cleaned.length === 0 || cleaned === text) {
             return undefined;
         }
@@ -345,6 +344,54 @@ export class LLMDecision extends BaseDecision {
         } catch {
             return undefined;
         }
+    }
+
+    /**
+     * Removes paired `<tag>...</tag>` blocks case-insensitively in linear O(n) time.
+     */
+    private stripXmlTagBlocks(input: string, tagName: string): string {
+        const lowerTag = tagName.toLowerCase();
+        const openTag = `<${lowerTag}>`;
+        const closeTag = `</${lowerTag}>`;
+        const lowerInput = input.toLowerCase();
+
+        let cursor = 0;
+        let output = '';
+        while (cursor < input.length) {
+            const openIdx = lowerInput.indexOf(openTag, cursor);
+            if (openIdx === -1) {
+                output += input.slice(cursor);
+                break;
+            }
+            const closeIdx = lowerInput.indexOf(closeTag, openIdx + openTag.length);
+            if (closeIdx === -1) {
+                output += input.slice(cursor);
+                break;
+            }
+            output += input.slice(cursor, openIdx);
+            cursor = closeIdx + closeTag.length;
+        }
+        return output;
+    }
+
+    /**
+     * Unwraps a single outer triple-backtick code fence (` ``` ` or ` ```json `) without regex backtracking.
+     */
+    private stripMarkdownCodeFence(trimmed: string): string {
+        if (!trimmed.startsWith('```') || !trimmed.endsWith('```') || trimmed.length < 6) {
+            return trimmed;
+        }
+        let body = trimmed.slice(3, -3);
+        const firstNewline = body.indexOf('\n');
+        if (firstNewline !== -1) {
+            const langHint = body.slice(0, firstNewline).trim().toLowerCase();
+            if (langHint === '' || langHint === 'json') {
+                body = body.slice(firstNewline + 1);
+            }
+        } else if (body.trimStart().toLowerCase().startsWith('json')) {
+            body = body.trimStart().slice(4);
+        }
+        return body.trim();
     }
 
     /**
