@@ -1,11 +1,53 @@
-import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, Metadata, RunView, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, Metadata, PlatformSQL, RunView, UserInfo } from "@memberjunction/core";
+import { EscapeSQLString } from "@memberjunction/global";
 import { MJComponentEntityExtended } from "../custom/MJComponentEntityExtended";
 import {
+    MJComponentEntity,
     MJComponentLibraryEntity,
     MJComponentLibraryLinkEntity,
     MJComponentRegistryEntity,
     MJComponentDependencyEntity
 } from "../generated/entity_subclasses";
+
+/**
+ * Approval filter accepted by {@link FindComponentOptions.approvalStatus}, derived from
+ * {@link MJComponentEntity.ApprovalStatus} plus `'Any'` to opt out of status filtering.
+ */
+export type ComponentApprovalFilter = MJComponentEntity['ApprovalStatus'] | 'Any';
+
+/**
+ * Strongly-typed lookup options for {@link ComponentMetadataEngine.FindComponent}.
+ */
+export interface FindComponentOptions {
+    /** Optional component namespace filter. */
+    namespace?: string;
+    /** Optional source registry name filter. */
+    registry?: string;
+    /** Optional exact semantic version filter (e.g., `'1.2.0'`). */
+    version?: string;
+    /**
+     * Optional P10 approval status filter.
+     * Passing `'Approved'`, `'Pending'`, or `'Rejected'` restricts the query to that status;
+     * passing `'Any'` or omitting returns components regardless of approval status.
+     */
+    approvalStatus?: ComponentApprovalFilter;
+    /**
+     * When `true` (or when omitted in options mode without an exact `version`), orders matches by
+     * `VersionSequence DESC` so the highest version sequence is returned deterministically.
+     */
+    orderByLatestVersion?: boolean;
+    /** Optional user context for server-side RunView execution. */
+    contextUser?: UserInfo;
+    /** Optional explicit metadata/RunView provider for multi-provider isolation. */
+    provider?: IMetadataProvider;
+}
+
+const VALID_APPROVAL_FILTER_VALUES: ReadonlySet<ComponentApprovalFilter> = new Set([
+    'Approved',
+    'Pending',
+    'Rejected',
+    'Any',
+]);
 
 /**
  * Caching of metadata for component libraries, registries, and dependencies.
@@ -91,37 +133,123 @@ export class ComponentMetadataEngine extends BaseEngine<ComponentMetadataEngine>
     }
 
     /**
-     * Finds a component by name (case-insensitive), optionally filtered by namespace and registry.
-     * Performs a targeted RunView query instead of searching a bulk-loaded cache. On SQL Server the
-     * name is a Unicode literal (`N'...'`), so a name with characters outside the database's code
-     * page matches as stored.
+     * Finds a component by name (case-insensitive), with strongly-typed filtering for
+     * namespace, registry, exact version, P10 approval status, latest `VersionSequence DESC`
+     * selection, and custom metadata provider.
+     *
+     * Preserves 100% backward compatibility with legacy positional arguments
+     * `(name, namespace?, registry?, contextUser?)`.
      */
-    public async FindComponent(name: string, namespace?: string, registry?: string, contextUser?: UserInfo): Promise<MJComponentEntityExtended | undefined> {
-        const rv = new RunView();
-        const nameLiteral = name.trim().replace(/'/g, "''");
-        const otherParts: string[] = [];
-        if (namespace) {
-            otherParts.push(`Namespace='${namespace.trim().replace(/'/g, "''")}'`);
-        }
-        if (registry) {
-            otherParts.push(`SourceRegistry='${registry.trim().replace(/'/g, "''")}'`);
-        }
-        const otherFilter = otherParts.map((part) => ` AND ${part}`).join('');
+    public async FindComponent(
+        name: string,
+        options?: FindComponentOptions
+    ): Promise<MJComponentEntityExtended | undefined>;
+    public async FindComponent(
+        name: string,
+        namespace?: string,
+        registry?: string,
+        contextUser?: UserInfo
+    ): Promise<MJComponentEntityExtended | undefined>;
+    public async FindComponent(
+        name: string,
+        namespaceOrOptions?: string | FindComponentOptions,
+        registry?: string,
+        contextUser?: UserInfo
+    ): Promise<MJComponentEntityExtended | undefined> {
+        const resolved = this.resolveFindComponentArgs(namespaceOrOptions, registry, contextUser);
+        const rv = resolved.provider ? RunView.FromMetadataProvider(resolved.provider) : new RunView();
+        const extraFilter = this.buildFindComponentExtraFilter(name, resolved);
 
         const result = await rv.RunView<MJComponentEntityExtended>({
             EntityName: 'MJ: Components',
-            ExtraFilter: {
-                default: `Name='${nameLiteral}'${otherFilter}`,
-                sqlserver: `Name=N'${nameLiteral}'${otherFilter}`,
-            },
+            ExtraFilter: extraFilter,
+            ...(resolved.orderByLatestVersion ? { OrderBy: 'VersionSequence DESC' } : {}),
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'entity_object'
-        }, contextUser);
+        }, resolved.contextUser);
 
         if (result.Success && result.Results.length > 0) {
+            if (resolved.orderByLatestVersion && result.Results.length > 1) {
+                const sorted = [...result.Results].sort(
+                    (a, b) => (b.VersionSequence ?? 0) - (a.VersionSequence ?? 0)
+                );
+                return sorted[0];
+            }
             return result.Results[0];
         }
         return undefined;
+    }
+
+    private resolveFindComponentArgs(
+        namespaceOrOptions?: string | FindComponentOptions,
+        registry?: string,
+        contextUser?: UserInfo
+    ): {
+        namespace?: string;
+        registry?: string;
+        version?: string;
+        approvalStatus?: ComponentApprovalFilter;
+        orderByLatestVersion: boolean;
+        contextUser?: UserInfo;
+        provider?: IMetadataProvider;
+    } {
+        if (typeof namespaceOrOptions === 'object' && namespaceOrOptions !== null) {
+            const opts = namespaceOrOptions;
+            if (opts.approvalStatus !== undefined && !VALID_APPROVAL_FILTER_VALUES.has(opts.approvalStatus)) {
+                throw new Error(
+                    `Invalid FindComponentOptions.approvalStatus "${String(opts.approvalStatus)}"`
+                );
+            }
+            const hasExactVersion = Boolean(opts.version?.trim());
+            return {
+                namespace: opts.namespace,
+                registry: opts.registry,
+                version: opts.version,
+                approvalStatus: opts.approvalStatus,
+                orderByLatestVersion: opts.orderByLatestVersion ?? !hasExactVersion,
+                contextUser: opts.contextUser,
+                provider: opts.provider,
+            };
+        }
+
+        return {
+            namespace: typeof namespaceOrOptions === 'string' ? namespaceOrOptions : undefined,
+            registry,
+            orderByLatestVersion: false,
+            contextUser,
+        };
+    }
+
+    private buildFindComponentExtraFilter(
+        name: string,
+        args: {
+            namespace?: string;
+            registry?: string;
+            version?: string;
+            approvalStatus?: ComponentApprovalFilter;
+        }
+    ): PlatformSQL {
+        const nameLiteral = EscapeSQLString(name.trim());
+        const otherParts: string[] = [];
+
+        if (args.namespace) {
+            otherParts.push(`Namespace='${EscapeSQLString(args.namespace.trim())}'`);
+        }
+        if (args.registry) {
+            otherParts.push(`SourceRegistry='${EscapeSQLString(args.registry.trim())}'`);
+        }
+        if (args.version?.trim()) {
+            otherParts.push(`Version='${EscapeSQLString(args.version.trim())}'`);
+        }
+        if (args.approvalStatus && args.approvalStatus !== 'Any') {
+            otherParts.push(`ApprovalStatus='${EscapeSQLString(args.approvalStatus)}'`);
+        }
+
+        const otherFilter = otherParts.map((part) => ` AND ${part}`).join('');
+        return {
+            default: `Name='${nameLiteral}'${otherFilter}`,
+            sqlserver: `Name=N'${nameLiteral}'${otherFilter}`,
+        };
     }
 }
