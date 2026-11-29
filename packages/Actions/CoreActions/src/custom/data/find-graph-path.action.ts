@@ -1,10 +1,11 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { LogError } from '@memberjunction/core';
+import { LogError, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
     GraphEngine,
     type ConceptMatch,
+    type GraphEndpointInput,
     type GraphPath,
     type GraphPathRequestResult,
     type GraphTraversalOptions,
@@ -66,52 +67,65 @@ export class FindGraphPathAction extends BaseAction {
                     Message: 'Both From and To are required: each is a concept name or ID, or an object { EntityName, RecordID }.',
                 };
             }
-            const graphNames = this.resolveRequestedGraphNames(params);
-            if (graphNames.length === 0) {
-                return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' };
+            const validation = await this.validateRequestedGraphs(params, params.ContextUser);
+            if ('Failure' in validation) {
+                return validation.Failure;
             }
             const traversalOptions = this.buildTraversalOptions(params);
-            if (graphNames.length === 1) {
-                const result = await CanonGraphEngine.Instance.FindPathBetween(
-                    graphNames[0],
-                    from,
-                    to,
-                    traversalOptions,
-                    params.ContextUser,
-                    params.Provider,
-                );
-                return this.buildResult(params, graphNames[0], result);
-            }
-
-            let lastResult: { GraphName: string; Result: GraphPathRequestResult } | null = null;
-            let ambiguous: { GraphName: string; Result: GraphPathRequestResult } | null = null;
-            for (const graphName of graphNames) {
-                const result = await CanonGraphEngine.Instance.FindPathBetween(
-                    graphName,
-                    from,
-                    to,
-                    traversalOptions,
-                    params.ContextUser,
-                    params.Provider,
-                );
-                if (result.Status === 'GraphNotFound') {
-                    return this.buildResult(params, graphName, result);
-                }
-                if (result.Status === 'Found') {
-                    return this.buildResult(params, graphName, result);
-                }
-                if (result.Status === 'AmbiguousEndpoint' && !ambiguous) {
-                    ambiguous = { GraphName: graphName, Result: result };
-                }
-                lastResult = { GraphName: graphName, Result: result };
-            }
-            const selected = ambiguous ?? lastResult!;
-            return this.buildResult(params, selected.GraphName, selected.Result);
+            return this.searchRequestedGraphs(params, validation.GraphNames, from, to, traversalOptions, params.ContextUser);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`FindGraphPathAction failed: ${msg}`);
             return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: `Find Graph Path failed: ${msg}` };
         }
+    }
+
+    private async validateRequestedGraphs(
+        params: RunActionParams,
+        contextUser: UserInfo,
+    ): Promise<{ GraphNames: string[] } | { Failure: FindGraphPathActionResult }> {
+        const graphNames = this.resolveRequestedGraphNames(params);
+        if (graphNames.length === 0) {
+            return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' } };
+        }
+        await CanonGraphEngine.Instance.EnsureConfigured(contextUser, params.Provider);
+        for (const name of graphNames) {
+            if (!GraphEngine.Instance.GetGraph(name)) {
+                return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` } };
+            }
+        }
+        return { GraphNames: graphNames };
+    }
+
+    private async searchRequestedGraphs(
+        params: RunActionParams,
+        graphNames: string[],
+        from: GraphEndpointInput,
+        to: GraphEndpointInput,
+        traversalOptions: GraphTraversalOptions,
+        contextUser: UserInfo,
+    ): Promise<FindGraphPathActionResult> {
+        let lastResult: { GraphName: string; Result: GraphPathRequestResult } | null = null;
+        let ambiguous: { GraphName: string; Result: GraphPathRequestResult } | null = null;
+        for (const graphName of graphNames) {
+            const result = await CanonGraphEngine.Instance.FindPathBetween(
+                graphName,
+                from,
+                to,
+                traversalOptions,
+                contextUser,
+                params.Provider,
+            );
+            if (result.Status === 'GraphNotFound' || result.Status === 'Found') {
+                return this.buildResult(params, graphName, result);
+            }
+            if (result.Status === 'AmbiguousEndpoint' && !ambiguous) {
+                ambiguous = { GraphName: graphName, Result: result };
+            }
+            lastResult = { GraphName: graphName, Result: result };
+        }
+        const selected = ambiguous ?? lastResult!;
+        return this.buildResult(params, selected.GraphName, selected.Result);
     }
 
     private resolveRequestedGraphNames(params: RunActionParams): string[] {
