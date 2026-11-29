@@ -139,9 +139,10 @@ export async function RevokeSameScopeMergeTargets(params: {
     revokedTargetIds: Set<string>;
     md: IMetadataProvider;
     contextUser: UserInfo;
-}): Promise<{ Merged: number; Failed: number }> {
+}): Promise<{ Merged: number; Failed: number; RevokedIDs: string[] }> {
     let merged = 0;
     let failed = 0;
+    const revokedIDs: string[] = [];
     for (const mergeTargetId of params.mergeWithExistingIds) {
         if (!IsValidUUID(mergeTargetId)) {
             LogError(`Memory Manager: Refused merge target with invalid UUID "${mergeTargetId}"`);
@@ -170,12 +171,13 @@ export async function RevokeSameScopeMergeTargets(params: {
             if (await existingNote.Save()) {
                 merged++;
                 params.revokedTargetIds.add(normalizedTarget);
+                revokedIDs.push(existingNote.ID);
             } else {
                 failed++;
             }
         }
     }
-    return { Merged: merged, Failed: failed };
+    return { Merged: merged, Failed: failed, RevokedIDs: revokedIDs };
 }
 
 let extractionWriteQueue: Promise<void> = Promise.resolve();
