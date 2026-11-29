@@ -32,7 +32,7 @@ function mergeCssVarStyle(
 }
 
 /**
- * Plain Web React binding for the shared Lego `surface` primitive (P4).
+ * Plain Web React binding for the shared MJ UI Primitives `surface` primitive (P4).
  * Computes state, sunken guards, and `--_mj-*` fallback variables via `ComputeSurfaceProps` in render.
  */
 export function Surface(props: SurfaceProps) {
