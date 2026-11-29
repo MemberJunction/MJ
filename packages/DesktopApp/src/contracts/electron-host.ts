@@ -8,8 +8,33 @@
  */
 
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import path, { type PlatformPath } from 'node:path';
 import type { JsonObject, JsonValue, RuntimeValue } from '@memberjunction/interactive-component-types';
+
+/** Subset of `node:path` used for platform-aware directory containment checks. */
+export type PathContainmentOps = Pick<PlatformPath, 'dirname' | 'isAbsolute' | 'join' | 'relative' | 'resolve' | 'sep'>;
+
+/**
+ * Platform-aware directory containment guard that works identically on POSIX (`/`) and
+ * Windows (`\`, drive letters). Rejects sibling-prefix tricks, `..` traversal, and cross-drive paths.
+ */
+export function IsPathContainedInDirectory(
+    baseDirectory: string,
+    candidatePath: string,
+    pathOps: Pick<PlatformPath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'> = path,
+    allowEqual = true
+): boolean {
+    const resolvedBase = pathOps.resolve(baseDirectory);
+    const resolvedCandidate = pathOps.resolve(candidatePath);
+    const rel = pathOps.relative(resolvedBase, resolvedCandidate);
+    if (rel === '') {
+        return allowEqual;
+    }
+    if (rel === '..' || rel.startsWith(`..${pathOps.sep}`) || pathOps.isAbsolute(rel)) {
+        return false;
+    }
+    return true;
+}
 
 /** Supported desktop operating system platforms matching Node `process.platform`. */
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux';
@@ -339,13 +364,15 @@ const VALID_STATE_KEY_REGEX = /^[A-Za-z0-9._-]+$/;
  */
 export class NodeFsDesktopStateStore implements DesktopStateStore {
     private readonly baseDir: string;
+    private readonly pathOps: PathContainmentOps;
 
-    constructor(baseDirectory: string) {
-        this.baseDir = resolve(baseDirectory);
+    constructor(baseDirectory: string, pathOps: PathContainmentOps = path) {
+        this.pathOps = pathOps;
+        this.baseDir = this.pathOps.resolve(baseDirectory);
     }
 
     public async ReadItem(key: string): Promise<string | null> {
-        const target = this.resolveSafePath(key);
+        const target = this.ResolveSafePath(key);
         try {
             return await readFile(target, 'utf8');
         } catch (err) {
@@ -357,24 +384,24 @@ export class NodeFsDesktopStateStore implements DesktopStateStore {
     }
 
     public async WriteItem(key: string, value: string): Promise<void> {
-        const target = this.resolveSafePath(key);
-        await mkdir(dirname(target), { recursive: true });
+        const target = this.ResolveSafePath(key);
+        await mkdir(this.pathOps.dirname(target), { recursive: true });
         await writeFile(target, value, { encoding: 'utf8', mode: 0o600 });
     }
 
     public async DeleteItem(key: string): Promise<void> {
-        const target = this.resolveSafePath(key);
+        const target = this.ResolveSafePath(key);
         await rm(target, { force: true });
     }
 
-    private resolveSafePath(key: string): string {
+    /** Resolves a validated state key inside `baseDirectory` using platform-aware containment. */
+    public ResolveSafePath(key: string): string {
         const trimmed = key.trim();
         if (!trimmed || !VALID_STATE_KEY_REGEX.test(trimmed) || trimmed.includes('..')) {
             throw new Error(`Invalid DesktopStateStore key "${key}".`);
         }
-        const candidate = resolve(join(this.baseDir, `${trimmed}.json`));
-        const normalizedBase = this.baseDir.endsWith('/') ? this.baseDir : `${this.baseDir}/`;
-        if (!candidate.startsWith(normalizedBase)) {
+        const candidate = this.pathOps.resolve(this.pathOps.join(this.baseDir, `${trimmed}.json`));
+        if (!IsPathContainedInDirectory(this.baseDir, candidate, this.pathOps, false)) {
             throw new Error(`DesktopStateStore path escaped base directory for key "${key}".`);
         }
         return candidate;

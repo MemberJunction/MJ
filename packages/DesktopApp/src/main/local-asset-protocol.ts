@@ -9,7 +9,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, extname, join, resolve } from 'node:path';
+import path, { dirname, extname, join, resolve, type PlatformPath } from 'node:path';
 import {
     AssertLibraryAssetIntegrity,
     ComputeSriDigest,
@@ -23,10 +23,11 @@ import {
     type SriAlgorithm,
 } from '@memberjunction/react-runtime';
 import type { ExternalLibraryConfig } from '@memberjunction/react-runtime';
-import type {
-    ElectronProtocolHost,
-    ElectronProtocolRequest,
-    ElectronProtocolResponse,
+import {
+    IsPathContainedInDirectory,
+    type ElectronProtocolHost,
+    type ElectronProtocolRequest,
+    type ElectronProtocolResponse,
 } from '../contracts/electron-host.js';
 
 /** Custom Electron protocol scheme registered by the desktop shell. */
@@ -187,13 +188,19 @@ export class LocalAssetProtocolHandler {
     private readonly assetBaseUrl: string;
     private readonly allowedHosts: ReadonlySet<string>;
     private readonly trustedRootDir?: string;
+    private readonly pathOps: Pick<PlatformPath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
     private readonly assetsByPath = new Map<string, LocalAssetEntry>();
 
-    constructor(options: LocalAssetProtocolOptions = {}) {
+    constructor(
+        options: LocalAssetProtocolOptions & {
+            PathOps?: Pick<PlatformPath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
+        } = {}
+    ) {
+        this.pathOps = options.PathOps ?? path;
         this.assetBaseUrl = options.AssetBaseUrl ?? DESKTOP_ASSET_BASE_URL;
         const hosts = options.AllowedHosts ?? DEFAULT_ALLOWED_APP_HOSTS;
         this.allowedHosts = new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean));
-        this.trustedRootDir = options.TrustedRootDir ? resolve(options.TrustedRootDir) : undefined;
+        this.trustedRootDir = options.TrustedRootDir ? this.pathOps.resolve(options.TrustedRootDir) : undefined;
         if (options.Assets) {
             for (const entry of options.Assets) {
                 this.RegisterAsset(entry);
@@ -372,9 +379,7 @@ export class LocalAssetProtocolHandler {
         if (!this.trustedRootDir) {
             return;
         }
-        const resolvedTarget = resolve(filePath);
-        const prefix = this.trustedRootDir.endsWith('/') ? this.trustedRootDir : `${this.trustedRootDir}/`;
-        if (resolvedTarget !== this.trustedRootDir && !resolvedTarget.startsWith(prefix)) {
+        if (!IsPathContainedInDirectory(this.trustedRootDir, filePath, this.pathOps, true)) {
             throw new LocalAssetSecurityError(
                 `Asset path "${filePath}" escapes trusted root "${this.trustedRootDir}".`,
                 DEFAULT_HTTP_STATUS_FORBIDDEN
