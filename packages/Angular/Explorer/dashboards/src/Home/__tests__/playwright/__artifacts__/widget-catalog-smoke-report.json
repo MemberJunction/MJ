@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "sf-browser-smoke/v1",
+  "pillar": "browserSmoke",
+  "passed": true,
+  "exitCode": 0,
+  "realComponentMounted": true,
+  "rawMarkdownLeaks": false,
+  "pageErrors": [],
+  "consoleErrors": [],
+  "httpErrors": [],
+  "accessibilityViolations": [],
+  "assertions": {
+    "discoveredCatalogIds": [
+      "HomeNotificationsSummaryWidget",
+      "HomePinnedShortcutsWidget",
+      "HomeQuickAccessWidget",
+      "crm/RevenuePulseWidget",
+      "ops/SupportQueueWidget",
+      "PlaywrightVelocityWidget"
+    ],
+    "kindBadgesRendered": [
+      "Angular",
+      "Angular",
+      "Angular",
+      "TSX",
+      "JSX",
+      "Angular"
+    ],
+    "runtimeTabFilterCount": 2,
+    "searchFilterResultIds": [
+      "crm/RevenuePulseWidget"
+    ],
+    "addedCardCount": 4,
+    "removedCardCount": 3,
+    "iconFontLoaded": true,
+    "wcag21aaViolations": 0
+  },
+  "screenshots": [
+    {
+      "viewport": "desktop-catalog-open",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-widget-catalog-open.png",
+      "bytes": 209902,
+      "sha256": "d29d7e3d647e33d9321797c4a025e495a3212943ae8c9e040ef5e1945f0070dc"
+    },
+    {
+      "viewport": "desktop-widget-added",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-widget-catalog-added.png",
+      "bytes": 223923,
+      "sha256": "1f0f4f1a81e08bce2fce4568c1ddfa470e9a0240b35073ae32199bfd8c0f504f"
+    },
+    {
+      "viewport": "mobile-widget-catalog",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-widget-catalog-mobile.png",
+      "bytes": 236174,
+      "sha256": "f474db19fbc6cc309e35a44c3cba9400c1538729679926709330feb7bdd4c0b8"
+    }
+  ],
+  "durationMs": 11966
+}
