@@ -136,7 +136,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Sources"
     },
     "primaryKey": {
-      "ID": "c4cfc1a9-e767-4b7b-84ed-41562a3f8e4b"
+      "ID": "C4CFC1A9-E767-4B7B-84ED-41562A3F8E4B"
     }
   },
   {
@@ -146,7 +146,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Items"
     },
     "primaryKey": {
-      "ID": "2865df55-c1a4-4e9f-9b68-439da76913e3"
+      "ID": "2865DF55-C1A4-4E9F-9B68-439DA76913E3"
     }
   },
   {
@@ -156,7 +156,7 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
     },
     "primaryKey": {
-      "ID": "0e9bd2aa-a6d1-4b4f-9388-150755633a6b"
+      "ID": "0E9BD2AA-A6D1-4B4F-9388-150755633A6B"
     }
   }
 ]

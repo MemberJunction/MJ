@@ -7,7 +7,7 @@
       "AuthorizationID": null
     },
     "primaryKey": {
-      "ID": "f2e5ee87-3e3d-457c-a2eb-c9a6f1159fae"
+      "ID": "F2E5EE87-3E3D-457C-A2EB-C9A6F1159FAE"
     }
   },
   {
@@ -18,7 +18,7 @@
       "AuthorizationID": null
     },
     "primaryKey": {
-      "ID": "92ecf642-462d-4795-b38e-73645c92f77e"
+      "ID": "92ECF642-462D-4795-B38E-73645C92F77E"
     }
   }
 ]

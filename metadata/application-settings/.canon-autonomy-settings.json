@@ -7,7 +7,7 @@
       "Comments": "D30 global default autonomy mode for Canon promotion classes. Every decision class starts in Review; only a human administrator may switch a class to 'Auto with audit' or 'Auto'. D32 never-automatic classes are enforced as code constants, not editable settings."
     },
     "primaryKey": {
-      "ID": "e6978ad0-54d9-431d-adf0-4103aedbd922"
+      "ID": "E6978AD0-54D9-431D-ADF0-4103AEDBD922"
     }
   },
   {
@@ -18,7 +18,7 @@
       "Comments": "D30 autonomy setting for Policy concepts. Seeded to Review; D32 never-automatic enforcement lives in code."
     },
     "primaryKey": {
-      "ID": "fa1f4169-cd15-4f25-95c8-a08b8ea2ec87"
+      "ID": "FA1F4169-CD15-4F25-95C8-A08B8EA2EC87"
     }
   },
   {
@@ -29,7 +29,7 @@
       "Comments": "D30 autonomy setting for Metric concepts. Initialized to Review until explicitly changed by a person."
     },
     "primaryKey": {
-      "ID": "5eb3cd1d-ca9a-4e19-bcb5-25a5d8ff09d6"
+      "ID": "5EB3CD1D-CA9A-4E19-BCB5-25A5D8FF09D6"
     }
   },
   {
@@ -40,7 +40,7 @@
       "Comments": "D30 autonomy setting for Process concepts. Seeded to Review; D32 never-automatic enforcement lives in code."
     },
     "primaryKey": {
-      "ID": "379f9f5d-12dd-4cee-8a0c-5ad9b62ef355"
+      "ID": "379F9F5D-12DD-4CEE-8A0C-5AD9B62EF355"
     }
   },
   {
@@ -51,7 +51,7 @@
       "Comments": "D30 autonomy setting for Role concepts. Initialized to Review until explicitly changed by a person."
     },
     "primaryKey": {
-      "ID": "8cbffc41-3cf8-4b70-96de-96a89079d800"
+      "ID": "8CBFFC41-3CF8-4B70-96DE-96A89079D800"
     }
   },
   {
@@ -62,7 +62,7 @@
       "Comments": "D30 autonomy setting for Domain concepts. Initialized to Review until explicitly changed by a person."
     },
     "primaryKey": {
-      "ID": "72307d2d-1507-43ee-bf09-85d8500e5a77"
+      "ID": "72307D2D-1507-43EE-BF09-85D8500E5A77"
     }
   },
   {
@@ -73,7 +73,7 @@
       "Comments": "D30 autonomy setting for Term concepts. Initialized to Review until explicitly changed by a person."
     },
     "primaryKey": {
-      "ID": "dc526c32-9a9a-4c26-9736-be61f65d4393"
+      "ID": "DC526C32-9A9A-4C26-9736-BE61F65D4393"
     }
   },
   {
@@ -84,7 +84,7 @@
       "Comments": "D30 autonomy setting for Custom concepts. Initialized to Review until explicitly changed by a person."
     },
     "primaryKey": {
-      "ID": "a21847b0-0ba5-4e1a-9e7b-d0bd2dd8a1c4"
+      "ID": "A21847B0-0BA5-4E1A-9E7B-D0BD2DD8A1C4"
     }
   },
   {
@@ -95,7 +95,7 @@
       "Comments": "D30 autonomy setting for 'Create Note' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "3dbd26ec-b6e0-4204-9681-b23dc2413df8"
+      "ID": "3DBD26EC-B6E0-4204-9681-B23DC2413DF8"
     }
   },
   {
@@ -106,7 +106,7 @@
       "Comments": "D30 autonomy setting for 'Supersede Notes' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "08b833f3-205d-477f-8cbb-d713d662d7ce"
+      "ID": "08B833F3-205D-477F-8CBB-D713D662D7CE"
     }
   },
   {
@@ -117,7 +117,7 @@
       "Comments": "D30 autonomy setting for 'Promote To Canon' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "dbfb3bce-63a1-4478-b245-070f3bf81dbf"
+      "ID": "DBFB3BCE-63A1-4478-B245-070F3BF81DBF"
     }
   },
   {
@@ -128,7 +128,7 @@
       "Comments": "D30 autonomy setting for 'Draft Skill' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "ac240cf0-3c91-4b7d-8f40-6d2830a8cb52"
+      "ID": "AC240CF0-3C91-4B7D-8F40-6D2830A8CB52"
     }
   },
   {
@@ -139,7 +139,7 @@
       "Comments": "D30 autonomy setting for 'Create Graph Edge' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "f5208eaa-60db-4938-8e4f-5e329262e00a"
+      "ID": "F5208EAA-60DB-4938-8E4F-5E329262E00A"
     }
   },
   {
@@ -150,7 +150,7 @@
       "Comments": "D30 autonomy setting for 'Create Canon Concept' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "87a3c374-10df-4c23-97d2-84b0719d5a3a"
+      "ID": "87A3C374-10DF-4C23-97D2-84B0719D5A3A"
     }
   },
   {
@@ -161,7 +161,7 @@
       "Comments": "D30 autonomy setting for 'Revise Concept' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "21a4f0b7-69d8-46d2-82ac-b9a1481f36c2"
+      "ID": "21A4F0B7-69D8-46D2-82AC-B9A1481F36C2"
     }
   },
   {
@@ -172,7 +172,7 @@
       "Comments": "D30 autonomy setting for 'Deprecate Concept' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "39f28e44-42d1-4d83-94b0-a01c6d5927b8"
+      "ID": "39F28E44-42D1-4D83-94B0-A01C6D5927B8"
     }
   },
   {
@@ -183,7 +183,7 @@
       "Comments": "D30 autonomy setting for 'Add Synonym' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "54b7d19a-2f6c-4c1e-9b83-77e0a163d491"
+      "ID": "54B7D19A-2F6C-4C1E-9B83-77E0A163D491"
     }
   },
   {
@@ -194,7 +194,7 @@
       "Comments": "D30 autonomy setting for 'Update Concept Profile' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "6c82e5f3-7b40-41f5-8e2d-19c4b8a307f4"
+      "ID": "6C82E5F3-7B40-41F5-8E2D-19C4B8A307F4"
     }
   },
   {
@@ -205,7 +205,7 @@
       "Comments": "D30 autonomy setting for 'Promote Workflow' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "95dc673b-4e49-4a58-bbe7-9a8b071c9dce"
+      "ID": "95DC673B-4E49-4A58-BBE7-9A8B071C9DCE"
     }
   },
   {
@@ -216,7 +216,7 @@
       "Comments": "D30 autonomy setting for 'Evolve Workflow' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "8a1b2a74-b48c-4d7e-b01d-a9276e8bf7ee"
+      "ID": "8A1B2A74-B48C-4D7E-B01D-A9276E8BF7EE"
     }
   },
   {
@@ -227,7 +227,7 @@
       "Comments": "D30 autonomy setting for 'Resolve Graph Contradiction' proposals. Seeded to Review; D32 never-automatic enforcement lives in code."
     },
     "primaryKey": {
-      "ID": "d7c45a50-729b-4cea-936e-8785e9c3f6a7"
+      "ID": "D7C45A50-729B-4CEA-936E-8785E9C3F6A7"
     }
   },
   {
@@ -238,7 +238,7 @@
       "Comments": "D30 autonomy setting for 'Prompt Revision' proposals. Initialized to Review."
     },
     "primaryKey": {
-      "ID": "caf38308-5692-485f-a26b-f6aade5d0868"
+      "ID": "CAF38308-5692-485F-A26B-F6AADE5D0868"
     }
   },
   {
@@ -249,7 +249,7 @@
       "Comments": "What ships switched off (D30): policy-based automatic approval across all classes is OFF by default."
     },
     "primaryKey": {
-      "ID": "7d45a1ad-c60c-432c-87d0-988066555058"
+      "ID": "7D45A1AD-C60C-432C-87D0-988066555058"
     }
   },
   {
@@ -260,7 +260,7 @@
       "Comments": "What ships switched off (D30): AI-reviewer automatic approval is OFF by default; AI reviewer records advisory decisions only while classes remain in Review."
     },
     "primaryKey": {
-      "ID": "fd567220-ff70-482c-84cb-7b50749f03f6"
+      "ID": "FD567220-FF70-482C-84CB-7B50749F03F6"
     }
   },
   {
@@ -271,7 +271,7 @@
       "Comments": "What ships switched off (D34): random holdout evaluation across Canon classes is OFF by default."
     },
     "primaryKey": {
-      "ID": "9238e961-32f4-44de-879f-b577ef5cb9a1"
+      "ID": "9238E961-32F4-44DE-879F-B577EF5CB9A1"
     }
   },
   {
@@ -282,7 +282,7 @@
       "Comments": "What ships switched off (D27): REM dreaming recombination pass in MemoryManagerAgent is OFF by default."
     },
     "primaryKey": {
-      "ID": "30138c1f-e1ac-489c-992f-860840423b1d"
+      "ID": "30138C1F-E1AC-489C-992F-860840423B1D"
     }
   },
   {
@@ -293,7 +293,7 @@
       "Comments": "What ships switched off (D27): offline Harness Refiner optimization pass is OFF by default."
     },
     "primaryKey": {
-      "ID": "6128734f-2c3c-4960-89bd-95d99874b1fb"
+      "ID": "6128734F-2C3C-4960-89BD-95D99874B1FB"
     }
   },
   {
@@ -304,7 +304,7 @@
       "Comments": "What ships switched off (U5): CanonContextResolver routing replacement flag is OFF by default; existing routes stay active until compared."
     },
     "primaryKey": {
-      "ID": "de990cea-e5a2-474c-8810-c5c136c3056f"
+      "ID": "DE990CEA-E5A2-474C-8810-C5C136C3056F"
     }
   },
   {
@@ -315,7 +315,7 @@
       "Comments": "What ships switched off (D36): scheduled retrospective self-proposals from Canon usage traces are OFF by default."
     },
     "primaryKey": {
-      "ID": "cefa6d69-f066-4cb4-9cea-31bdefe3291e"
+      "ID": "CEFA6D69-F066-4CB4-9CEA-31BDEFE3291E"
     }
   },
   {
@@ -326,7 +326,7 @@
       "Comments": "What ships switched off (Wave 0.4 finding #15): pending-note human-review routing in MemoryManagerAgent ships OFF by default."
     },
     "primaryKey": {
-      "ID": "8f1d2c94-4a7e-4b63-9c52-3e8a61b0d24f"
+      "ID": "8F1D2C94-4A7E-4B63-9C52-3E8A61B0D24F"
     }
   }
 ]
