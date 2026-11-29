@@ -1,6 +1,6 @@
 ---
-"@memberjunction/core-actions": patch
-"@memberjunction/ai-agents": patch
+"@memberjunction/core-actions": minor
+"@memberjunction/ai-agents": minor
 ---
 
 Fix `List Workspace Artifacts` (`__ListWorkspaceArtifacts`) circular `Socket` JSON serialization failure and enable `Sage` scoped search access (`SearchScopeAccess: "All"`):
