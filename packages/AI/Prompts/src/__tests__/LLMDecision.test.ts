@@ -1260,6 +1260,56 @@ describe('LLMDecision', () => {
             expect(result.Usage?.cost).toBe(0.0007);
         });
     });
+
+    describe('reasoning tags, code fences, and cancellation error propagation', () => {
+        it('parses JSON wrapped in <think> reasoning tags and markdown code fences', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            executePromptSpy.mockResolvedValueOnce(
+                makeSuccessRunResult('<think>Evaluating state carefully.</think>\n```json\n{"q1": 0.82}\n```')
+            );
+
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'Checking convergence',
+                Questions: {
+                    q1: { Kind: 'Likelihood', Instructions: 'Is it converging?' },
+                },
+            });
+
+            expect(result.success).toBe(true);
+            expect(result.Answers.q1).toEqual({ Kind: 'Likelihood', Probability: 0.82 });
+        });
+
+        it('propagates Cancelled errorInfo when the underlying chat prompt is cancelled', async () => {
+            const decision = new LLMDecision('', PROMPT_ID, mockUser);
+            const controller = new AbortController();
+            controller.abort('FastConvergenceJudge exceeded 200ms budget');
+
+            executePromptSpy.mockResolvedValueOnce({
+                success: false,
+                cancelled: true,
+                errorMessage: 'Chat completion was cancelled',
+                chatResult: {
+                    success: false,
+                    errorMessage: 'Chat completion was cancelled',
+                    errorInfo: { errorType: 'Cancelled', severity: 'Fatal', canFailover: false },
+                },
+            } as unknown as AIPromptRunResult);
+
+            const result = await decision.Decide({
+                Model: 'LLM',
+                State: 'Checking convergence',
+                Questions: {
+                    q1: { Kind: 'Likelihood', Instructions: 'Is it converging?' },
+                },
+                CancellationToken: controller.signal,
+            });
+
+            expect(result.success).toBe(false);
+            expect(result.errorMessage).toBe('Chat completion was cancelled');
+            expect(result.errorInfo).toMatchObject({ errorType: 'Cancelled', canFailover: false });
+        });
+    });
 });
 
 /** The prompt-run entity an `AIPromptRunResult` carries. */

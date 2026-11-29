@@ -131,7 +131,17 @@ export class LLMDecision extends BaseDecision {
         // save's cost rollup to the parent run lands before the parent run is finalized.
         await this._promptRunner.WaitForPendingPromptRunSaves();
         if (!promptResult || !promptResult.success) {
-            return this.failure(promptResult?.errorMessage || 'Prompt execution failed', promptResult);
+            const failure = this.failure(promptResult?.errorMessage || 'Prompt execution failed', promptResult);
+            if (promptResult?.chatResult?.errorInfo) {
+                failure.errorInfo = promptResult.chatResult.errorInfo;
+            } else if (promptResult?.cancelled || params.CancellationToken?.aborted) {
+                failure.errorInfo = {
+                    errorType: 'Cancelled',
+                    severity: 'Fatal',
+                    canFailover: false,
+                };
+            }
+            return failure;
         }
 
         const parsedReply = this.parseReply(promptResult);
@@ -290,14 +300,14 @@ export class LLMDecision extends BaseDecision {
 
         if (typeof raw === 'string') {
             const text = raw;
-            try {
-                raw = JSON.parse(text);
-            } catch {
+            const parsed = this.tryParseJsonString(text);
+            if (parsed === undefined) {
                 return {
                     success: false,
                     error: `Failed to parse model reply as JSON: ${text.slice(0, MAX_REPLY_IN_ERROR)}`,
                 };
             }
+            raw = parsed;
         }
 
         if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
@@ -308,6 +318,33 @@ export class LLMDecision extends BaseDecision {
             success: false,
             error: `Model reply is not a JSON object: ${typeof raw === 'object' && raw !== null ? 'Array' : String(raw)}`,
         };
+    }
+
+    /**
+     * Parses a JSON reply string, tolerating leading reasoning blocks (`<think>...</think>`) and
+     * markdown code fences (` ```json ... ``` `) that fast reasoning models occasionally emit.
+     */
+    private tryParseJsonString(text: string): unknown {
+        try {
+            return JSON.parse(text);
+        } catch {
+            // Fall through to strip reasoning tags and markdown code fences.
+        }
+
+        let cleaned = text.replace(/<(think|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
+        const fenced = cleaned.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/i);
+        if (fenced) {
+            cleaned = fenced[1].trim();
+        }
+        if (cleaned.length === 0 || cleaned === text) {
+            return undefined;
+        }
+
+        try {
+            return JSON.parse(cleaned);
+        } catch {
+            return undefined;
+        }
     }
 
     /**
