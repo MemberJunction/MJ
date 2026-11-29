@@ -6485,18 +6485,22 @@ END $$;
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'E88DD19A-B8EE-49B2-9CA6-B51F92A9DDE0' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'E88DD19A-B8EE-49B2-9CA6-B51F92A9DDE0'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'C7DDFB5E-104F-4FEF-B7F2-2486702548E8' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'C7DDFB5E-104F-4FEF-B7F2-2486702548E8'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '9518F23C-ED26-4794-9718-C5FE0A9785B8' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '9518F23C-ED26-4794-9718-C5FE0A9785B8'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A5DA43BC-C398-45B8-B20D-553FC362CFE8' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'A5DA43BC-C398-45B8-B20D-553FC362CFE8'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE
@@ -6504,10 +6508,12 @@ WHERE
   "ID" = 'F87B6DE0-C977-4C1A-8178-BB2BFE704B27' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '8B315EAB-51DC-4784-AEFA-902C6060FE9A' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '8B315EAB-51DC-4784-AEFA-902C6060FE9A'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'DD505BE3-5D35-45E4-8B77-00F1A34BEE37' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'DD505BE3-5D35-45E4-8B77-00F1A34BEE37'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE
@@ -6518,13 +6524,16 @@ WHERE
   "ID" = 'DAA400E5-A6C3-43B0-87D5-7F330FFFA9AF' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'AEEC97CE-BAB2-44DE-BB90-C38809AB0062' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'AEEC97CE-BAB2-44DE-BB90-C38809AB0062'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '96E7192B-8DA8-45F1-BFE7-7A60E19AC7FB' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '96E7192B-8DA8-45F1-BFE7-7A60E19AC7FB'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'EF2B0F58-3B39-4E11-83B3-B070F8ECF7A6' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'EF2B0F58-3B39-4E11-83B3-B070F8ECF7A6'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE
@@ -6532,19 +6541,24 @@ WHERE
   "ID" = 'BB98BE41-B063-4899-A9E3-4F77720F4219' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '612EB466-642B-4ED4-A27E-F96A51B5BFDD' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '612EB466-642B-4ED4-A27E-F96A51B5BFDD'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A3E0E8E7-8AFA-4562-A784-43E39F530D2E' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'A3E0E8E7-8AFA-4562-A784-43E39F530D2E'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'BB98BE41-B063-4899-A9E3-4F77720F4219' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'BB98BE41-B063-4899-A9E3-4F77720F4219'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '729EEF41-D2B6-4C4F-8951-4AD1EDF8821C' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '729EEF41-D2B6-4C4F-8951-4AD1EDF8821C'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'DBE101A0-E2DD-4950-A57E-3E3A7044D559' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'DBE101A0-E2DD-4950-A57E-3E3A7044D559'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set categories for 5 fields */
 /* UPDATE Entity Field Category Info MJ: AI Skills.IsCanonical */
@@ -6574,21 +6588,26 @@ WHERE
   "ID" = 'EE0D2497-5815-4D5C-9E7D-3086F8237C69' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '0F21EA89-A250-4FCF-BDD5-81BE12B6E90B' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '0F21EA89-A250-4FCF-BDD5-81BE12B6E90B'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'CC343D79-0BE5-4116-927D-6E8461990ABF' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'CC343D79-0BE5-4116-927D-6E8461990ABF'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A4CD4BDA-2C8C-4109-888E-8AE212C5113B' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'A4CD4BDA-2C8C-4109-888E-8AE212C5113B'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'A6067E69-B756-466C-AEC6-FDCF16EECD73' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'A6067E69-B756-466C-AEC6-FDCF16EECD73'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '7355BE7A-0A94-42F8-A308-90C5ACEFC892' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '7355BE7A-0A94-42F8-A308-90C5ACEFC892'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set field properties for entity */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE
@@ -6596,19 +6615,24 @@ WHERE
   "ID" = '5442EB24-B37E-44E2-993A-A99AFE1D6E9C' AND "AutoUpdateIsNameField" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '634C0705-F948-4D0B-8EAB-A9C25988BEE8' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '634C0705-F948-4D0B-8EAB-A9C25988BEE8'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '5442EB24-B37E-44E2-993A-A99AFE1D6E9C' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '5442EB24-B37E-44E2-993A-A99AFE1D6E9C'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '75C731ED-0656-4071-B183-50411D2B47AA' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '75C731ED-0656-4071-B183-50411D2B47AA'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = 'AF0F1475-6A3D-44F1-8F3E-539D9D2BC1CC' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = 'AF0F1475-6A3D-44F1-8F3E-539D9D2BC1CC'
+  AND "AutoUpdateDefaultInView" = TRUE;
 UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
 WHERE
-  "ID" = '18978C81-6915-4B8C-8FCD-9584363BEA44' AND "AutoUpdateDefaultInView" = TRUE;
+  "ID" = '18978C81-6915-4B8C-8FCD-9584363BEA44'
+  AND "AutoUpdateDefaultInView" = TRUE;
 
 /* Set categories for 9 fields */
 /* UPDATE Entity Field Category Info MJ: AI Agent Learning Cycles.CycleType */
@@ -7928,6 +7952,109 @@ END $$;
 UPDATE __mj."ApplicationEntity" SET "DefaultForNewUser" = FALSE, "__mj_UpdatedAt" = NOW()
 WHERE
   "EntityID" = '21DE049E-7C3B-4412-B0F3-9EBFE4334B54';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '959ef149-3759-4ffc-8049-294c2d03fb0a' OR ("EntityID" = 'A24EF5EC-D32C-4A53-85A9-364E322451E6' AND "Name" = 'OriginProposal')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('959ef149-3759-4ffc-8049-294c2d03fb0a', 'A24EF5EC-D32C-4A53-85A9-364E322451E6' /* Entity: MJ: AI Agent Notes */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A24EF5EC-D32C-4A53-85A9-364E322451E6'), 'OriginProposal', 'Origin Proposal', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c523054f-6915-436b-9cc4-1edd3cd498c6' OR ("EntityID" = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4' AND "Name" = 'OriginProposal')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c523054f-6915-436b-9cc4-1edd3cd498c6', '1D52DE84-DD3F-4E46-8D2B-574B70080BB4' /* Entity: MJ: AI Skills */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4'), 'OriginProposal', 'Origin Proposal', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f7d0625d-8e77-4485-93f2-70660bf4469e' OR ("EntityID" = '0C7A5003-0567-486A-8C16-60472EB82D07' AND "Name" = 'Proposal')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f7d0625d-8e77-4485-93f2-70660bf4469e', '0C7A5003-0567-486A-8C16-60472EB82D07' /* Entity: MJ: AI Agent Learning Cycle Proposal Sources */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '0C7A5003-0567-486A-8C16-60472EB82D07'), 'Proposal', 'Proposal', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b60efe10-cb65-4a60-8fb0-567bfcfad0b2' OR ("EntityID" = '21DE049E-7C3B-4412-B0F3-9EBFE4334B54' AND "Name" = 'SupersedesProposal')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b60efe10-cb65-4a60-8fb0-567bfcfad0b2', '21DE049E-7C3B-4412-B0F3-9EBFE4334B54' /* Entity: MJ: AI Agent Learning Cycle Proposals */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '21DE049E-7C3B-4412-B0F3-9EBFE4334B54'), 'SupersedesProposal', 'Supersedes Proposal', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+/* Set field properties for entity */
+UPDATE __mj."EntityField" SET "IsNameField" = TRUE
+WHERE
+  "ID" = 'B71E82BD-824C-4064-84C5-ECE5C8F52EEE' AND "AutoUpdateIsNameField" = TRUE;
+UPDATE __mj."EntityField" SET "DefaultInView" = TRUE
+WHERE
+  "ID" = 'F7D0625D-8E77-4485-93F2-70660BF4469E'
+  AND "AutoUpdateDefaultInView" = TRUE;
+
+/* Set categories for 1 fields */
+/* UPDATE Entity Field Category Info MJ: AI Skills.OriginProposal */
+UPDATE __mj."EntityField" SET "Category" = 'Configuration', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'C523054F-6915-436B-9CC4-1EDD3CD498C6';
+
+/* Set categories for 1 fields */
+/* UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposals.SupersedesProposal */
+UPDATE __mj."EntityField" SET "Category" = 'Promotion and Review', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'B60EFE10-CB65-4A60-8FB0-567BFCFAD0B2';
+
+/* Set categories for 1 fields */
+/* UPDATE Entity Field Category Info MJ: AI Agent Learning Cycle Proposal Sources.Proposal */
+UPDATE __mj."EntityField" SET "Category" = 'Proposal and Evidence Details', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = 'F7D0625D-8E77-4485-93F2-70660BF4469E';
+
+/* Set categories for 1 fields */
+/* UPDATE Entity Field Category Info MJ: AI Agent Notes.OriginProposal */
+UPDATE __mj."EntityField" SET "Category" = 'Scope & References', "GeneratedFormSection" = 'Category'
+WHERE
+  "ID" = '959EF149-3759-4FFC-8049-294C2D03FB0A';
+
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AgentRun' WHERE "ID" = '15D4B4E1-E151-4C65-B0A3-3D223B90C624';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SourceNote' WHERE "ID" = '95EA0F0F-DF38-42BF-B7D7-D3FA57464230';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'LearningCycle' WHERE "ID" = '742903CC-309C-448B-88C4-16A12F65840D';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Company' WHERE "ID" = '176B019B-7BF4-4380-8AEC-1E0F380350ED';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SourceAgentRun' WHERE "ID" = 'CFAA9C77-95E8-4F71-B625-982E0A37755F';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AgentRunStep' WHERE "ID" = '2F68022E-F0F0-4ACD-AA1F-222F871A155D';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'TargetAgent' WHERE "ID" = 'FBE0D390-1C86-479C-9CE2-E227E2180FC6';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'ExecutedByAgentRun' WHERE "ID" = '1C559A22-F313-4C38-8D28-CA12CE9BD507';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SourceConversationDetail' WHERE "ID" = '63D4B825-07E7-4C93-A7BD-BC0D391E428C';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Company' WHERE "ID" = 'F38DB794-9171-4C89-8E78-9AE351759A8B';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'ConversationDetail' WHERE "ID" = 'DDA843AA-3D81-40CB-9764-4BC628927586';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SourceGraphConcept' WHERE "ID" = '3EC2A08A-B5C5-45CE-8E9A-70ACC5BE7EB3';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AgentNote' WHERE "ID" = '461C19A2-B04A-4D0B-84CA-88C58EAF1C30';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'User' WHERE "ID" = 'F4A9D78F-58AC-4D42-9742-E92BEA60B5C2';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SourceEntity' WHERE "ID" = '3426BC54-EA36-4B1D-90BD-A747D7695B11';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AgentExample' WHERE "ID" = 'EF4FB741-DA42-4CA8-A469-B296ECD579AA';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'PrimaryScopeEntity' WHERE "ID" = 'A8CCEE75-0AF5-4FAA-9960-8A8E8E34510A';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'ProposingModel' WHERE "ID" = 'A12DF0BF-BC76-47E4-ABAA-875442E36651';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Skill' WHERE "ID" = 'EAD7FD56-0E96-4F37-B01A-84CB4BCF613F';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'GraphConcept' WHERE "ID" = '65A2DD55-7392-4E69-B71F-FE6601D13E42';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AIReviewerModel' WHERE "ID" = 'D1233403-080F-4589-810E-D7DA06711919';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'ScopedPromptPart' WHERE "ID" = 'F58BA7EF-0A78-42A0-BC8B-00DBD3F38B93';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AppliedNote' WHERE "ID" = '23C4794D-3715-4BCF-B152-E35441D4AF34';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'ItemEntity' WHERE "ID" = '92E389F5-0932-458A-9332-0404B7F71DC5';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AppliedSkill' WHERE "ID" = '8AA43AD1-A629-4FE0-B5CB-3D0D59774FF4';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AppliedGraphConcept' WHERE "ID" = '0FF88C70-746E-4942-A2FF-336855FC6564';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AppliedEntity' WHERE "ID" = 'FB543E78-B457-4C5C-8A73-9BE6484BF811';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Note' WHERE "ID" = '50493E4A-3673-4008-AC50-C9224E6468BC';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'CanonApprovedByUser' WHERE "ID" = 'E7823CCD-6A3D-4F3D-8E3D-F36C71BAC3F9';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SourceNote' WHERE "ID" = 'FE65D3EE-8B7C-447D-9D34-81739AA5FF35';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'CanonApprovedByUser' WHERE "ID" = '6BB2B5B0-6D38-4DE4-8D0A-7889F2BA050D';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'AuthorityTier' WHERE "ID" = '15ADBF9E-3BBD-42CE-B00C-BB8CE814436B';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Graph' WHERE "ID" = '2DDC700C-4888-4FD5-BF88-EF1349399766';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'User' WHERE "ID" = '76BD7ECC-57D2-418A-ABE7-D79C1DC9E0B4';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Role' WHERE "ID" = 'A8C553A8-3F5B-4519-93FA-ECD637D65B71';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SearchScope' WHERE "ID" = 'A14A2A31-615A-45F4-BF25-9988AC8BE246';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Graph' WHERE "ID" = 'A5BE996E-928B-43F5-9891-8AC6C68C761B';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'Proposal' WHERE "ID" = 'A10AD7AE-9E1E-41FE-8180-E45E532D7909';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'SupersedesProposal' WHERE "ID" = 'BE61A8DE-F355-4304-ADC4-4120605A51CD';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'OriginProposal' WHERE "ID" = '4438C117-D8C8-46B3-A658-9527E718FB67';
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'OriginProposal' WHERE "ID" = 'CD31A471-B77D-4D48-8EC2-CA65D36F3BB9';
 
 -- ===================== CodeGen (native PG, baked) =====================
 
@@ -14525,9 +14652,9 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
+GRANT SELECT ON "__mj"."vwGraphs" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwGraphs" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwGraphs" TO "cdp_Integration";
-GRANT SELECT ON "__mj"."vwGraphs" TO "cdp_UI";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: Graphs
@@ -15272,6 +15399,26 @@ BEGIN
 END
 $$;
 
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'AIAgentRunStep'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'StepTypeID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_agent_run_step_step_type_id"
+            ON "__mj"."AIAgentRunStep" ("StepTypeID");
+    END IF;
+END
+$$;
+
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Agent Run Steps
 -- Item: fn_ai_agent_run_step_parent_id_get_hierarchy_meta
@@ -15508,6 +15655,7 @@ SELECT
     MJAIAgentRunStep_ParentID."StepName" AS "Parent",
     MJAIAgentRunStep_PayloadAtStartSourceStepID."StepName" AS "PayloadAtStartSourceStep",
     MJAIAgentRunStep_PayloadAtEndSourceStepID."StepName" AS "PayloadAtEndSourceStep",
+    MJAIAgentStepType_StepTypeID."Name" AS "StepType_Virtual",
     hier_ParentID."RootID" AS "RootParentID",
     hier_ParentID."Depth" AS "ParentIDDepth",
     hier_ParentID."Path" AS "ParentIDPath",
@@ -15531,6 +15679,10 @@ LEFT OUTER JOIN
     "__mj"."AIAgentRunStep" AS MJAIAgentRunStep_PayloadAtEndSourceStepID
   ON
     "a"."PayloadAtEndSourceStepID" = MJAIAgentRunStep_PayloadAtEndSourceStepID."ID"
+LEFT OUTER JOIN
+    "__mj"."AIAgentStepType" AS MJAIAgentStepType_StepTypeID
+  ON
+    "a"."StepTypeID" = MJAIAgentStepType_StepTypeID."ID"
 
 LEFT JOIN LATERAL "__mj"."fn_ai_agent_run_step_parent_id_get_hierarchy_meta"(a."ID", a."ParentID") AS hier_ParentID ON true
 $vsql$;
@@ -15806,7 +15958,9 @@ CREATE OR REPLACE FUNCTION "__mj"."spCreateAIAgentRunStep"(
     p_payloadatstartsourcestepid_clear boolean DEFAULT false,
     p_payloadatstartsourcestepid UUID DEFAULT NULL,
     p_payloadatendsourcestepid_clear boolean DEFAULT false,
-    p_payloadatendsourcestepid UUID DEFAULT NULL
+    p_payloadatendsourcestepid UUID DEFAULT NULL,
+    p_steptypeid_clear boolean DEFAULT false,
+    p_steptypeid UUID DEFAULT NULL
 ) RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ) AS $$
 #variable_conflict use_column
 DECLARE
@@ -15841,7 +15995,8 @@ BEGIN
                 "NativeDualChannel",
                 "NativeToolResultsSent",
                 "PayloadAtStartSourceStepID",
-                "PayloadAtEndSourceStepID"
+                "PayloadAtEndSourceStepID",
+                "StepTypeID"
         )
     VALUES
         (
@@ -15871,7 +16026,8 @@ BEGIN
                 CASE WHEN p_nativedualchannel_clear = true THEN NULL ELSE COALESCE(p_nativedualchannel, NULL) END,
                 CASE WHEN p_nativetoolresultssent_clear = true THEN NULL ELSE COALESCE(p_nativetoolresultssent, NULL) END,
                 CASE WHEN p_payloadatstartsourcestepid_clear = true THEN NULL ELSE COALESCE(p_payloadatstartsourcestepid, NULL) END,
-                CASE WHEN p_payloadatendsourcestepid_clear = true THEN NULL ELSE COALESCE(p_payloadatendsourcestepid, NULL) END
+                CASE WHEN p_payloadatendsourcestepid_clear = true THEN NULL ELSE COALESCE(p_payloadatendsourcestepid, NULL) END,
+                CASE WHEN p_steptypeid_clear = true THEN NULL ELSE COALESCE(p_steptypeid, NULL) END
         )
     ;
 
@@ -15953,7 +16109,9 @@ CREATE OR REPLACE FUNCTION "__mj"."spUpdateAIAgentRunStep"(
     p_payloadatstartsourcestepid_clear boolean DEFAULT false,
     p_payloadatstartsourcestepid UUID DEFAULT NULL,
     p_payloadatendsourcestepid_clear boolean DEFAULT false,
-    p_payloadatendsourcestepid UUID DEFAULT NULL
+    p_payloadatendsourcestepid UUID DEFAULT NULL,
+    p_steptypeid_clear boolean DEFAULT false,
+    p_steptypeid UUID DEFAULT NULL
 ) RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ) AS $$
 #variable_conflict use_column
 DECLARE
@@ -15987,6 +16145,7 @@ BEGIN
         "NativeToolResultsSent" = CASE WHEN p_nativetoolresultssent_clear = true THEN NULL ELSE COALESCE(p_nativetoolresultssent, "NativeToolResultsSent") END,
         "PayloadAtStartSourceStepID" = CASE WHEN p_payloadatstartsourcestepid_clear = true THEN NULL ELSE COALESCE(p_payloadatstartsourcestepid, "PayloadAtStartSourceStepID") END,
         "PayloadAtEndSourceStepID" = CASE WHEN p_payloadatendsourcestepid_clear = true THEN NULL ELSE COALESCE(p_payloadatendsourcestepid, "PayloadAtEndSourceStepID") END,
+        "StepTypeID" = CASE WHEN p_steptypeid_clear = true THEN NULL ELSE COALESCE(p_steptypeid, "StepTypeID") END,
         "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
     WHERE
         "ID" = p_id;
@@ -20970,7 +21129,7 @@ BEGIN
     -- Build column / value lists from keys present in p_data. Absent keys are
     -- omitted entirely so the column's DEFAULT applies (matching the typed-arg
     -- sproc's default-substitution semantics).
-    FOREACH v_field_name IN ARRAY ARRAY['Name', 'Description', 'LogoURL', 'ParentID', 'ExposeAsAction', 'ExecutionOrder', 'ExecutionMode', 'EnableContextCompression', 'ContextCompressionMessageThreshold', 'ContextCompressionPromptID', 'ContextCompressionMessageRetentionCount', 'TypeID', 'Status', 'DriverClass', 'IconClass', 'ModelSelectionMode', 'PayloadDownstreamPaths', 'PayloadUpstreamPaths', 'PayloadSelfReadPaths', 'PayloadSelfWritePaths', 'PayloadScope', 'FinalPayloadValidation', 'FinalPayloadValidationMode', 'FinalPayloadValidationMaxRetries', 'MaxCostPerRun', 'MaxTokensPerRun', 'MaxIterationsPerRun', 'MaxTimePerRun', 'MinExecutionsPerRun', 'MaxExecutionsPerRun', 'StartingPayloadValidation', 'StartingPayloadValidationMode', 'DefaultPromptEffortLevel', 'ChatHandlingOption', 'DefaultArtifactTypeID', 'OwnerUserID', 'InvocationMode', 'ArtifactCreationMode', 'FunctionalRequirements', 'TechnicalDesign', 'InjectNotes', 'MaxNotesToInject', 'NoteInjectionStrategy', 'InjectExamples', 'MaxExamplesToInject', 'ExampleInjectionStrategy', 'IsRestricted', 'MessageMode', 'MaxMessages', 'AttachmentStorageProviderID', 'AttachmentRootPath', 'InlineStorageThresholdBytes', 'AgentTypePromptParams', 'ScopeConfig', 'NoteRetentionDays', 'ExampleRetentionDays', 'AutoArchiveEnabled', 'RerankerConfiguration', 'CategoryID', 'AllowEphemeralClientTools', 'DefaultStorageAccountID', 'SearchScopeAccess', 'AcceptUnregisteredFiles', 'DefaultCoAgentID', 'TypeConfiguration', 'AllowMemoryWrite', 'RecordingDefault', 'RecordingStorageProviderID', 'DefaultMediaCollectionID', 'SupportsPlanMode', 'AcceptsSkills', 'SkillActivationMode', 'RequirePlanMode', 'ContextWindowMaxTokens', 'CompactionTriggerPercent', 'CompactionTargetPercent', 'ConversationSummaryPromptID', 'DeclareActionsAsNativeTools', 'MaxSubAgentConsultRounds', 'Isolation', 'BaseAgentID', 'InstantiationMode', 'AdditionalInstructions', 'IsPrimaryInstance', 'AllowInFlightMemorySearch']
+    FOREACH v_field_name IN ARRAY ARRAY['Name', 'Description', 'LogoURL', 'ParentID', 'ExposeAsAction', 'ExecutionOrder', 'ExecutionMode', 'EnableContextCompression', 'ContextCompressionMessageThreshold', 'ContextCompressionPromptID', 'ContextCompressionMessageRetentionCount', 'TypeID', 'Status', 'DriverClass', 'IconClass', 'ModelSelectionMode', 'PayloadDownstreamPaths', 'PayloadUpstreamPaths', 'PayloadSelfReadPaths', 'PayloadSelfWritePaths', 'PayloadScope', 'FinalPayloadValidation', 'FinalPayloadValidationMode', 'FinalPayloadValidationMaxRetries', 'MaxCostPerRun', 'MaxTokensPerRun', 'MaxIterationsPerRun', 'MaxTimePerRun', 'MinExecutionsPerRun', 'MaxExecutionsPerRun', 'StartingPayloadValidation', 'StartingPayloadValidationMode', 'DefaultPromptEffortLevel', 'ChatHandlingOption', 'DefaultArtifactTypeID', 'OwnerUserID', 'InvocationMode', 'ArtifactCreationMode', 'FunctionalRequirements', 'TechnicalDesign', 'InjectNotes', 'MaxNotesToInject', 'NoteInjectionStrategy', 'InjectExamples', 'MaxExamplesToInject', 'ExampleInjectionStrategy', 'IsRestricted', 'MessageMode', 'MaxMessages', 'AttachmentStorageProviderID', 'AttachmentRootPath', 'InlineStorageThresholdBytes', 'AgentTypePromptParams', 'ScopeConfig', 'NoteRetentionDays', 'ExampleRetentionDays', 'AutoArchiveEnabled', 'RerankerConfiguration', 'CategoryID', 'AllowEphemeralClientTools', 'DefaultStorageAccountID', 'SearchScopeAccess', 'AcceptUnregisteredFiles', 'DefaultCoAgentID', 'TypeConfiguration', 'AllowMemoryWrite', 'RecordingDefault', 'RecordingStorageProviderID', 'DefaultMediaCollectionID', 'SupportsPlanMode', 'AcceptsSkills', 'SkillActivationMode', 'RequirePlanMode', 'ContextWindowMaxTokens', 'CompactionTriggerPercent', 'CompactionTargetPercent', 'ConversationSummaryPromptID', 'DeclareActionsAsNativeTools', 'MaxSubAgentConsultRounds', 'Isolation', 'BaseAgentID', 'InstantiationMode', 'AdditionalInstructions', 'IsPrimaryInstance', 'Configuration', 'AllowInFlightMemorySearch']
     LOOP
         IF p_data ? v_field_name THEN
             v_cast_expr := CASE v_field_name
@@ -21058,6 +21217,7 @@ BEGIN
         WHEN 'InstantiationMode' THEN 'COALESCE(($1->>''InstantiationMode''), ''None'')'
         WHEN 'AdditionalInstructions' THEN '($1->>''AdditionalInstructions'')'
         WHEN 'IsPrimaryInstance' THEN 'COALESCE(($1->>''IsPrimaryInstance'')::BOOLEAN, FALSE)'
+        WHEN 'Configuration' THEN '($1->>''Configuration'')'
         WHEN 'AllowInFlightMemorySearch' THEN 'COALESCE(($1->>''AllowInFlightMemorySearch'')::BOOLEAN, FALSE)'
             END;
             v_col_list := v_col_list || ', ' || quote_ident(v_field_name);
@@ -21202,6 +21362,7 @@ BEGIN
         "InstantiationMode" = CASE WHEN p_data ? 'InstantiationMode' THEN (p_data->>'InstantiationMode') ELSE "InstantiationMode" END,
         "AdditionalInstructions" = CASE WHEN p_data ? 'AdditionalInstructions' THEN (p_data->>'AdditionalInstructions') ELSE "AdditionalInstructions" END,
         "IsPrimaryInstance" = CASE WHEN p_data ? 'IsPrimaryInstance' THEN (p_data->>'IsPrimaryInstance')::BOOLEAN ELSE "IsPrimaryInstance" END,
+        "Configuration" = CASE WHEN p_data ? 'Configuration' THEN (p_data->>'Configuration') ELSE "Configuration" END,
         "AllowInFlightMemorySearch" = CASE WHEN p_data ? 'AllowInFlightMemorySearch' THEN (p_data->>'AllowInFlightMemorySearch')::BOOLEAN ELSE "AllowInFlightMemorySearch" END,
         "__mj_UpdatedAt" = NOW()
     WHERE
