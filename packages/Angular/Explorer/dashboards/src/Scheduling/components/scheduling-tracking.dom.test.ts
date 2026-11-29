@@ -21,6 +21,16 @@ import {
   MJRefreshButtonComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent,
+} from '@memberjunction/ui-primitives-core/angular';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { SchedulingOverviewComponent } from './scheduling-overview.component';
 import { SchedulingJobsComponent } from './scheduling-jobs.component';
@@ -262,6 +272,14 @@ describe('Scheduling dashboard @for tracking stability across polling refreshes 
         MJPageHeaderComponent,
         MJPageBodyComponent,
         MJRefreshButtonComponent,
+        MJSurfaceComponent,
+        MJCardComponent,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowLeadingDirective,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
       ],
       providers: [{ provide: SchedulingInstrumentationService, useValue: svc }],
       inputs: { HideToolbar: true, InitialState: { autoRefreshEnabled: false } },
@@ -320,6 +338,8 @@ describe('Scheduling dashboard @for tracking stability across polling refreshes 
         MJFilterPanelComponent,
         MJRefreshButtonComponent,
         MJStatBadgeComponent,
+        MJCardComponent,
+        MJBadgeComponent,
       ],
       providers: [{ provide: SchedulingInstrumentationService, useValue: svc }],
       inputs: { HideToolbar: true },
@@ -355,6 +375,8 @@ describe('Scheduling dashboard @for tracking stability across polling refreshes 
         MJFilterPopoverComponent,
         MJFilterPanelComponent,
         MJRefreshButtonComponent,
+        MJCardComponent,
+        MJBadgeComponent,
       ],
       providers: [{ provide: SchedulingInstrumentationService, useValue: svc }],
       inputs: { HideToolbar: true },

@@ -5,12 +5,20 @@
     <mj-empty-state Icon="fa-solid fa-layer-group" Title="No subscriptions"
       Message="Create a topic and a subscription (MJ: Work Queue Topics / Subscriptions) to see them here." />
   } @else {
+    <mj-surface class="wq-kpi-strip" Level="base" Padding="md" Radius="surface" aria-label="Work queue summary metrics">
+      <div class="wq-kpi-grid">
+        <mj-stat-tile Label="Pending" [Value]="TotalPending" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
+        <mj-stat-tile Label="In Flight" [Value]="TotalInFlight" IconName="activity" [IconTone]="TotalInFlight > 0 ? 'info' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
+        <mj-stat-tile Label="Dead-Lettered" [Value]="TotalDeadLettered" IconName="alert-triangle" [IconTone]="TotalDeadLettered > 0 ? 'error' : 'neutral'" [Tone]="TotalDeadLettered > 0 ? 'error' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
+        <mj-stat-tile Label="Blocked Keys" [Value]="TotalBlockedKeys" IconName="alert-triangle" [IconTone]="TotalBlockedKeys > 0 ? 'warning' : 'neutral'" [Tone]="TotalBlockedKeys > 0 ? 'warning' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
+      </div>
+    </mj-surface>
     @for (group of Groups; track group.Transport) {
-      <section class="wq-group">
+      <mj-card class="wq-group" Level="elevated" Elevation="sm" Padding="none" Gap="none">
         <header class="wq-group-header">
           <i class="fa-solid fa-server"></i>
           <span class="wq-group-title">{{ group.Transport }}</span>
-          <span class="wq-chip wq-chip-neutral">{{ group.DriverClass }}</span>
+          <mj-badge class="wq-chip wq-chip-neutral" Tone="neutral" Variant="outline" Size="xs" Pill>{{ group.DriverClass }}</mj-badge>
           <span class="wq-group-count">{{ group.Rows.length }} subscription{{ group.Rows.length === 1 ? '' : 's' }}</span>
         </header>
         <table class="wq-table">
@@ -35,14 +43,14 @@
               <tr class="wq-row" [class.wq-row-attention]="NeedsAttention(row)" (click)="Select(row)" title="Open dead letters for this subscription">
                 <td>
                   <a class="wq-link" (click)="Open('MJ: Work Queue Topics', row.TopicID, $event)" title="Open topic record">{{ row.Topic }}</a>
-                  @if (row.IsFifo) { <span class="wq-chip wq-chip-neutral">FIFO</span> }
+                  @if (row.IsFifo) { <mj-badge class="wq-chip wq-chip-neutral" Tone="neutral" Variant="subtle" Size="xs" Pill>FIFO</mj-badge> }
                 </td>
                 <td>
                   <a class="wq-link" (click)="Open('MJ: Work Queue Subscriptions', row.SubscriptionID, $event)" title="Open subscription record">{{ row.Subscription }}</a>
                 </td>
                 <td>{{ row.PartitionMode }}</td>
                 <td><span class="wq-host">{{ row.HostType }}</span>@if (row.HandlerKey) { <span class="wq-handler">{{ row.HandlerKey }}</span> }</td>
-                <td><span class="wq-chip" [class.wq-chip-success]="row.Status === 'Active'" [class.wq-chip-warning]="row.Status !== 'Active'">{{ row.Status }}</span></td>
+                <td><mj-badge class="wq-chip" [class.wq-chip-success]="row.Status === 'Active'" [class.wq-chip-warning]="row.Status !== 'Active'" [Tone]="row.Status === 'Active' ? 'success' : 'warning'" Variant="subtle" Size="xs" Pill>{{ row.Status }}</mj-badge></td>
                 @if (row.Error) {
                   <td colspan="6" class="wq-error"><i class="fa-solid fa-triangle-exclamation"></i> {{ row.Error }}</td>
                 } @else {
@@ -58,7 +66,7 @@
             }
           </tbody>
         </table>
-      </section>
+      </mj-card>
     }
     @if (LastRefreshedAt) {
       <p class="wq-refreshed">Stats as of {{ LastRefreshedAt | date:'mediumTime' }}. Rows with dead letters or blocked keys sort first.</p>
