@@ -14868,6 +14868,9 @@ importers:
       '@memberjunction/realtime-runtime':
         specifier: 6.3.0-edge.2
         version: link:../RealtimeRuntime
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.2
+        version: link:../UI/primitives-core
       axios:
         specifier: 1.6.5
         version: 1.6.5
