@@ -3,7 +3,8 @@ import {
     OnInit,
     OnDestroy,
     ChangeDetectionStrategy,
-    inject
+    inject,
+    ViewChild
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
@@ -24,8 +25,8 @@ import {
 } from '@memberjunction/core';
 import { MJEntityEntity } from '@memberjunction/core-entities';
 import { ERDCompositeState } from '@memberjunction/ng-entity-relationship-diagram';
-import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { BaseFormComponent } from '@memberjunction/ng-base-forms';
+import { IndexByUUID, RegisterClass, RegisterClassEx, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { BaseFormComponent, BaseFormPolicy, FormChromeContext, FormChromeSpec, MjRecordFormContainerComponent } from '@memberjunction/ng-base-forms';
 import { SharedService } from '@memberjunction/ng-shared';
 import { RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponent } from '../../generated/Entities/MJEntity/mjentity.form.component';
@@ -159,6 +160,14 @@ export interface OrganicKeyIncoming {
 })
 export class MJEntityFormComponentExtended extends MJEntityFormComponent implements OnInit, OnDestroy {
     private sharedService = inject(SharedService);
+
+    @ViewChild('formContainer') private formContainer?: MjRecordFormContainerComponent;
+
+    /** Defers heavy live data grid mount until the Data section is activated. */
+    public HasVisitedData = false;
+    public get hasVisitedData(): boolean {
+        return this.HasVisitedData;
+    }
 
     /** The Entity record being displayed */
     public record!: MJEntityEntity;
@@ -1019,9 +1028,52 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
         if (item) this.SetActiveSection(item.id);
     }
 
+    /**
+     * Entities Explorer defaults to full width so dense schema metadata tables,
+     * relationship diagrams, and live data grids use available viewport width.
+     */
+    public override getDefaultFormWidthMode(): 'centered' | 'full-width' {
+        return this.Config?.WidthMode ?? 'full-width';
+    }
+
+    /**
+     * Returns the effective width mode for `MJ: Entities`, respecting user toolbar
+     * overrides persisted via `FormStateService` (`UserInfoEngine`) and otherwise
+     * defaulting to `'full-width'`.
+     */
+    public override getFormWidthMode(): 'centered' | 'full-width' {
+        const entityName = this.getEntityName();
+        if (entityName && this.formStateService?.hasExplicitWidthMode(entityName)) {
+            return this.formStateService.getWidthMode(entityName);
+        }
+        return this.getDefaultFormWidthMode();
+    }
+
+    /** Template-bound width mode passed to `<mj-record-form-container [WidthMode]="EffectiveEntityWidthMode">`. */
+    public get EffectiveEntityWidthMode(): 'centered' | 'full-width' {
+        return this.getFormWidthMode();
+    }
+
+    /** Keeps `ActiveSection` synchronized when `<mj-record-form-container>` activates a rail section. */
+    public OnContainerSectionActivated(key: string): void {
+        const item = this.NavItems.find((i) => i.id === key);
+        if (!item) return;
+        if (item.id === 'data') {
+            this.HasVisitedData = true;
+        }
+        if (this.ActiveSection === item.id) return;
+        this.ActiveSection = item.id;
+        this.CloseDetailPanel();
+        this.cdr.markForCheck();
+    }
+
     public SetActiveSection(section: ExplorerSection): void {
         this.ActiveSection = section;
+        if (section === 'data') {
+            this.HasVisitedData = true;
+        }
         this.CloseDetailPanel();
+        this.formContainer?.OnChromeGroupActivate(section);
         this.cdr.markForCheck();
     }
 
@@ -1796,4 +1848,41 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     public formatJsonValue(value: string): string {
       return this.FormatJsonValue(value);
     }
+}
+
+const ENTITY_SECTION_ORDER: ReadonlyArray<ExplorerSection> = [
+    'overview',
+    'fields',
+    'relationships',
+    'organicKeys',
+    'permissions',
+    'data',
+    'lineage',
+    'history',
+    'settings',
+];
+
+/**
+ * Form chrome policy for `MJ: Entities` enforcing left-nav layout with the nine
+ * explorer sections ordered first and `overview` designated as the lead group.
+ */
+@RegisterClassEx(BaseFormPolicy, { key: 'MJ: Entities', metadata: { entity: 'MJ: Entities' } })
+export class MJEntityFormPolicy extends BaseFormPolicy {
+    public override DecorateChrome(spec: FormChromeSpec, _ctx: FormChromeContext): FormChromeSpec {
+        const rank = new Map<string, number>(ENTITY_SECTION_ORDER.map((k, idx) => [k, idx]));
+        const ordered = [...spec.Groups]
+            .sort((a, b) => (rank.get(a.Key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.Key) ?? Number.MAX_SAFE_INTEGER))
+            .map(group => (group.Key === 'overview' ? { ...group, IsLead: true } : group));
+        return {
+            ...spec,
+            Layout: 'left-nav',
+            Groups: ordered,
+        };
+    }
+}
+
+/** Tree-shaking guard so `MJEntityFormComponentExtended` and `MJEntityFormPolicy` stay registered. */
+export function LoadMJEntityFormComponentExtended(): void {
+    void MJEntityFormComponentExtended;
+    void MJEntityFormPolicy;
 }

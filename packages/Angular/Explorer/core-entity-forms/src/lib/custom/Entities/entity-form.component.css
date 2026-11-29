@@ -28,9 +28,9 @@
     --warning-color: var(--mj-status-warning);
     --danger-color: var(--mj-status-error);
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-    --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+    --shadow-sm: var(--mj-shadow-sm, none);
+    --shadow-md: var(--mj-shadow-md, none);
+    --shadow-lg: var(--mj-shadow-lg, none);
 
     --radius-sm: 4px;
     --radius-md: 8px;
@@ -45,11 +45,15 @@
 }
 
 .entity-explorer {
-    display: flex;
-    flex-direction: column;
+    display: block;
     height: 100%;
     background: var(--bg-secondary);
-    overflow: hidden;
+    position: relative;
+    transition: padding-right var(--transition-normal);
+}
+
+.entity-explorer.panel-open {
+    padding-right: var(--detail-panel-width);
 }
 
 /* ============================================================
@@ -194,131 +198,18 @@
 }
 
 /* ============================================================
-   MAIN BODY (NAV RAIL + CANVAS)
+   SECTIONS (Rendered inside <mj-record-form-container> + <mj-collapsible-panel>)
    ============================================================ */
 
-.explorer-body {
+.header-stats {
     display: flex;
-    flex: 1;
-    overflow: hidden;
-}
-
-/* Navigation Rail - Minimalist Icon-First Design */
-.phone-section-picker {
-    display: none;
-}
-
-.nav-rail {
-    width: var(--nav-rail-width);
-    background: var(--bg-primary);
-    border-right: 1px solid var(--border-color);
-    display: flex;
-    flex-direction: column;
-    padding: 8px 0;
+    gap: 12px;
+    align-items: stretch;
     flex-shrink: 0;
-    gap: 2px;
 }
 
-.nav-item {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 12px 4px 8px 4px;
-    margin: 0 8px;
-    border: none;
-    background: transparent;
-    border-radius: var(--radius-md);
-    cursor: pointer;
-    transition: all var(--transition-fast);
-    position: relative;
-    color: var(--text-muted);
-    min-height: 54px;
-}
-
-.nav-item i {
-    font-size: 18px;
-    margin-bottom: 4px;
-    transition: transform var(--transition-fast);
-}
-
-.nav-label {
-    font-size: 9px;
-    font-weight: 500;
-    letter-spacing: 0.2px;
-    white-space: nowrap;
-    text-align: center;
-    line-height: 1;
-    opacity: 0.9;
-}
-
-.nav-badge {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    background: var(--accent-color);
-    color: var(--mj-brand-on-primary);
-    font-size: 10px;
-    font-weight: 600;
-    border-radius: 9999px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
-}
-
-.nav-item:hover {
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
-}
-
-.nav-item:hover i {
-    transform: scale(1.1);
-}
-
-.nav-item.active {
-    background: var(--accent-light);
-    color: var(--accent-color);
-}
-
-.nav-item.active i {
-    transform: scale(1.05);
-}
-
-.nav-item.active::before {
-    content: '';
-    position: absolute;
-    left: -8px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 3px;
-    height: 28px;
-    background: var(--accent-color);
-    border-radius: 0 3px 3px 0;
-}
-
-/* ============================================================
-   MAIN CANVAS
-   ============================================================ */
-
-.main-canvas {
-    flex: 1;
-    overflow: auto;
-    transition: margin-right var(--transition-normal);
-    display: flex;
-    flex-direction: column;
-}
-
-.main-canvas.panel-open {
-    margin-right: var(--detail-panel-width);
-}
-
-/* Sections */
 .section {
-    padding: 24px;
+    display: block;
 }
 
 .section-header {
@@ -2133,7 +2024,7 @@
 
 .clickable:hover {
     transform: translateY(-1px);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--mj-shadow-sm, none);
 }
 
 .isa-node.parent.clickable:hover {
@@ -2566,23 +2457,10 @@
   color: var(--mj-status-error);
 }
 
-/* Phone (375px): the header stacks, the stat tiles wrap two per row, and the icon rail
-   becomes one section-picker button above the canvas (same pattern as the standard form). */
+/* Responsive stacking for Phone (375px) header & stats tiles inside <mj-record-form-container> */
 @media (max-width: 768px) {
-    .explorer-body {
-        flex-direction: column;
-    }
-
-    .nav-rail {
-        display: none;
-    }
-
-    .phone-section-picker {
-        display: block;
-        flex-shrink: 0;
-        padding: 4px 8px;
-        border-bottom: 1px solid var(--border-color);
-        background: var(--bg-primary);
+    .entity-explorer.panel-open {
+        padding-right: 0;
     }
 
     .explorer-header {
@@ -2608,8 +2486,8 @@
         flex-basis: 100%;
         flex-wrap: wrap;
     }
+}
 
-    .stat-item {
-        flex: 1 1 40%;
-    }
+.entity-icon {
+    background: var(--mj-brand-primary);
 }
