@@ -176,7 +176,7 @@ export function GetDeprecatedAxiosLibraryConfig(options?: {
   integrity?: string;
 }): ExternalLibraryConfig {
   const integrity = options?.integrity;
-  if (integrity) {
+  if (integrity !== undefined) {
     ValidateSriHash(integrity, 'axios');
   }
   const explicitBase = options?.assetBaseUrl;

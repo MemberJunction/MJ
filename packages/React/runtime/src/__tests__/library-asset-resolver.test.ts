@@ -108,10 +108,13 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       expect(() => SanitizeRelativeAssetPath('pkg/%2e%2e/secret.js')).toThrow(/path traversal/);
       expect(() => SanitizeRelativeAssetPath('pkg/%252e%252e/secret.js')).toThrow(/path traversal/);
       expect(() => SanitizeRelativeAssetPath('pkg\\secret.js')).toThrow(/backslashes/);
+      expect(() => SanitizeRelativeAssetPath('pkg/%5csecret.js')).toThrow(/backslashes/);
       expect(() => SanitizeRelativeAssetPath('pkg/secret.js\0.js')).toThrow(/null bytes/);
+      expect(() => SanitizeRelativeAssetPath('pkg/secret.js%00.js')).toThrow(/null bytes/);
       expect(() => SanitizeRelativeAssetPath('https://evil.com/x.js')).toThrow(/absolute or scheme-relative/);
       expect(() => SanitizeRelativeAssetPath('//evil.com/x.js')).toThrow(/absolute or scheme-relative/);
       expect(() => SanitizeRelativeAssetPath('pkg/x.js?v=1')).toThrow(/query strings/);
+      expect(() => SanitizeRelativeAssetPath('pkg/x.js%3Fv=1')).toThrow(/query strings/);
       expect(() => SanitizeRelativeAssetPath('')).toThrow(/empty/);
     });
   });
@@ -241,9 +244,10 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       );
 
       for (const key of ['apexcharts', 'ag-grid', 'leaflet', 'mapbox-gl']) {
-        const spec = GetMultiAssetLibrarySpec(key);
-        expect(spec).toBeDefined();
-        const descriptor = spec!;
+        const descriptor = GetMultiAssetLibrarySpec(key);
+        if (!descriptor) {
+          throw new Error(`Expected descriptor for ${key}`);
+        }
         const integrityMap: Record<string, string> = {};
         for (const asset of [
           ...descriptor.scripts,
@@ -265,7 +269,10 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
         }
       }
 
-      const mapboxSpec = GetMultiAssetLibrarySpec('mapbox-gl')!;
+      const mapboxSpec = GetMultiAssetLibrarySpec('mapbox-gl');
+      if (!mapboxSpec) {
+        throw new Error('Expected mapbox-gl spec');
+      }
       const mapboxIntegrity: Record<string, string> = {};
       for (const asset of [...mapboxSpec.scripts, ...mapboxSpec.styles, ...mapboxSpec.workers]) {
         mapboxIntegrity[asset.relativePath] = await ComputeSriDigest(asset.relativePath, 'sha384');
@@ -352,7 +359,11 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       }
 
       // End-to-end verification of the host-resolved asset payload against its SHA-384 SRI
-      const check = await VerifyLibraryAssetIntegrity('react-19-bundle', appLibs[0].integrity!);
+      const resolvedIntegrity = appLibs[0].integrity;
+      if (!resolvedIntegrity) {
+        throw new Error('Expected react integrity string');
+      }
+      const check = await VerifyLibraryAssetIntegrity('react-19-bundle', resolvedIntegrity);
       expect(check.verified).toBe(true);
 
       const react18Https = GetCoreRuntimeLibrariesForHost({
@@ -391,6 +402,7 @@ describe('library-asset-resolver (P7 host asset base + Gate G10 integrity)', () 
       ).toThrow(/Invalid P7 assetBaseUrl/);
 
       expect(() => GetDeprecatedAxiosLibraryConfig({ assetBaseUrl: '' })).toThrow(/Invalid P7 assetBaseUrl/);
+      expect(() => GetDeprecatedAxiosLibraryConfig({ integrity: '' })).toThrow(/Gate G10 violation/);
 
       expect(() =>
         GetCoreRuntimeLibrariesForHost({

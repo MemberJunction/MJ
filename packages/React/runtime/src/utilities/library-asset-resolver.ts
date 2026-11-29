@@ -409,7 +409,7 @@ export function IsAllowedAssetBaseUrl(assetBaseUrl: string | null | undefined): 
   if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\')) {
     return false;
   }
-  if (trimmed.includes('?') || trimmed.includes('#') || hasTraversalSegment(trimmed)) {
+  if (trimmed.includes('?') || trimmed.includes('#') || hasUnsafeEncodedOrTraversalChars(trimmed)) {
     return false;
   }
 
@@ -484,8 +484,15 @@ export function SanitizeRelativeAssetPath(relativePath: string): string {
   if (trimmed.includes('?') || trimmed.includes('#')) {
     throw new Error(`Invalid asset path "${relativePath}": query strings and fragments are prohibited`);
   }
-  if (hasTraversalSegment(trimmed)) {
+  const variants = collectDecodedVariants(trimmed);
+  if (!variants || variants.some((v) => v.split(/[\\/]/).some((segment) => segment === '..'))) {
     throw new Error(`Invalid asset path "${relativePath}": path traversal segments are prohibited`);
+  }
+  if (variants.some((v) => v.includes('\0') || v.includes('\\'))) {
+    throw new Error(`Invalid asset path "${relativePath}": encoded backslashes and null bytes are prohibited`);
+  }
+  if (variants.some((v) => v.includes('?') || v.includes('#'))) {
+    throw new Error(`Invalid asset path "${relativePath}": encoded query strings and fragments are prohibited`);
   }
 
   const stripped = trimTrailingSlashes(trimLeadingSlashes(trimmed));
@@ -798,7 +805,7 @@ function trimTrailingChar(value: string, charCode: number): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
-function hasTraversalSegment(input: string): boolean {
+function collectDecodedVariants(input: string): string[] | null {
   let current = input;
   const variants = [input];
   // Iteratively decode percent-encoding so double-encoded traversal (%252e%252e) cannot slip through.
@@ -808,7 +815,7 @@ function hasTraversalSegment(input: string): boolean {
       next = decodeURIComponent(current);
     } catch {
       // Malformed percent-encoding is unsafe for asset paths
-      return true;
+      return null;
     }
     if (next === current) {
       break;
@@ -816,7 +823,22 @@ function hasTraversalSegment(input: string): boolean {
     variants.push(next);
     current = next;
   }
-  return variants.some((variant) => variant.split(/[\\/]/).some((segment) => segment === '..'));
+  return variants;
+}
+
+function hasUnsafeEncodedOrTraversalChars(input: string): boolean {
+  const variants = collectDecodedVariants(input);
+  if (!variants) {
+    return true;
+  }
+  return variants.some(
+    (variant) =>
+      variant.includes('\0') ||
+      variant.includes('\\') ||
+      variant.includes('?') ||
+      variant.includes('#') ||
+      variant.split(/[\\/]/).some((segment) => segment === '..')
+  );
 }
 
 function isValidAppSchemeUrl(url: string): boolean {

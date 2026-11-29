@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { S1_LIBS_WORLD, countSeededS1LibsWorldRecords } from '../world/s1-libs-component-world.mjs';
-import { EntityUserPermissionInfo, RunView, UserInfo } from '../../MJCore/dist/index.js';
+import { EntityUserPermissionInfo, UserInfo } from '../../MJCore/dist/index.js';
 import { ComponentMetadataEngine } from '../../MJCoreEntities/dist/index.js';
 import {
     BuildLibraryAssetManifest,
