@@ -194,7 +194,7 @@ Agent context and client tools (open page / search / refresh only — no mutatio
 - **Version History**: Labels, diffs, restore, and graph visualization
 - **Query Browser / Dashboard Browser**: Browse and manage queries and dashboards
 - **Lists**: List management with categories, operations, and Venn diagrams
-- **Home**: Default landing dashboard
+- **Home**: Default landing dashboard (`HomeDashboardComponent`) supporting both the classic overview and layered Card Grid mode via `@memberjunction/ng-dashboard-viewer` (`src/Home/home-layered-layout.ts`), Gate G11 validation with compiled Angular default widgets (`HomeQuickAccessWidgetComponent`, `HomePinnedShortcutsWidgetComponent`, `HomeNotificationsSummaryWidgetComponent`), `UserInfoEngine` user overlay persistence (`HomeApp.CardGridUserOverlay`), and Reset to default cleanup. See [`.mj/specs/one-contract-s2-home/README.md`](../../../../.mj/specs/one-contract-s2-home/README.md).
 
 ## Installation
 

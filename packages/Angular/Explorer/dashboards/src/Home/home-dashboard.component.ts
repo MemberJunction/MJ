@@ -1,4 +1,4 @@
-import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, ElementRef, inject } from '@angular/core';
+import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, ElementRef, Input, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAccessItem, HomeAppPinService, HomeAppPinnedItem, HomeAppPinInput, ActionPinConfiguration, SafeDetectChanges, BuildDashboardPinInput } from '@memberjunction/ng-shared';
@@ -9,7 +9,17 @@ import type { MJDashboardEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import { DASHBOARD_NAME_MAX_LENGTH } from '@memberjunction/ng-dashboard-viewer';
-import type { DashboardNavRequestEvent } from '@memberjunction/ng-dashboard-viewer';
+import type {
+  CardGridLayoutConfig,
+  CardGridUserOverrides,
+  CardGridValidationResult,
+  CardGridWidgetDescriptor,
+  CardGridWidgetRef,
+  DashboardNavRequestEvent,
+  DashboardViewerComponent,
+  PanelInteractionEvent,
+  ResolvedCardGridLayout,
+} from '@memberjunction/ng-dashboard-viewer';
 import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings/user-settings.module';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -17,6 +27,29 @@ import type { DashboardEditorComponent } from '../DashboardEditor/dashboard-edit
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
 import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
+import {
+  ApplyHomeCardGridOverride,
+  BuildDefaultHomeCardGridConfig,
+  BuildDefaultHomeDashboardConfig,
+  BuildVirtualHomeDashboardEntity,
+  CORE_HOME_DASHBOARD_SCOPE_ID,
+  HOME_CARD_GRID_ENABLED_SETTING,
+  HOME_CUSTOMIZE_COL_SPAN_PRESETS,
+  HasHomeCardGridOverrides,
+  HomeCustomizablePlacement,
+  IsHomeCardGridSettingEnabled,
+  ListHomeCustomizablePlacements,
+  LoadHomeCardGridUserOverlay,
+  ReorderHomeCardGridPlacement,
+  ResetHomeCardGridToDefault,
+  ResizeHomeCardGridPlacement,
+  ResolveHomeWidgetDescriptor,
+  ResolveValidatedHomeCardGridLayout,
+  ToggleHomeCardGridPlacementHidden,
+} from './home-layered-layout';
+import { LoadHomeNotificationsSummaryWidget } from './home-notifications-summary-widget.component';
+import { LoadHomePinnedShortcutsWidget } from './home-pinned-shortcuts-widget.component';
+import { LoadHomeQuickAccessWidget } from './home-quick-access-widget.component';
 import { MenuAnchor, MenuAnchorOf, NextMenuFocusIndex, PlaceMenu } from './home-menus';
 import {
   BuildPinDashboardNames,
@@ -104,6 +137,57 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   @ViewChild('appConfigDialog') AppConfigDialog!: UserAppConfigComponent;
   @ViewChild('pinMenu') private pinMenuEl?: ElementRef<HTMLElement>;
   @ViewChild('dashboardEditor') private dashboardEditor?: DashboardEditorComponent;
+  @ViewChild('homeCardGridViewer') private homeCardGridViewer?: DashboardViewerComponent;
+
+  private _useCardGridLayout = false;
+  private _cardGridLayoutConfig: CardGridLayoutConfig | null = null;
+  private _cardGridUserRoleIds: string[] | null = null;
+  private cardGridInitialized = false;
+
+  /**
+   * Opt-in input enabling Core Home's layered Card Grid dashboard rendered via `<mj-dashboard-viewer>`.
+   * Also activated automatically when `CardGridLayoutConfig` is provided, `HomeApp.CardGridEnabled === 'true'`,
+   * or `Data.Configuration['layoutMode'] === 'card-grid'`.
+   */
+  @Input()
+  set UseCardGridLayout(value: boolean) {
+    if (this._useCardGridLayout !== value) {
+      this._useCardGridLayout = value;
+      if (this.cardGridInitialized) {
+        this.RefreshHomeCardGridState();
+      }
+    }
+  }
+  get UseCardGridLayout(): boolean {
+    return this._useCardGridLayout;
+  }
+
+  /** Optional layered Card Grid layout configuration (roleLayouts + globalLayout) for Core Home. */
+  @Input()
+  set CardGridLayoutConfig(value: CardGridLayoutConfig | null) {
+    this._cardGridLayoutConfig = value;
+    if (this.cardGridInitialized) {
+      this.RefreshHomeCardGridState();
+    }
+  }
+  get CardGridLayoutConfig(): CardGridLayoutConfig | null {
+    return this._cardGridLayoutConfig;
+  }
+
+  /** Optional explicit role UUIDs for Core Home Card Grid layered resolution (defaults to CurrentUser roles). */
+  @Input()
+  set CardGridUserRoleIds(value: string[] | null) {
+    this._cardGridUserRoleIds = value;
+    if (this.cardGridInitialized) {
+      this.RefreshHomeCardGridState();
+    }
+  }
+  get CardGridUserRoleIds(): string[] | null {
+    return this._cardGridUserRoleIds;
+  }
+
+  /** Optional Gate G11 widget descriptor catalog for runtime TSX widgets in Core Home Card Grid configs. */
+  @Input() CardGridWidgetCatalog: ReadonlyMap<string, CardGridWidgetDescriptor> | null = null;
 
   /** @deprecated Use {@link AppConfigDialog}. */
   get appConfigDialog(): UserAppConfigComponent {
@@ -278,12 +362,43 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public DraggingPinId: string | null = null;
   public DragOverPinId: string | null = null;
 
+  // Core Home layered Card Grid state
+  public IsCardGridActive = false;
+  public IsCardGridCustomizing = false;
+  public HomeCardGridOverrides: CardGridUserOverrides = { placements: {} };
+  public ResolvedHomeCardGrid: ResolvedCardGridLayout | null = null;
+  public HomeCardGridValidation: CardGridValidationResult | null = null;
+  public HomeCardGridUsedFallback = false;
+  public HomeCardGridDashboardEntity: MJDashboardEntity | null = null;
+  public CustomizableCardGridPlacements: HomeCustomizablePlacement[] = [];
+  public readonly CardGridColSpanPresets: readonly number[] = HOME_CUSTOMIZE_COL_SPAN_PRESETS;
+  public readonly CoreHomeScopeId = CORE_HOME_DASHBOARD_SCOPE_ID;
+
   // Cached icon lookups to avoid repeated method calls
   private resourceIconCache = new Map<string, string>();
 
-  /** True when Home shows its overview: the greeting, Pinned and My applications. */
+  /** True when Home shows its classic overview: the greeting, Pinned and My applications. */
   public get ShowOverview(): boolean {
-    return !this.isLoading && !this.CurrentDashboard;
+    return !this.isLoading && !this.CurrentDashboard && !this.IsCardGridActive;
+  }
+
+  /** True when Home shows its layered Card Grid view via `<mj-dashboard-viewer>`. */
+  public get ShowCardGridView(): boolean {
+    return !this.isLoading && !this.CurrentDashboard && this.IsCardGridActive;
+  }
+
+  /** True when per-user Card Grid overrides exist in `HomeApp.CardGridUserOverlay`. */
+  public get HasCardGridUserOverrides(): boolean {
+    return HasHomeCardGridOverrides(this.HomeCardGridOverrides);
+  }
+
+  /** Effective role UUIDs used for single-winning-base Card Grid layout resolution. */
+  public get EffectiveUserRoleIds(): string[] {
+    if (this._cardGridUserRoleIds) {
+      return this._cardGridUserRoleIds;
+    }
+    const roles = this.ProviderToUse?.CurrentUser?.UserRoles ?? [];
+    return roles.map(ur => ur.RoleID).filter((id): id is string => Boolean(id));
   }
 
   /** True when Home shows a dashboard in place of its overview. */
@@ -307,6 +422,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     private cdr: ChangeDetectorRef
   ) {
     super();
+    LoadHomeQuickAccessWidget();
+    LoadHomePinnedShortcutsWidget();
+    LoadHomeNotificationsSummaryWidget();
   }
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -325,6 +443,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       FirstName: this.metadata.CurrentUser?.FirstName || ''
     };
     this.loadSectionStates();
+    this.cardGridInitialized = true;
+    this.RefreshHomeCardGridState();
 
     // The dashboard the tab's data names, for when the query-param stream has not delivered one
     const initialDashboard = this.GetQueryParams()[DASHBOARD_QUERY_PARAM]?.trim();
@@ -1078,6 +1198,241 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       default:
         console.warn(`[Home] A dashboard panel asked for a link type that Home does not open: ${request.type}`);
     }
+  }
+
+  // =============================================
+  // CORE HOME LAYERED CARD GRID MODE
+  // =============================================
+
+  /**
+   * Toggles Core Home between classic Overview and layered Card Grid mode, persisting the
+   * preference under `HomeApp.CardGridEnabled` in `UserInfoEngine`.
+   */
+  public ToggleCardGridMode(enabled?: boolean): void {
+    const next = enabled !== undefined ? enabled : !this._useCardGridLayout;
+    this._useCardGridLayout = next;
+    UserInfoEngine.Instance.SetSettingDebounced(
+      HOME_CARD_GRID_ENABLED_SETTING,
+      next ? 'true' : 'false',
+      this.ProviderToUse.CurrentUser,
+    );
+    if (!next) {
+      this.IsCardGridCustomizing = false;
+    }
+    this.RefreshHomeCardGridState();
+  }
+
+  /** Toggles Customize & Reorder mode on the Core Home Card Grid. */
+  public ToggleCardGridCustomize(): void {
+    this.IsCardGridCustomizing = !this.IsCardGridCustomizing;
+    this.refreshCustomizablePlacements();
+    this.cdr.markForCheck();
+  }
+
+  /** Moves an unlocked Core Home Card Grid placement up or down and persists via `UserInfoEngine`. */
+  public MoveCardGridPlacement(placementId: string, direction: 'up' | 'down'): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ReorderHomeCardGridPlacement(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      placementId,
+      direction,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Resizes an unlocked Core Home Card Grid placement's `colSpan` and persists via `UserInfoEngine`. */
+  public ResizeCardGridPlacement(placementId: string, colSpan: number): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ResizeHomeCardGridPlacement(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      placementId,
+      colSpan,
+      undefined,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Hides or shows an unlocked Core Home Card Grid placement and persists via `UserInfoEngine`. */
+  public ToggleCardGridPlacementHidden(placementId: string): void {
+    const current = this.CustomizableCardGridPlacements.find(p => p.PlacementId === placementId);
+    if (!current || current.Locked) return;
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ToggleHomeCardGridPlacementHidden(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      placementId,
+      !current.Hidden,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /**
+   * Clears `HomeApp.CardGridUserOverlay` and per-placement widget settings in `UserInfoEngine`
+   * and restores the clean winning Role or Global base Card Grid layout.
+   */
+  public async ResetHomeCardGrid(): Promise<void> {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const resetResult = await ResetHomeCardGridToDefault(activeConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      Provider: this.ProviderToUse,
+      DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+    });
+    this.HomeCardGridOverrides = resetResult.EmptyOverrides;
+    if (this.homeCardGridViewer) {
+      await this.homeCardGridViewer.ResetToDefault();
+    }
+    this.applyResolvedHomeCardGrid(activeConfig);
+    this.IsCardGridCustomizing = false;
+    this.cdr.markForCheck();
+  }
+
+  /** Handles upward navigation requests emitted by Core Home Card Grid widgets. */
+  public OnHomeCardGridNavigationRequested(event: DashboardNavRequestEvent): void {
+    const request = event.request;
+    switch (request.type) {
+      case 'OpenEntityRecord': {
+        const key = CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(request.entityName), request.recordId);
+        this.navigationService.OpenEntityRecord(request.entityName, key);
+        break;
+      }
+      case 'OpenDashboard': {
+        if (this.findHomeDashboard(request.dashboardId)) {
+          void this.OpenDashboardInHome(request.dashboardId);
+        } else {
+          this.openDashboard(request.dashboardId, this.cachedDashboardName(request.dashboardId));
+        }
+        break;
+      }
+      case 'OpenQuery':
+        this.navigationService.OpenQuery(request.queryId, 'Query');
+        break;
+      case 'OpenApplication':
+        void this.navigationService.SwitchToApp(request.applicationId, request.resourceName);
+        break;
+      case 'OpenNavItem': {
+        const app = request.appName
+          ? this.appManager.GetAllApps().find(a => a.Name === request.appName)
+          : undefined;
+        if (app) {
+          void this.navigationService.SwitchToApp(app.ID, request.navItemName, request.queryParams);
+        }
+        break;
+      }
+    }
+  }
+
+  /** Handles panel remove/configure interactions bubbled from `<mj-dashboard-viewer>` in Card Grid mode. */
+  public OnHomeCardGridPanelInteraction(event: PanelInteractionEvent): void {
+    const action = event.payload?.['action'];
+    if (action === 'remove-part-requested' && event.panelId) {
+      this.ToggleCardGridPlacementHidden(event.panelId);
+      return;
+    }
+    if (action === 'configure-part') {
+      this.IsCardGridCustomizing = true;
+      this.refreshCustomizablePlacements();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Re-evaluates whether Core Home layered Card Grid mode is active, hydrates `HomeApp.CardGridUserOverlay`
+   * from `UserInfoEngine`, runs Gate G11 validation (falling back to compiled Angular defaults on invalid
+   * layouts), and builds the virtual `MJDashboardEntity` for `<mj-dashboard-viewer>`.
+   */
+  public RefreshHomeCardGridState(): void {
+    const dataConfig = this.Data?.Configuration;
+    const dataLayoutMode = typeof dataConfig?.['layoutMode'] === 'string' ? dataConfig['layoutMode'] : null;
+    const dataCardGrid = dataConfig?.['cardGrid'] as CardGridLayoutConfig | undefined;
+
+    this.IsCardGridActive = Boolean(
+      this._useCardGridLayout
+      || this._cardGridLayoutConfig
+      || dataCardGrid
+      || dataLayoutMode === 'card-grid'
+      || IsHomeCardGridSettingEnabled(this.ProviderToUse),
+    );
+
+    if (!this.IsCardGridActive) {
+      this.ResolvedHomeCardGrid = null;
+      this.HomeCardGridDashboardEntity = null;
+      this.CustomizableCardGridPlacements = [];
+      this.cdr.markForCheck();
+      return;
+    }
+
+    this.HomeCardGridOverrides = LoadHomeCardGridUserOverlay(this.ProviderToUse);
+    const candidateConfig = this.resolveCandidateCardGridConfig();
+    this.applyResolvedHomeCardGrid(candidateConfig);
+  }
+
+  private resolveCandidateCardGridConfig(): CardGridLayoutConfig {
+    const dataCardGrid = this.Data?.Configuration?.['cardGrid'] as CardGridLayoutConfig | undefined;
+    return this._cardGridLayoutConfig ?? dataCardGrid ?? BuildDefaultHomeCardGridConfig();
+  }
+
+  private applyResolvedHomeCardGrid(candidateConfig: CardGridLayoutConfig): void {
+    const catalog = this.CardGridWidgetCatalog ?? undefined;
+    const result = ResolveValidatedHomeCardGridLayout(candidateConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      UserOverrides: this.HomeCardGridOverrides,
+      ResolveWidget: (ref: CardGridWidgetRef) => ResolveHomeWidgetDescriptor(ref, catalog),
+    });
+
+    this.ResolvedHomeCardGrid = result.ResolvedLayout;
+    this.HomeCardGridValidation = result.ValidationResult;
+    this.HomeCardGridUsedFallback = result.UsedFallback;
+    this.HomeCardGridDashboardEntity = BuildVirtualHomeDashboardEntity(
+      BuildDefaultHomeDashboardConfig(result.EffectiveConfig),
+      this.ProviderToUse,
+      CORE_HOME_DASHBOARD_SCOPE_ID,
+    );
+    this.refreshCustomizablePlacements(result.EffectiveConfig);
+    this.cdr.markForCheck();
+  }
+
+  private refreshCustomizablePlacements(effectiveConfig?: CardGridLayoutConfig): void {
+    const cfg = effectiveConfig ?? (
+      this.HomeCardGridValidation?.Valid
+        ? this.resolveCandidateCardGridConfig()
+        : BuildDefaultHomeCardGridConfig()
+    );
+    this.CustomizableCardGridPlacements = ListHomeCustomizablePlacements(
+      cfg,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+    );
   }
 
   /** The dashboard's name from the dashboard cache, or 'Dashboard' when the cache does not have it. */
