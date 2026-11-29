@@ -9,9 +9,11 @@ import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
 import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-shell.js';
 import {
     BuildElectronHostAdapters,
+    CreateElectronIpcMainHost,
     DEFAULT_PREVIEW_SHELL_URL,
     ParseDesktopLaunchArgs,
     StartDesktopElectronApp,
+    type RawElectronIpcMain,
     type RawElectronIpcMainEvent,
     type RawElectronMainModule,
 } from '../main/electron-main.js';
@@ -627,13 +629,24 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             },
         };
 
-        // Also verify BuildElectronHostAdapters enforces senderFrame origin on ipcMain
+        // Also verify BuildElectronHostAdapters enforces senderFrame origin on ipcMain (fail-closed)
         const adapters = BuildElectronHostAdapters(mockElectron);
         adapters.IpcMainHost.Handle(DESKTOP_IPC_CHANNELS.AuthHasSession, () => true);
         const rawHandler = ipcHandlers.get(DESKTOP_IPC_CHANNELS.AuthHasSession);
         expect(rawHandler).toBeDefined();
         await expect(
+            rawHandler!({})
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            rawHandler!({ senderFrame: null })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
             rawHandler!({ senderFrame: { origin: 'null' } })
+        ).rejects.toThrow(DesktopSecurityError);
+        const topFrame = { origin: 'app://mj-shell' };
+        const childFrame = { origin: 'app://mj-shell' };
+        await expect(
+            rawHandler!({ senderFrame: childFrame, sender: { mainFrame: topFrame } })
         ).rejects.toThrow(DesktopSecurityError);
         expect(
             await rawHandler!({ senderFrame: { origin: 'app://mj-shell' } })
@@ -722,5 +735,71 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             '/app/packages/DesktopApp/dist/main/electron-main.js',
             '--url=https://explorer.example.com',
         ]);
+    });
+
+    it('fails closed in CreateElectronIpcMainHost when senderFrame is missing, null, opaque, or untrusted', async () => {
+        const handleWrappers = new Map<
+            string,
+            (event: RawElectronIpcMainEvent, payload?: JsonValue) => Promise<JsonValue | void> | JsonValue | void
+        >();
+        const onWrappers = new Map<string, (event: RawElectronIpcMainEvent, payload?: JsonValue) => void>();
+
+        const rawIpcMain: RawElectronIpcMain = {
+            handle: (ch, listener) => {
+                handleWrappers.set(ch, listener);
+            },
+            removeHandler: (ch) => {
+                handleWrappers.delete(ch);
+            },
+            on: (ch, listener) => {
+                onWrappers.set(ch, listener);
+            },
+            removeListener: (ch) => {
+                onWrappers.delete(ch);
+            },
+        };
+
+        const ipcMainHost = CreateElectronIpcMainHost(rawIpcMain);
+        let handledCount = 0;
+        let onCount = 0;
+        ipcMainHost.Handle(DESKTOP_IPC_CHANNELS.AuthHasSession, () => {
+            handledCount += 1;
+            return true;
+        });
+        const disposeOn = ipcMainHost.On(DESKTOP_IPC_CHANNELS.WidgetEmitIntent, () => {
+            onCount += 1;
+        });
+
+        const handleWrapper = handleWrappers.get(DESKTOP_IPC_CHANNELS.AuthHasSession);
+        const onWrapper = onWrappers.get(DESKTOP_IPC_CHANNELS.WidgetEmitIntent);
+        expect(handleWrapper).toBeDefined();
+        expect(onWrapper).toBeDefined();
+
+        // Missing senderFrame property must fail closed (CR-1)
+        await expect(handleWrapper!({})).rejects.toThrow(DesktopSecurityError);
+        await expect(handleWrapper!({ senderFrame: undefined })).rejects.toThrow(DesktopSecurityError);
+        await expect(handleWrapper!({ senderFrame: null })).rejects.toThrow(DesktopSecurityError);
+        await expect(handleWrapper!({ senderFrame: { origin: 'null' } })).rejects.toThrow(DesktopSecurityError);
+        await expect(handleWrapper!({ senderFrame: { origin: 'https://evil.example.com' } })).rejects.toThrow(
+            DesktopSecurityError
+        );
+        expect(handledCount).toBe(0);
+
+        expect(() => onWrapper!({})).toThrow(DesktopSecurityError);
+        expect(() => onWrapper!({ senderFrame: null })).toThrow(DesktopSecurityError);
+        expect(onCount).toBe(0);
+
+        // Trusted top-level app://mj-shell senderFrame succeeds
+        const mainFrame = { origin: 'app://mj-shell' };
+        expect(await handleWrapper!({ senderFrame: mainFrame, sender: { mainFrame } })).toBe(true);
+        expect(handledCount).toBe(1);
+
+        onWrapper!({ senderFrame: mainFrame, sender: { mainFrame } }, { IntentName: 'Ping', Payload: {} });
+        expect(onCount).toBe(1);
+
+        disposeOn();
+        ipcMainHost.RemoveHandler(DESKTOP_IPC_CHANNELS.AuthHasSession);
+        expect(handleWrappers.size).toBe(0);
+        expect(onWrappers.size).toBe(0);
     });
 });

@@ -1043,12 +1043,12 @@ function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowser
 }
 
 function assertTrustedSenderFrame(
-    event: RawElectronIpcMainEvent,
+    event: RawElectronIpcMainEvent | null | undefined,
     allowedOrigins: ReadonlySet<string>
 ): void {
-    const senderFrame = event.senderFrame;
+    const senderFrame = event?.senderFrame;
     if (!senderFrame) {
-        return;
+        throw new DesktopSecurityError('Rejected IPC message with missing or null senderFrame.');
     }
     const mainFrame = event.sender?.mainFrame;
     if (mainFrame && senderFrame !== mainFrame) {
