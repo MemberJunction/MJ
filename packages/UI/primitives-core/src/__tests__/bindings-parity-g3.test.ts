@@ -4,10 +4,18 @@ import { cleanup, fireEvent as domFireEvent, render as renderReact } from '@test
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MJBadgeComponent,
+  MJCardBodyDirective,
+  MJCardComponent,
+  MJCardFooterDirective,
+  MJCardHeaderDirective,
+  MJIconComponent,
+  MJMetricComponent,
   MJRowComponent,
   MJRowContentDirective,
   MJRowLeadingDirective,
   MJRowTrailingDirective,
+  MJStatTileComponent,
   MJSurfaceBodyDirective,
   MJSurfaceComponent,
   MJSurfaceFooterDirective,
@@ -21,19 +29,43 @@ import {
   type WorkspaceDirectoryUserComponents,
   type WorkspaceOrgDirectoryData,
 } from '../component-spec/index.js';
-import { ComputeRowProps, ComputeSurfaceProps } from '../core/index.js';
 import {
+  ComputeBadgeProps,
+  ComputeCardProps,
+  ComputeIconProps,
+  ComputeMetricProps,
+  ComputeRowProps,
+  ComputeStatTileProps,
+  ComputeSurfaceProps,
+} from '../core/index.js';
+import {
+  Badge,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  Icon,
+  Metric,
   Row,
   RowContent,
   RowLeading,
   RowTrailing,
   RovingGroup,
+  StatTile,
   Surface,
   SurfaceBody,
   SurfaceFooter,
   SurfaceHeader,
 } from '../react/index.js';
-import { ResolveNativeRowStyle, ResolveNativeSurfaceStyle } from '../react-native/index.js';
+import {
+  ResolveNativeBadgeStyle,
+  ResolveNativeCardStyle,
+  ResolveNativeIconProps,
+  ResolveNativeMetricStyle,
+  ResolveNativeRowStyle,
+  ResolveNativeStatTileStyle,
+  ResolveNativeSurfaceStyle,
+} from '../react-native/index.js';
 import { CROSS_SURFACE_CASES, WORKSPACE_PARITY_FIXTURE } from './fixtures/workspace-fixture.js';
 
 @Component({
@@ -283,5 +315,169 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primit
     const rnRowStyle = ResolveNativeRowStyle({ Interactive: true, ItemRole: 'option', Selected: true, Density: 'sm' });
     expect(coreRow.AriaRole).toBe('option');
     expect(rnRowStyle.minHeight).toBe(32);
+  });
+
+  it('maintains 4-surface parity for Wave 1 primitives (Badge, Metric, Card, StatTile, Icon)', () => {
+    @Component({
+      standalone: true,
+      imports: [
+        MJBadgeComponent,
+        MJMetricComponent,
+        MJCardComponent,
+        MJCardHeaderDirective,
+        MJCardBodyDirective,
+        MJCardFooterDirective,
+        MJStatTileComponent,
+        MJIconComponent,
+      ],
+      template: `
+        <mj-badge Tone="success" Variant="solid" Size="md" [Dot]="true" Icon="check" [Pill]="true" [Interactive]="true" AriaLabel="Live Status">Live</mj-badge>
+        <mj-metric Label="Revenue" [Value]="128400" Unit="USD" FormattedDelta="+14%" Trend="up" Size="sm" Density="xs" Tone="info" />
+        <mj-card Level="elevated" Elevation="md" [Interactive]="true" [Selected]="true" Padding="lg" Gap="xs" AriaLabel="Summary Card">
+          <div mjCardHeader>Title</div>
+          <div mjCardBody>Body</div>
+          <div mjCardFooter>Footer</div>
+        </mj-card>
+        <mj-stat-tile
+          [Interactive]="true"
+          Size="xs"
+          Tone="success"
+          Label="Active Users"
+          [Value]="412"
+          FormattedDelta="+9%"
+          Trend="up"
+          BadgeText="Realtime"
+          IconName="activity"
+          [SparklineValues]="[4, 8, 6, 12]"
+        />
+        <mj-icon Name="check" Size="lg" Tone="success" AriaLabel="Verified" />
+      `,
+    })
+    class AngularWave1ParityHostComponent {}
+
+    const ngFixture = TestBed.createComponent(AngularWave1ParityHostComponent);
+    ngFixture.detectChanges();
+
+    const specHostProps = CreateComponentSpecPrimitiveHostProps({ Data: {} });
+    const P = specHostProps.primitives;
+
+    const reactView = renderReact(
+      createElement(
+        'div',
+        null,
+        createElement(
+          Badge,
+          {
+            'data-testid': 'react-badge',
+            Tone: 'success',
+            Variant: 'solid',
+            Size: 'md',
+            Dot: true,
+            Icon: 'check',
+            Pill: true,
+            Interactive: true,
+            AriaLabel: 'Live Status',
+          },
+          'Live',
+        ),
+        createElement(Metric, {
+          'data-testid': 'react-metric',
+          Label: 'Revenue',
+          Value: 128400,
+          Unit: 'USD',
+          FormattedDelta: '+14%',
+          Trend: 'up',
+          Size: 'sm',
+          Density: 'xs',
+          Tone: 'info',
+        }),
+        createElement(
+          Card,
+          {
+            'data-testid': 'react-card',
+            Level: 'elevated',
+            Elevation: 'md',
+            Interactive: true,
+            Selected: true,
+            Padding: 'lg',
+            Gap: 'xs',
+            AriaLabel: 'Summary Card',
+          },
+          createElement(CardHeader, null, 'Title'),
+          createElement(CardBody, null, 'Body'),
+          createElement(CardFooter, null, 'Footer'),
+        ),
+        createElement(StatTile, {
+          'data-testid': 'react-stat-tile',
+          Interactive: true,
+          Size: 'xs',
+          Tone: 'success',
+          Label: 'Active Users',
+          Value: 412,
+          FormattedDelta: '+9%',
+          Trend: 'up',
+          BadgeText: 'Realtime',
+          IconName: 'activity',
+          SparklineValues: [4, 8, 6, 12],
+        }),
+        createElement(Icon, {
+          'data-testid': 'react-icon',
+          Name: 'check',
+          Size: 'lg',
+          Tone: 'success',
+          AriaLabel: 'Verified',
+        }),
+        createElement(P.Badge, { 'data-testid': 'spec-badge', Tone: 'success', Variant: 'solid', Size: 'md', Dot: true, Icon: 'check', Pill: true, Interactive: true, AriaLabel: 'Live Status' }, 'Live'),
+        createElement(P.Metric, { 'data-testid': 'spec-metric', Label: 'Revenue', Value: 128400, Unit: 'USD', FormattedDelta: '+14%', Trend: 'up', Size: 'sm', Density: 'xs', Tone: 'info' }),
+        createElement(P.Card, { 'data-testid': 'spec-card', Level: 'elevated', Elevation: 'md', Interactive: true, Selected: true, Padding: 'lg', Gap: 'xs', AriaLabel: 'Summary Card' }, 'Spec Card'),
+        createElement(P.StatTile, { 'data-testid': 'spec-stat-tile', Interactive: true, Size: 'xs', Tone: 'success', Label: 'Active Users', Value: 412, FormattedDelta: '+9%', Trend: 'up', BadgeText: 'Realtime', IconName: 'activity', SparklineValues: [4, 8, 6, 12] }),
+        createElement(P.Icon, { 'data-testid': 'spec-icon', Name: 'check', Size: 'lg', Tone: 'success', AriaLabel: 'Verified' }),
+      ),
+    );
+
+    const expectedBadge = ComputeBadgeProps({ Tone: 'success', Variant: 'solid', Size: 'md', Dot: true, Icon: 'check', Pill: true, Interactive: true, AriaLabel: 'Live Status' });
+    const expectedMetric = ComputeMetricProps({ Label: 'Revenue', Value: 128400, Unit: 'USD', FormattedDelta: '+14%', Trend: 'up', Size: 'sm', Density: 'xs', Tone: 'info' });
+    const expectedCard = ComputeCardProps({ Level: 'elevated', Elevation: 'md', Interactive: true, Selected: true, Padding: 'lg', Gap: 'xs', AriaLabel: 'Summary Card' });
+    const expectedTile = ComputeStatTileProps({ Interactive: true, Size: 'xs', Tone: 'success', Label: 'Active Users', Value: 412, FormattedDelta: '+9%', Trend: 'up', BadgeText: 'Realtime', IconName: 'activity', SparklineValues: [4, 8, 6, 12] });
+    const expectedIcon = ComputeIconProps({ Name: 'check', Size: 'lg', Tone: 'success', AriaLabel: 'Verified' });
+
+    const ngBadge = ngFixture.nativeElement.querySelector('mj-badge') as HTMLElement;
+    const ngMetric = ngFixture.nativeElement.querySelector('mj-metric') as HTMLElement;
+    const ngCard = ngFixture.nativeElement.querySelector('mj-card') as HTMLElement;
+    const ngTile = ngFixture.nativeElement.querySelector('mj-stat-tile') as HTMLElement;
+    const ngIcon = ngFixture.nativeElement.querySelector('mj-icon[AriaLabel="Verified"]') as HTMLElement;
+
+    for (const [el, exp] of [
+      [ngBadge, expectedBadge],
+      [reactView.getByTestId('react-badge'), expectedBadge],
+      [reactView.getByTestId('spec-badge'), expectedBadge],
+      [ngMetric, expectedMetric],
+      [reactView.getByTestId('react-metric'), expectedMetric],
+      [reactView.getByTestId('spec-metric'), expectedMetric],
+      [ngCard, expectedCard],
+      [reactView.getByTestId('react-card'), expectedCard],
+      [reactView.getByTestId('spec-card'), expectedCard],
+      [ngTile, expectedTile],
+      [reactView.getByTestId('react-stat-tile'), expectedTile],
+      [reactView.getByTestId('spec-stat-tile'), expectedTile],
+      [ngIcon, expectedIcon],
+      [reactView.getByTestId('react-icon'), expectedIcon],
+      [reactView.getByTestId('spec-icon'), expectedIcon],
+    ] as const) {
+      expect(Array.from(el.classList).sort()).toEqual([...exp.Classes].sort());
+    }
+
+    expect(ngIcon.getAttribute('role')).toBe('img');
+    expect(reactView.getByTestId('react-icon').getAttribute('role')).toBe('img');
+    expect(reactView.getByTestId('spec-icon').getAttribute('aria-label')).toBe('Verified');
+    expect(ngCard.getAttribute('aria-pressed')).toBe('true');
+    expect(reactView.getByTestId('react-card').getAttribute('aria-pressed')).toBe('true');
+
+    // React Native parity checks
+    expect(ResolveNativeBadgeStyle({ Tone: 'success', Variant: 'solid', Size: 'md', Pill: true }).ContainerStyle.borderRadius).toBe(9999);
+    expect(ResolveNativeMetricStyle({ Size: 'sm', Density: 'xs', Trend: 'up' }).ContainerStyle.minHeight).toBe(28);
+    expect(ResolveNativeCardStyle({ Level: 'sunken', Selected: true }).borderColor).not.toBe('rgb(0, 118, 182)');
+    expect(ResolveNativeStatTileStyle({ Size: 'xs', CoarsePointer: true }).minHeight).toBe(44);
+    expect(ResolveNativeIconProps({ Name: 'check', Size: 'lg', AriaLabel: 'Verified' }).SizePx).toBe(24);
   });
 });

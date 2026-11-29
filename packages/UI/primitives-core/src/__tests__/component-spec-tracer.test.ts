@@ -21,11 +21,19 @@ describe('ComponentSpec MJ UI Primitives Host Registry & Tracer Wiring', () => {
   it('CreateUIPrimitiveRegistry returns the complete host primitive registry', () => {
     const registry: UIPrimitiveRegistry = CreateUIPrimitiveRegistry();
     expect(Object.keys(registry).sort()).toEqual([
+      'Badge',
+      'Card',
+      'CardBody',
+      'CardFooter',
+      'CardHeader',
+      'Icon',
+      'Metric',
       'RovingGroup',
       'Row',
       'RowContent',
       'RowLeading',
       'RowTrailing',
+      'StatTile',
       'Surface',
       'SurfaceBody',
       'SurfaceFooter',
@@ -77,6 +85,7 @@ describe('ComponentSpec MJ UI Primitives Host Registry & Tracer Wiring', () => {
     const view = render(createElement(WorkspaceOrgDirectorySpecComponent, hostProps));
     expect(view.queryByTestId('colliding-surface')).toBeNull();
     expect(view.container.textContent).toContain(WORKSPACE_PARITY_FIXTURE.Organization.Name);
+    expect(view.container.querySelector('#spec-active-members-tile')?.className).toContain('mj-stat-tile');
 
     const row1 = view.container.querySelector('#spec-row-mem-102') as HTMLElement;
     fireEvent.click(row1);

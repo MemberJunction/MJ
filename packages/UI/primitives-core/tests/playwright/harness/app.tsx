@@ -5,6 +5,14 @@ import { provideZonelessChangeDetection } from '@angular/core'; // mj-ui-layers-
 import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  MJBadgeComponent,
+  MJCardBodyDirective,
+  MJCardComponent,
+  MJCardFooterDirective,
+  MJCardHeaderDirective,
+  MJIconComponent,
+  MJMetricComponent,
+  MJStatTileComponent,
   MJSurfaceBodyDirective,
   MJSurfaceComponent,
   MJSurfaceFooterDirective,
@@ -13,11 +21,19 @@ import {
   type AngularWorkspaceMemberItem,
 } from '../../../dist/angular/index.js';
 import {
+  Badge,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  Icon,
+  Metric,
   Row,
   RowContent,
   RowLeading,
   RowTrailing,
   RovingGroup,
+  StatTile,
   Surface,
   SurfaceBody,
   SurfaceFooter,
@@ -73,18 +89,52 @@ const SHARED_MEMBERS = [
     MJSurfaceBodyDirective,
     MJSurfaceFooterDirective,
     MJWorkspaceMemberSurfaceComponent,
+    MJBadgeComponent,
+    MJMetricComponent,
+    MJCardComponent,
+    MJCardHeaderDirective,
+    MJCardBodyDirective,
+    MJCardFooterDirective,
+    MJStatTileComponent,
+    MJIconComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <mj-surface id="ng-outer-surface" Level="elevated" Elevation="sm" Padding="md">
       <div mjSurfaceHeader>
         <span>Angular 21 Surface</span>
-        <span>v21</span>
+        <mj-badge id="ng-wave1-badge" Tone="success" Variant="solid" Size="sm" [Dot]="true" [Pill]="true">v21</mj-badge>
       </div>
       <div mjSurfaceBody>
         <mj-surface id="ng-nested-sunken" Level="sunken" [Interactive]="true" [Selected]="true" Padding="sm">
           <span>Nested Sunken Well (stays passive and isolated from outer Tier 3 overrides)</span>
         </mj-surface>
+        <mj-card id="ng-wave1-card" [Interactive]="true" Padding="sm" Gap="xs" AriaLabel="Angular KPI Card">
+          <div mjCardHeader>
+            <mj-icon id="ng-wave1-icon" Name="activity" Size="md" Tone="info" AriaLabel="Activity" />
+            <mj-badge Tone="info" Variant="subtle" Size="xs" Icon="check">Active</mj-badge>
+          </div>
+          <div mjCardBody>
+            <mj-metric id="ng-wave1-metric" Label="Latency" [Value]="18" Unit="ms" FormattedDelta="-4ms" Trend="up" Density="xs" Size="xs" />
+          </div>
+          <div mjCardFooter>
+            <span>Updated just now</span>
+          </div>
+        </mj-card>
+        <mj-stat-tile
+          id="ng-wave1-stat-tile"
+          [Interactive]="true"
+          Size="xs"
+          Tone="success"
+          Label="Throughput"
+          [Value]="984"
+          Unit="req/s"
+          FormattedDelta="+12%"
+          Trend="up"
+          BadgeText="Live"
+          IconName="chart-line"
+          [SparklineValues]="[4, 8, 6, 12, 14]"
+        />
         <mj-workspace-member-surface
           OrganizationName="Acme Enterprise (Angular)"
           [Members]="Members"
@@ -130,6 +180,36 @@ function PlainReactHarnessApp() {
         { id: 'react-nested-sunken', Level: 'sunken', Interactive: true, Selected: true, Padding: 'sm' },
         'Nested Sunken Well (React)',
       ),
+      createElement(
+        Card,
+        { id: 'react-wave1-card', Interactive: true, Padding: 'sm', Gap: 'xs', AriaLabel: 'React KPI Card' },
+        createElement(
+          CardHeader,
+          null,
+          createElement(Icon, { id: 'react-wave1-icon', Name: 'activity', Size: 'md', Tone: 'info', AriaLabel: 'Activity' }),
+          createElement(Badge, { id: 'react-wave1-badge', Tone: 'info', Variant: 'subtle', Size: 'xs', Icon: 'check' }, 'Active'),
+        ),
+        createElement(
+          CardBody,
+          null,
+          createElement(Metric, { id: 'react-wave1-metric', Label: 'Latency', Value: 18, Unit: 'ms', FormattedDelta: '-4ms', Trend: 'up', Density: 'xs', Size: 'xs' }),
+        ),
+        createElement(CardFooter, null, createElement('span', null, 'Updated just now')),
+      ),
+      createElement(StatTile, {
+        id: 'react-wave1-stat-tile',
+        Interactive: true,
+        Size: 'xs',
+        Tone: 'success',
+        Label: 'Throughput',
+        Value: 984,
+        Unit: 'req/s',
+        FormattedDelta: '+12%',
+        Trend: 'up',
+        BadgeText: 'Live',
+        IconName: 'chart-line',
+        SparklineValues: [4, 8, 6, 12, 14],
+      }),
       createElement(
         RovingGroup,
         { role: 'listbox', 'aria-label': 'Acme Enterprise (React)' },
