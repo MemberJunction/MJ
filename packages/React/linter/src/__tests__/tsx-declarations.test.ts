@@ -354,4 +354,38 @@ describe('GenerateComponentSpecDeclarations', () => {
     expect(result.declarations).not.toContain('secondProp');
     expect(result.warnings.some((w) => w.includes('Duplicate dependency "DupChild"'))).toBe(true);
   });
+
+  it('trims leading and trailing underscores in linear time without ReDoS backtracking on adversarial identifier names', () => {
+    const longPrefix = '_'.repeat(50_000);
+    const longSuffix = '_'.repeat(50_000);
+    const adversarialSpec = createBaseTsxSpec({
+      name: `${longPrefix}MyDashboard${longSuffix}`,
+      dataRequirements: {
+        mode: 'views',
+        entities: [
+          {
+            name: `${longPrefix}123Entity${longSuffix}`,
+            displayFields: ['ID'],
+            fieldMetadata: [new SimpleEntityFieldInfo({ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false })],
+            permissionLevelNeeded: ['read'],
+          },
+          {
+            name: `${longPrefix}!@#${longSuffix}`,
+            displayFields: ['ID'],
+            fieldMetadata: [new SimpleEntityFieldInfo({ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false })],
+            permissionLevelNeeded: ['read'],
+          },
+        ],
+        queries: [],
+      },
+    });
+
+    const startedAt = performance.now();
+    const result = GenerateComponentSpecDeclarations(adversarialSpec);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(result.componentInterfaceName).toBe('MyDashboardProps');
+    expect(result.entityInterfaces).toEqual(['EntityRow_EntityRow_123Entity', 'EntityRow_Anonymous']);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });

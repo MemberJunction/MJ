@@ -15,9 +15,7 @@ import {
   type ComponentSpec,
   type ComponentTypeDefinition,
   type JsonObject,
-  type JsonValue,
   type SimpleEntityFieldInfo,
-  type SimpleEntityInfo,
   type SimpleQueryFieldInfo,
 } from '@memberjunction/interactive-component-types';
 import type { DeclarationGeneratorOptions, GeneratedDeclarationsResult } from './types';
@@ -90,15 +88,28 @@ function escapeStringLiteral(value: string): string {
     .replace(/\n/g, '\\n');
 }
 
+function trimUnderscores(value: string): string {
+  let start = 0;
+  let end = value.length;
+  // Index-based scan avoids polynomial backtracking from /^_+|_+$/g on long underscore runs.
+  while (start < end && value.charCodeAt(start) === 95) {
+    start++;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 95) {
+    end--;
+  }
+  return value.slice(start, end);
+}
+
 function toSafeIdentifier(raw: string, prefix: string): string {
-  const cleaned = raw.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  const cleaned = trimUnderscores(raw.replace(/[^A-Za-z0-9_]+/g, '_'));
   const base = cleaned.length > 0 ? cleaned : 'Anonymous';
   return /^[0-9]/.test(base) ? `${prefix}_${base}` : base;
 }
 
 function allocateUniqueIdentifier(raw: string, prefix: string, used: Set<string>): string {
   const candidateBase = toSafeIdentifier(raw, prefix);
-  let candidate = `${prefix}_${candidateBase}`;
+  const candidate = `${prefix}_${candidateBase}`;
   if (!used.has(candidate)) {
     used.add(candidate);
     return candidate;
