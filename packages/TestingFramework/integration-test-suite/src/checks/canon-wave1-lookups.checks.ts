@@ -664,6 +664,33 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 );
                 AssertEqual(detUnknown.ResultCode, 'SUCCESS', 'Get Entity Details(unknown graph) still returns entity details');
                 Assert(detUnknown.Message?.includes('## Canon Context') === false, 'Get Entity Details(unknown graph) must fail closed with no Canon Context section');
+
+                const detBlank = await runCoreAction(
+                    'Get Entity Details',
+                    [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphName', Value: '' }],
+                    ctx.User,
+                    ctx.Provider,
+                );
+                AssertEqual(detBlank.ResultCode, 'SUCCESS', 'Get Entity Details(blank GraphName) still returns entity details');
+                Assert(detBlank.Message?.includes('## Canon Context') === false, 'Get Entity Details(blank GraphName) must fail closed with no Canon Context section');
+
+                const detWhitespace = await runCoreAction(
+                    'Get Entity Details',
+                    [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphName', Value: '   ' }],
+                    ctx.User,
+                    ctx.Provider,
+                );
+                AssertEqual(detWhitespace.ResultCode, 'SUCCESS', 'Get Entity Details(whitespace GraphName) still returns entity details');
+                Assert(detWhitespace.Message?.includes('## Canon Context') === false, 'Get Entity Details(whitespace GraphName) must fail closed with no Canon Context section');
+
+                const detEmptyGraphNames = await runCoreAction(
+                    'Get Entity Details',
+                    [{ Name: 'EntityName', Value: 'MJ: Users' }, { Name: 'SampleRowCount', Value: 0 }, { Name: 'GraphNames', Value: [] }],
+                    ctx.User,
+                    ctx.Provider,
+                );
+                AssertEqual(detEmptyGraphNames.ResultCode, 'SUCCESS', 'Get Entity Details(empty GraphNames) still returns entity details');
+                Assert(detEmptyGraphNames.Message?.includes('## Canon Context') === false, 'Get Entity Details(empty GraphNames) must fail closed with no Canon Context section');
             } catch (err) {
                 failed = true;
                 throw err;

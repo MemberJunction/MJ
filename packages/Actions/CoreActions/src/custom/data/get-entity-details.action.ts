@@ -5,7 +5,7 @@ import { MJGlobal } from "@memberjunction/global";
 import { EntityInfo, IMetadataProvider, LogError, Metadata, RunView, RunViewParams, UserInfo } from "@memberjunction/core";
 import type { IRunViewProvider } from "@memberjunction/core";
 import { CanonGraphEngine, type CanonEntityExplanation } from "@memberjunction/core-entities";
-import { GetGraphActionParam, GetGraphActionString, ParseGraphActionStringList } from "./graph-action-params";
+import { GetGraphActionParam, ParseGraphActionStringList } from "./graph-action-params";
 
 /**
  * Action that returns field details and sample data for a specific entity.
@@ -186,13 +186,14 @@ export class GetEntityDetailsAction extends BaseAction {
             let canonExplanation: CanonEntityExplanation | undefined;
             if (params.ContextUser) {
                 try {
-                    const graphName = GetGraphActionString(params, "GraphName");
+                    const rawGraphName = GetGraphActionParam(params, "GraphName");
+                    const graphName = rawGraphName != null ? String(rawGraphName).trim() : undefined;
                     const rawGraphNames = GetGraphActionParam(params, "GraphNames");
                     const graphNames = ParseGraphActionStringList(rawGraphNames);
                     canonExplanation =
                         graphName !== undefined || rawGraphNames !== undefined
                             ? await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, {
-                                  ...(graphName ? { GraphName: graphName } : {}),
+                                  ...(graphName !== undefined ? { GraphName: graphName } : {}),
                                   ...(rawGraphNames !== undefined ? { GraphNames: graphNames ?? [] } : {}),
                                   Provider: params.Provider,
                               })

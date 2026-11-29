@@ -246,7 +246,7 @@ Retrieve governed Canon/semantic graph context, discover weighted paths, and pro
 All three Canon-aware data actions thread `GraphName` and `GraphNames` cleanly to `CanonGraphEngine` with zero cross-graph bleed:
 
 - **`Get Graph Context` & `Find Graph Path`**: Accept `GraphName` (single graph) and/or `GraphNames` (array, JSON array, or comma-separated list; defaults to `'MJ Canon'` when both are omitted). Every requested graph is validated as active via `GraphEngine.Instance.GetGraph()` before concept resolution or traversal; any unknown or inactive graph fails closed with `GRAPH_NOT_FOUND`. When multiple active graphs are supplied to `Get Graph Context`, each matched concept seed expands strictly in its own owning graph (`GraphID` -> `Graph.Name`) before merging subgraphs.
-- **`Get Entity Details`**: Threads optional `GraphName` / `GraphNames` inputs into `CanonGraphEngine.Instance.ExplainEntity()` so the returned `Canon` section (`DescribedConcepts`, `AlternateBaseViews`, `ReadingQueries`, `MeasuringQueries`) reflects only the requested graph(s) and fails closed (empty Canon section) on unknown or inactive graph names.
+- **`Get Entity Details`**: Threads optional `GraphName` / `GraphNames` inputs into `CanonGraphEngine.Instance.ExplainEntity()` so the returned `Canon` section (`DescribedConcepts`, `AlternateBaseViews`, `ReadingQueries`, `MeasuringQueries`) reflects only the requested graph(s) and fails closed (empty Canon section) on unknown, inactive, or explicitly blank graph names.
 
 #### Gap Alerts (`Get Graph Context`)
 
