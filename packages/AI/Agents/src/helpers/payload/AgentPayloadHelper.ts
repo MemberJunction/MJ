@@ -33,7 +33,7 @@ import {
     type PayloadFeedbackResponse,
 } from '../../PayloadFeedbackManager';
 import type { PayloadChangeResultSummary, PayloadManagerResult } from '../../PayloadManager';
-import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
+import { DEFAULT_AGENT_HELPER_KEY, SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import { BaseAgentPayloadHelper } from './BaseAgentPayloadHelper';
 
@@ -296,33 +296,47 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         params: ExecuteAgentParams<unknown, P>
     ): Promise<ExecuteAgentResult | null> {
         const agent = params.agent;
-        if (!agent.StartingPayloadValidation || params.payload === undefined) {
+        const effective = SafeResolveEffectiveAgentProperties(agent);
+        const schemas: string[] =
+            effective?.StartingPayloadValidationSchemas && effective.StartingPayloadValidationSchemas.length > 0
+                ? effective.StartingPayloadValidationSchemas
+                : effective?.StartingPayloadValidation
+                  ? [effective.StartingPayloadValidation]
+                  : agent.StartingPayloadValidation
+                    ? [agent.StartingPayloadValidation]
+                    : [];
+        if (schemas.length === 0 || params.payload === undefined) {
             return null;
         }
 
         try {
-            let validationSchema: unknown;
-            try {
-                validationSchema = JSON.parse(agent.StartingPayloadValidation);
-            } catch (parseError) {
-                const msg = parseError instanceof Error ? parseError.message : String(parseError);
-                ctx.Hooks.LogError(`Invalid StartingPayloadValidation JSON for agent ${agent.Name}: ${msg}`, {
-                    category: 'StartingPayloadValidation',
-                    metadata: {
-                        agentName: agent.Name,
-                        agentId: agent.ID,
-                        validationSchema: agent.StartingPayloadValidation,
-                    },
-                });
-                return null;
+            const jsonValidator = new JSONValidator();
+            const allErrorMessages: string[] = [];
+            for (const startingSchema of schemas) {
+                let validationSchema: unknown;
+                try {
+                    validationSchema = JSON.parse(startingSchema);
+                } catch (parseError) {
+                    const msg = parseError instanceof Error ? parseError.message : String(parseError);
+                    ctx.Hooks.LogError(`Invalid StartingPayloadValidation JSON for agent ${agent.Name}: ${msg}`, {
+                        category: 'StartingPayloadValidation',
+                        metadata: {
+                            agentName: agent.Name,
+                            agentId: agent.ID,
+                            validationSchema: startingSchema,
+                        },
+                    });
+                    continue;
+                }
+
+                const validationResult = jsonValidator.validate(params.payload, validationSchema);
+                if (!validationResult.Success) {
+                    allErrorMessages.push(...validationResult.Errors.map(e => e.Message));
+                }
             }
 
-            const jsonValidator = new JSONValidator();
-            const validationResult = jsonValidator.validate(params.payload, validationSchema);
-
-            if (!validationResult.Success) {
-                const errorMessages = validationResult.Errors.map(e => e.Message);
-                return this.handleStartingValidationFailure(ctx, params, errorMessages);
+            if (allErrorMessages.length > 0) {
+                return this.handleStartingValidationFailure(ctx, params, allErrorMessages);
             }
 
             ctx.Hooks.LogStatus(`✅ Starting payload validation passed for agent ${agent.Name}`, true, params);
@@ -346,7 +360,10 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         params: ExecuteAgentParams,
         errorMessages: string[]
     ): ExecuteAgentResult | null {
-        const mode = params.agent.StartingPayloadValidationMode || 'Fail';
+        const mode =
+            SafeResolveEffectiveAgentProperties(params.agent)?.StartingPayloadValidationMode ??
+            params.agent.StartingPayloadValidationMode ??
+            'Fail';
         const validationFeedback = `Starting payload validation failed:\n${errorMessages.map((e, i) => `${i + 1}. ${e}`).join('\n')}`;
 
         if (mode === 'Fail') {
@@ -403,37 +420,32 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         }
 
         const agent = params.agent;
-        if (!agent.FinalPayloadValidation || !currentPayload) {
+        const effective = SafeResolveEffectiveAgentProperties(agent);
+        const finalSchemas: string[] =
+            effective?.FinalPayloadValidationSchemas && effective.FinalPayloadValidationSchemas.length > 0
+                ? effective.FinalPayloadValidationSchemas
+                : effective?.FinalPayloadValidation
+                  ? [effective.FinalPayloadValidation]
+                  : agent.FinalPayloadValidation
+                    ? [agent.FinalPayloadValidation]
+                    : [];
+        if (finalSchemas.length === 0 || !currentPayload) {
             return nextStep;
         }
 
         try {
-            let validationSchema: unknown;
-            try {
-                validationSchema = JSON.parse(agent.FinalPayloadValidation);
-            } catch (parseError) {
-                const msg = parseError instanceof Error ? parseError.message : String(parseError);
-                ctx.Hooks.LogError(`Invalid FinalPayloadValidation JSON for agent ${agent.Name}: ${msg}`, {
-                    category: 'PayloadValidation',
-                    metadata: {
-                        agentName: agent.Name,
-                        agentId: agent.ID,
-                        validationSchema: agent.FinalPayloadValidation,
-                    },
-                });
-                return nextStep;
-            }
-
             let payloadToValidate = currentPayload;
-            if (agent.PayloadScope) {
-                payloadToValidate = ctx.PayloadManager.applyPayloadScope(currentPayload, agent.PayloadScope) as P;
+            const effectiveScope = effective?.PayloadScope ?? agent.PayloadScope;
+            const effectiveFinalMode = effective?.FinalPayloadValidationMode ?? agent.FinalPayloadValidationMode ?? 'Retry';
+            if (effectiveScope) {
+                payloadToValidate = ctx.PayloadManager.applyPayloadScope(currentPayload, effectiveScope) as P;
                 if (payloadToValidate === null) {
-                    const errorMessage = `PayloadScope '${agent.PayloadScope}' not found in payload`;
+                    const errorMessage = `PayloadScope '${effectiveScope}' not found in payload`;
                     return ctx.Hooks.HandleFinalPayloadValidationFailure(
                         params,
                         nextStep,
                         currentPayload,
-                        agent.FinalPayloadValidationMode || 'Retry',
+                        effectiveFinalMode,
                         [errorMessage],
                         agentRun,
                         currentStep
@@ -442,14 +454,39 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
             }
 
             const jsonValidator = new JSONValidator();
-            const validationResult = jsonValidator.validate(payloadToValidate, validationSchema);
+            const allErrorMessages: string[] = [];
+            let validatedAnySchema = false;
+            for (const finalSchema of finalSchemas) {
+                let validationSchema: unknown;
+                try {
+                    validationSchema = JSON.parse(finalSchema);
+                } catch (parseError) {
+                    const msg = parseError instanceof Error ? parseError.message : String(parseError);
+                    ctx.Hooks.LogError(`Invalid FinalPayloadValidation JSON for agent ${agent.Name}: ${msg}`, {
+                        category: 'PayloadValidation',
+                        metadata: {
+                            agentName: agent.Name,
+                            agentId: agent.ID,
+                            validationSchema: finalSchema,
+                        },
+                    });
+                    continue;
+                }
+                validatedAnySchema = true;
+                const validationResult = jsonValidator.validate(payloadToValidate, validationSchema);
+                if (!validationResult.Success) {
+                    allErrorMessages.push(...validationResult.Errors.map(e => e.Message));
+                }
+            }
+            if (!validatedAnySchema) {
+                return nextStep;
+            }
 
-            if (!validationResult.Success) {
-                const mode = agent.FinalPayloadValidationMode || 'Retry';
-                const errorMessages = validationResult.Errors.map(e => e.Message);
+            if (allErrorMessages.length > 0) {
+                const mode = effectiveFinalMode;
 
                 ctx.Hooks.LogStatus(`⚠️ Final payload validation failed for agent ${agent.Name} (mode: ${mode}):`, true, params);
-                errorMessages.forEach((error, index) => {
+                allErrorMessages.forEach((error, index) => {
                     ctx.Hooks.LogStatus(`   ${index + 1}. ${error}`, true, params);
                 });
 
@@ -458,7 +495,7 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
                     nextStep,
                     currentPayload,
                     mode,
-                    errorMessages,
+                    allErrorMessages,
                     agentRun,
                     currentStep
                 );
@@ -523,7 +560,8 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
                 case 'Retry': {
                     ctx.ValidationRetryCount++;
                     const maxRetries =
-                        params.agent.FinalPayloadValidationMaxRetries ||
+                        SafeResolveEffectiveAgentProperties(params.agent)?.FinalPayloadValidationMaxRetries ??
+                        params.agent.FinalPayloadValidationMaxRetries ??
                         ctx.Hooks.ResolvedLimits(params).ResourceGuards.FinalPayloadValidationMaxRetries;
                     if (ctx.ValidationRetryCount >= maxRetries) {
                         ctx.Hooks.LogStatus(`❌ Max validation retries (${maxRetries}) exceeded, forcing failure`, false, params);
@@ -798,9 +836,11 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         isUnmodifiedInheritedPayload: boolean
     ): PayloadManagerResult<P> {
         const change = step.payloadChangeRequest!;
-        const allowedPaths = params.agent.PayloadSelfWritePaths
-            ? JSON.parse(params.agent.PayloadSelfWritePaths)
-            : this.GetDefaultPayloadSelfWritePaths(ctx);
+        const allowedPaths =
+            SafeResolveEffectiveAgentProperties(params.agent)?.PayloadSelfWritePaths ??
+            (params.agent.PayloadSelfWritePaths
+                ? (JSON.parse(params.agent.PayloadSelfWritePaths) as string[])
+                : this.GetDefaultPayloadSelfWritePaths(ctx));
         const basePayload =
             step.artifactDirective?.behavior === 'create-new' &&
             (ctx.PromptTurnCount <= 1 || isUnmodifiedInheritedPayload || Boolean(change.replaceElements))

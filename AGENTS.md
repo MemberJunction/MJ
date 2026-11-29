@@ -74,9 +74,10 @@ cd packages/PackageName && pnpm test
 ```
 If tests fail because of your change, **update them**. If they fail for other reasons, **fix them**. Never leave broken tests behind. Never assume tests still pass after changing signatures, names, return values, or behavior.
 
-**Integration tests** — the deterministic tier must be run headless and pass:
+**Integration tests** — local integration testing **ALWAYS** requires running **BOTH** suites headless (PR CI runs only the `$0` deterministic gate; local dev/agent runs must also exercise live LLM calls with MJAPI up and `AI_VENDOR_API_KEY__*` extracted into `.env` + `packages/MJAPI/.env` via script without reading/printing secret values):
 ```bash
 pnpm run test:integration    # = MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic"
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"
 pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bundle while iterating
 ```
 Unit tests passing is **not sufficient** — the integration tier catches the seams between packages that unit tests mock away. Run it after migrations + CodeGen. Details, authoring rules, and the client-first transport doctrine: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).

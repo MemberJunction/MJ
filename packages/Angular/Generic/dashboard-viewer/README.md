@@ -259,6 +259,16 @@ export class CustomChartPartComponent extends BaseDashboardPart {
 }
 ```
 
+### Card Grid Layout Mode & Unified Widget Rendering
+
+In addition to Golden Layout (`layoutMode: 'golden-layout'`, the default), `DashboardConfig` supports an opt-in `layoutMode: 'card-grid'` with a layered `cardGrid` configuration:
+
+- **Layered Resolution (`ResolveLayeredCardGridLayout`)**: Deterministically selects **one** winning base layout (the highest-priority matching `roleLayouts` entry, else `globalLayout` / `placements`) without merging across roles, then applies flat per-user overrides keyed by `placementId` while keeping `locked: true` placements immutable.
+- **Reset & Governed User State (`ResetCardGridToDefault`, `UserInfoEngine`)**: Restores the base layout and deletes stale per-placement overrides and `InteractiveComponents_UserState_Root/dashboard-widget-placement/...` settings via `UserInfoEngine` (never `localStorage`).
+- **Gate G11 Validation (`ValidateCardGridLayout`)**: Verifies widget existence, grid bounds, unique `placementId`s, valid `WidgetSurface` values, `inputMappings`, and static `props` types using `ComponentTypeToValueType` (which parses TypeScript literal unions, nullable/optional unions, `Date`, `boolean`, and `UUID`/`Guid`).
+- **Cached Specs & P10 Transitive Approval (`ComponentSpecCacheService`, `EvaluateTransitiveApproval`)**: Caches `MJ: Components` specs per provider in memory (with `ResultType: 'simple'`, batched lookups, in-flight deduplication, save-event invalidation, and explicit `Invalidate(name, namespace?)`) and enforces `ApprovalStatus === 'Approved'` across root and transitive child dependencies with author-only preview fallback.
+- **Unified P13 Widget Renderer (`ComponentPartComponent`, `WidgetDiscoveryMetadata`)**: Mounts either runtime TSX/JSX `ComponentSpec` widgets or compiled Angular widget classes registered with `MJGlobal.Instance.ClassFactory` (`compiledWidgetClassName`) without additional `DashboardPartType` rows, supplying strongly-typed `WidgetHostProps` from `@memberjunction/interactive-component-types`.
+
 ### Built-in Part Types
 
 | Part Type | Config Panel | Runtime Part | Description |
