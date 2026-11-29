@@ -9,7 +9,7 @@ The **S1-TSX** slice adds full end-to-end support for strongly-typed interactive
 ### 1. TSX Compilation & Theme Token Surface Mapping (`@memberjunction/react-runtime`, `@memberjunction/mobile-app`)
 
 - **Gate G9 Compilation Parity**: `ResolveSpecCodeLanguage`, `ResolveBabelPresetsForLanguage`, and `ResolveBabelFilename` route `'tsx'` specs through Babel with `['typescript', { isTSX: true, allExtensions: true }]` before React JSX transform, stripping type annotations cleanly while producing bit-for-bit identical compiled output when `codeLanguage` is `'jsx'` or omitted.
-- **Hermes Mobile Parity**: `CreateHermesCompilerConfig` / `HERMES_COMPILER_CONFIG` in `packages/MobileApp/src/interactive/hermes-babel.ts` preserves `ComponentCompiler.DEFAULT_PRESETS` (including the TypeScript preset for TSX specs) alongside Hermes-specific transforms.
+- **Hermes Mobile Parity**: `HERMES_COMPILER_CONFIG` in `packages/MobileApp/src/interactive/hermes-babel.ts` keeps `ComponentCompiler`'s base `DEFAULT_PRESETS` (`['react']`) alongside Hermes `transform-async-to-generator` so legacy JSX specs compile identically to pre-S1-TSX behavior while `ComponentCompiler` resolves `TSX_BABEL_PRESET` per-call when `codeLanguage === 'tsx'` (`CreateHermesCompilerConfig(basePresets, language)` also supports explicit per-language resolution).
 - **Non-Color & Container Contrast Tokens**: `BuildStylesFromTheme(source?)` maps typography (`fontFamily`, `typeScale`, `fontWeights`, `lineHeights`), border radii (`radii`), elevation shadows (`shadows`), spacing (`spacing`), and container-scoped surface contrast tokens for `DataGrid` and `SimpleChart` elements.
 
 ### 2. Spec Declaration Generator & Server Type-Check Service (`@memberjunction/react-linter`)
@@ -25,7 +25,7 @@ The **S1-TSX** slice adds full end-to-end support for strongly-typed interactive
 ### 3. TSX Mode Linting & Security Rules (`@memberjunction/react-linter`)
 
 - When linting a `'tsx'` spec, `ComponentLinter` bypasses the 20 legacy AST type-inference and schema type-guess rules (relying on `TypeCheckTsxComponentSpec` instead) while keeping all structural, data-access, hook, best-practice, and security rules enabled — leaving legacy `type-inference-engine.ts` completely untouched.
-- Added `no-unsafe-eval-or-dom` (`NoUnsafeEvalOrDomRule`) to block `eval()`, `new Function()`, string-argument `setTimeout`/`setInterval`, `dangerouslySetInnerHTML`, `innerHTML`/`outerHTML`, and `document.write()` across both JSX and TSX specs.
+- Added `no-unsafe-eval-or-dom` (`NoUnsafeEvalOrDomRule`) to block `eval()`, `new Function()` / `Function()`, string/template-literal `setTimeout`/`setInterval`, `dangerouslySetInnerHTML`, `.innerHTML`/`.outerHTML` writes, `document.write()`/`writeln()`/`document.cookie`, and `localStorage`/`sessionStorage` (including bracket access `['...']`, optional chaining `?.`, and `window`/`globalThis` paths), and updated `no-window-access` to block `globalThis` alongside `window` across dot, bracket, and optional-chaining accesses.
 - Updated `single-function-only` to permit top-level TypeScript `interface` and `type` declarations in TSX specs.
 
 ### 4. Accessibility Audit Harness (`@memberjunction/react-test-harness`)

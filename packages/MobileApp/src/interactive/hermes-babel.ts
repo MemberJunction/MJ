@@ -11,18 +11,21 @@ import {
     type BabelPresetConfig,
     type CompilerConfig,
 } from '@memberjunction/react-runtime';
+import type { ComponentLanguage } from '@memberjunction/interactive-component-types';
 
 /**
- * Merges Hermes-required Babel presets and transforms with `ComponentCompiler` defaults,
- * preserving the `react` and `typescript` (`isTSX: true, allExtensions: true`) presets
- * so both legacy JSX and typed TSX specs transpile without clobbering presets.
+ * Builds Hermes-compatible Babel compiler settings from `basePresets`, resolving
+ * language-specific presets when an explicit `language` is supplied and otherwise
+ * keeping `DEFAULT_PRESETS` (`['react']`) so `ComponentCompiler` resolves `'tsx'`
+ * vs `'jsx'` presets per-call without baking `'typescript'` into legacy JSX compiles.
  */
 export function CreateHermesCompilerConfig(
     basePresets: readonly BabelPresetConfig[] = DEFAULT_PRESETS,
+    language?: ComponentLanguage,
 ): Pick<CompilerConfig, 'babel'> {
     return {
         babel: {
-            presets: ResolveBabelPresetsForLanguage('tsx', basePresets),
+            presets: ResolveBabelPresetsForLanguage(language, basePresets),
             plugins: ['transform-async-to-generator'],
         },
     };
@@ -40,7 +43,8 @@ export function CreateHermesCompilerConfig(
  * — which is how essentially every data-backed component loads — therefore failed to compile with
  * an error that named neither the cause nor a remedy.
  *
- * The preset list preserves `ComponentCompiler` defaults (`react` + TypeScript TSX preset) so both
- * legacy JSX and typed TSX specs strip types and transform `async` functions into generators cleanly.
+ * The base preset list keeps `DEFAULT_PRESETS` (`['react']`) — matching `ComponentCompiler`'s
+ * web defaults — so legacy JSX components run through `['react']` alone while `ComponentCompiler`
+ * resolves `TSX_BABEL_PRESET` per-call when `codeLanguage === 'tsx'`.
  */
 export const HERMES_COMPILER_CONFIG: Pick<CompilerConfig, 'babel'> = CreateHermesCompilerConfig();
