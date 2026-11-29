@@ -112,8 +112,54 @@ export {
 
 export {
   GetCoreRuntimeLibraries, getCoreRuntimeLibraries,
-  IsCoreRuntimeLibrary, isCoreRuntimeLibrary
+  GetCoreRuntimeLibrariesForHost,
+  GetDeprecatedAxiosLibraryConfig,
+  IsCoreRuntimeLibrary, isCoreRuntimeLibrary,
+  IsDeprecatedCoreOrLegacyLibrary,
+  DEFAULT_REACT_19_VERSION,
+  DEFAULT_REACT_18_VERSION,
+  DEFAULT_BABEL_STANDALONE_VERSION,
+  DEFAULT_HOST_ASSET_BASE_URL,
+  PRUNED_LEGACY_LIBRARIES,
+  DEPRECATED_AXIOS_DEPRECATION_MESSAGE,
+  DEPRECATED_AXIOS_LIBRARY_CONFIG,
+  CoreReactVersion,
+  CoreLibraryHostOptions
 } from './utilities/core-libraries';
+
+export {
+  PUBLIC_CDN_HOSTS,
+  MULTI_ASSET_LIBRARY_SPECS,
+  GetMultiAssetLibrarySpec,
+  BuildLibraryAssetManifest,
+  IsPublicCdnUrl,
+  IsAllowedAssetBaseUrl,
+  NormalizeAssetBaseUrl,
+  SanitizeRelativeAssetPath,
+  ResolveLibraryAssetUrl,
+  IsPinnedSemVer,
+  ValidatePinnedLibraryVersion,
+  ValidateSriHash,
+  ParseSriIntegrity,
+  IsValidSriHash,
+  ComputeSriDigest,
+  VerifyLibraryAssetIntegrity,
+  AssertLibraryAssetIntegrity,
+  ResolveLibraryManifest,
+  SriAlgorithm,
+  LibraryAssetKind,
+  PinnedSemVer,
+  ParsedSriDigest,
+  LibraryAssetIntegrityResult,
+  LibraryAssetEntry,
+  LibraryAssetDescriptor,
+  LibraryAssetManifest,
+  MultiAssetLibrarySpec,
+  ResolvedLibraryAsset,
+  ResolvedLibraryManifest,
+  ResolveLibraryAssetUrlOptions,
+  ResolveLibraryManifestOptions
+} from './utilities/library-asset-resolver';
 
 export {
   GenerateComponentHierarchyHash, generateComponentHierarchyHash
