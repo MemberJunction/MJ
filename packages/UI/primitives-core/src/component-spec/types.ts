@@ -1,17 +1,30 @@
 import type { ComponentType } from 'react';
 import {
+  Badge,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  Icon,
+  Metric,
   Row,
   RowContent,
   RowLeading,
   RowTrailing,
   RovingGroup,
+  StatTile,
   Surface,
   SurfaceBody,
   SurfaceFooter,
   SurfaceHeader,
+  type BadgeProps,
+  type CardProps,
+  type IconProps,
+  type MetricProps,
   type PrimitivePartProps,
   type RovingGroupProps,
   type RowProps,
+  type StatTileProps,
   type SurfaceProps,
 } from '../react/index.js';
 
@@ -26,6 +39,14 @@ export interface UIPrimitiveRegistry {
   RowContent: ComponentType<PrimitivePartProps>;
   RowTrailing: ComponentType<PrimitivePartProps>;
   RovingGroup: ComponentType<RovingGroupProps>;
+  Badge: ComponentType<BadgeProps>;
+  Metric: ComponentType<MetricProps>;
+  Card: ComponentType<CardProps>;
+  CardHeader: ComponentType<PrimitivePartProps>;
+  CardBody: ComponentType<PrimitivePartProps>;
+  CardFooter: ComponentType<PrimitivePartProps>;
+  StatTile: ComponentType<StatTileProps>;
+  Icon: ComponentType<IconProps>;
 }
 
 /** User-authored sub-component map passed on `props.components` (strictly isolated from `props.primitives`). */
@@ -57,7 +78,7 @@ export interface ComponentSpecPrimitiveHostProps<
   themeMode?: 'light' | 'dark';
 }
 
-/** Creates the canonical host-supplied MJ UI Primitives registry backed by `ComputeSurfaceProps` and `ComputeRowProps`. */
+/** Creates the canonical host-supplied MJ UI Primitives registry backed by shared `Compute*Props` functions. */
 export function CreateUIPrimitiveRegistry(): UIPrimitiveRegistry {
   return {
     Surface,
@@ -69,6 +90,14 @@ export function CreateUIPrimitiveRegistry(): UIPrimitiveRegistry {
     RowContent,
     RowTrailing,
     RovingGroup,
+    Badge,
+    Metric,
+    Card,
+    CardHeader,
+    CardBody,
+    CardFooter,
+    StatTile,
+    Icon,
   };
 }
 

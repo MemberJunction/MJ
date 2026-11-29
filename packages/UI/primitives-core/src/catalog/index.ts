@@ -3,4 +3,5 @@
  */
 
 export * from './generator.js';
+export * from './token-generator.js';
 export * from './gates.js';
