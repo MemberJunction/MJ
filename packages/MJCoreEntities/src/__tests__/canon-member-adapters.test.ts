@@ -16,6 +16,7 @@ import {
     ComputeUserViewFingerprintAsync,
 } from '../custom/approvals';
 import type { MJGraphEntity } from '../generated/entity_subclasses';
+import { CanonGraphEngine } from '../engines/CanonGraphEngine';
 import { QueryEngine } from '../engines/QueryEngine';
 import {
     ActionCanonMemberAdapter,
@@ -725,6 +726,192 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect(approvedNode?.CanonState).toBe('Approved');
             expect(approvedNode?.StaleWarning).toBeUndefined();
             expect(approvedNode?.ApprovedSnapshot).toBeUndefined();
+        });
+
+        it('removes every fingerprinted kind (Queries, Components, User Views, Dashboards) from CanonContext after edit and restores it only upon re-approval', async () => {
+            const ID_COMP_META = '99999999-9999-4999-8999-999999999903';
+            const ID_DASH_META = '99999999-9999-4999-8999-999999999904';
+            const ID_COMP_REC = '99999999-9999-4999-8999-999999999921';
+            const ID_DASH_REC = '99999999-9999-4999-8999-999999999931';
+
+            const sqlV1 = 'SELECT ID FROM vwInvoices WHERE Status = \'Open\'';
+            const sqlV2 = 'SELECT ID, Total FROM vwInvoices WHERE Status = \'Open\'';
+            const specV1 = JSON.stringify({ name: 'ArCard', version: '1.0.0', template: '<div>v1</div>' });
+            const specV2 = JSON.stringify({ name: 'ArCard', version: '1.0.0', template: '<div>v2</div>' });
+            const uiV1 = JSON.stringify({ layout: 'grid', widgets: ['ar'] });
+            const uiV2 = JSON.stringify({ layout: 'grid', widgets: ['ar', 'cash'] });
+
+            const query = await MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging', SQL: sqlV1 });
+            const queries = [query];
+            vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
+            vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id) => queries.find((q) => q.ID === id));
+
+            const compFp1 = await ComputeComponentFingerprintAsync({ Specification: specV1, Version: '1.0.0' });
+            const compFp2 = await ComputeComponentFingerprintAsync({ Specification: specV2, Version: '1.0.0' });
+            const uvFp1 = await ComputeUserViewFingerprintAsync({
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                AlternateBaseView: null,
+            });
+            const uvFp2 = await ComputeUserViewFingerprintAsync({
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'PastDue\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                AlternateBaseView: null,
+            });
+            const dashFp1 = await ComputeDashboardFingerprintAsync({
+                Type: 'Config',
+                UIConfigDetails: uiV1,
+                Code: null,
+                DriverClass: null,
+            });
+            const dashFp2 = await ComputeDashboardFingerprintAsync({
+                Type: 'Config',
+                UIConfigDetails: uiV2,
+                Code: null,
+                DriverClass: null,
+            });
+
+            const compRow: FakeRow = {
+                ID: ID_COMP_REC,
+                Name: 'ArCard',
+                Title: 'AR Card',
+                Status: 'Published',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: compFp1,
+                ApprovedAt: '2026-11-01T00:00:00.000Z',
+                Specification: specV1,
+                Version: '1.0.0',
+            };
+            const uvRow: FakeRow = {
+                ID: ID_VIEW_AR,
+                Name: 'Open AR View',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: uvFp1,
+                ApprovedAt: '2026-11-01T00:00:00.000Z',
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                DisplayState: null,
+            };
+            const dashRow: FakeRow = {
+                ID: ID_DASH_REC,
+                Name: 'AR Dashboard',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: dashFp1,
+                ApprovedAt: '2026-11-01T00:00:00.000Z',
+                Type: 'Config',
+                UIConfigDetails: uiV1,
+                Code: null,
+                DriverClass: null,
+            };
+
+            const baseMeta = CanonMetadataRows();
+            const graphHideId = String(baseMeta['MJ: Graphs'][0]['ID']);
+            const graphHide = { ...baseMeta['MJ: Graphs'][0], StaleMemberPolicy: 'Hide' };
+            const rows: Record<string, FakeRow[]> = {
+                ...baseMeta,
+                'MJ: Graphs': [graphHide],
+                'MJ: Components': [compRow],
+                'MJ: User Views': [uvRow],
+                'MJ: Dashboards': [dashRow],
+                'MJ: Graph Edges': [
+                    StoredEdge(graphHideId, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryArAging), NODE.Concept(IDS.ConceptOpenAr), 0.9),
+                    StoredEdge(graphHideId, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), { EntityID: ID_COMP_META, EntityName: 'MJ: Components', RecordID: ID_COMP_REC }, 0.8),
+                    StoredEdge(graphHideId, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), { EntityID: ID_USER_VIEW_META, EntityName: 'MJ: User Views', RecordID: ID_VIEW_AR }, 0.8),
+                    StoredEdge(graphHideId, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), { EntityID: ID_DASH_META, EntityName: 'MJ: Dashboards', RecordID: ID_DASH_REC }, 0.8),
+                ],
+            };
+            const specs: FakeEntitySpec[] = [
+                ...extendedSpecs(),
+                {
+                    ID: ID_COMP_META,
+                    Name: 'MJ: Components',
+                    NameField: 'Name',
+                    Fields: [
+                        { ID: 'c-id', Name: 'ID' },
+                        { ID: 'c-name', Name: 'Name' },
+                        { ID: 'c-title', Name: 'Title' },
+                        { ID: 'c-status', Name: 'Status' },
+                        { ID: 'c-app', Name: 'ApprovalStatus' },
+                        { ID: 'c-fp', Name: 'ApprovedFingerprint' },
+                        { ID: 'c-at', Name: 'ApprovedAt' },
+                        { ID: 'c-by', Name: 'ApprovedByUserID' },
+                        { ID: 'c-spec', Name: 'Specification' },
+                        { ID: 'c-ver', Name: 'Version' },
+                    ],
+                    Rule: { ReadRoles: 'all' },
+                },
+                {
+                    ID: ID_DASH_META,
+                    Name: 'MJ: Dashboards',
+                    NameField: 'Name',
+                    Fields: [
+                        { ID: 'd-id', Name: 'ID' },
+                        { ID: 'd-name', Name: 'Name' },
+                        { ID: 'd-app', Name: 'ApprovalStatus' },
+                        { ID: 'd-fp', Name: 'ApprovedFingerprint' },
+                        { ID: 'd-at', Name: 'ApprovedAt' },
+                        { ID: 'd-by', Name: 'ApprovedByUserID' },
+                        { ID: 'd-type', Name: 'Type' },
+                        { ID: 'd-ui', Name: 'UIConfigDetails' },
+                        { ID: 'd-code', Name: 'Code' },
+                        { ID: 'd-driver', Name: 'DriverClass' },
+                    ],
+                    Rule: { ReadRoles: 'all' },
+                },
+            ];
+            sharedProvider.Reset(rows, specs);
+            await GraphEngine.Instance.Config(true, analyst, sharedProvider);
+
+            const allFourIds = [IDS.QueryArAging, ID_COMP_REC, ID_VIEW_AR, ID_DASH_REC];
+
+            // 1. Before edit: all 4 fingerprinted kinds appear in CanonContext as Approved
+            const initialCtx = await CanonGraphEngine.Instance.CanonContext('Open AR', { GraphName: 'MJ Canon', Depth: 1 }, analyst, sharedProvider);
+            for (const id of allFourIds) {
+                const node = initialCtx.Nodes.find((n) => n.RecordID === id);
+                expect(node, `Expected ${id} in initial CanonContext`).toBeDefined();
+                expect(node?.CanonState).toBe('Approved');
+            }
+
+            // 2. Unratified definition edits on all 4 kinds: all 4 leave CanonContext (even if caller requests Show With Warning)
+            query.SQL = sqlV2;
+            compRow['Specification'] = specV2;
+            uvRow['WhereClause'] = 'Status = \'PastDue\'';
+            dashRow['UIConfigDetails'] = uiV2;
+
+            const staleCtx = await CanonGraphEngine.Instance.CanonContext(
+                'Open AR',
+                { GraphName: 'MJ Canon', Depth: 1, StaleMemberPolicy: 'Show With Warning' },
+                analyst,
+                sharedProvider,
+            );
+            for (const id of allFourIds) {
+                expect(staleCtx.Nodes.some((n) => n.RecordID === id), `Expected stale ${id} to leave CanonContext`).toBe(false);
+            }
+
+            // 3. Re-approve all 4 kinds with updated fingerprints: all 4 return to CanonContext as Approved
+            query.ApprovedFingerprint = await ComputeQueryFingerprintAsync(
+                { SQL: sqlV2, UsesTemplate: false, ExternalDataSourceID: null },
+                { Parameters: [], SQLs: [] },
+            );
+            compRow['ApprovedFingerprint'] = compFp2;
+            uvRow['ApprovedFingerprint'] = uvFp2;
+            dashRow['ApprovedFingerprint'] = dashFp2;
+
+            const reapprovedCtx = await CanonGraphEngine.Instance.CanonContext('Open AR', { GraphName: 'MJ Canon', Depth: 1 }, analyst, sharedProvider);
+            for (const id of allFourIds) {
+                const node = reapprovedCtx.Nodes.find((n) => n.RecordID === id);
+                expect(node, `Expected re-approved ${id} to return to CanonContext`).toBeDefined();
+                expect(node?.CanonState).toBe('Approved');
+            }
         });
     });
 });

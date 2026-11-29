@@ -362,7 +362,66 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
         expect(originals).toHaveLength(1);
         expect(originals[0].ID).toBe(relationalSourceId);
         expect(originals[0].Note).toBe('True relational source');
-        expect(runViewCalls.some(c => c.EntityName === 'MJ: AI Agent Note Sources' && c.ResultType === 'simple' && c.ExtraFilter?.includes('IN ('))).toBe(true);
+        expect(runViewCalls.some(c => c.EntityName === 'MJ: AI Agent Note Sources' && c.ResultType === 'simple' && c.ExtraFilter?.includes('IN (') && c.ExtraFilter?.includes("RelationshipType IN ('Consolidated From')"))).toBe(true);
+    });
+
+    it('treats notes with only Supersedes edges as terminal so ResolveOriginalSources never resurrects revoked superseded notes', async () => {
+        const winnerId = 'cccccccc-0000-4000-8000-000000000040';
+        const revokedLoserId = 'dddddddd-0000-4000-8000-000000000041';
+
+        vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([]);
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: AI Agent Notes') {
+                const results: ResolvedNoteRecord[] = [];
+                if (params.ExtraFilter?.includes(winnerId)) {
+                    results.push({
+                        ID: winnerId,
+                        ConsolidationCount: 0,
+                        DerivedFromNoteIDs: null,
+                        Note: 'User now prefers bar charts',
+                        Type: 'Preference',
+                        AccessCount: 1,
+                        ImportanceScore: 6,
+                        AgentID: AGENT_ID,
+                        UserID: USER_ID,
+                        CompanyID: null,
+                        __mj_CreatedAt: new Date('2026-11-20T00:00:00Z'),
+                    });
+                }
+                if (params.ExtraFilter?.includes(revokedLoserId)) {
+                    results.push({
+                        ID: revokedLoserId,
+                        ConsolidationCount: 0,
+                        DerivedFromNoteIDs: null,
+                        Note: 'Revoked old pie chart preference',
+                        Type: 'Preference',
+                        AccessCount: 1,
+                        ImportanceScore: 5,
+                        AgentID: AGENT_ID,
+                        UserID: USER_ID,
+                        CompanyID: null,
+                        __mj_CreatedAt: new Date('2026-01-01T00:00:00Z'),
+                    });
+                }
+                return makeRunViewResult(results);
+            }
+            if (params.EntityName === 'MJ: AI Agent Note Sources') {
+                // Even if an un-filtered mock returns the Supersedes edge, ResolveOriginalSources must ignore it
+                const edges: NoteSourceEdgeRow[] = [{
+                    NoteID: winnerId,
+                    SourceNoteID: revokedLoserId,
+                    RelationshipType: 'Supersedes',
+                    Sequence: 0,
+                }];
+                return makeRunViewResult(edges);
+            }
+            return makeRunViewResult<ResolvedNoteRecord>([]);
+        });
+
+        const originals = await ResolveOriginalSources([winnerId], contextUser);
+        expect(originals).toHaveLength(1);
+        expect(originals[0].ID).toBe(winnerId);
+        expect(originals[0].Note).toBe('User now prefers bar charts');
     });
 
     it('falls back to legacy DerivedFromNoteIDs JSON ONLY when no relational rows exist', async () => {

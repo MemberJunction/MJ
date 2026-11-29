@@ -20,9 +20,5 @@
   },
   "primaryKey": {
     "ID": "C0A10700-F012-4A9E-B199-CA404A0E0199"
-  },
-  "sync": {
-    "lastModified": "2026-11-29T19:34:48.635Z",
-    "checksum": "1897ac8d90ea8b4065077f7db634c26d6509b37bebb867b22417a8b4bf914179"
   }
 }
