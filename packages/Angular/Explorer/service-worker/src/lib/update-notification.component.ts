@@ -1,17 +1,17 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import type { UpdateStateSnapshot } from '@memberjunction/interactive-component-types';
+import { SHELL_DEEP_LINK_HOST_ADAPTER } from './shell-host-adapters';
 import { UpdateNotificationService } from './update-notification.service';
 
 /**
- * Renders a small bottom-right toast when a new app version is available.
- * Two actions: "Reload" applies the update; "Later" dismisses for the session.
+ * Renders a bottom-right update toast when a new app version is ready or when
+ * backend policy requires a mandatory store/client upgrade (`'store-upgrade-required'`).
  *
- * Standalone component — no NgModule needed, drop into the shell template
- * with `<mj-update-notification></mj-update-notification>`.
- *
- * Visual design uses MJ design tokens (no hardcoded colors) so it picks up
- * dark mode + brand customization automatically. Slide-up entrance animation
- * + subtle pulse on the icon to draw attention without being aggressive.
+ * - For `'ready-to-apply'`: offers **Reload now** and session-scoped **Later** / dismiss actions.
+ * - For `'store-upgrade-required'`: renders a non-dismissible upgrade banner (no Later / close button).
+ * - Interactive controls set `-webkit-app-region: no-drag` for frameless desktop titlebar safety.
+ * - Uses semantic `--mj-*` design tokens exclusively (no hardcoded colors).
  */
 @Component({
     standalone: true,
@@ -19,49 +19,85 @@ import { UpdateNotificationService } from './update-notification.service';
     imports: [CommonModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        @if (updateService.updateAvailable$ | async) {
-            <div
-                class="mj-sw-update-toast"
-                role="status"
-                aria-live="polite"
-            >
-                <div class="mj-sw-update-toast__icon" aria-hidden="true">
-                    <i class="fa-solid fa-arrows-rotate"></i>
-                </div>
-                <div class="mj-sw-update-toast__content">
-                    <div class="mj-sw-update-toast__title">
-                        Update available (test build #7)
+        @if (UpdateService.UpdateAvailable$ | async) {
+            @if (UpdateService.UpdateState$ | async; as state) {
+                @if (state.status === 'store-upgrade-required') {
+                    <div
+                        class="mj-sw-update-toast mj-sw-update-toast--required"
+                        role="alert"
+                        aria-live="assertive"
+                    >
+                        <div class="mj-sw-update-toast__icon" aria-hidden="true">
+                            <i class="fa-solid fa-triangle-exclamation"></i>
+                        </div>
+                        <div class="mj-sw-update-toast__content">
+                            <div class="mj-sw-update-toast__title">
+                                Update required
+                            </div>
+                            <div class="mj-sw-update-toast__subtitle">
+                                Version {{ state.currentVersion }} is no longer supported. Please upgrade to {{ state.minSupportedClientVersion || state.targetVersion || 'the latest version' }} to continue.
+                            </div>
+                            <div class="mj-sw-update-toast__actions">
+                                <button
+                                    type="button"
+                                    class="mj-sw-update-toast__btn mj-sw-update-toast__btn--primary"
+                                    (click)="OnUpgradeAction(state)"
+                                >
+                                    <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                                    <span>Update now</span>
+                                </button>
+                            </div>
+                        </div>
                     </div>
-                    <div class="mj-sw-update-toast__subtitle">
-                        A newer version of MemberJunction has been downloaded. Reload now to apply, or keep working and we'll prompt you again next time.
-                    </div>
-                    <div class="mj-sw-update-toast__actions">
+                } @else {
+                    <div
+                        class="mj-sw-update-toast"
+                        role="status"
+                        aria-live="polite"
+                    >
+                        <div class="mj-sw-update-toast__icon" aria-hidden="true">
+                            <i class="fa-solid fa-arrows-rotate"></i>
+                        </div>
+                        <div class="mj-sw-update-toast__content">
+                            <div class="mj-sw-update-toast__title">
+                                Update available
+                            </div>
+                            <div class="mj-sw-update-toast__subtitle">
+                                @if (state.targetVersion) {
+                                    Version {{ state.targetVersion }} of MemberJunction has been downloaded. Reload now to apply, or keep working and we'll prompt you again next time.
+                                } @else {
+                                    A newer version of MemberJunction has been downloaded. Reload now to apply, or keep working and we'll prompt you again next time.
+                                }
+                            </div>
+                            <div class="mj-sw-update-toast__actions">
+                                <button
+                                    type="button"
+                                    class="mj-sw-update-toast__btn mj-sw-update-toast__btn--primary"
+                                    (click)="OnReload()"
+                                >
+                                    <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+                                    <span>Reload now</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="mj-sw-update-toast__btn mj-sw-update-toast__btn--secondary"
+                                    (click)="OnDismiss()"
+                                >
+                                    Later
+                                </button>
+                            </div>
+                        </div>
                         <button
                             type="button"
-                            class="mj-sw-update-toast__btn mj-sw-update-toast__btn--primary"
-                            (click)="onReload()"
+                            class="mj-sw-update-toast__close"
+                            aria-label="Dismiss"
+                            (click)="OnDismiss()"
                         >
-                            <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
-                            <span>Reload now</span>
-                        </button>
-                        <button
-                            type="button"
-                            class="mj-sw-update-toast__btn mj-sw-update-toast__btn--secondary"
-                            (click)="onDismiss()"
-                        >
-                            Later
+                            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                         </button>
                     </div>
-                </div>
-                <button
-                    type="button"
-                    class="mj-sw-update-toast__close"
-                    aria-label="Dismiss"
-                    (click)="onDismiss()"
-                >
-                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                </button>
-            </div>
+                }
+            }
         }
     `,
     styles: [`
@@ -110,9 +146,14 @@ import { UpdateNotificationService } from './update-notification.service';
                 0 1px 2px color-mix(in srgb, var(--mj-text-primary) 6%, transparent),
                 0 12px 32px color-mix(in srgb, var(--mj-text-primary) 16%, transparent);
             pointer-events: auto;
+            -webkit-app-region: no-drag;
             font-size: 13.5px;
             line-height: 1.45;
             animation: mj-sw-toast-in 220ms cubic-bezier(0.2, 0.9, 0.32, 1.15) both;
+        }
+
+        .mj-sw-update-toast--required {
+            border-color: var(--mj-status-warning-border);
         }
 
         .mj-sw-update-toast__icon {
@@ -126,6 +167,12 @@ import { UpdateNotificationService } from './update-notification.service';
             color: var(--mj-brand-primary);
             font-size: 16px;
             animation: mj-sw-toast-pulse 2.4s ease-in-out 0.4s 2;
+        }
+
+        .mj-sw-update-toast--required .mj-sw-update-toast__icon {
+            background: var(--mj-status-warning-bg);
+            color: var(--mj-status-warning-text);
+            animation: none;
         }
 
         .mj-sw-update-toast__content {
@@ -168,6 +215,7 @@ import { UpdateNotificationService } from './update-notification.service';
             display: inline-flex;
             align-items: center;
             gap: 6px;
+            -webkit-app-region: no-drag;
             transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.08s ease;
         }
         .mj-sw-update-toast__btn:active {
@@ -214,6 +262,7 @@ import { UpdateNotificationService } from './update-notification.service';
             display: grid;
             place-items: center;
             font-size: 12px;
+            -webkit-app-region: no-drag;
             transition: background 0.15s ease, color 0.15s ease;
         }
         .mj-sw-update-toast__close:hover {
@@ -237,27 +286,36 @@ import { UpdateNotificationService } from './update-notification.service';
 })
 export class UpdateNotificationComponent {
     public readonly UpdateService = inject(UpdateNotificationService);
+    private readonly deepLinkHost = inject(SHELL_DEEP_LINK_HOST_ADAPTER, { optional: true });
 
     /** @deprecated Use {@link UpdateService}. */
-    public get updateService() {
+    public get updateService(): UpdateNotificationService {
         return this.UpdateService;
     }
 
-    OnReload(): void {
-        this.UpdateService.applyUpdate();
+    public OnReload(): void {
+        void this.UpdateService.ApplyUpdate();
     }
 
     /** @deprecated Use {@link OnReload}. */
-    onReload(): void {
-        return this.OnReload();
+    public onReload(): void {
+        this.OnReload();
     }
 
-    OnDismiss(): void {
-        this.UpdateService.dismissForSession();
+    public OnDismiss(): void {
+        this.UpdateService.DismissForSession();
     }
 
     /** @deprecated Use {@link OnDismiss}. */
-    onDismiss(): void {
-        return this.OnDismiss();
+    public onDismiss(): void {
+        this.OnDismiss();
+    }
+
+    public OnUpgradeAction(state: UpdateStateSnapshot): void {
+        if (state.releaseNotesUrl && this.deepLinkHost) {
+            void this.deepLinkHost.OpenExternalUrl(state.releaseNotesUrl);
+            return;
+        }
+        void this.UpdateService.ApplyUpdate();
     }
 }
