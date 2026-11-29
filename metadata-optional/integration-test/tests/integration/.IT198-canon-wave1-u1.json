@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT198 - Canon Wave 1 Core Member Adapters, Fingerprinted Staleness, and D20 Stale Policy",
+    "Description": "Real-database deterministic checks for Canon Wave 1 Slice 1.1 (canon-wave1-u1). U1.1 verifies all 11 F1 Canon member entity kinds are retained in CanonMemberAdapterRegistry and core keys cannot be overridden by external adapters. U1.2 proves against a live database that an approved query edited after approval turns Stale, disappears from CanonContext under the D20 Hide ceiling, surfaces CanonState=Stale, StaleWarning, and the pre-edit MJ: Record Changes snapshot under D20 Show With Warning (honoring caller Hide tightening), and reappears in CanonContext as Approved when re-approved. Self-cleaning throwaway fixtures.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All Canon Wave 1 Slice 1.1 checks (U1.1-U1.2) pass against live DB with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1-u1"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "C0A10700-F012-4A9E-B198-CA404A0E0198"
+  }
+}

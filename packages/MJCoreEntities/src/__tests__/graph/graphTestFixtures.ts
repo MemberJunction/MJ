@@ -7,8 +7,72 @@
  * `[Status] IN (…)`, `[Status] = '…'`, and a whole-filter `[pk] IN (…)`); everything else is ignored,
  * and the engine's own frontier matching does the rest. Every read is logged with the user it ran as.
  */
-import { IsPlatformSQL, type EntityInfo, type PlatformSQL, type RunQueryParams, type RunQueryResult, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import {
+    AllMetadata,
+    ApplicationInfo,
+    AuditLogTypeInfo,
+    AuthorizationInfo,
+    AuthorizationRoleInfo,
+    BaseEntity,
+    CompositeKey,
+    EntityAlternateBaseViewInfo,
+    EntityDependency,
+    EntityInfo,
+    EntityPermissionType,
+    EntityRecordNameInput,
+    EntityRecordNameResult,
+    EntitySearchResult,
+    EntityUserPermissionInfo,
+    FullTextSearchParams,
+    FullTextSearchResult,
+    GetEntityObjectOptions,
+    GetRecordDependenciesOptions,
+    IFileSystemProvider,
+    ILocalStorageProvider,
+    IMetadataProvider,
+    IRunQueryProvider,
+    IRunViewProvider,
+    IsPlatformSQL,
+    LibraryInfo,
+    MetadataInfo,
+    PotentialDuplicateRequest,
+    PotentialDuplicateResponse,
+    ProviderConfigDataBase,
+    ProviderType,
+    QueryCategoryInfo,
+    QueryDependencyInfo,
+    QueryEntityInfo,
+    QueryExecutionSpec,
+    QueryFieldInfo,
+    QueryInfo,
+    QueryParameterInfo,
+    QueryPermissionInfo,
+    QuerySQLInfo,
+    RecordDependency,
+    RecordMergeRequest,
+    RecordMergeResult,
+    RoleInfo,
+    RowLevelSecurityFilterInfo,
+    SQLDialectInfo,
+    SearchEntityParams,
+    TransactionGroupBase,
+    UserInfo,
+    type DatasetItemFilterType,
+    type DatasetResultType,
+    type DatasetStatusResultType,
+    type EntityMergeOptions,
+    type ExplorerNavigationItem,
+    type PlatformSQL,
+    type RunQueryParams,
+    type RunQueryResult,
+    type RunViewParams,
+    type RunViewResult,
+} from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { ComputeQueryFingerprintAsync, QueryDefinitionRowsFromEngine } from '../../custom/approvals';
+import { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
+import { MJQueryDependencyEntity, MJQueryEntityEntity } from '../../generated/entity_subclasses';
+import type { GraphSnapshotRecord } from '../../graph/BaseGraphEdgeProvider';
 
 export const IDS = {
     GraphTypeCanon: '11111111-1111-4111-8111-111111111101',
@@ -42,17 +106,17 @@ export const IDS = {
     EdgeTypeReads: '88888888-8888-4888-8888-888888888805',
 } as const;
 
-export type FakeRow = Record<string, unknown>;
+export type FakeRow = GraphSnapshotRecord;
 
 export function MakeUser(id: string, roles: string[] = ['Analyst'], type: 'User' | 'Owner' = 'User'): UserInfo {
-    return {
+    return new UserInfo(null, {
         ID: id,
         Name: `User ${id}`,
         Email: `${id}@example.com`,
         Type: type,
         IsActive: true,
         UserRoles: roles.map((r) => ({ UserID: id, RoleID: `role-${r}`, Role: r })),
-    } as unknown as UserInfo;
+    });
 }
 
 /**
@@ -92,28 +156,102 @@ function roleNames(user: UserInfo): string[] {
     return (user.UserRoles ?? []).map((r) => String(r.Role));
 }
 
+class FakeEntityInfo extends EntityInfo {
+    private readonly _rule: FakeEntityRule;
+    private readonly _fakeAbvs: EntityAlternateBaseViewInfo[];
+
+    public constructor(spec: FakeEntitySpec) {
+        const hasId = (spec.Fields ?? []).some((f) => f.Name.toLowerCase() === 'id');
+        const entityFields = [
+            ...(hasId ? [] : [{ ID: `${spec.ID}-pk`, EntityID: spec.ID, Name: 'ID', IsPrimaryKey: true, IsNameField: spec.NameField === 'ID', Type: 'uniqueidentifier', ReadOnly: false, AllowUpdateAPI: true }]),
+            ...(spec.Fields ?? []).map((f) => ({
+                ID: f.ID,
+                EntityID: spec.ID,
+                Name: f.Name,
+                IsPrimaryKey: f.Name.toLowerCase() === 'id',
+                IsNameField: spec.NameField === f.Name,
+                RelatedEntityID: f.RelatedEntityID ?? null,
+                RelatedEntity: f.RelatedEntity ?? null,
+                Description: f.Description ?? null,
+                Type: 'nvarchar',
+                ReadOnly: false,
+                AllowUpdateAPI: true,
+            })),
+            ...(spec.NameField && spec.NameField !== 'ID' && !(spec.Fields ?? []).some((f) => f.Name === spec.NameField)
+                ? [{ ID: `${spec.ID}-name`, EntityID: spec.ID, Name: spec.NameField, IsPrimaryKey: false, IsNameField: true, Type: 'nvarchar', ReadOnly: false, AllowUpdateAPI: true }]
+                : []),
+        ];
+        super({
+            ID: spec.ID,
+            Name: spec.Name,
+            DisplayName: spec.Name,
+            Description: spec.Description ?? null,
+            Icon: spec.Icon ?? null,
+            ParentID: spec.ParentID ?? null,
+            Status: 'Active',
+            EntityFields: entityFields,
+        });
+        this._rule = spec.Rule ?? { ReadRoles: 'all' };
+        this._fakeAbvs = (spec.AlternateBaseViews ?? []).map(
+            (abv) =>
+                new EntityAlternateBaseViewInfo({
+                    ID: abv.ID,
+                    EntityID: spec.ID,
+                    Name: abv.Name,
+                    Description: abv.Description ?? null,
+                    IsUsable: abv.IsUsable,
+                    ParentID: abv.ParentID ?? null,
+                    ViewName: abv.ViewName ?? abv.Name,
+                    Status: abv.Status ?? 'Active',
+                }),
+        );
+    }
+
+    public override get AlternateBaseViews(): EntityAlternateBaseViewInfo[] {
+        return this._fakeAbvs;
+    }
+
+    public override get FieldLevelSecurityApplies(): boolean {
+        return this._rule.DeniedReadFieldsByRole !== undefined;
+    }
+
+    public override GetUserPermisions(user: UserInfo): EntityUserPermissionInfo {
+        const canRead =
+            this._rule.ReadRoles === 'all' ||
+            this._rule.ReadRoles === undefined ||
+            roleNames(user).some((r) => (this._rule.ReadRoles as string[]).includes(r));
+        const perms = new EntityUserPermissionInfo();
+        perms.Entity = this;
+        perms.User = user;
+        perms.CanRead = canRead;
+        perms.CanCreate = false;
+        perms.CanUpdate = false;
+        perms.CanDelete = false;
+        return perms;
+    }
+
+    public override UserExemptFromRowLevelSecurity(user: UserInfo, _type?: EntityPermissionType): boolean {
+        return this.GetUserPermisions(user).CanRead && this._rule.RowFiltered !== true;
+    }
+
+    public override GetDeniedReadFields(user: UserInfo): Set<string> {
+        return deniedReadFields(this._rule, user);
+    }
+
+    public override IsFieldReadableByUser(fieldName: string | null | undefined, user: UserInfo | null | undefined): boolean {
+        if (!fieldName || !user) {
+            return true;
+        }
+        return !deniedReadFields(this._rule, user).has(fieldName.trim().toLowerCase());
+    }
+}
+
+export function MakeFakeEntityInfo(spec: FakeEntitySpec): EntityInfo {
+    return new FakeEntityInfo(spec);
+}
+
 function makeEntity(spec: FakeEntitySpec): EntityInfo {
-    const rule = spec.Rule ?? { ReadRoles: 'all' };
-    const canRead = (user: UserInfo): boolean =>
-        rule.ReadRoles === 'all' || rule.ReadRoles === undefined || roleNames(user).some((r) => (rule.ReadRoles as string[]).includes(r));
-    const entity = {
-        ID: spec.ID,
-        Name: spec.Name,
-        DisplayNameOrName: spec.Name,
-        Description: spec.Description ?? null,
-        Icon: spec.Icon ?? null,
-        ParentID: spec.ParentID ?? null,
-        FirstPrimaryKey: { Name: 'ID' },
-        NameField: spec.NameField ? { Name: spec.NameField } : undefined,
-        Fields: (spec.Fields ?? []).map((f) => ({ ...f, RelatedEntityID: f.RelatedEntityID ?? null })),
-        AlternateBaseViews: spec.AlternateBaseViews ?? [],
-        GetUserPermisions: (user: UserInfo) => ({ CanRead: canRead(user), CanCreate: false, CanUpdate: false, CanDelete: false }),
-        UserExemptFromRowLevelSecurity: (user: UserInfo) => canRead(user) && rule.RowFiltered !== true,
-        FieldLevelSecurityApplies: rule.DeniedReadFieldsByRole !== undefined,
-        GetDeniedReadFields: (user: UserInfo) => deniedReadFields(rule, user),
-        IsFieldReadableByUser: (fieldName: string, user: UserInfo) => !deniedReadFields(rule, user).has(fieldName.trim().toLowerCase()),
-    };
-    return entity as unknown as EntityInfo;
+    return new FakeEntityInfo(spec);
 }
 
 /** Entities every graph test shares: the metadata entities plus a small business schema. */
@@ -181,16 +319,205 @@ export interface ReadLogEntry {
  * keys that user's reads never return (row-level security). Reads by a user without read permission
  * on the entity fail, as the server does.
  */
-export class FakeGraphProvider {
+export class FakeGraphProvider implements IMetadataProvider, IRunViewProvider, IRunQueryProvider {
     public Entities: EntityInfo[];
     public Rows: Record<string, FakeRow[]> = {};
     public HiddenFor: Record<string, string[]> = {};
     public ReadLog: ReadLogEntry[] = [];
     public QueryLog: Array<{ Params: RunQueryParams; UserID: string | undefined }> = [];
     public QueryRows: FakeRow[] = [];
-    public Authorizations = [];
-    public ProviderType: 'Database' | 'Network' | undefined = undefined;
-    public CurrentUser = undefined;
+    public Authorizations: AuthorizationInfo[] = [];
+    public AuthorizationRoles: AuthorizationRoleInfo[] = [];
+    public Applications: ApplicationInfo[] = [];
+    public Roles: RoleInfo[] = [];
+    public RowLevelSecurityFilters: RowLevelSecurityFilterInfo[] = [];
+    public AuditLogTypes: AuditLogTypeInfo[] = [];
+    public Queries: QueryInfo[] = [];
+    public QueryFields: QueryFieldInfo[] = [];
+    public QueryCategories: QueryCategoryInfo[] = [];
+    public QueryPermissions: QueryPermissionInfo[] = [];
+    public QueryEntities: QueryEntityInfo[] = [];
+    public QueryParameters: QueryParameterInfo[] = [];
+    public QueryDependencies: QueryDependencyInfo[] = [];
+    public SQLDialects: SQLDialectInfo[] = [];
+    public QuerySQLs: QuerySQLInfo[] = [];
+    public Libraries: LibraryInfo[] = [];
+    public VisibleExplorerNavigationItems: ExplorerNavigationItem[] = [];
+    public AllExplorerNavigationItems: ExplorerNavigationItem[] = [];
+    public LatestRemoteMetadata: MetadataInfo[] = [];
+    public LatestLocalMetadata: MetadataInfo[] = [];
+    public AllMetadata: AllMetadata = new AllMetadata();
+    public ProviderType: ProviderType = 'Database';
+    public DatabaseConnection: null = null;
+    public InstanceConnectionString: string = 'fake-graph-provider';
+    public CurrentUser: UserInfo = new UserInfo(null, { ID: 'fake-current-user', Name: 'Fake User', Type: 'User', IsActive: true });
+
+    public get ConfigData(): ProviderConfigDataBase {
+        return new ProviderConfigDataBase({}, '', [], [], false);
+    }
+
+    public get LocalStorageProvider(): ILocalStorageProvider {
+        throw new Error('LocalStorageProvider not implemented in FakeGraphProvider');
+    }
+
+    public get FileSystemProvider(): IFileSystemProvider | null {
+        return null;
+    }
+
+    public LocalMetadataObsolete(): boolean {
+        return false;
+    }
+
+    public async Config(): Promise<boolean> {
+        return true;
+    }
+
+    public async Refresh(): Promise<boolean> {
+        return true;
+    }
+
+    public async RefreshIfNeeded(): Promise<boolean> {
+        return false;
+    }
+
+    public async CheckToSeeIfRefreshNeeded(): Promise<boolean> {
+        return false;
+    }
+
+    public async RefreshRemoteMetadataTimestamps(): Promise<boolean> {
+        return true;
+    }
+
+    public async SaveLocalMetadataToStorage(): Promise<void> {}
+
+    public async RemoveLocalMetadataFromStorage(): Promise<void> {}
+
+    public GetEntityObject<T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T>;
+    public GetEntityObject<T extends BaseEntity>(entityName: string, loadKey: CompositeKey, contextUser?: UserInfo): Promise<T>;
+    public async GetEntityObject<T extends BaseEntity>(
+        _entityName: string,
+        _loadKeyOrUser?: CompositeKey | UserInfo,
+        _contextUser?: UserInfo,
+    ): Promise<T> {
+        throw new Error('GetEntityObject not implemented in FakeGraphProvider');
+    }
+
+    public async GetEntityObjectWithOptions<T extends BaseEntity>(
+        _entityName: string,
+        _options: GetEntityObjectOptions,
+        _contextUser?: UserInfo,
+    ): Promise<T> {
+        throw new Error('GetEntityObjectWithOptions not implemented in FakeGraphProvider');
+    }
+
+    public async GetRecordDependencies(
+        _entityName: string,
+        _compositeKey: CompositeKey,
+        _contextUserOrOptions?: UserInfo | GetRecordDependenciesOptions,
+        _options?: GetRecordDependenciesOptions,
+    ): Promise<RecordDependency[]> {
+        return [];
+    }
+
+    public async GetRecordDuplicates(_params: PotentialDuplicateRequest): Promise<PotentialDuplicateResponse> {
+        throw new Error('GetRecordDuplicates not implemented in FakeGraphProvider');
+    }
+
+    public async GetEntityDependencies(): Promise<EntityDependency[]> {
+        return [];
+    }
+
+    public async MergeRecords(_request: RecordMergeRequest): Promise<RecordMergeResult> {
+        throw new Error('MergeRecords not implemented in FakeGraphProvider');
+    }
+
+    public async GetEntityRecordName(): Promise<string> {
+        return '';
+    }
+
+    public async GetEntityRecordNames(): Promise<EntityRecordNameResult[]> {
+        return [];
+    }
+
+    public async GetCachedRecordName(): Promise<string | undefined> {
+        return undefined;
+    }
+
+    public HasCachedRecordName(): boolean {
+        return false;
+    }
+
+    public GetCachedRecordNameOnlyIfCached(): string | undefined {
+        return undefined;
+    }
+
+    public SetCachedRecordName(): void {}
+
+    public async GetRecordFavoriteStatus(): Promise<boolean> {
+        return false;
+    }
+
+    public async SetRecordFavoriteStatus(): Promise<void> {}
+
+    public async CreateTransactionGroup(): Promise<TransactionGroupBase> {
+        throw new Error('CreateTransactionGroup not implemented in FakeGraphProvider');
+    }
+
+    public async GetDatasetByName(): Promise<DatasetResultType> {
+        throw new Error('GetDatasetByName not implemented in FakeGraphProvider');
+    }
+
+    public async GetDatasetStatusByName(): Promise<DatasetStatusResultType> {
+        throw new Error('GetDatasetStatusByName not implemented in FakeGraphProvider');
+    }
+
+    public async GetAndCacheDatasetByName(): Promise<DatasetResultType> {
+        throw new Error('GetAndCacheDatasetByName not implemented in FakeGraphProvider');
+    }
+
+    public async GetLocalDatasetTimestamp(): Promise<Date> {
+        return new Date(0);
+    }
+
+    public async IsDatasetCacheUpToDate(): Promise<boolean> {
+        return true;
+    }
+
+    public async GetCachedDataset(): Promise<DatasetResultType> {
+        throw new Error('GetCachedDataset not implemented in FakeGraphProvider');
+    }
+
+    public async CacheDataset(): Promise<void> {}
+
+    public async IsDatasetCached(): Promise<boolean> {
+        return false;
+    }
+
+    public GetDatasetCacheKey(datasetName: string): string {
+        return datasetName;
+    }
+
+    public async ClearDatasetCache(): Promise<void> {}
+
+    public async RunQueries(params: RunQueryParams[], contextUser?: UserInfo): Promise<RunQueryResult[]> {
+        return Promise.all(params.map((p) => this.RunQuery(p, contextUser)));
+    }
+
+    public async ExecuteQueryFromSpec(_spec: QueryExecutionSpec, _contextUser?: UserInfo): Promise<RunQueryResult> {
+        throw new Error('ExecuteQueryFromSpec not implemented in FakeGraphProvider');
+    }
+
+    public async FullTextSearch(_params: FullTextSearchParams): Promise<FullTextSearchResult> {
+        throw new Error('FullTextSearch not implemented in FakeGraphProvider');
+    }
+
+    public async SearchEntity(_params: SearchEntityParams): Promise<EntitySearchResult[]> {
+        return [];
+    }
+
+    public async SearchEntities(params: SearchEntityParams[]): Promise<EntitySearchResult[][]> {
+        return params.map(() => []);
+    }
 
     public constructor(specs: FakeEntitySpec[] = StandardEntitySpecs()) {
         this.Entities = specs.map(makeEntity);
@@ -207,7 +534,7 @@ export class FakeGraphProvider {
         this.ReadLog = [];
         this.QueryLog = [];
         this.QueryRows = [];
-        this.ProviderType = undefined;
+        this.ProviderType = 'Database';
         return this;
     }
 
@@ -448,3 +775,163 @@ export const NODE = {
     Account: (id: string) => ({ EntityID: IDS.Accounts, EntityName: 'Accounts', RecordID: id }),
     Deal: (id: string) => ({ EntityID: IDS.SecretDeals, EntityName: 'SecretDeals', RecordID: id }),
 };
+
+/** Options for constructing a test `MJQueryEntityExtended` stub with a valid approval fingerprint. */
+export interface FakeApprovedQueryOptions {
+    ID: string;
+    Name: string;
+    CategoryPath?: string;
+    Description?: string | null;
+    Status?: MJQueryEntityExtended['Status'];
+    SQL?: string;
+    CanRunFor?: (u: UserInfo) => boolean;
+}
+
+const FAKE_QUERY_ENTITY_INFO = makeEntity({
+    ID: IDS.QueryMeta,
+    Name: 'MJ: Queries',
+    NameField: 'Name',
+    Fields: [
+        { ID: 'f-q-id', Name: 'ID' },
+        { ID: 'f-q-name', Name: 'Name' },
+        { ID: 'f-q-cat', Name: 'CategoryPath' },
+        { ID: 'f-q-desc', Name: 'Description' },
+        { ID: 'f-q-status', Name: 'Status' },
+        { ID: 'f-q-sql', Name: 'SQL' },
+        { ID: 'f-q-tpl', Name: 'UsesTemplate' },
+        { ID: 'f-q-eds', Name: 'ExternalDataSourceID' },
+        { ID: 'f-q-afp', Name: 'ApprovedFingerprint' },
+        { ID: 'f-q-aat', Name: 'ApprovedAt' },
+        { ID: 'f-q-aby', Name: 'ApprovedByUserID' },
+    ],
+});
+
+const FAKE_QUERY_ENTITY_LINK_INFO = makeEntity({
+    ID: '22222222-2222-4222-8222-222222222221',
+    Name: 'MJ: Query Entities',
+    Fields: [
+        { ID: 'f-qe-id', Name: 'ID' },
+        { ID: 'f-qe-qid', Name: 'QueryID' },
+        { ID: 'f-qe-eid', Name: 'EntityID' },
+        { ID: 'f-qe-ent', Name: 'Entity' },
+        { ID: 'f-qe-abvid', Name: 'AlternateBaseViewID' },
+        { ID: 'f-qe-abv', Name: 'AlternateBaseView' },
+    ],
+});
+
+const FAKE_QUERY_DEP_INFO = makeEntity({
+    ID: '22222222-2222-4222-8222-222222222222',
+    Name: 'MJ: Query Dependencies',
+    Fields: [
+        { ID: 'f-qd-id', Name: 'ID' },
+        { ID: 'f-qd-qid', Name: 'QueryID' },
+        { ID: 'f-qd-did', Name: 'DependsOnQueryID' },
+        { ID: 'f-qd-dep', Name: 'DependsOnQuery' },
+        { ID: 'f-qd-ref', Name: 'ReferencePath' },
+        { ID: 'f-qd-alias', Name: 'Alias' },
+    ],
+});
+
+class FakeApprovedQueryEntity extends MJQueryEntityExtended {
+    private readonly _canRunFor?: (u: UserInfo) => boolean;
+    private readonly _fakeCategoryPath: string;
+
+    public constructor(canRunFor: ((u: UserInfo) => boolean) | undefined, categoryPath: string) {
+        super(FAKE_QUERY_ENTITY_INFO);
+        this._canRunFor = canRunFor;
+        this._fakeCategoryPath = categoryPath;
+    }
+
+    public override get CategoryPath(): string {
+        return this._fakeCategoryPath;
+    }
+
+    public override UserCanRun(user: UserInfo): { canRun: boolean; deniedEntities: string[] } {
+        const canRun = this._canRunFor ? this._canRunFor(user) : true;
+        return {
+            canRun,
+            deniedEntities: canRun ? [] : ['Invoices'],
+        };
+    }
+}
+
+/** Build a mock `MJQueryEntityExtended` carrying a real SHA-256 `ApprovedFingerprint` when approved. */
+export async function MakeFakeApprovedQuery(options: FakeApprovedQueryOptions): Promise<MJQueryEntityExtended> {
+    const status = options.Status ?? 'Approved';
+    const sql = options.SQL ?? `SELECT '${options.Name}' AS QueryName`;
+    const approvedFingerprint = status === 'Approved'
+        ? await ComputeQueryFingerprintAsync(
+              { SQL: sql, UsesTemplate: false, ExternalDataSourceID: null },
+              QueryDefinitionRowsFromEngine(options.ID),
+          )
+        : null;
+    const entity = new FakeApprovedQueryEntity(options.CanRunFor, options.CategoryPath ?? '');
+    await entity.LoadFromData({
+        ID: options.ID,
+        Name: options.Name,
+        CategoryPath: options.CategoryPath ?? '',
+        Description: options.Description === undefined ? `${options.Name} description` : options.Description,
+        Status: status,
+        SQL: sql,
+        UsesTemplate: false,
+        ExternalDataSourceID: null,
+        ApprovedFingerprint: approvedFingerprint,
+        ApprovedAt: status === 'Approved' ? new Date('2026-01-01T00:00:00.000Z') : null,
+        ApprovedByUserID: null,
+    });
+    return entity;
+}
+
+/** Build typed `MJQueryEntityEntity` instances for stubbing `QueryEngine.Instance.QueryEntities`. */
+export async function MakeFakeQueryEntities(
+    rows: Array<{
+        ID?: string;
+        QueryID: string;
+        EntityID: string;
+        Entity?: string;
+        AlternateBaseViewID?: string | null;
+        AlternateBaseView?: string | null;
+    }>,
+): Promise<MJQueryEntityEntity[]> {
+    return Promise.all(
+        rows.map(async (row, idx) => {
+            const entity = new MJQueryEntityEntity(FAKE_QUERY_ENTITY_LINK_INFO);
+            await entity.LoadFromData({
+                ID: row.ID ?? `qe-${idx + 1}`,
+                QueryID: row.QueryID,
+                EntityID: row.EntityID,
+                Entity: row.Entity ?? '',
+                AlternateBaseViewID: row.AlternateBaseViewID ?? null,
+                AlternateBaseView: row.AlternateBaseView ?? null,
+            });
+            return entity;
+        }),
+    );
+}
+
+/** Build typed `MJQueryDependencyEntity` instances for stubbing `QueryEngine.Instance.QueryDependencies`. */
+export async function MakeFakeQueryDependencies(
+    rows: Array<{
+        ID?: string;
+        QueryID: string;
+        DependsOnQueryID: string;
+        DependsOnQuery?: string;
+        ReferencePath?: string;
+        Alias?: string | null;
+    }>,
+): Promise<MJQueryDependencyEntity[]> {
+    return Promise.all(
+        rows.map(async (row, idx) => {
+            const entity = new MJQueryDependencyEntity(FAKE_QUERY_DEP_INFO);
+            await entity.LoadFromData({
+                ID: row.ID ?? `qd-${idx + 1}`,
+                QueryID: row.QueryID,
+                DependsOnQueryID: row.DependsOnQueryID,
+                DependsOnQuery: row.DependsOnQuery ?? '',
+                ReferencePath: row.ReferencePath ?? '',
+                Alias: row.Alias ?? null,
+            });
+            return entity;
+        }),
+    );
+}

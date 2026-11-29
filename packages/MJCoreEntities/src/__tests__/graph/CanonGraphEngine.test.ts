@@ -4,14 +4,24 @@
  * the audience applied during traversal.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, ClassifyConceptMatches, type ConceptMatch } from '../../engines/CanonGraphEngine';
 import type { EntityInfo } from '@memberjunction/core';
 import { GraphEngine } from '../../graph/GraphEngine';
 import { LoadGraphEdgeProviders } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
-import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
-import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, NODE, StandardEntitySpecs, StoredEdge, type FakeRow } from './graphTestFixtures';
+import {
+    CanonMetadataRows,
+    FakeGraphProvider,
+    IDS,
+    MakeFakeApprovedQuery,
+    MakeFakeEntityInfo,
+    MakeUser,
+    NODE,
+    StandardEntitySpecs,
+    StoredEdge,
+    type FakeRow,
+} from './graphTestFixtures';
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const provider = new FakeGraphProvider();
@@ -19,20 +29,22 @@ const provider = new FakeGraphProvider();
 async function setup(extra: Record<string, FakeRow[]> = {}, user: UserInfo = analyst): Promise<void> {
     const rows = CanonMetadataRows();
     provider.Reset({ ...rows, ...extra, 'MJ: Graph Concepts': [...rows['MJ: Graph Concepts'], ...(extra['MJ: Graph Concepts'] ?? [])] });
-    await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
+    await GraphEngine.Instance.Config(true, user, provider);
 }
 
-function stubQueries(): void {
-    const q = (id: string, name: string): MJQueryEntityExtended =>
-        ({ ID: id, Name: name, Description: null, UserCanRun: () => ({ canRun: true, deniedEntities: [] }) }) as unknown as MJQueryEntityExtended;
-    const all = [q(IDS.QueryArAging, 'AR Aging'), q(IDS.QueryBaseInvoices, 'Base Invoices')];
+async function stubQueries(): Promise<void> {
+    const all = await Promise.all([
+        MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging' }),
+        MakeFakeApprovedQuery({ ID: IDS.QueryBaseInvoices, Name: 'Base Invoices' }),
+    ]);
+    vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(all);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => all.find((x) => x.ID === id));
 }
 
 describe('CanonGraphEngine', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries();
+        await stubQueries();
     });
 
     describe('ResolveGraphIDs', () => {
@@ -85,7 +97,7 @@ describe('CanonGraphEngine', () => {
         it('gives an unreviewed concept no seed: the expansion service resolves none (reviewer probe)', async () => {
             await setup();
             provider.Rows['MJ: Graph Concepts'] = provider.Rows['MJ: Graph Concepts'].map((c) => ({ ...c, Status: 'Proposed' }));
-            await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, provider);
             const service = CanonGraphEngine.Instance.AsExpansionService();
             expect(await service.ResolveSeeds('Open AR', ['MJ Canon'], analyst)).toEqual([]);
             expect(await CanonGraphEngine.Instance.ExplainConcept('Open AR', analyst)).toBeNull();
@@ -95,7 +107,7 @@ describe('CanonGraphEngine', () => {
         it('matches only on fields the caller and every reader may read, so a denied synonym is no oracle', async () => {
             const rows = CanonMetadataRows();
             provider.Reset(rows, StandardEntitySpecs({ 'MJ: Graph Concepts': { ReadRoles: 'all', DeniedReadFieldsByRole: { Intern: ['Synonyms'] } } }));
-            await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, provider);
             const intern = MakeUser('u-intern', ['Intern']);
             expect((await CanonGraphEngine.Instance.FindConcepts('Unpaid Invoices', analyst)).map((c) => c.Label)).toEqual(['Open AR']);
             expect(await CanonGraphEngine.Instance.FindConcepts('Unpaid Invoices', intern)).toEqual([]);
@@ -186,14 +198,14 @@ describe('CanonGraphEngine', () => {
             // made for the caller (node visibility) must go through the one passed in.
             const callerReads = (fake: FakeGraphProvider) => fake.ReadLog.filter((r) => r.UserID === analyst.ID && r.EntityName !== 'MJ: Graph Edges');
             provider.ReadLog = [];
-            const explained = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst, requestProvider as unknown as IMetadataProvider);
+            const explained = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst, requestProvider);
             expect(explained.DescribedConcepts.map((c) => c.Label)).toEqual(['Open AR']);
             expect(requestProvider.ReadsOf('MJ: Graph Concepts', analyst.ID).length).toBeGreaterThan(0);
             expect(callerReads(provider)).toEqual([]);
 
             requestProvider.ReadLog = [];
             const service = CanonGraphEngine.Instance.AsExpansionService();
-            await service.Expand({ Seeds: [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }], GraphNames: ['MJ Canon'] }, analyst, requestProvider as unknown as IMetadataProvider);
+            await service.Expand({ Seeds: [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }], GraphNames: ['MJ Canon'] }, analyst, requestProvider);
             expect(requestProvider.ReadsOf('MJ: Graph Concepts', analyst.ID).length).toBeGreaterThan(0);
             expect(callerReads(provider)).toEqual([]);
         });
@@ -337,7 +349,7 @@ describe('CanonGraphEngine', () => {
                     { ...baseRows[1], ID: '77777777-7777-4777-8777-777777777796', Name: 'Reopen Rate', Synonyms: null },
                 ],
             });
-            await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, provider);
 
             expect((await CanonGraphEngine.Instance.ResolveConcepts('what are our quarterly margin targets?', analyst)).Status).toBe('NoMatch');
 
@@ -422,14 +434,12 @@ describe('CanonGraphEngine', () => {
 
     describe('ProposeDomainConcepts', () => {
         function fakeEntity(id: string, name: string, refs: string[], canRead = true): EntityInfo {
-            return {
+            return MakeFakeEntityInfo({
                 ID: id,
                 Name: name,
-                SchemaName: 'sales',
-                ParentID: null,
-                Fields: refs.map((r) => ({ RelatedEntityID: r })),
-                GetUserPermisions: () => ({ CanRead: canRead }),
-            } as unknown as EntityInfo;
+                Fields: refs.map((r, idx) => ({ ID: `${id}-f-${idx}`, Name: `Ref${idx}ID`, RelatedEntityID: r })),
+                Rule: { ReadRoles: canRead ? 'all' : [] },
+            });
         }
 
         it('proposes domains only over entities the caller can read, and skips names already in the graph', async () => {
@@ -444,7 +454,8 @@ describe('CanonGraphEngine', () => {
                 fakeEntity(e(6), 'Sales: Quote Terms', [e(4)]),
                 fakeEntity(e(7), 'Sales: Secret Margins', [e(1), e(2)], false),
             ];
-            const stub = { Entities: entities } as unknown as IMetadataProvider;
+            const stub = new FakeGraphProvider();
+            stub.Entities = entities;
             vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
             const proposals = await CanonGraphEngine.Instance.ProposeDomainConcepts('MJ Canon', analyst, {}, stub);
             expect(proposals.map((p) => p.Name)).toEqual(['Deals domain']); // 'Quotes domain' already exists

@@ -7,6 +7,7 @@ import type {
 import { LogStatus } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { MJGraphEdgeEntity, MJGraphEntity } from '../generated/entity_subclasses';
+import type { CanonState, StaleMemberPolicy } from './canon-members/BaseCanonMemberAdapter';
 
 /**
  * Polymorphic reference to any entity record node in a semantic graph (`EntityName` + `RecordID`).
@@ -16,6 +17,23 @@ export interface GraphNodeRef {
     RecordID: string;
     EntityID?: string;
 }
+
+/**
+ * Strongly-typed value union for graph node snapshots and edge attribute bags.
+ */
+export type GraphSnapshotValue =
+    | string
+    | number
+    | boolean
+    | Date
+    | null
+    | undefined
+    | object;
+
+/**
+ * Strongly-typed key-value record for graph node snapshots and derived edge attribute bags.
+ */
+export type GraphSnapshotRecord = Record<string, GraphSnapshotValue>;
 
 /**
  * Resolved view of a semantic graph node with display label, icon, and description.
@@ -40,6 +58,15 @@ export interface GraphNodeView {
     ParentKey?: string | null;
     /** ID of the edge this node was reached through (`null` for a seed). */
     ViaEdgeID?: string | null;
+    /** Unified Canon membership state evaluated by the entity's `BaseCanonMemberAdapter`. */
+    CanonState?: CanonState;
+    /** Warning surfaced when `CanonState === 'Stale'` and effective D20 policy is `'Show With Warning'`. */
+    StaleWarning?: string;
+    /**
+     * Last approved `MJ: Record Changes` snapshot (`FullRecordJSON`, projected for the viewer's FLS)
+     * when `CanonState === 'Stale'` and effective D20 policy is `'Show With Warning'`.
+     */
+    ApprovedSnapshot?: GraphSnapshotRecord | null;
 }
 
 /**
@@ -91,6 +118,12 @@ export interface GraphTraversalOptions {
      * through a node some reader cannot see is never reached.
      */
     AudienceReaders?: readonly UserInfo[];
+    /**
+     * Decision D20 handling of `Stale` fingerprinted Canon members (`'Hide'` or `'Show With Warning'`).
+     * The graph's `StaleMemberPolicy` acts as a non-loosening ceiling: callers may tighten
+     * `'Show With Warning'` to `'Hide'`, never loosen `'Hide'` to `'Show With Warning'`.
+     */
+    StaleMemberPolicy?: StaleMemberPolicy;
 }
 
 /**
@@ -131,6 +164,8 @@ export interface GraphEdgeRequest {
      * or concepts uses only `Approved` ones unless this is `true`, and never `Rejected` ones.
      */
     IncludeProposed?: boolean;
+    /** Effective D20 stale-member policy resolved for this graph and caller (`'Hide'` by default). */
+    StaleMemberPolicy?: StaleMemberPolicy;
 }
 
 /**
@@ -168,6 +203,8 @@ export interface GraphProviderContext<TConfig = Record<string, unknown>> {
     /** The caller. Every data read runs as this user so entity permissions and row-level security apply. */
     User: UserInfo;
     Provider: GraphDataProvider;
+    /** Effective D20 stale-member policy resolved for this graph and caller (`'Hide'` by default). */
+    StaleMemberPolicy?: StaleMemberPolicy;
 }
 
 /** Default per-step row cap for data-scale providers (`MaxRowsPerStep` in their configuration). */

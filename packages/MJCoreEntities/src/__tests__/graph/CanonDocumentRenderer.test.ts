@@ -8,7 +8,7 @@
  * - Row-level security, field-level security, and AudienceReaders enforcement
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine } from '../../engines/CanonGraphEngine';
 import { GraphEngine, NeutralGraphNodeLabel } from '../../graph/GraphEngine';
 import {
@@ -22,11 +22,13 @@ import {
     type GraphPolicyNode,
 } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
-import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
 import {
     CanonMetadataRows,
     FakeGraphProvider,
     IDS,
+    MakeFakeApprovedQuery,
+    MakeFakeQueryDependencies,
+    MakeFakeQueryEntities,
     MakeUser,
     NODE,
     StandardEntitySpecs,
@@ -61,47 +63,54 @@ async function setup(
         'MJ: Graph Edges': [...base['MJ: Graph Edges'], ...(extra['MJ: Graph Edges'] ?? [])],
     };
     provider.Reset(rows, entityRules ? StandardEntitySpecs(entityRules) : StandardEntitySpecs());
-    await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
+    await GraphEngine.Instance.Config(true, user, provider);
 }
 
-function stubQueries(): void {
-    const makeQuery = (
-        id: string,
-        name: string,
-        categoryPath: string,
-        status: string,
-        canRunFor: (u: UserInfo) => boolean,
-    ): MJQueryEntityExtended =>
-        ({
-            ID: id,
-            Name: name,
-            CategoryPath: categoryPath,
-            Description: `Governed query ${name}`,
-            Status: status,
-            UserCanRun: (u: UserInfo) => ({ canRun: canRunFor(u), deniedEntities: [] }),
-        }) as unknown as MJQueryEntityExtended;
-
-    const all = [
-        makeQuery(IDS.QueryArAging, 'AR Aging', 'Finance/AR', 'Approved', () => true),
-        makeQuery(IDS.QueryBaseInvoices, 'Base Invoices', 'Finance', 'Approved', () => true),
-        makeQuery(IDS.QueryRestricted, 'Executive Revenue', 'Executive', 'Approved', (u) => u.ID !== 'u-intern'),
-    ];
+async function stubQueries(): Promise<void> {
+    const all = await Promise.all([
+        MakeFakeApprovedQuery({
+            ID: IDS.QueryArAging,
+            Name: 'AR Aging',
+            CategoryPath: 'Finance/AR',
+            Description: 'Governed query AR Aging',
+            Status: 'Approved',
+            CanRunFor: () => true,
+        }),
+        MakeFakeApprovedQuery({
+            ID: IDS.QueryBaseInvoices,
+            Name: 'Base Invoices',
+            CategoryPath: 'Finance',
+            Description: 'Governed query Base Invoices',
+            Status: 'Approved',
+            CanRunFor: () => true,
+        }),
+        MakeFakeApprovedQuery({
+            ID: IDS.QueryRestricted,
+            Name: 'Executive Revenue',
+            CategoryPath: 'Executive',
+            Description: 'Governed query Executive Revenue',
+            Status: 'Approved',
+            CanRunFor: (u) => u.ID !== 'u-intern',
+        }),
+    ]);
     vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(all);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => all.find((x) => x.ID === id));
-    vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue([
+    const fakeQueryEntities = await MakeFakeQueryEntities([
         { QueryID: IDS.QueryArAging, EntityID: IDS.Invoices, Entity: 'Invoices', AlternateBaseView: 'Open Invoices' },
         { QueryID: IDS.QueryBaseInvoices, EntityID: IDS.Invoices, Entity: 'Invoices', AlternateBaseView: null },
         { QueryID: IDS.QueryRestricted, EntityID: IDS.Accounts, Entity: 'Accounts', AlternateBaseView: null },
-    ] as unknown as typeof QueryEngine.Instance.QueryEntities);
-    vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue([
+    ]);
+    const fakeQueryDeps = await MakeFakeQueryDependencies([
         { QueryID: IDS.QueryArAging, DependsOnQueryID: IDS.QueryBaseInvoices, DependsOnQuery: 'Base Invoices', ReferencePath: 'Finance/Base Invoices' },
-    ] as unknown as typeof QueryEngine.Instance.QueryDependencies);
+    ]);
+    vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue(fakeQueryEntities);
+    vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue(fakeQueryDeps);
 }
 
 describe('CanonGraphEngine.RenderCanonDocument', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries();
+        await stubQueries();
     });
 
     it('renders full Canon Markdown with precedence rules, artifact → concept grounding, ABVs, and governed queries', async () => {
@@ -122,7 +131,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         });
 
         const doc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
 
         expect(doc).toContain('# Organizational Canon & Domain Knowledge (MJ Canon)');
@@ -155,7 +164,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
 
         const questionDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
             Question: 'What is our Open AR?',
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(questionDoc).toContain('### Open AR (Metric)');
         expect(questionDoc).not.toContain('### Recognized Revenue');
@@ -166,11 +175,11 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
             [NODE.Concept(IDS.ConceptOpenAr)],
             { Depth: 1, MaxNodes: 20 },
             analyst,
-            provider as unknown as IMetadataProvider,
+            provider,
         );
         const subgraphDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
             Subgraph: subgraph,
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(subgraphDoc).toContain('### Open AR (Metric)');
         expect(subgraphDoc).not.toContain('### Recognized Revenue');
@@ -193,7 +202,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
 
         // Default excludes Proposed concepts
         const defaultDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(defaultDoc).not.toContain('Proposed Churn');
 
@@ -202,7 +211,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
             IncludeProposed: true,
             ConceptTypes: ['Policy'],
             IncludeSpecifications: false,
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(proposedPolicyDoc).toContain('### Proposed Churn (Policy)');
         expect(proposedPolicyDoc).toContain('[Proposed]');
@@ -212,7 +221,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         // MaxChars truncates deterministically
         const truncated = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
             MaxChars: 80,
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(truncated).toContain('...[truncated to 80 chars]');
     });
@@ -239,7 +248,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         // - QueryRestricted is omitted (Intern cannot run it)
         const sharedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
             AudienceReaders: [intern],
-            Provider: provider as unknown as IMetadataProvider,
+            Provider: provider,
         });
         expect(sharedDoc).toContain('### Open AR');
         expect(sharedDoc).not.toContain('Executive Bonus Pool');
@@ -314,7 +323,7 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
             const doc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
                 IncludeProposed: true,
                 AudienceReaders: [intern],
-                Provider: provider as unknown as IMetadataProvider,
+                Provider: provider,
             });
 
             // Redacted concept keeps neutral label and strips Name, Description, Specification, Synonyms, AuthorityTier
