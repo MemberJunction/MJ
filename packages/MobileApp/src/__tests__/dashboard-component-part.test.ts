@@ -276,6 +276,80 @@ describe('Dashboard Component Part & Card Grid Compatibility (AC-MOB-1)', () => 
         expect(loaded?.DesktopOnlyCount).toBe(0);
     });
 
+    it('Card Grid placements lacking explicit type and component refs fall back to Custom/unknown and count toward DesktopOnlyCount', async () => {
+        const cardGridUnknownConfig = JSON.stringify({
+            layout: null,
+            layoutMode: 'card-grid',
+            cardGrid: {
+                columns: 12,
+                gapPx: 16,
+                globalLayout: {
+                    placements: [
+                        {
+                            placementId: 'opaque-legacy-panel',
+                            title: 'Legacy Custom Widget',
+                            config: { customFlag: true },
+                            colSpan: 6,
+                            rowSpan: 1,
+                            order: 0,
+                        },
+                        {
+                            placementId: 'implicit-query-panel',
+                            title: 'Pipeline Metrics',
+                            config: { queryId: 'q-pipeline-1' },
+                            colSpan: 6,
+                            rowSpan: 1,
+                            order: 1,
+                        },
+                        {
+                            placementId: 'component-panel',
+                            title: 'Valid Component',
+                            widgetRef: { componentName: 'SalesPulse' },
+                            colSpan: 6,
+                            rowSpan: 1,
+                            order: 2,
+                        },
+                    ],
+                },
+            },
+        });
+
+        const parsed = ParseDashboardConfig(cardGridUnknownConfig);
+        expect(parsed.LayoutMode).toBe('card-grid');
+        expect(parsed.Panels).toHaveLength(3);
+        expect(parsed.Panels[0]).toMatchObject({
+            PlacementId: 'opaque-legacy-panel',
+            TypeName: 'Custom',
+            Kind: 'unknown',
+            PartTypeID: '',
+        });
+        expect(parsed.Panels[1]).toMatchObject({
+            PlacementId: 'implicit-query-panel',
+            TypeName: 'Query',
+            Kind: 'query',
+            PartTypeID: QUERY_PART_TYPE_ID,
+        });
+        expect(parsed.Panels[2]).toMatchObject({
+            PlacementId: 'component-panel',
+            TypeName: 'Component',
+            Kind: 'component',
+            PartTypeID: COMPONENT_PART_TYPE_ID,
+        });
+
+        explorerState.dashboard = {
+            ID: 'dash-cardgrid-fallback',
+            Name: 'Mixed Card Grid Dashboard',
+            Description: 'Contains an unknown Card Grid panel',
+            UIConfigDetails: cardGridUnknownConfig,
+            Load: async () => true,
+        };
+
+        const loaded = await LoadDashboard('dash-cardgrid-fallback');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.Parts.map((p) => p.kind)).toEqual(['unknown', 'query', 'component']);
+        expect(loaded?.DesktopOnlyCount).toBe(1);
+    });
+
     it('DeriveWidgetSizeClass maps Card Grid spans to canonical WidgetSizeClass tokens', () => {
         expect(DeriveWidgetSizeClass(3, 1)).toBe('sm');
         expect(DeriveWidgetSizeClass(4, 1)).toBe('md');

@@ -509,6 +509,15 @@ function extractCardGridUserOverrides(raw: RuntimeValue): CardGridUserOverridesS
     return { placements };
 }
 
+function partTypeIdForKind(kind: MobileDashboardPartKind): string {
+    if (kind === 'component') return COMPONENT_PART_TYPE_ID;
+    if (kind === 'query') return QUERY_PART_TYPE_ID;
+    if (kind === 'artifact') return ARTIFACT_PART_TYPE_ID;
+    if (kind === 'view') return VIEW_PART_TYPE_ID;
+    if (kind === 'weburl') return WEB_URL_PART_TYPE_ID;
+    return '';
+}
+
 function parseCardGridPlacements(
     rawCardGrid: JsonObject,
     options: ParseDashboardConfigOptions,
@@ -563,10 +572,18 @@ function parseCardGridPlacements(
             mergedConfig['compiledWidgetClassName'] = widgetRef.compiledWidgetClassName.trim();
         }
 
-        const configType = typeof mergedConfig['type'] === 'string' ? mergedConfig['type'] : '';
+        const configType = typeof mergedConfig['type'] === 'string' ? mergedConfig['type'].trim() : '';
         const hasComponentRef =
             IsNonEmptyString(mergedConfig['componentName']) || IsNonEmptyString(mergedConfig['compiledWidgetClassName']);
-        const resolvedTypeName = configType || (hasComponentRef ? 'Component' : 'Component');
+        const resolvedTypeName =
+            configType
+            || (hasComponentRef
+                ? 'Component'
+                : IsNonEmptyString(mergedConfig['queryId'])
+                    ? 'Query'
+                    : IsNonEmptyString(mergedConfig['artifactId'])
+                        ? 'Artifact'
+                        : 'Custom');
         if (!configType) {
             mergedConfig['type'] = resolvedTypeName;
         }
@@ -587,7 +604,7 @@ function parseCardGridPlacements(
         entries.push({
             Id: placementId,
             Title: title,
-            PartTypeID: kind === 'component' ? COMPONENT_PART_TYPE_ID : '',
+            PartTypeID: partTypeIdForKind(kind),
             Kind: kind,
             TypeName: resolvedTypeName,
             Config: mergedConfig,
