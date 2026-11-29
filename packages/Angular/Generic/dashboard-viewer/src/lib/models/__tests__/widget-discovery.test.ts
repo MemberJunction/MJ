@@ -202,4 +202,41 @@ describe('DiscoverPluggableWidgets', () => {
         expect(tsxMeta.Language).toBe('tsx');
         expect(jsxMeta.Language).toBe('jsx');
     });
+
+    it('extracts strongly typed ComponentProperty descriptors from MJ: Components Specification JSON', async () => {
+        const provider = CreateFakeProvider({
+            runViewResults: () => [
+                {
+                    ID: 'comp-with-props',
+                    Name: 'MetricsTicker',
+                    Namespace: 'analytics',
+                    Version: '1.0.0',
+                    VersionSequence: 1,
+                    Title: 'Metrics Ticker',
+                    Type: 'Widget',
+                    Status: 'Published',
+                    ApprovalStatus: 'Approved',
+                    Specification: JSON.stringify({
+                        name: 'MetricsTicker',
+                        namespace: 'analytics',
+                        version: '1.0.0',
+                        title: 'Metrics Ticker',
+                        language: 'tsx',
+                        properties: [
+                            { name: 'limit', type: 'number', description: 'Row limit', required: true, defaultValue: 10 },
+                            { name: '', type: 'string' },
+                        ],
+                    }),
+                },
+            ],
+        });
+
+        const widgets = await DiscoverPluggableWidgets(provider, 'home', {
+            BaseClass: TestWidgetDiscoveryBase,
+        });
+        const discovered = widgets.find(w => w.WidgetId === 'analytics/MetricsTicker');
+        expect(discovered?.Properties).toEqual([
+            { name: 'limit', type: 'number', description: 'Row limit', required: true, defaultValue: 10 },
+        ]);
+    });
 });

@@ -6,6 +6,7 @@ import {
     ComponentSpec,
     IsJsonObject,
     JsonObject,
+    JsonValue,
     MAX_WIDGET_SETTINGS_PAYLOAD_BYTES,
     WidgetSettingsSchema,
     WidgetSizeClass,
@@ -362,7 +363,7 @@ function readOptionalString(obj: JsonObject, key: string): string | null {
     return trimmed ? trimmed : null;
 }
 
-function extractSpecProperties(rawProps: unknown): ComponentProperty[] | undefined {
+function extractSpecProperties(rawProps: JsonValue | undefined): ComponentProperty[] | undefined {
     if (!Array.isArray(rawProps)) return undefined;
     const props: ComponentProperty[] = [];
     for (const item of rawProps) {
