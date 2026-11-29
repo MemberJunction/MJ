@@ -409,6 +409,12 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 Assert(!docA.includes(`Spec Beta ${suffix}`), 'RenderCanonDocument(Graph A) must NOT leak Graph B spec');
                 AssertEqual(await CanonGraphEngine.Instance.RenderCanonDocument(ctx.User, { GraphName: graphInactive.Name }), '', 'RenderCanonDocument(inactive) must return empty string');
 
+                const canonCtxA = await CanonGraphEngine.Instance.CanonContext(sharedName, { GraphName: graphA.Name, Depth: 1 }, ctx.User, ctx.Provider);
+                Assert(canonCtxA.Nodes.some((n) => UUIDsEqual(n.RecordID, queryA.ID)), 'CanonContext(Graph A) must include Query A');
+                Assert(!canonCtxA.Nodes.some((n) => UUIDsEqual(n.RecordID, queryB.ID)), 'CanonContext(Graph A) must NOT leak Query B');
+                const canonCtxInactive = await CanonGraphEngine.Instance.CanonContext(sharedName, { GraphName: graphInactive.Name, Depth: 1 }, ctx.User, ctx.Provider);
+                AssertEqual(canonCtxInactive.Nodes.length, 0, 'CanonContext(inactive) must fail closed with 0 nodes');
+
                 const expansion = CanonGraphEngine.Instance.AsExpansionService();
                 const seeds = await expansion.ResolveSeeds(sharedName, [graphA.Name, graphB.Name], ctx.User);
                 const seedA = seeds.find((s) => UUIDsEqual(s.RecordID, conceptA.ID));
