@@ -268,15 +268,43 @@ export function HasTaintedConversationContent(messages: ReadonlyArray<{ role: st
 }
 
 /**
+ * Validates that the authoritative resolved `(AgentID, UserID, CompanyID)` actually satisfies
+ * the model-requested `scopeLevel` (#37). Prevents a model from widening a note or example to
+ * all-null global scope by requesting `company`, `agent`, or `user` when the authoritative origin
+ * does not supply that scope dimension.
+ */
+export function HasRequiredAuthoritativeScope(
+    scopeLevel: string | undefined,
+    scope: { AgentID: string | null; UserID: string | null; CompanyID: string | null }
+): boolean {
+    const normalized = (scopeLevel || 'user').trim().toLowerCase();
+    if (normalized === 'user') {
+        return scope.UserID != null;
+    }
+    if (normalized === 'company') {
+        return scope.CompanyID != null;
+    }
+    if (normalized === 'agent') {
+        return scope.AgentID != null;
+    }
+    if (normalized === 'global') {
+        return true;
+    }
+    return false;
+}
+
+/**
  * Applies the §2.4 in-flight write rules to Memory Manager note extraction:
  * 1. Any note mined from a tainted run or tainted conversation lands in `Pending` with a 7-day TTL.
- * 2. Any global `Constraint` (`scopeLevel === 'global'` or both `userId` and `companyId` null)
- *    lands in `Pending` with a 7-day TTL so it never bypasses human approval.
+ * 2. Any global `Constraint` — or any all-null global extraction (`agentId`, `userId`, `companyId`
+ *    all null) — lands in `Pending` with a 7-day TTL so it never lands `Active` globally without
+ *    human approval.
  * 3. Clean, scoped non-global-Constraint extractions proceed to `Active`.
  */
 export function DetermineExtractedNotePersistence(args: {
     type: MJAIAgentNoteEntity['Type'];
-    scopeLevel: 'global' | 'company' | 'user';
+    scopeLevel: 'global' | 'company' | 'user' | 'agent';
+    agentId?: string | null;
     userId: string | null;
     companyId: string | null;
     isTainted: boolean;
@@ -301,6 +329,19 @@ export function DetermineExtractedNotePersistence(args: {
             Status: 'Pending',
             ExpiresAt: pendingExpiresAt,
             ReasonComment: 'Global Constraint extracted by Memory Manager: held as Pending for human approval.',
+        };
+    }
+
+    const isAllNullGlobal =
+        args.scopeLevel === 'global' &&
+        (args.agentId ?? null) == null &&
+        args.userId == null &&
+        args.companyId == null;
+    if (isAllNullGlobal) {
+        return {
+            Status: 'Pending',
+            ExpiresAt: pendingExpiresAt,
+            ReasonComment: 'Unscoped global note extracted by Memory Manager: held as Pending for human approval.',
         };
     }
 

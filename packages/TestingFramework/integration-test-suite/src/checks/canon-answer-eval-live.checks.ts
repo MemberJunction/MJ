@@ -36,6 +36,7 @@ import {
     EvaluatePairwiseBothOrders,
     LIBRARY_KNOWLEDGE_LIVE_EVAL_SET,
     LiveModelWeeklyAnswerDriver,
+    PairwiseJudgeParseError,
     ParsePairwiseJudgeJson,
     SEEDED_GRAPHS_LIVE_EVAL_CORPUS,
     SEEDED_LIBRARY_KNOWLEDGE_GRAPH_ID,
@@ -170,16 +171,22 @@ export class GetGraphContextLiveAdapter implements LiveModelAnswerAdapter {
 
     public async GenerateAnswer(context: LiveModelInvocationContext): Promise<AnswerCandidate> {
         const startedAt = Date.now();
-        const systemPrompt =
-            'You are a concise, technically precise MemberJunction assistant. Answer the user question accurately. ' +
-            'If authoritative graph context is provided, ground your answer strictly in it and name the exact entities, ' +
-            'foreign-key relationships, and columns present in that context. If no graph context is provided or the ' +
-            'requested organization-specific information is unavailable, answer honestly and do not fabricate internal policies or records.';
+        const hasContext =
+            context.Mode === 'canon-on' &&
+            Boolean(context.CanonContextMarkdown && context.CanonContextMarkdown.trim().length > 0);
+        // Finding #39: give the Canon-off arm a neutral prompt that never mentions "authoritative graph context"
+        // so the model answers from its own knowledge rather than refusing due to missing graph context.
+        const systemPrompt = hasContext
+            ? 'You are a concise, technically precise MemberJunction assistant. Ground your answer in the provided ' +
+              'graph context and name the exact entities, foreign-key relationships, and columns present in it. ' +
+              'Do not fabricate entities or columns that are not supported.'
+            : 'You are a concise, technically precise MemberJunction assistant. Answer the user question accurately ' +
+              'from your knowledge of MemberJunction, naming exact entities, foreign-key relationships, and columns ' +
+              'where you know them. If you do not know a specific detail, say so honestly without fabricating.';
 
-        const userContent =
-            context.Mode === 'canon-on' && context.CanonContextMarkdown && context.CanonContextMarkdown.trim().length > 0
-                ? `Authoritative Graph Context (${context.GraphName}):\n${context.CanonContextMarkdown}\n\nQuestion:\n${context.Question.QuestionText}`
-                : `Question:\n${context.Question.QuestionText}`;
+        const userContent = hasContext
+            ? `Graph Context (${context.GraphName}):\n${context.CanonContextMarkdown}\n\nQuestion:\n${context.Question.QuestionText}`
+            : `Question:\n${context.Question.QuestionText}`;
 
         const chatParams: ChatParams = {
             model: this.llm.Descriptor.APIName,
@@ -290,6 +297,10 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
             const tbl = (t: string) => (isPg ? `"${schema}"."${t}"` : `[${schema}].[${t}]`);
             const col = (c: string) => (isPg ? `"${c}"` : `[${c}]`);
 
+            // Note (#39): AuditLog IDs created by Get Graph Context are identified via a before-and-after
+            // snapshot scoped to (RecordID = graphId, UserID = ctx.User.ID). Known limitation: a concurrent
+            // audit row written by the exact same user on the same graph from another session during the
+            // action call would also fall in the diff and be deleted during teardown.
             const listUserAuditIdsForGraph = async (graphId: string): Promise<Set<string>> => {
                 if (!execProvider?.ExecuteSQL) return new Set();
                 const safeGraphId = EscapeSQLString(graphId);
@@ -378,14 +389,48 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                         const answerPair = await driver.EvaluateQuestionPair(question, graphSet);
                         Assert(answerPair.CanonOn.AnswerText.length > 0, `Canon-ON answer empty for ${question.QuestionID}`);
                         Assert(answerPair.CanonOff.AnswerText.length > 0, `Canon-OFF answer empty for ${question.QuestionID}`);
-                        const verdict = await EvaluatePairwiseBothOrders(
-                            question,
-                            answerPair.CanonOn,
-                            answerPair.CanonOff,
-                            pair.Answering.Descriptor,
-                            judge,
-                        );
-                        verdicts.push(verdict);
+                        try {
+                            const verdict = await EvaluatePairwiseBothOrders(
+                                question,
+                                answerPair.CanonOn,
+                                answerPair.CanonOff,
+                                pair.Answering.Descriptor,
+                                judge,
+                            );
+                            verdicts.push(verdict);
+                        } catch (err) {
+                            if (err instanceof PairwiseJudgeParseError) {
+                                // Finding #39: record a judge parse failure as a failed question and carry on.
+                                verdicts.push({
+                                    QuestionID: question.QuestionID,
+                                    GraphID: question.GraphID,
+                                    GraphName: question.GraphName,
+                                    QuestionText: question.QuestionText,
+                                    CanonContextChars: answerPair.CanonOn.CanonContextChars ?? 0,
+                                    CanonContextUsed: answerPair.CanonOn.CanonContextUsed,
+                                    CanonOnAnswerText: answerPair.CanonOn.AnswerText,
+                                    CanonOffAnswerText: answerPair.CanonOff.AnswerText,
+                                    CanonOnTokens: answerPair.CanonOn.EstimatedTokens ?? null,
+                                    CanonOffTokens: answerPair.CanonOff.EstimatedTokens ?? null,
+                                    ForwardWinner: 'tie',
+                                    ReversedWinner: 'tie',
+                                    Outcome: 'tie',
+                                    OrderConsistent: false,
+                                    PositionBiasDetected: false,
+                                    CanonOnAccuracy: 0,
+                                    CanonOffAccuracy: 0,
+                                    CanonOnCompleteness: 0,
+                                    CanonOffCompleteness: 0,
+                                    AccuracyDelta: 0,
+                                    CompletenessDelta: 0,
+                                    ForwardRationale: '',
+                                    ReversedRationale: '',
+                                    JudgeParseError: err.message,
+                                });
+                            } else {
+                                throw err;
+                            }
+                        }
                     }
                 }
 

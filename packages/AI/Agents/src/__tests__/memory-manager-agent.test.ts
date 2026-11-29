@@ -1179,5 +1179,141 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
             expect(savedExamples).toHaveLength(1);
             expect(savedExamples[0].Status).toBe('Pending');
         });
+
+        it('skips notes and examples when requested scopeLevel (agent, company, or user) cannot be filled from authoritative origin (#37)', async () => {
+            const loadedConvNoRunWithOwner = '10101010-2020-4030-8040-505050505050';
+            const loadedConvNoRunNoOwner = '20202020-3030-4040-8050-606060606060';
+            const loadedRunNoCompanyOrUser = '30303030-4040-4050-8060-707070707070';
+            const realUserId = '22222222-2222-4222-8222-222222222222';
+            const realAgentId = '11111111-1111-4111-8111-111111111111';
+
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+                if (params.EntityName === 'MJ: AI Agent Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                AgentID: realAgentId,
+                                CompanyID: null,
+                                UserID: null,
+                                PrimaryScopeEntityID: null,
+                                PrimaryScopeRecordID: null,
+                                SecondaryScopes: null,
+                                FinalPayload: null,
+                                Data: null,
+                            },
+                        ],
+                    } as never;
+                }
+                return { Success: true, Results: [] } as never;
+            });
+
+            const savedNotes: MJAIAgentNoteEntity[] = [];
+            const savedExamples: MJAIAgentExampleEntity[] = [];
+            agent.mockProvider = {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Examples') {
+                        const ex = new MJAIAgentExampleEntity(EXAMPLE_ENTITY_INFO);
+                        ex.ID = `ex-scope-${savedExamples.length + 1}`;
+                        ex.Save = vi.fn(async () => {
+                            savedExamples.push(ex);
+                            return true;
+                        });
+                        return ex;
+                    }
+                    const n = makeNote(`note-scope-${savedNotes.length + 1}`);
+                    n.Save = vi.fn(async () => {
+                        savedNotes.push(n);
+                        return true;
+                    });
+                    return n;
+                }),
+            };
+
+            const authOpts = {
+                loadedConversations: new Map([
+                    [loadedConvNoRunWithOwner, { conversationId: loadedConvNoRunWithOwner, userId: realUserId, agentRunId: null }],
+                    [loadedConvNoRunNoOwner, { conversationId: loadedConvNoRunNoOwner, userId: null, agentRunId: null }],
+                ]),
+                allowedRunIds: new Set([loadedRunNoCompanyOrUser]),
+            };
+
+            // Case 1: scopeLevel = 'agent' on a conversation with no linked run (no AgentID) -> 0 notes saved
+            const agentCount = await agent.InvokeCreateNoteRecords(
+                [
+                    {
+                        type: 'Preference',
+                        content: 'Model asked for agent scope without a linked run',
+                        confidence: 95,
+                        sourceConversationId: loadedConvNoRunWithOwner,
+                        scopeLevel: 'agent' as 'user',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+            expect(agentCount).toBe(0);
+            expect(savedNotes).toHaveLength(0);
+
+            // Case 2: scopeLevel = 'company' on a conversation with no linked run (no CompanyID) -> 0 notes saved
+            const companyCount = await agent.InvokeCreateNoteRecords(
+                [
+                    {
+                        type: 'Context',
+                        content: 'Model asked for company scope without a linked run',
+                        confidence: 95,
+                        sourceConversationId: loadedConvNoRunWithOwner,
+                        scopeLevel: 'company',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+            expect(companyCount).toBe(0);
+            expect(savedNotes).toHaveLength(0);
+
+            // Case 3: scopeLevel = 'user' on a conversation with no owner (no UserID) -> 0 notes saved
+            const userCount = await agent.InvokeCreateNoteRecords(
+                [
+                    {
+                        type: 'Preference',
+                        content: 'Model asked for user scope on an ownerless conversation',
+                        confidence: 95,
+                        sourceConversationId: loadedConvNoRunNoOwner,
+                        scopeLevel: 'user',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+            expect(userCount).toBe(0);
+            expect(savedNotes).toHaveLength(0);
+
+            // Example path follows the same rule: company without CompanyID and user without UserID -> 0 examples saved
+            const exCount = await agent.InvokeCreateExampleRecords(
+                [
+                    {
+                        exampleInput: 'Company example without CompanyID',
+                        exampleOutput: 'Must be skipped',
+                        successScore: 95,
+                        agentId: realAgentId,
+                        sourceAgentRunId: loadedRunNoCompanyOrUser,
+                        scopeLevel: 'company',
+                    },
+                    {
+                        exampleInput: 'User example without UserID',
+                        exampleOutput: 'Must be skipped',
+                        successScore: 95,
+                        agentId: realAgentId,
+                        sourceAgentRunId: loadedRunNoCompanyOrUser,
+                        scopeLevel: 'user',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+            expect(exCount).toBe(0);
+            expect(savedExamples).toHaveLength(0);
+        });
     });
 });

@@ -25,7 +25,7 @@ export const REAL_DOCS_GOLD_CORPUS: RealPipelineGoldCorpus = {
             '10 real MJ repository guides under guides/*.md across 5 domains (2 docs/domain). ' +
             'Edges follow MJ contract direction (artifact -> concept for Describes/Defines/Measures/Implements; ' +
             'policy/concept -> target for Governs; undirected for RelatedTo). ' +
-            'Spot-check sample of 3 documents (real-doc-01, real-doc-04, real-doc-07) included in PR #7002 READY FOR REVIEW post.',
+            'Spot-check sample of 3 documents (real-doc-01, real-doc-04, real-doc-07) committed alongside this corpus in REAL_DOCS_GOLD_SPOT_CHECK.md.',
     },
     GlobalSameAsLinks: [
         { LeftName: 'Row-Level Security', RightName: 'RLS', Reason: 'Standard security abbreviation across MJ guides' },

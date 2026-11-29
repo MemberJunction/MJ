@@ -76,6 +76,7 @@ export interface BothOrderPairwiseVerdict {
     readonly CompletenessDelta: number;
     readonly ForwardRationale: string;
     readonly ReversedRationale: string;
+    readonly JudgeParseError?: string;
 }
 
 /** Records a seeded graph that has no indexed content yet (no baseline possible). */
@@ -99,6 +100,7 @@ export interface LiveGraphEvalSummary {
     readonly TieCount: number;
     readonly OrderConsistentCount: number;
     readonly PositionBiasCount: number;
+    readonly JudgeParseErrorCount?: number;
     readonly CanonOnMeanAccuracy: number;
     readonly CanonOffMeanAccuracy: number;
     readonly CanonOnMeanCompleteness: number;
@@ -127,6 +129,7 @@ export interface LiveModelAnswerEvalBaselineSnapshot {
         readonly TieCount: number;
         readonly OrderConsistentCount: number;
         readonly PositionBiasCount: number;
+        readonly JudgeParseErrorCount?: number;
         readonly CanonOnMeanAccuracy: number;
         readonly CanonOffMeanAccuracy: number;
         readonly CanonOnMeanCompleteness: number;
@@ -430,6 +433,7 @@ export function BuildLiveModelBaselineSnapshot(params: {
             TieCount: overall.TieCount,
             OrderConsistentCount: overall.OrderConsistentCount,
             PositionBiasCount: overall.PositionBiasCount,
+            ...(overall.JudgeParseErrorCount ? { JudgeParseErrorCount: overall.JudgeParseErrorCount } : {}),
             CanonOnMeanAccuracy: overall.CanonOnMeanAccuracy,
             CanonOffMeanAccuracy: overall.CanonOffMeanAccuracy,
             CanonOnMeanCompleteness: overall.CanonOnMeanCompleteness,
@@ -479,6 +483,7 @@ function summarizeVerdicts(
     let ties = 0;
     let consistent = 0;
     let biasCount = 0;
+    let parseErrors = 0;
     let onAcc = 0;
     let offAcc = 0;
     let onComp = 0;
@@ -486,6 +491,10 @@ function summarizeVerdicts(
 
     for (const v of verdicts) {
         if (v.CanonContextUsed) contextMatched++;
+        if (v.JudgeParseError) {
+            parseErrors++;
+            continue;
+        }
         if (v.Outcome === 'canon-win') wins++;
         else if (v.Outcome === 'canon-loss') losses++;
         else ties++;
@@ -497,10 +506,11 @@ function summarizeVerdicts(
         offComp += v.CanonOffCompleteness;
     }
 
-    const canonOnMeanAcc = RoundEvalMetric(onAcc / count);
-    const canonOffMeanAcc = RoundEvalMetric(offAcc / count);
-    const canonOnMeanComp = RoundEvalMetric(onComp / count);
-    const canonOffMeanComp = RoundEvalMetric(offComp / count);
+    const scoredCount = Math.max(1, count - parseErrors);
+    const canonOnMeanAcc = RoundEvalMetric(onAcc / scoredCount);
+    const canonOffMeanAcc = RoundEvalMetric(offAcc / scoredCount);
+    const canonOnMeanComp = RoundEvalMetric(onComp / scoredCount);
+    const canonOffMeanComp = RoundEvalMetric(offComp / scoredCount);
 
     return {
         GraphID: graphId,
@@ -513,6 +523,7 @@ function summarizeVerdicts(
         TieCount: ties,
         OrderConsistentCount: consistent,
         PositionBiasCount: biasCount,
+        ...(parseErrors > 0 ? { JudgeParseErrorCount: parseErrors } : {}),
         CanonOnMeanAccuracy: canonOnMeanAcc,
         CanonOffMeanAccuracy: canonOffMeanAcc,
         CanonOnMeanCompleteness: canonOnMeanComp,

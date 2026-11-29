@@ -216,6 +216,11 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         this.CodeApprovedAt = stored?.CodeApprovedAt ? new Date(stored.CodeApprovedAt) : null;
     }
 
+    /** Page size for newest-first `MJ: Record Changes` scans during self-approval verification (balances round-trips vs payload size). */
+    private static readonly AUTHORSHIP_HISTORY_PAGE_SIZE = 50;
+    /** Maximum pages scanned (500 newest rows) before failing closed so unbounded metadata churn cannot stall saves. */
+    private static readonly MAX_AUTHORSHIP_HISTORY_PAGES = 10;
+
     /**
      * Reads the UserID of the most recent `MJ: Record Changes` entry that created this action or
      * modified any executable/security-relevant field (`Code`, `UserPrompt`, `Type`,
@@ -225,6 +230,10 @@ export class MJActionEntityServer extends MJActionEntityExtended {
      * Paginates newest-first up to `MAX_AUTHORSHIP_HISTORY_PAGES * AUTHORSHIP_HISTORY_PAGE_SIZE`
      * (500 rows) and fails closed: throws on query failure, empty history (e.g., change tracking off),
      * missing/null `UserID`, or when the bounded window ends without locating a code-bearing change (#33).
+     *
+     * Note: offset paging (`StartRow`) over `ChangedAt DESC` can shift by a row if a concurrent edit
+     * lands mid-scan; in the worst case a missed code-bearing row exhausts the window and fails closed
+     * (refusing approval), so concurrent edits can never weaken self-approval enforcement.
      */
     private async readLastCodeAuthorUserId(): Promise<string> {
         if (!this.ID) {
@@ -246,8 +255,8 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             ? `EntityID='${EscapeSQLString(this.EntityInfo.ID)}' AND ${recordFilter}`
             : recordFilter;
 
-        const pageSize = 50;
-        const maxPages = 10; // Stated bound: inspect up to 500 newest Record Change rows
+        const pageSize = MJActionEntityServer.AUTHORSHIP_HISTORY_PAGE_SIZE;
+        const maxPages = MJActionEntityServer.MAX_AUTHORSHIP_HISTORY_PAGES;
         const codeRelevantFields = new Set(['code', 'userprompt', 'type', 'runtimeactionconfiguration']);
         let totalInspected = 0;
 
