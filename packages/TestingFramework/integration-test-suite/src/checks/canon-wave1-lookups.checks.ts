@@ -588,6 +588,13 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 const ctxUnknown = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: `NoSuchGraph_${suffix}` }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider);
                 AssertEqual(ctxUnknown.ResultCode, 'GRAPH_NOT_FOUND', 'Get Graph Context must fail closed with GRAPH_NOT_FOUND');
 
+                for (const blankName of ['', '   ']) {
+                    const ctxBlank = await runCoreAction('Get Graph Context', [{ Name: 'GraphName', Value: blankName }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider);
+                    AssertEqual(ctxBlank.ResultCode, 'GRAPH_NOT_FOUND', `Get Graph Context(GraphName=${JSON.stringify(blankName)}) must fail closed with GRAPH_NOT_FOUND`);
+                }
+                const ctxEmptyNames = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [] }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider);
+                AssertEqual(ctxEmptyNames.ResultCode, 'GRAPH_NOT_FOUND', 'Get Graph Context(empty GraphNames) must fail closed with GRAPH_NOT_FOUND');
+
                 // 2. Find Graph Path scoped by GraphName and GraphNames
                 const pathB = await runCoreAction(
                     'Find Graph Path',
@@ -635,6 +642,39 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                         `Find Graph Path(${mixedNames.join(', ')}) must fail closed with GRAPH_NOT_FOUND regardless of ordering`,
                     );
                 }
+
+                for (const blankName of ['', '   ']) {
+                    const blankPath = await runCoreAction(
+                        'Find Graph Path',
+                        [
+                            { Name: 'GraphName', Value: blankName },
+                            { Name: 'From', Value: sharedName },
+                            { Name: 'To', Value: { EntityName: 'MJ: Queries', RecordID: queryB.ID } },
+                        ],
+                        ctx.User,
+                        ctx.Provider,
+                    );
+                    AssertEqual(
+                        blankPath.ResultCode,
+                        'GRAPH_NOT_FOUND',
+                        `Find Graph Path(GraphName=${JSON.stringify(blankName)}) must fail closed with GRAPH_NOT_FOUND`,
+                    );
+                }
+                const emptyNamesPath = await runCoreAction(
+                    'Find Graph Path',
+                    [
+                        { Name: 'GraphNames', Value: [] },
+                        { Name: 'From', Value: sharedName },
+                        { Name: 'To', Value: { EntityName: 'MJ: Queries', RecordID: queryB.ID } },
+                    ],
+                    ctx.User,
+                    ctx.Provider,
+                );
+                AssertEqual(
+                    emptyNamesPath.ResultCode,
+                    'GRAPH_NOT_FOUND',
+                    'Find Graph Path(empty GraphNames) must fail closed with GRAPH_NOT_FOUND',
+                );
 
                 // 3. Get Entity Details scoped by GraphName / GraphNames
                 const detA = await runCoreAction(
