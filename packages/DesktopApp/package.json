@@ -1,0 +1,42 @@
+{
+  "name": "@memberjunction/desktop-app",
+  "version": "6.3.0-edge.2",
+  "private": true,
+  "license": "BUSL-1.1",
+  "type": "module",
+  "description": "MemberJunction Native Desktop Electron Shell (Windows, macOS & Linux)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "src/renderer/desktop-preview.html"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@memberjunction/global": "6.3.0-edge.2",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.2",
+    "@memberjunction/react-runtime": "6.3.0-edge.2",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "typescript": "~5.9.0",
+    "vitest": "^4.0.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}
