@@ -14103,6 +14103,7 @@ CREATE VIEW [${flyway:defaultSchema}].[vwAIAgentLearningCycleProposalSources]
 AS
 SELECT
     a.*,
+    MJAIAgentLearningCycleProposal_ProposalID.[Title] AS [Proposal],
     MJAIAgentNote_SourceNoteID.[Type] AS [SourceNote],
     MJAIAgentRun_SourceAgentRunID.[RunName] AS [SourceAgentRun],
     MJConversationDetail_SourceConversationDetailID.[ExternalID] AS [SourceConversationDetail],
@@ -14110,6 +14111,10 @@ SELECT
     MJEntity_SourceEntityID.[Name] AS [SourceEntity]
 FROM
     [${flyway:defaultSchema}].[AIAgentLearningCycleProposalSource] AS a
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] AS MJAIAgentLearningCycleProposal_ProposalID
+  ON
+    [a].[ProposalID] = MJAIAgentLearningCycleProposal_ProposalID.[ID]
 LEFT OUTER JOIN
     [${flyway:defaultSchema}].[AIAgentNote] AS MJAIAgentNote_SourceNoteID
   ON
@@ -14791,11 +14796,12 @@ CREATE VIEW [${flyway:defaultSchema}].[vwAIAgentLearningCycleProposals]
 AS
 SELECT
     a.*,
-    MJAIAgentLearningCycle_LearningCycleID.[Agent] AS [LearningCycle],
+    MJAIAgentLearningCycle_LearningCycleID.[CycleType] AS [LearningCycle],
     MJAIAgent_TargetAgentID.[Name] AS [TargetAgent],
     MJCompany_CompanyID.[Name] AS [Company],
     MJUser_UserID.[Name] AS [User],
     MJEntity_PrimaryScopeEntityID.[Name] AS [PrimaryScopeEntity],
+    MJAIAgentLearningCycleProposal_SupersedesProposalID.[Title] AS [SupersedesProposal],
     MJAIModel_ProposingModelID.[Name] AS [ProposingModel],
     MJAIModel_AIReviewerModelID.[Name] AS [AIReviewerModel],
     MJAIAgentNote_AppliedNoteID.[Type] AS [AppliedNote],
@@ -14805,7 +14811,7 @@ SELECT
 FROM
     [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] AS a
 LEFT OUTER JOIN
-    [${flyway:defaultSchema}].[vwAIAgentLearningCycles] AS MJAIAgentLearningCycle_LearningCycleID
+    [${flyway:defaultSchema}].[AIAgentLearningCycle] AS MJAIAgentLearningCycle_LearningCycleID
   ON
     [a].[LearningCycleID] = MJAIAgentLearningCycle_LearningCycleID.[ID]
 LEFT OUTER JOIN
@@ -14824,6 +14830,10 @@ LEFT OUTER JOIN
     [${flyway:defaultSchema}].[Entity] AS MJEntity_PrimaryScopeEntityID
   ON
     [a].[PrimaryScopeEntityID] = MJEntity_PrimaryScopeEntityID.[ID]
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] AS MJAIAgentLearningCycleProposal_SupersedesProposalID
+  ON
+    [a].[SupersedesProposalID] = MJAIAgentLearningCycleProposal_SupersedesProposalID.[ID]
 LEFT OUTER JOIN
     [${flyway:defaultSchema}].[AIModel] AS MJAIModel_ProposingModelID
   ON
@@ -16675,7 +16685,8 @@ SELECT
     MJAIModel_EmbeddingModelID.[Name] AS [EmbeddingModel],
     MJEntity_PrimaryScopeEntityID.[Name] AS [PrimaryScopeEntity],
     MJAIAgentNote_ConsolidatedIntoNoteID.[Type] AS [ConsolidatedIntoNote],
-    MJUser_CanonApprovedByUserID.[Name] AS [CanonApprovedByUser]
+    MJUser_CanonApprovedByUserID.[Name] AS [CanonApprovedByUser],
+    MJAIAgentLearningCycleProposal_OriginProposalID.[Title] AS [OriginProposal]
 FROM
     [${flyway:defaultSchema}].[AIAgentNote] AS a
 LEFT OUTER JOIN
@@ -16722,6 +16733,10 @@ LEFT OUTER JOIN
     [${flyway:defaultSchema}].[User] AS MJUser_CanonApprovedByUserID
   ON
     [a].[CanonApprovedByUserID] = MJUser_CanonApprovedByUserID.[ID]
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] AS MJAIAgentLearningCycleProposal_OriginProposalID
+  ON
+    [a].[OriginProposalID] = MJAIAgentLearningCycleProposal_OriginProposalID.[ID]
 GO
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentNotes] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentNotes] FROM [cdp_Integration]
@@ -17200,6 +17215,11 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentNote] TO [cdp_Develop
 /* SQL text to update entity field related entity name field map for entity field ID F46E1620-8904-4F10-B0A8-A4D33CB8A4A1 */
 EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='F46E1620-8904-4F10-B0A8-A4D33CB8A4A1', @RelatedEntityNameFieldMap='CanonApprovedByUser';
 
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='DD61A89C-DDD0-4B14-B4BF-EE99E930AC91', @RelatedEntityNameFieldMap='Proposal';
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='94F979CD-39ED-4F2F-BA70-A96F4515E1DD', @RelatedEntityNameFieldMap='SupersedesProposal';
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='9CDB0F60-4E1B-4EF7-B98F-DCE2C64DE4F7', @RelatedEntityNameFieldMap='OriginProposal';
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='650CC330-EF9A-4CB5-B0EB-17DCC62EB7DF', @RelatedEntityNameFieldMap='OriginProposal';
+
 /* Index for Foreign Keys for AISkill */
 -----------------------------------------------------------------
 -- SQL Code Generation
@@ -17309,7 +17329,8 @@ AS
 SELECT
     a.*,
     MJUser_CreatedByUserID.[Name] AS [CreatedByUser],
-    MJUser_CanonApprovedByUserID.[Name] AS [CanonApprovedByUser]
+    MJUser_CanonApprovedByUserID.[Name] AS [CanonApprovedByUser],
+    MJAIAgentLearningCycleProposal_OriginProposalID.[Title] AS [OriginProposal]
 FROM
     [${flyway:defaultSchema}].[AISkill] AS a
 LEFT OUTER JOIN
@@ -17320,6 +17341,10 @@ LEFT OUTER JOIN
     [${flyway:defaultSchema}].[User] AS MJUser_CanonApprovedByUserID
   ON
     [a].[CanonApprovedByUserID] = MJUser_CanonApprovedByUserID.[ID]
+LEFT OUTER JOIN
+    [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] AS MJAIAgentLearningCycleProposal_OriginProposalID
+  ON
+    [a].[OriginProposalID] = MJAIAgentLearningCycleProposal_OriginProposalID.[ID]
 GO
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAISkills] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAISkills] FROM [cdp_Integration]
@@ -27426,6 +27451,30 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
          )
       END;
 
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4011-7d2a-4c31-9e14-8a42b9e01001' OR (EntityID = '4BA18310-1720-4557-B417-73B4692E76D7' AND Name = 'Proposal')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
+         VALUES ('c10b4011-7d2a-4c31-9e14-8a42b9e01001', '4BA18310-1720-4557-B417-73B4692E76D7', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '4BA18310-1720-4557-B417-73B4692E76D7'), 'Proposal', 'Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4012-7d2a-4c31-9e14-8a42b9e01002' OR (EntityID = 'F967CB64-3229-46C8-93BB-C46296A199EF' AND Name = 'SupersedesProposal')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
+         VALUES ('c10b4012-7d2a-4c31-9e14-8a42b9e01002', 'F967CB64-3229-46C8-93BB-C46296A199EF', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F967CB64-3229-46C8-93BB-C46296A199EF'), 'SupersedesProposal', 'Supersedes Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4013-7d2a-4c31-9e14-8a42b9e01003' OR (EntityID = 'A24EF5EC-D32C-4A53-85A9-364E322451E6' AND Name = 'OriginProposal')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
+         VALUES ('c10b4013-7d2a-4c31-9e14-8a42b9e01003', 'A24EF5EC-D32C-4A53-85A9-364E322451E6', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'A24EF5EC-D32C-4A53-85A9-364E322451E6'), 'OriginProposal', 'Origin Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c10b4014-7d2a-4c31-9e14-8a42b9e01004' OR (EntityID = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4' AND Name = 'OriginProposal')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         ([ID], [EntityID], [Sequence], [Name], [DisplayName], [Description], [Type], [Length], [Precision], [Scale], [AllowsNull], [DefaultValue], [AutoIncrement], [AllowUpdateAPI], [IsVirtual], [IsComputed], [RelatedEntityID], [RelatedEntityFieldName], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsPrimaryKey], [IsUnique], [RelatedEntityDisplayType], [__mj_CreatedAt], [__mj_UpdatedAt])
+         VALUES ('c10b4014-7d2a-4c31-9e14-8a42b9e01004', '1D52DE84-DD3F-4E46-8D2B-574B70080BB4', (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1D52DE84-DD3F-4E46-8D2B-574B70080BB4'), 'OriginProposal', 'Origin Proposal', NULL, 'nvarchar', 510, 0, 0, 1, NULL, 0, 0, 1, 0, NULL, NULL, 0, 0, 0, 0, 0, 0, 'Search', GETUTCDATE(), GETUTCDATE())
+      END;
+
       IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'a055efae-5830-4270-a44c-d7c9589abf90' OR (EntityID = 'A24EF5EC-D32C-4A53-85A9-364E322451E6' AND Name = 'CanonApprovedByUser')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
@@ -29104,7 +29153,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPrompt] TO [cdp_Developer]
             'Learning Cycle',
             NULL,
             'nvarchar',
-            510,
+            60,
             0,
             0,
             1,

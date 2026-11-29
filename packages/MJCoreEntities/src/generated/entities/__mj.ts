@@ -5134,6 +5134,15 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
     }
 
     /**
+    * * Field Name: Proposal
+    * * Display Name: Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Proposal(): string | null {
+        return this.Get('Proposal');
+    }
+
+    /**
     * * Field Name: SourceNote
     * * Display Name: Source Note Details
     * * SQL Data Type: nvarchar(20)
@@ -6205,7 +6214,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     /**
     * * Field Name: LearningCycle
     * * Display Name: Learning Cycle Name
-    * * SQL Data Type: nvarchar(255)
+    * * SQL Data Type: nvarchar(30)
     */
     get LearningCycle(): string | null {
         return this.Get('LearningCycle');
@@ -6245,6 +6254,15 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     */
     get PrimaryScopeEntity(): string | null {
         return this.Get('PrimaryScopeEntity');
+    }
+
+    /**
+    * * Field Name: SupersedesProposal
+    * * Display Name: Supersedes Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SupersedesProposal(): string | null {
+        return this.Get('SupersedesProposal');
     }
 
     /**
@@ -7832,6 +7850,15 @@ export class MJAIAgentNoteEntity extends BaseEntity<MJAIAgentNoteEntityType> {
     */
     get CanonApprovedByUser(): string | null {
         return this.Get('CanonApprovedByUser');
+    }
+
+    /**
+    * * Field Name: OriginProposal
+    * * Display Name: Origin Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get OriginProposal(): string | null {
+        return this.Get('OriginProposal');
     }
 }
 
@@ -32468,6 +32495,15 @@ export class MJAISkillEntity extends BaseEntity<MJAISkillEntityType> {
     */
     get CanonApprovedByUser(): string | null {
         return this.Get('CanonApprovedByUser');
+    }
+
+    /**
+    * * Field Name: OriginProposal
+    * * Display Name: Origin Proposal
+    * * SQL Data Type: nvarchar(255)
+    */
+    get OriginProposal(): string | null {
+        return this.Get('OriginProposal');
     }
 }
 
@@ -102600,7 +102636,7 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     * * DialInCode: The dial-in code, if provided, must consist only of numeric digits and be between 6 and 20 characters in length.
     * * Table-Level: If phone dial-in is allowed, both a dial-in phone number and a dial-in code must be provided.
     * * Table-Level: If an end time is specified, a start time must also be set and the end time must be on or after the start time
-    * * Table-Level: If a scheduled end time is provided, a scheduled start time must also be set and the end time must be after the start time.
+    * * Table-Level: If a scheduled end date is specified, a scheduled start date must also be provided, and the end date must be chronologically after the start date.
     * @public
     * @method
     * @override
@@ -102685,17 +102721,18 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     }
 
     /**
-    * If a scheduled end time is provided, a scheduled start time must also be set and the end time must be after the start time.
+    * If a scheduled end date is specified, a scheduled start date must also be provided, and the end date must be chronologically after the start date.
     * @param result - the ValidationResult object to add any errors or warnings to
     * @public
     * @method
     */
     public ValidateScheduledEndAtAfterScheduledStartAt(result: ValidationResult) {
+    	// If ScheduledEndAt is provided, ScheduledStartAt must also be provided and must be earlier than ScheduledEndAt
     	if (this.ScheduledEndAt != null) {
     		if (this.ScheduledStartAt == null || this.ScheduledEndAt <= this.ScheduledStartAt) {
     			result.Errors.push(new ValidationErrorInfo(
     				"ScheduledEndAt",
-    				"Scheduled end time must be after the scheduled start time, and a start time must be provided.",
+    				"The scheduled end date must be after the scheduled start date, and a start date must be provided if an end date is set.",
     				this.ScheduledEndAt,
     				ValidationErrorType.Failure
     			));
@@ -116853,7 +116890,7 @@ export class MJRubricEvaluationEntity extends BaseEntity<MJRubricEvaluationEntit
     /**
     * Validate() method override for MJ: Rubric Evaluations entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * Table-Level: Context Entity ID and Context Record ID must either both be provided or both be left empty. This ensures that a context reference is never partially defined.
-    * * Table-Level: When the evaluator type is Human, an evaluator user must be specified to identify who performed the evaluation
+    * * Table-Level: If the evaluator type is set to 'Human', an evaluator user must be specified to ensure accountability and proper tracking.
     * * Table-Level: Normalized score, pass threshold applied, completeness, and confidence must each be between 0 and 1 when provided.
     * * Table-Level: Evaluations with a status of Submitted, Superseded, or Withdrawn must have both a submission timestamp and an outcome recorded.
     * @public
@@ -116892,16 +116929,16 @@ export class MJRubricEvaluationEntity extends BaseEntity<MJRubricEvaluationEntit
     }
 
     /**
-    * When the evaluator type is Human, an evaluator user must be specified to identify who performed the evaluation
+    * If the evaluator type is set to 'Human', an evaluator user must be specified to ensure accountability and proper tracking.
     * @param result - the ValidationResult object to add any errors or warnings to
     * @public
     * @method
     */
     public ValidateEvaluatorUserIDForHumanEvaluator(result: ValidationResult) {
-    	if (this.EvaluatorType === 'Human' && this.EvaluatorUserID == null) {
+    	if (this.EvaluatorType === "Human" && this.EvaluatorUserID == null) {
     		result.Errors.push(new ValidationErrorInfo(
     			"EvaluatorUserID",
-    			"Evaluator User is required when Evaluator Type is Human.",
+    			"An Evaluator User must be specified when the Evaluator Type is 'Human'.",
     			this.EvaluatorUserID,
     			ValidationErrorType.Failure
     		));
@@ -118254,7 +118291,7 @@ export class MJRubricVersionEntity extends BaseEntity<MJRubricVersionEntityType>
     * * MinimumCompleteness: Minimum completeness, if specified, must be a value between 0 and 1 (inclusive).
     * * PassThreshold: The pass threshold must be a value between 0 and 1 (inclusive) representing a percentage.
     * * Table-Level: If a rubric is not in 'Draft' status, it must have all versioning, hashing, publishing timestamp, and version bump details fully populated to ensure data integrity for published content.
-    * * Table-Level: Maximum display score must be greater than the minimum display score to ensure a valid scoring range
+    * * Table-Level: The maximum display score must be strictly greater than the minimum display score to ensure a valid scoring range.
     * * Table-Level: Major, minor, and patch version numbers must be zero or greater when specified.
     * @public
     * @method
@@ -118335,16 +118372,16 @@ export class MJRubricVersionEntity extends BaseEntity<MJRubricVersionEntityType>
     }
 
     /**
-    * Maximum display score must be greater than the minimum display score to ensure a valid scoring range
+    * The maximum display score must be strictly greater than the minimum display score to ensure a valid scoring range.
     * @param result - the ValidationResult object to add any errors or warnings to
     * @public
     * @method
     */
     public ValidateScoreDisplayMaxGreaterThanScoreDisplayMin(result: ValidationResult) {
-    	if (this.ScoreDisplayMax <= this.ScoreDisplayMin) {
+    	if (this.ScoreDisplayMax != null && this.ScoreDisplayMin != null && this.ScoreDisplayMax <= this.ScoreDisplayMin) {
     		result.Errors.push(new ValidationErrorInfo(
     			"ScoreDisplayMax",
-    			"Maximum display score must be greater than the minimum display score.",
+    			"The maximum display score must be greater than the minimum display score.",
     			this.ScoreDisplayMax,
     			ValidationErrorType.Failure
     		));

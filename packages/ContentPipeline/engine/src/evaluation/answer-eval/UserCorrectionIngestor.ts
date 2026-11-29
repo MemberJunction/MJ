@@ -263,11 +263,24 @@ function assignCanonicalCorrectionQuestionId(evalSet: PerGraphAnswerEvalSet, que
 }
 
 function slugifyIdentifier(text: string): string {
-    const slug = text
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-    return slug || 'graph';
+    let result = '';
+    let prevDash = false;
+    const lower = text.toLowerCase();
+    for (let i = 0; i < lower.length; i++) {
+        const ch = lower[i];
+        const isAlnum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        if (isAlnum) {
+            result += ch;
+            prevDash = false;
+        } else if (result.length > 0 && !prevDash) {
+            result += '-';
+            prevDash = true;
+        }
+    }
+    while (result.endsWith('-')) {
+        result = result.slice(0, -1);
+    }
+    return result || 'graph';
 }
 
 function expectedAmbiguityToCandidateStatus(expected: ExpectedAmbiguityBehavior): CandidateAmbiguityStatus {

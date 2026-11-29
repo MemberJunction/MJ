@@ -174,8 +174,15 @@ export function ClampJudgeScore(value: number): number {
  */
 export function ParsePairwiseJudgeJson(rawText: string): SingleOrderJudgment {
     const trimmed = rawText.trim();
-    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    const jsonCandidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+    let jsonCandidate = trimmed;
+    const fenceOpen = trimmed.indexOf('```');
+    if (fenceOpen >= 0) {
+        const contentStart = trimmed.indexOf('\n', fenceOpen + 3);
+        const fenceClose = contentStart >= 0 ? trimmed.indexOf('```', contentStart + 1) : -1;
+        if (contentStart >= 0 && fenceClose > contentStart) {
+            jsonCandidate = trimmed.slice(contentStart + 1, fenceClose).trim();
+        }
+    }
     const firstBrace = jsonCandidate.indexOf('{');
     const lastBrace = jsonCandidate.lastIndexOf('}');
     if (firstBrace < 0 || lastBrace <= firstBrace) {
