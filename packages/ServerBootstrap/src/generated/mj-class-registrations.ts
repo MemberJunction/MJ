@@ -248,26 +248,35 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (544 classes)
+// @memberjunction/core-entities (555 classes)
 import {
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillCanonMemberAdapter,
     AISkillPermissionProvider,
     AccessControlRuleProvider,
+    ActionCanonMemberAdapter,
+    AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
+    ComponentCanonMemberAdapter,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
+    DashboardCanonMemberAdapter,
     DashboardPartDocumentBlock,
     DashboardPermissionProvider,
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
+    GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
@@ -787,6 +796,7 @@ import {
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -794,6 +804,7 @@ import {
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    UserViewCanonMemberAdapter,
 } from '@memberjunction/core-entities';
 
 // @memberjunction/actions-base (2 classes)
@@ -2164,24 +2175,33 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MagicLinkProvider,
     OktaProvider,
     WorkOSProvider,
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillCanonMemberAdapter,
     AISkillPermissionProvider,
     AccessControlRuleProvider,
+    ActionCanonMemberAdapter,
+    AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
+    ComponentCanonMemberAdapter,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
+    DashboardCanonMemberAdapter,
     DashboardPartDocumentBlock,
     DashboardPermissionProvider,
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
+    GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
@@ -2278,6 +2298,10 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIScopeEntity,
     MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJActionAuthorizationEntity,
     MJActionCategoryEntity,
     MJActionContextEntity,
@@ -2287,10 +2311,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJActionFilterEntity,
     MJActionLibraryEntity,
     MJActionParamEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJActionResultCodeEntity,
     MJAgentChannelEntity,
     MJAgentChannelParticipantEntity,
@@ -2482,6 +2502,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJFileStorageAccountPermissionEntity,
     MJFileStorageProviderEntity,
     MJFormChromeRuleEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJGeneratedCodeCategoryEntity,
     MJGeneratedCodeEntity,
     MJGraphAuthorityTierEntity,
@@ -2491,10 +2515,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
     MJGraphPermissionEntity,
@@ -2686,6 +2706,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserRoutineRunEntity,
     MJUserSettingEntity,
     MJUserViewCategoryEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJUserViewEntity,
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
@@ -2695,10 +2719,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
@@ -2713,6 +2733,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -2720,6 +2741,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
     LiveKitBridge,
@@ -2888,6 +2910,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ConfigFileKeySource,
     EnableFieldEncryptionAction,
     EnvVarKeySource,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     RotateEncryptionKeyAction,
     MJEntityCommunicationMessageTypeEntityExtended,
     DocuSignSignatureProvider,
@@ -2899,10 +2925,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ExcelAddinGetCatalogServerOperation,
     ExcelAddinGetEntityViewsServerOperation,
     ExcelAddinGetStatusServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     ExcelAddinResolveSourceServerOperation,
     ExcelAddinServerExtension,
     ExternalDataSourceReadRouterImpl,
@@ -3092,6 +3114,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
     LoopAgentType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
     MeetingControlsChannelServer,
@@ -3103,10 +3129,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     SubAgentStepHandler,
@@ -3296,6 +3318,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
@@ -3307,10 +3333,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
     MJVectorIndexEntityServer,
@@ -3500,6 +3522,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     IPGeolocationAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -3511,10 +3537,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MCPToolAction,
     ManageAgentSuggestionsAction,
     ManageMyAgentInstanceAction,
@@ -3660,7 +3682,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1527;
+export const CLASS_REGISTRATIONS_COUNT = 1538;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

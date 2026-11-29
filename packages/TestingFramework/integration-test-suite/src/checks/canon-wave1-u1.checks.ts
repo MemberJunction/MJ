@@ -51,7 +51,7 @@ interface SqlExecProvider {
     ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
-type CleanupFn = () => Promise<unknown>;
+type CleanupFn = () => Promise<void | boolean>;
 
 async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
     const errors: string[] = [];

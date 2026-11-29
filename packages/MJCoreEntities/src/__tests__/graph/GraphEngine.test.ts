@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
-import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type UserInfo } from '@memberjunction/core';
 import { MJGraphEdgeEntity } from '../../generated/entity_subclasses';
 import {
     GraphEngine,
@@ -76,7 +76,7 @@ function stubQueries(queries: MJQueryEntityExtended[]): void {
 }
 
 async function configure(provider: FakeGraphProvider, user: UserInfo = analyst): Promise<GraphEngine> {
-    await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
+    await GraphEngine.Instance.Config(true, user, provider);
     return GraphEngine.Instance;
 }
 
@@ -190,14 +190,14 @@ describe('GraphEngine', () => {
             const engine = await configure(providerWith(extra));
             const requestProvider = new FakeGraphProvider().Reset({ ...CanonMetadataRows(), ...extra });
             sharedProvider.ReadLog = [];
-            const sub = await engine.Subgraph('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider as unknown as IMetadataProvider);
+            const sub = await engine.Subgraph('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider);
             expect(sub.Nodes.map((n) => n.RecordID).sort()).toEqual(['a1', 'a2']);
             expect(sharedProvider.ReadLog.filter((r) => r.UserID === analyst.ID)).toEqual([]);
             expect(requestProvider.ReadsOf('Accounts', analyst.ID).length).toBeGreaterThan(0);
             expect(requestProvider.ReadsOf('MJ: Graph Edges', analyst.ID).length).toBeGreaterThan(0);
 
             requestProvider.ReadLog = [];
-            await engine.Expand('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider as unknown as IMetadataProvider);
+            await engine.Expand('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider);
             expect(requestProvider.ReadsOf('Accounts', analyst.ID).length).toBeGreaterThan(0);
             expect(sharedProvider.ReadLog.filter((r) => r.UserID === analyst.ID)).toEqual([]);
         });
@@ -574,7 +574,7 @@ describe('GraphEngine', () => {
                 expect(path.Edges[2].Source.RecordID).toBe('n2');
                 expect(path.PathWeight).toBeCloseTo(path.Nodes[3].PathWeight ?? 0);
                 expect(engine.DescribePathForPrompt(path)).toContain('### Graph Path (3 hops');
-                expect(engine.DescribePathForPrompt(path, chainProv as unknown as IMetadataProvider)).toContain('### Graph Path (3 hops');
+                expect(engine.DescribePathForPrompt(path, chainProv)).toContain('### Graph Path (3 hops');
             });
 
             it('says no path when the end is beyond the depth limit', async () => {
@@ -625,11 +625,10 @@ describe('GraphEngine', () => {
     describe('CanUserApproveGraph', () => {
         function makeAuthList(grantedRoleId: string, name: string = GRAPH_APPROVE_EDGES_AUTHORIZATION): AuthorizationInfo[] {
             const authId = 'auth-graph-approve';
-            const owningProvider = {
-                AuthorizationRoles: [
-                    new AuthorizationRoleInfo({ ID: 'ar-graph-approve', AuthorizationID: authId, RoleID: grantedRoleId, Type: 'Allow' }),
-                ],
-            } as unknown as IMetadataProvider;
+            const owningProvider = new FakeGraphProvider();
+            owningProvider.AuthorizationRoles = [
+                new AuthorizationRoleInfo({ ID: 'ar-graph-approve', AuthorizationID: authId, RoleID: grantedRoleId, Type: 'Allow' }),
+            ];
             return [new AuthorizationInfo({ ID: authId, Name: name, ParentID: null, IsActive: true }, owningProvider)];
         }
 

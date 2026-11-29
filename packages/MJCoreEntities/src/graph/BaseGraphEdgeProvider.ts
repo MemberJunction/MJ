@@ -19,6 +19,23 @@ export interface GraphNodeRef {
 }
 
 /**
+ * Strongly-typed value union for graph node snapshots and edge attribute bags.
+ */
+export type GraphSnapshotValue =
+    | string
+    | number
+    | boolean
+    | Date
+    | null
+    | undefined
+    | object;
+
+/**
+ * Strongly-typed key-value record for graph node snapshots and derived edge attribute bags.
+ */
+export type GraphSnapshotRecord = Record<string, GraphSnapshotValue>;
+
+/**
  * Resolved view of a semantic graph node with display label, icon, and description.
  *
  * `Hop`, `PathWeight`, `ParentKey` and `ViaEdgeID` are set by {@link GraphEngine.Subgraph}: they
@@ -49,7 +66,7 @@ export interface GraphNodeView {
      * Last approved `MJ: Record Changes` snapshot (`FullRecordJSON`, projected for the viewer's FLS)
      * when `CanonState === 'Stale'` and effective D20 policy is `'Show With Warning'`.
      */
-    ApprovedSnapshot?: Record<string, unknown> | null;
+    ApprovedSnapshot?: GraphSnapshotRecord | null;
 }
 
 /**

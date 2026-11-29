@@ -225,26 +225,35 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (544 classes)
+// @memberjunction/core-entities (555 classes)
 import {
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillCanonMemberAdapter,
     AISkillPermissionProvider,
     AccessControlRuleProvider,
+    ActionCanonMemberAdapter,
+    AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
+    ComponentCanonMemberAdapter,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
+    DashboardCanonMemberAdapter,
     DashboardPartDocumentBlock,
     DashboardPermissionProvider,
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
+    GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
@@ -764,6 +773,7 @@ import {
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -771,6 +781,7 @@ import {
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    UserViewCanonMemberAdapter,
 } from '@memberjunction/core-entities';
 
 // @memberjunction/actions-base (2 classes)
@@ -1766,24 +1777,33 @@ const CLASS_REGISTRATIONS_0: any[] = [
     PineconeDatabase,
     QdrantDatabase,
     SQLServerVectorDatabase,
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillCanonMemberAdapter,
     AISkillPermissionProvider,
     AccessControlRuleProvider,
+    ActionCanonMemberAdapter,
+    AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
+    ComponentCanonMemberAdapter,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
+    DashboardCanonMemberAdapter,
     DashboardPartDocumentBlock,
     DashboardPermissionProvider,
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
     ForeignKeyEdgeProvider,
+    GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
@@ -1891,6 +1911,10 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJActionParamEntity,
     MJActionResultCodeEntity,
     MJAgentChannelEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJAgentChannelParticipantEntity,
     MJApplicationEntity,
     MJApplicationEntityEntity,
@@ -1900,10 +1924,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJArchiveConfigurationEntityEntity,
     MJArchiveRunDetailEntity,
     MJArchiveRunEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJArtifactEntity,
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
@@ -2095,6 +2115,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2104,10 +2128,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJIntegrationObjectEntity,
     MJIntegrationObjectFieldEntity,
     MJIntegrationSourceTypeEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJIntegrationURLFormatEntity,
     MJInteractionEntity,
     MJInteractionEventEntity,
@@ -2299,6 +2319,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionLabelItemEntity,
     MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
     MJWorkQueueDeduplicationEntity,
@@ -2308,13 +2332,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
     MJWorkspaceEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -2322,6 +2343,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
     MJAIAgentEntityExtended,
@@ -2501,6 +2523,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetBusinessCentralSalesInvoicesAction,
     GetChartOfAccountsAction,
     GetCustomersAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     GetDimensionsAction,
     GetGLEntriesAction,
     GetQuickBooksAccountBalancesAction,
@@ -2512,10 +2538,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     RequiredWhenValidator,
     SqlWhereClauseValidator,
     SubsetOfEntityFieldsValidator,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     RecordCloneDescribeServerOperation,
     RecordCloneExecuteServerOperation,
     RecordCloneGetLineageServerOperation,
@@ -2705,6 +2727,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     MJAPIKeyScopeEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
@@ -2716,10 +2742,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJArtifactWorkingStateEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     MJCollectionEntityServer,
     MJCollectionPermissionEntityServer,
     MJCommentEntityServer,
@@ -2909,6 +2931,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     ListAvailableRhythmsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
@@ -2920,10 +2946,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     LoopAction,
     MCPToolAction,
     ManageAgentSuggestionsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     ManageMyAgentInstanceAction,
     ManageMyCalendarEventAction,
     ManageMyEmailInboxAction,
@@ -3081,7 +3103,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1340;
+export const CLASS_REGISTRATIONS_COUNT = 1351;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

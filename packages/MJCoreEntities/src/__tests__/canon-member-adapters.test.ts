@@ -7,7 +7,7 @@
  * - ApprovedSnapshot attachment + FLS/RLS/UserCanRun/access-policy non-widening
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { EntityAlternateBaseViewInfo, type IMetadataProvider } from '@memberjunction/core';
+import { EntityAlternateBaseViewInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import {
     ComputeComponentFingerprintAsync,
@@ -15,7 +15,7 @@ import {
     ComputeQueryFingerprintAsync,
     ComputeUserViewFingerprintAsync,
 } from '../custom/approvals';
-import type { MJGraphEntity, MJQueryDependencyEntity, MJQueryEntityEntity } from '../generated/entity_subclasses';
+import type { MJGraphEntity } from '../generated/entity_subclasses';
 import { QueryEngine } from '../engines/QueryEngine';
 import {
     ActionCanonMemberAdapter,
@@ -53,6 +53,8 @@ import {
     FakeGraphProvider,
     IDS,
     MakeFakeApprovedQuery,
+    MakeFakeQueryDependencies,
+    MakeFakeQueryEntities,
     MakeUser,
     NODE,
     StandardEntitySpecs,
@@ -74,9 +76,7 @@ class FakeExternalOpenAppAdapter extends BaseCanonMemberAdapter {
     }
 
     public override async Evaluate(record: CanonMemberRecord): Promise<CanonMemberEvaluation> {
-        const status = typeof (record as Readonly<Record<string, unknown>>)['Status'] === 'string'
-            ? String((record as Readonly<Record<string, unknown>>)['Status'])
-            : '';
+        const status = 'Status' in record && typeof record.Status === 'string' ? record.Status : '';
         return {
             State: status === 'Approved' ? 'Approved' : 'Draft',
             IsFingerprinted: false,
@@ -458,12 +458,14 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             const queries = [staleQuery, approvedQuery];
             vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
             vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id) => queries.find((q) => q.ID === id));
-            vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue([
+            const fakeQueryEntities = await MakeFakeQueryEntities([
                 { ID: 'qe-1', QueryID: IDS.QueryArAging, EntityID: IDS.Invoices, AlternateBaseViewID: IDS.InvoicesOpenAbv },
-            ] as unknown as MJQueryEntityEntity[]);
-            vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue([
+            ]);
+            const fakeQueryDeps = await MakeFakeQueryDependencies([
                 { ID: 'qd-1', QueryID: IDS.QueryArAging, DependsOnQueryID: IDS.QueryBaseInvoices },
-            ] as unknown as MJQueryDependencyEntity[]);
+            ]);
+            vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue(fakeQueryEntities);
+            vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue(fakeQueryDeps);
 
             const provider = new FakeGraphProvider();
             const edgeProvider = new QueryMetadataEdgeProvider();
@@ -621,7 +623,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             });
             sharedProvider.Reset(rows, specs);
             sharedProvider.HiddenFor[analyst.ID] = [`MJ: User Views|${ID_VIEW_HIDDEN}`];
-            await GraphEngine.Instance.Config(true, analyst, sharedProvider as unknown as IMetadataProvider);
+            await GraphEngine.Instance.Config(true, analyst, sharedProvider);
 
             // 1. Graph='Hide' blocks caller='Show With Warning'
             const hiddenSub = await GraphEngine.Instance.Subgraph(
@@ -629,7 +631,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
                 [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
                 { Depth: 1, StaleMemberPolicy: 'Show With Warning' },
                 analyst,
-                sharedProvider as unknown as IMetadataProvider,
+                sharedProvider,
             );
             expect(hiddenSub.Nodes.some((n) => n.RecordID === IDS.QueryArAging)).toBe(false);
 
@@ -639,7 +641,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
                 [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
                 { Depth: 1, StaleMemberPolicy: 'Hide' },
                 analyst,
-                sharedProvider as unknown as IMetadataProvider,
+                sharedProvider,
             );
             expect(tightenedSub.Nodes.some((n) => n.RecordID === IDS.QueryArAging)).toBe(false);
             expect(tightenedSub.Nodes.some((n) => n.RecordID === ID_VIEW_AR)).toBe(false);
@@ -650,7 +652,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
                 [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
                 { Depth: 1 },
                 analyst,
-                sharedProvider as unknown as IMetadataProvider,
+                sharedProvider,
             );
             const staleQueryNode = warnedSub.Nodes.find((n) => n.RecordID === IDS.QueryArAging);
             expect(staleQueryNode).toBeDefined();
@@ -673,7 +675,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
                 [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
                 { Depth: 1, AudienceReaders: [intern] },
                 analyst,
-                sharedProvider as unknown as IMetadataProvider,
+                sharedProvider,
             );
             const flsViewNode = flsSub.Nodes.find((n) => n.RecordID === ID_VIEW_AR);
             expect(flsViewNode?.CanonState).toBe('Stale');
@@ -696,7 +698,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
                     [{ EntityName: 'MJ: User Views', RecordID: ID_VIEW_AR }],
                     analyst,
                     undefined,
-                    { Graph: 'Canon Warn', Provider: sharedProvider as unknown as IMetadataProvider },
+                    { Graph: 'Canon Warn', Provider: sharedProvider },
                 );
                 const redactedViews = Array.from(redactedMap.values());
                 expect(redactedViews).toHaveLength(1);
@@ -716,7 +718,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
                 [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
                 { Depth: 1 },
                 analyst,
-                sharedProvider as unknown as IMetadataProvider,
+                sharedProvider,
             );
             const approvedNode = reapprovedSub.Nodes.find((n) => n.RecordID === IDS.QueryArAging);
             expect(approvedNode).toBeDefined();

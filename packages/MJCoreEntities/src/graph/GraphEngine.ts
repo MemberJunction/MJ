@@ -58,6 +58,8 @@ import {
     type GraphNodeRef,
     type GraphNodeView,
     type GraphPath,
+    type GraphSnapshotRecord,
+    type GraphSnapshotValue,
     type GraphSubgraph,
     type GraphTraversalOptions,
     GRAPH_DEFAULT_EDGE_TYPE,
@@ -1818,7 +1820,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return;
         }
         const params: RunViewParams[] = buckets.map((b) => this.buildNodeReadParams(b));
-        const results = await RunView.FromMetadataProvider(provider).RunViews(params, principal);
+        const results = await RunView.FromMetadataProvider(provider).RunViews<GraphSnapshotRecord>(params, principal);
         for (let i = 0; i < buckets.length; i++) {
             const res = results[i];
             if (!res?.Success) {
@@ -1862,7 +1864,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
     private async addReturnedRows(
         bucket: DataNodeBucket,
-        rows: Array<Record<string, unknown>>,
+        rows: Array<GraphSnapshotRecord>,
         provider: GraphDataProvider,
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
@@ -1872,7 +1874,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
         const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(bucket.Entity.Name);
-        const rowByKey = new Map<string, Record<string, unknown>>();
+        const rowByKey = new Map<string, GraphSnapshotRecord>();
         for (const row of rows) {
             const id = row[pkField];
             if (id != null) {
@@ -1991,7 +1993,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         rows: readonly RecordChangeSnapshotRow[],
         adapter: BaseCanonMemberAdapter,
         provider: GraphDataProvider,
-    ): Promise<Record<string, unknown> | null> {
+    ): Promise<GraphSnapshotRecord | null> {
         const sorted = [...rows].sort((a, b) => toTimestampMs(b.ChangedAt) - toTimestampMs(a.ChangedAt));
         for (const row of sorted) {
             const parsed = parseJsonObject(row.FullRecordJSON);
@@ -2172,11 +2174,11 @@ function recordChangeMatchesNode(recordChangeRecordId: string | null | undefined
 }
 
 function projectSnapshotForPrincipals(
-    snapshot: Record<string, unknown>,
+    snapshot: GraphSnapshotRecord,
     entity: EntityInfo,
     principals: readonly UserInfo[],
-): Record<string, unknown> {
-    const projected: Record<string, unknown> = {};
+): GraphSnapshotRecord {
+    const projected: GraphSnapshotRecord = {};
     for (const [key, value] of Object.entries(snapshot)) {
         if (IsFieldReadableByAll(entity, key, principals)) {
             projected[key] = value;
@@ -2196,13 +2198,13 @@ function toTimestampMs(value: Date | string | null | undefined): number {
     return 0;
 }
 
-function parseJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
+function parseJsonObject(raw: string | null | undefined): GraphSnapshotRecord | null {
     if (!raw) {
         return null;
     }
     try {
-        const parsed: unknown = JSON.parse(raw);
-        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+        const parsed = JSON.parse(raw) as GraphSnapshotValue;
+        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as GraphSnapshotRecord) : null;
     } catch {
         return null;
     }

@@ -18,6 +18,7 @@ import {
     type GraphEdgeView,
     type GraphNodeRef,
     type GraphProviderContext,
+    type GraphSnapshotRecord,
 } from '../BaseGraphEdgeProvider';
 
 /**
@@ -184,7 +185,7 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
             };
         const sKey = FormatGraphNodeKey(queryNode.EntityID ?? queryNode.EntityName, queryNode.RecordID);
         const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-        const baseAttributes: Record<string, unknown> = isAbv
+        const baseAttributes: GraphSnapshotRecord = isAbv
             ? { EntityID: qe.EntityID, AlternateBaseViewID: qe.AlternateBaseViewID }
             : { EntityID: qe.EntityID };
         if (admission.IsStale) {
@@ -258,7 +259,7 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
         };
         const sKey = FormatGraphNodeKey(sourceNode.EntityID ?? sourceNode.EntityName, sourceNode.RecordID);
         const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-        const attributes: Record<string, unknown> = {};
+        const attributes: GraphSnapshotRecord = {};
         if (dep.Alias) {
             attributes['Alias'] = dep.Alias;
         }

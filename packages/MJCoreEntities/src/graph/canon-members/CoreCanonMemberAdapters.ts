@@ -31,22 +31,23 @@ import {
     FormatStaleMemberWarning,
     type CanonMemberEvaluation,
     type CanonMemberEvaluationContext,
+    type CanonMemberFieldBag,
     type CanonMemberRecord,
     type CanonState,
 } from './BaseCanonMemberAdapter';
 import { CanonMemberAdapterRegistry, type CoreCanonMemberAdapterEntry } from './CanonMemberAdapterRegistry';
 
-function readString(row: Readonly<Record<string, unknown>>, key: string): string | null {
+function readString(row: CanonMemberFieldBag, key: string): string | null {
     const val = row[key];
     return typeof val === 'string' ? val : null;
 }
 
-function readBoolean(row: Readonly<Record<string, unknown>>, key: string): boolean {
+function readBoolean(row: CanonMemberFieldBag, key: string): boolean {
     const val = row[key];
     return typeof val === 'boolean' ? val : Boolean(val);
 }
 
-function readDate(row: Readonly<Record<string, unknown>>, key: string): Date | null {
+function readDate(row: CanonMemberFieldBag, key: string): Date | null {
     const val = row[key];
     if (val instanceof Date) {
         return Number.isNaN(val.getTime()) ? null : val;

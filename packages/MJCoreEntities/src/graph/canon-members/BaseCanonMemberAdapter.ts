@@ -47,11 +47,28 @@ export function ResolveStaleMemberPolicy(
 }
 
 /**
+ * Strongly-typed field value union accepted by plain-object {@link CanonMemberFieldBag} rows.
+ */
+export type CanonMemberFieldValue =
+    | string
+    | number
+    | boolean
+    | Date
+    | null
+    | undefined
+    | object;
+
+/**
+ * Strongly-typed plain field bag returned by `RunView(..., { ResultType: 'simple' })` or snapshot JSON.
+ */
+export type CanonMemberFieldBag = Readonly<Record<string, CanonMemberFieldValue>>;
+
+/**
  * Record shape accepted by {@link BaseCanonMemberAdapter.Evaluate}: a strongly-typed `BaseEntity`
  * instance, an `EntityAlternateBaseViewInfo` metadata descriptor, or a plain field bag from
  * `RunView(..., { ResultType: 'simple' })`.
  */
-export type CanonMemberRecord = BaseEntity | EntityAlternateBaseViewInfo | Readonly<Record<string, unknown>>;
+export type CanonMemberRecord = BaseEntity | EntityAlternateBaseViewInfo | CanonMemberFieldBag;
 
 /**
  * Optional read-only context passed to {@link BaseCanonMemberAdapter.Evaluate}.
