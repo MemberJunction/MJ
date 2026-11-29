@@ -7,7 +7,7 @@
  * @module @memberjunction/core-entities/graph/evaluation/answer-eval
  */
 
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import {
     ANSWER_EVAL_SCHEMA_VERSION,
     type AnswerCandidate,
@@ -140,17 +140,16 @@ export function ScoreSingleAnswer(
         question.RequiredFacts.length === 0 ? 1 : matchedFactIDs.length / question.RequiredFacts.length;
 
     const normalizedCandidateCitations = buildNormalizedCitationSet(candidate);
+    const citedIdSet = new UUIDSet(candidate.CitedIDs);
     const matchedCitations: string[] = [];
     const missedCitations: string[] = [];
 
     for (const reqCitation of question.RequiredCitations) {
         const aliases = question.CitationAliases?.[reqCitation] ?? [];
         const allForms = [reqCitation, ...aliases].map((item) => NormalizeAnswerText(item)).filter(Boolean);
-        const found = allForms.some(
-            (form) =>
-                normalizedCandidateCitations.has(form) ||
-                candidate.CitedIDs.some((id) => UUIDsEqual(id, reqCitation)),
-        );
+        const found =
+            citedIdSet.Has(reqCitation) ||
+            allForms.some((form) => normalizedCandidateCitations.has(form));
         if (found) {
             matchedCitations.push(reqCitation);
         } else {

@@ -9,7 +9,7 @@
  * @module @memberjunction/core-entities/graph/evaluation/answer-eval
  */
 
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import { LiveModelWeeklyAnswerDriver } from './AnswerEvalDrivers';
 import {
     BuildAnswerEvalRunReport,
@@ -134,7 +134,8 @@ function selectGraphs(
     if (!graphIds || graphIds.length === 0) {
         return graphs;
     }
-    return graphs.filter((g) => graphIds.some((id) => UUIDsEqual(g.GraphID, id)));
+    const allowedIds = new UUIDSet(graphIds);
+    return graphs.filter((g) => allowedIds.Has(g.GraphID));
 }
 
 function resolveEffectiveConcurrency(
