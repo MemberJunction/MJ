@@ -123,12 +123,15 @@ describe('UpdateNotificationComponent', () => {
             platform: 'desktop',
         });
 
-        const toast = fixture.nativeElement.querySelector('.mj-sw-update-toast') as HTMLElement | null;
+        const toast = fixture.nativeElement.querySelector('mj-surface.mj-sw-update-toast') as HTMLElement | null;
         expect(toast).not.toBeNull();
         expect(toast?.getAttribute('role')).toBe('status');
         expect(toast?.textContent).toContain('Update available');
         expect(toast?.textContent).toContain('6.3.1');
         expect(toast?.textContent).not.toContain('test build #7');
+        const versionBadge = toast?.querySelector('mj-badge') as HTMLElement | null;
+        expect(versionBadge).not.toBeNull();
+        expect(versionBadge?.textContent?.trim()).toBe('v6.3.1');
 
         const dismissBtn = fixture.nativeElement.querySelector('.mj-sw-update-toast__close') as HTMLButtonElement | null;
         const secondaryBtn = fixture.nativeElement.querySelector(
@@ -168,13 +171,16 @@ describe('UpdateNotificationComponent', () => {
             platform: 'desktop',
         });
 
-        const toast = fixture.nativeElement.querySelector('.mj-sw-update-toast--required') as HTMLElement | null;
+        const toast = fixture.nativeElement.querySelector('mj-surface.mj-sw-update-toast--required') as HTMLElement | null;
         expect(toast).not.toBeNull();
         expect(toast?.getAttribute('role')).toBe('alert');
         expect(toast?.getAttribute('aria-live')).toBe('assertive');
         expect(toast?.textContent).toContain('Update required');
         expect(toast?.textContent).toContain('6.2.0');
         expect(toast?.textContent).toContain('6.4.0');
+        const requiredBadge = toast?.querySelector('mj-badge') as HTMLElement | null;
+        expect(requiredBadge).not.toBeNull();
+        expect(requiredBadge?.textContent?.trim()).toBe('6.4.0');
 
         // Non-dismissible: no Later or close button
         expect(fixture.nativeElement.querySelector('.mj-sw-update-toast__close')).toBeNull();

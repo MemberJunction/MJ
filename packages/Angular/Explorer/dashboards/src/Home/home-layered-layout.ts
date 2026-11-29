@@ -1,18 +1,24 @@
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJDashboardEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
-import { IsJsonObject, JsonObject } from '@memberjunction/interactive-component-types';
+import { IsJsonObject, IsWidgetSurface, JsonObject, JsonValue } from '@memberjunction/interactive-component-types';
 import {
+    AddCardGridUserWidget,
+    AddCardGridUserWidgetOptions,
     ApplyCardGridPlacementOverride,
     BaseDashboardPart,
     CardGridLayoutConfig,
+    CardGridPlacement,
+    CardGridPlacementConfig,
     CardGridUserOverrides,
     CardGridUserPlacementOverride,
     CardGridValidationResult,
     CardGridWidgetDescriptor,
     CardGridWidgetRef,
+    CleanupPlacementUserState,
     ClearCardGridUserOverrides,
     DashboardConfig,
+    RemoveCardGridUserWidget,
     ResetCardGridResult,
     ResetCardGridToDefault,
     ResolvedCardGridLayout,
@@ -124,6 +130,8 @@ export interface HomeOverlayPersistenceOptions {
     Store?: HomeCardGridSettingsStore | null;
     /** Optional Core Home dashboard scope ID for per-placement cleanup (defaults to `CORE_HOME_DASHBOARD_SCOPE_ID`). */
     DashboardScopeId?: string;
+    /** Optional current user overrides so reset cleans up per-placement state for user-added widgets too. */
+    ExistingOverrides?: CardGridUserOverrides | null;
 }
 
 /**
@@ -139,8 +147,43 @@ export interface ApplyHomeOverlayResult {
 }
 
 /**
+ * Result of adding a pluggable widget to Core Home's user overlay.
+ */
+export interface AddHomeWidgetResult extends ApplyHomeOverlayResult {
+    /** Newly created placement descriptor when `Applied === true`. */
+    Placement: CardGridPlacement | null;
+}
+
+/**
+ * Result of removing a user-added widget from Core Home's user overlay.
+ */
+export interface RemoveHomeWidgetResult {
+    /** Updated overrides after removing the user-added placement. */
+    Overrides: CardGridUserOverrides;
+    /** True when a matching user-added placement was found and removed. */
+    Removed: boolean;
+}
+
+/**
+ * Filter tab selection for Core Home's Widget Catalog Picker.
+ */
+export type HomeWidgetCatalogFilterKind = 'all' | 'compiled-angular' | 'runtime-spec';
+
+/**
+ * Catalog entry pairing discovered {@link WidgetDiscoveryMetadata} with live Home overlay status.
+ */
+export interface HomeWidgetCatalogItem {
+    Metadata: WidgetDiscoveryMetadata;
+    KindLabel: 'Angular' | 'JSX' | 'TSX';
+    CleanDescription: string;
+    IsAdded: boolean;
+    AddedPlacementIds: string[];
+}
+
+/**
  * Base placement summary row used by Core Home's Customize & Reorder bar so hidden
- * unlocked cards can be restored and locked role placements show their lock state.
+ * unlocked cards can be restored, user-added widgets can be removed, and locked role placements
+ * show their lock state.
  */
 export interface HomeCustomizablePlacement {
     PlacementId: string;
@@ -151,6 +194,8 @@ export interface HomeCustomizablePlacement {
     Order: number;
     Locked: boolean;
     Hidden: boolean;
+    IsUserAdded: boolean;
+    WidgetKind?: WidgetDiscoveryMetadata['Kind'];
 }
 
 interface CompiledWidgetConstructorWithMeta {
@@ -411,18 +456,81 @@ export function ParseHomeCardGridOverlayJson(raw: string): CardGridUserOverrides
             cleanPlacements[placementId] = cleanEntry;
         }
 
-        return { placements: cleanPlacements };
+        const cleanAdded = parseAddedPlacementsArray(parsed['addedPlacements']);
+        return cleanAdded.length > 0
+            ? { placements: cleanPlacements, addedPlacements: cleanAdded }
+            : { placements: cleanPlacements };
     } catch {
         return { placements: {} };
     }
 }
 
+function parseAddedPlacementsArray(rawAdded: JsonValue | undefined): CardGridPlacement[] {
+    if (!Array.isArray(rawAdded)) return [];
+    const results: CardGridPlacement[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of rawAdded) {
+        if (!IsJsonObject(entry)) continue;
+        const placementId = typeof entry['placementId'] === 'string' ? entry['placementId'].trim() : '';
+        if (!placementId || seen.has(placementId)) continue;
+        const rawRef = entry['widgetRef'];
+        if (!IsJsonObject(rawRef)) continue;
+
+        const componentName = typeof rawRef['componentName'] === 'string' ? rawRef['componentName'].trim() : '';
+        const compiledWidgetClassName = typeof rawRef['compiledWidgetClassName'] === 'string'
+            ? rawRef['compiledWidgetClassName'].trim()
+            : '';
+        if (!componentName && !compiledWidgetClassName) continue;
+
+        const widgetRef: CardGridWidgetRef = {
+            ...(componentName ? { componentName } : {}),
+            ...(typeof rawRef['componentNamespace'] === 'string' && rawRef['componentNamespace'].trim()
+                ? { componentNamespace: rawRef['componentNamespace'].trim() }
+                : {}),
+            ...(typeof rawRef['componentVersion'] === 'string' && rawRef['componentVersion'].trim()
+                ? { componentVersion: rawRef['componentVersion'].trim() }
+                : {}),
+            ...(compiledWidgetClassName ? { compiledWidgetClassName } : {}),
+        };
+
+        const rawSurface = entry['surface'];
+        const surface = IsWidgetSurface(rawSurface) ? rawSurface : undefined;
+        const colSpan = typeof entry['colSpan'] === 'number' && Number.isFinite(entry['colSpan'])
+            ? entry['colSpan']
+            : HOME_MIN_CUSTOMIZE_COL_SPAN;
+        const rowSpan = typeof entry['rowSpan'] === 'number' && Number.isFinite(entry['rowSpan'])
+            ? entry['rowSpan']
+            : HOME_DEFAULT_PRIMARY_ROW_SPAN;
+        const order = typeof entry['order'] === 'number' && Number.isFinite(entry['order'])
+            ? entry['order']
+            : results.length + 1;
+
+        seen.add(placementId);
+        results.push({
+            placementId,
+            widgetRef,
+            ...(typeof entry['title'] === 'string' && entry['title'].trim() ? { title: entry['title'].trim() } : {}),
+            ...(typeof entry['icon'] === 'string' && entry['icon'].trim() ? { icon: entry['icon'].trim() } : {}),
+            colSpan,
+            rowSpan,
+            order,
+            locked: false,
+            ...(surface ? { surface } : {}),
+            ...(IsJsonObject(entry['config']) ? { config: entry['config'] as CardGridPlacementConfig } : {}),
+        });
+    }
+    return results;
+}
+
 /**
- * Returns true when at least one per-placement user override exists in `overrides`.
+ * Returns true when at least one per-placement user override or user-added widget exists in `overrides`.
  */
 export function HasHomeCardGridOverrides(overrides: CardGridUserOverrides | null | undefined): boolean {
-    if (!overrides?.placements) return false;
-    return Object.keys(overrides.placements).length > 0;
+    if (!overrides) return false;
+    const hasPlacementOverrides = Boolean(overrides.placements && Object.keys(overrides.placements).length > 0);
+    const hasAddedPlacements = Boolean(overrides.addedPlacements && overrides.addedPlacements.length > 0);
+    return hasPlacementOverrides || hasAddedPlacements;
 }
 
 /**
@@ -477,6 +585,15 @@ export function ApplyHomeCardGridOverride(
     };
 }
 
+function cloneOverlayWithAdded(currentOverrides: CardGridUserOverrides | null | undefined): CardGridUserOverrides {
+    return {
+        placements: { ...(currentOverrides?.placements ?? {}) },
+        ...(currentOverrides?.addedPlacements && currentOverrides.addedPlacements.length > 0
+            ? { addedPlacements: [...currentOverrides.addedPlacements] }
+            : {}),
+    };
+}
+
 /**
  * Reorders an unlocked placement up or down relative to the currently visible/ordered placements
  * and persists the updated `order` overrides via `UserInfoEngine.SetSettingDebounced`.
@@ -493,14 +610,14 @@ export function ReorderHomeCardGridPlacement(
     const currentIndex = items.findIndex(item => item.PlacementId === placementId);
     if (currentIndex < 0) {
         return {
-            Overrides: { placements: { ...(currentOverrides?.placements ?? {}) } },
+            Overrides: cloneOverlayWithAdded(currentOverrides),
             Applied: false,
             Reason: `Placement "${placementId}" is not visible in the current layout.`,
         };
     }
     if (items[currentIndex].Locked) {
         return {
-            Overrides: { placements: { ...(currentOverrides?.placements ?? {}) } },
+            Overrides: cloneOverlayWithAdded(currentOverrides),
             Applied: false,
             Reason: `Placement "${placementId}" is locked and cannot be reordered.`,
         };
@@ -509,14 +626,14 @@ export function ReorderHomeCardGridPlacement(
     const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
     if (targetIndex < 0 || targetIndex >= items.length) {
         return {
-            Overrides: { placements: { ...(currentOverrides?.placements ?? {}) } },
+            Overrides: cloneOverlayWithAdded(currentOverrides),
             Applied: false,
             Reason: `Placement "${placementId}" is already at the boundary.`,
         };
     }
     if (items[targetIndex].Locked) {
         return {
-            Overrides: { placements: { ...(currentOverrides?.placements ?? {}) } },
+            Overrides: cloneOverlayWithAdded(currentOverrides),
             Applied: false,
             Reason: `Cannot swap across locked placement "${items[targetIndex].PlacementId}".`,
         };
@@ -526,9 +643,7 @@ export function ReorderHomeCardGridPlacement(
     const [moved] = reordered.splice(currentIndex, 1);
     reordered.splice(targetIndex, 0, moved);
 
-    let updatedOverrides: CardGridUserOverrides = {
-        placements: { ...(currentOverrides?.placements ?? {}) },
-    };
+    let updatedOverrides: CardGridUserOverrides = cloneOverlayWithAdded(currentOverrides);
 
     reordered.forEach((item, index) => {
         if (item.Locked) return;
@@ -591,22 +706,88 @@ export function ToggleHomeCardGridPlacementHidden(
 }
 
 /**
+ * Appends a discovered pluggable widget to Core Home's user overlay (`addedPlacements`)
+ * and persists via `UserInfoEngine.SetSettingDebounced`.
+ */
+export function AddHomeCardGridWidget(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    widgetMetadata: WidgetDiscoveryMetadata,
+    options: HomeOverlayPersistenceOptions & AddCardGridUserWidgetOptions = {},
+): AddHomeWidgetResult {
+    const result = AddCardGridUserWidget(config, currentOverrides, widgetMetadata, {
+        ...options,
+        UserRoleIds: options.UserRoleIds,
+        Surface: options.Surface ?? 'home',
+    });
+    if (!result.Applied) {
+        return {
+            Overrides: result.Overrides,
+            Placement: null,
+            Applied: false,
+            Reason: result.Reason,
+        };
+    }
+
+    SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, options.Store);
+    return {
+        Overrides: result.Overrides,
+        Placement: result.Placement,
+        Applied: true,
+    };
+}
+
+/**
+ * Removes a user-added widget from Core Home's user overlay, persists `HomeApp.CardGridUserOverlay`
+ * via `UserInfoEngine.SetSettingDebounced`, and cleans up per-placement widget settings.
+ */
+export async function RemoveHomeCardGridUserWidget(
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    placementId: string,
+    options: HomeOverlayPersistenceOptions = {},
+): Promise<RemoveHomeWidgetResult> {
+    const result = RemoveCardGridUserWidget(currentOverrides, placementId);
+    if (!result.Removed) {
+        return result;
+    }
+
+    SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, options.Store);
+    const scopeId = options.DashboardScopeId ?? CORE_HOME_DASHBOARD_SCOPE_ID;
+    await CleanupPlacementUserState(
+        placementId,
+        scopeId,
+        options.Provider ?? null,
+        (options.Store as WidgetUserSettingsStore | undefined) ?? null,
+    );
+    return result;
+}
+
+/**
  * Lists all placements from the single winning base layer (`roleLayouts` highest-priority match or
- * `globalLayout`) merged with current visibility/order/span overrides so Customize mode can reorder,
- * resize, hide, and restore cards cleanly.
+ * `globalLayout`) plus user-added widgets, merged with current visibility/order/span overrides so
+ * Customize mode can reorder, resize, hide, restore, and remove cards cleanly.
  */
 export function ListHomeCustomizablePlacements(
     config: CardGridLayoutConfig | null | undefined,
     overrides: CardGridUserOverrides | null | undefined,
     userRoleIds?: readonly string[],
 ): HomeCustomizablePlacement[] {
-    const base = ResolveLayeredCardGridLayout(config, {
+    const baseLayer = ResolveLayeredCardGridLayout(config, {
         userRoleIds,
         userOverrides: { placements: {} },
         surface: 'home',
     });
+    const baseLayerIds = new Set(baseLayer.Placements.map(p => p.placementId));
+    const withAdded = ResolveLayeredCardGridLayout(config, {
+        userRoleIds,
+        userOverrides: {
+            placements: {},
+            ...(overrides?.addedPlacements ? { addedPlacements: overrides.addedPlacements } : {}),
+        },
+        surface: 'home',
+    });
 
-    const items: HomeCustomizablePlacement[] = base.Placements.map((p) => {
+    const items: HomeCustomizablePlacement[] = withAdded.Placements.map((p) => {
         const ov = overrides?.placements?.[p.placementId];
         const hidden = !p.locked && ov?.hidden === true;
         return {
@@ -618,6 +799,8 @@ export function ListHomeCustomizablePlacements(
             Order: !p.locked && ov?.order !== undefined ? ov.order : p.order,
             Locked: p.locked,
             Hidden: hidden,
+            IsUserAdded: !baseLayerIds.has(p.placementId),
+            WidgetKind: p.widgetRef.compiledWidgetClassName ? 'compiled-angular' : 'runtime-spec',
         };
     });
 
@@ -626,7 +809,7 @@ export function ListHomeCustomizablePlacements(
 
 /**
  * Restores Core Home's winning base Card Grid layout, deletes `HomeApp.CardGridUserOverlay`,
- * and cleans up all unlocked per-placement widget settings in `UserInfoEngine`.
+ * and cleans up all unlocked & user-added per-placement widget settings in `UserInfoEngine`.
  */
 export async function ResetHomeCardGridToDefault(
     config: CardGridLayoutConfig | null | undefined,
@@ -636,6 +819,7 @@ export async function ResetHomeCardGridToDefault(
     const resetResult = ResetCardGridToDefault(effectiveConfig, {
         userRoleIds: options.UserRoleIds,
         surface: 'home',
+        existingOverrides: options.ExistingOverrides,
     });
 
     const store = ResolveHomeSettingsStore(options.Provider, options.Store);
@@ -658,6 +842,83 @@ export async function ResetHomeCardGridToDefault(
     }
 
     return resetResult;
+}
+
+/**
+ * Resolves the display kind badge label (`'Angular'`, `'JSX'`, or `'TSX'`) for a widget descriptor.
+ */
+export function ResolveWidgetKindBadgeLabel(widget: WidgetDiscoveryMetadata): 'Angular' | 'JSX' | 'TSX' {
+    if (widget.Kind === 'compiled-angular') {
+        return 'Angular';
+    }
+    return widget.Language === 'tsx' ? 'TSX' : 'JSX';
+}
+
+/**
+ * Pairs discovered pluggable widgets with their active user-added placement IDs in Core Home.
+ */
+export function BuildHomeWidgetCatalogItems(
+    widgets: readonly WidgetDiscoveryMetadata[],
+    overrides: CardGridUserOverrides | null | undefined,
+): HomeWidgetCatalogItem[] {
+    const addedPlacements = overrides?.addedPlacements ?? [];
+    return widgets.map((metadata) => {
+        const addedIds = addedPlacements
+            .filter(placement => doesPlacementMatchWidget(placement, metadata))
+            .map(placement => placement.placementId);
+        return {
+            Metadata: metadata,
+            KindLabel: ResolveWidgetKindBadgeLabel(metadata),
+            CleanDescription: StripMarkdownPreview(metadata.Description),
+            IsAdded: addedIds.length > 0,
+            AddedPlacementIds: addedIds,
+        };
+    });
+}
+
+/**
+ * Filters Widget Catalog Picker entries by kind tab and case-insensitive search query.
+ */
+export function FilterHomeWidgetCatalog(
+    items: readonly HomeWidgetCatalogItem[],
+    filterKind: HomeWidgetCatalogFilterKind,
+    searchQuery: string,
+): HomeWidgetCatalogItem[] {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+        if (filterKind !== 'all' && item.Metadata.Kind !== filterKind) {
+            return false;
+        }
+        if (!normalizedQuery) {
+            return true;
+        }
+        const haystack = [
+            item.Metadata.Title,
+            item.Metadata.Description ?? '',
+            item.Metadata.Name,
+            item.Metadata.Namespace ?? '',
+            item.KindLabel,
+        ]
+            .join(' ')
+            .toLowerCase();
+        return haystack.includes(normalizedQuery);
+    });
+}
+
+function doesPlacementMatchWidget(placement: CardGridPlacement, widget: WidgetDiscoveryMetadata): boolean {
+    if (widget.Kind === 'compiled-angular') {
+        const placementClass = placement.widgetRef.compiledWidgetClassName?.trim().toLowerCase();
+        const targetClass = (widget.CompiledWidgetClassName ?? widget.Name).trim().toLowerCase();
+        return Boolean(placementClass && targetClass && placementClass === targetClass);
+    }
+    const placementName = placement.widgetRef.componentName?.trim().toLowerCase();
+    const targetName = widget.Name.trim().toLowerCase();
+    if (!placementName || placementName !== targetName) {
+        return false;
+    }
+    const placementNs = (placement.widgetRef.componentNamespace ?? '').trim().toLowerCase();
+    const targetNs = (widget.Namespace ?? '').trim().toLowerCase();
+    return placementNs === targetNs;
 }
 
 /**

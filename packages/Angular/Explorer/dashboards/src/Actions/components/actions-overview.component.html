@@ -31,82 +31,89 @@
   <div class="actions-overview" >
 
   <!-- Metrics Cards -->
-  <div class="metrics-grid">
-    <div class="metric-card primary clickable" (click)="onTotalActionsClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-cogs"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.totalActions }}</div>
-        <div class="metric-label">Total Actions</div>
-        <div class="metric-breakdown">
-          <span class="active">{{ metrics.activeActions }} Active</span>
-          <span class="pending">{{ metrics.pendingActions }} Pending</span>
-          <span class="disabled">{{ metrics.disabledActions }} Disabled</span>
-        </div>
-      </div>
-    </div>
+  <mj-surface class="actions-kpi-surface" Level="base" Padding="md" Radius="surface" aria-label="Actions overview metrics">
+    <div class="metrics-grid">
+      <mj-stat-tile
+        class="metric-card primary clickable"
+        Label="Total Actions"
+        [Value]="metrics.totalActions"
+        IconName="activity"
+        IconTone="info"
+        Size="md"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        [BadgeText]="metrics.activeActions + ' active · ' + metrics.pendingActions + ' pending'"
+        BadgeTone="success"
+        BadgeVariant="subtle"
+        (AfterActivate)="onTotalActionsClick()" />
 
-    <div class="metric-card success clickable" (click)="onExecutionsClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-play-circle"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.totalExecutions }}</div>
-        <div class="metric-label">Total Executions</div>
-        <div class="metric-breakdown">
-          <span class="recent">{{ metrics.recentExecutions }} in last 24h</span>
-          <span class="success-rate">{{ metrics.successRate }}% success rate</span>
-        </div>
-      </div>
-    </div>
+      <mj-stat-tile
+        class="metric-card success clickable"
+        Label="Total Executions"
+        [Value]="metrics.totalExecutions"
+        IconName="check"
+        IconTone="success"
+        Size="md"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        [BadgeText]="metrics.successRate + '% success'"
+        BadgeTone="success"
+        BadgeVariant="subtle"
+        (AfterActivate)="onExecutionsClick()" />
 
-    <div class="metric-card info clickable" (click)="onCategoriesClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-sitemap"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.totalCategories }}</div>
-        <div class="metric-label">Categories</div>
-        <div class="metric-breakdown">
-          <span>Organized structure</span>
-        </div>
-      </div>
-    </div>
+      <mj-stat-tile
+        class="metric-card info clickable"
+        Label="Categories"
+        [Value]="metrics.totalCategories"
+        IconName="info"
+        IconTone="info"
+        Size="md"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        BadgeText="Organized"
+        BadgeTone="neutral"
+        BadgeVariant="outline"
+        (AfterActivate)="onCategoriesClick()" />
 
-    <div class="metric-card warning clickable" (click)="onAIGeneratedClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-robot"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">{{ metrics.aiGeneratedActions }}</div>
-        <div class="metric-label">AI Generated</div>
-        <div class="metric-breakdown">
-          <span class="custom">{{ metrics.customActions }} Custom</span>
-        </div>
-      </div>
+      <mj-stat-tile
+        class="metric-card warning clickable"
+        Label="AI Generated"
+        [Value]="metrics.aiGeneratedActions"
+        IconName="activity"
+        IconTone="warning"
+        Size="md"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        [BadgeText]="metrics.customActions + ' custom'"
+        BadgeTone="warning"
+        BadgeVariant="subtle"
+        (AfterActivate)="onAIGeneratedClick()" />
+
+      <mj-stat-tile
+        class="metric-card gallery clickable"
+        Label="Action Gallery"
+        Value="Browse"
+        IconName="chart-line"
+        IconTone="info"
+        Size="md"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        BadgeText="Visual browser"
+        BadgeTone="info"
+        BadgeVariant="outline"
+        (AfterActivate)="onActionGalleryClick()" />
     </div>
-    
-    <div class="metric-card gallery clickable" (click)="onActionGalleryClick()">
-      <div class="metric-icon">
-        <i class="fa-solid fa-th"></i>
-      </div>
-      <div class="metric-content">
-        <div class="metric-value">
-          <i class="fa-solid fa-sparkles"></i>
-        </div>
-        <div class="metric-label">Action Gallery</div>
-        <div class="metric-breakdown">
-          <span>Visual action browser</span>
-        </div>
-      </div>
-    </div>
-  </div>
+  </mj-surface>
 
   <!-- Content Grid -->
   <div class="content-grid">
     <!-- Category Statistics -->
-    <div class="panel category-stats">
+    <mj-card class="panel category-stats" Level="elevated" Elevation="sm" Padding="none" Gap="none">
       <div class="panel-header">
         <h3><i class="fa-solid fa-chart-bar"></i> Category Performance</h3>
       </div>
@@ -114,21 +121,24 @@
         @if (categoryStats.length > 0) {
           <div class="category-list">
             @for (category of categoryStats; track category.categoryId) {
-              <div class="category-item" (click)="openCategory(category.categoryId)">
-                <div class="category-info">
+              <mj-row
+                class="category-item"
+                Density="md"
+                [Interactive]="true"
+                (AfterSelect)="openCategory(category.categoryId)">
+                <span mjRowContent class="category-info">
                   <div class="category-name">{{ category.categoryName }}</div>
                   <div class="category-metrics">
                     <span class="metric">{{ category.actionCount }} actions</span>
                     <span class="metric">{{ category.executionCount }} executions</span>
-                    <span class="metric success-rate">{{ category.successRate }}% success</span>
                   </div>
-                </div>
-                <div class="category-chart">
-                  <div class="progress-bar">
-                    <div class="progress-fill" [style.width.%]="category.successRate"></div>
-                  </div>
-                </div>
-              </div>
+                </span>
+                <span mjRowTrailing class="category-trailing">
+                  <mj-badge [Tone]="category.successRate >= 80 ? 'success' : 'warning'" Variant="subtle" Size="xs" Pill>
+                    {{ category.successRate }}% success
+                  </mj-badge>
+                </span>
+              </mj-row>
             }
           </div>
         } @else {
@@ -136,10 +146,10 @@
             Title="No category statistics available" />
         }
       </div>
-    </div>
+    </mj-card>
 
     <!-- Recent Actions -->
-    <div class="panel recent-actions">
+    <mj-card class="panel recent-actions" Level="elevated" Elevation="sm" Padding="none" Gap="none">
       <div class="panel-header">
         <h3><i class="fa-solid fa-clock"></i> Recent Actions</h3>
       </div>
@@ -147,20 +157,24 @@
         @if (recentActions.length > 0) {
           <div class="actions-list">
             @for (action of recentActions; track action.ID) {
-              <div class="action-item" (click)="openAction(action)">
-                <div class="action-icon">
+              <mj-row
+                class="action-item"
+                Density="md"
+                [Interactive]="true"
+                (AfterSelect)="openAction(action)">
+                <span mjRowLeading class="action-icon" aria-hidden="true">
                   <i [class]="getActionIcon(action)"></i>
-                </div>
-                <div class="action-info">
+                </span>
+                <span mjRowContent class="action-info">
                   <div class="action-name">{{ action.Name }}</div>
                   <div class="action-description">{{ action.Description || 'No description' }}</div>
-                </div>
-                <div class="action-status">
-                  <span class="status-chip" [attr.data-color]="getStatusColor(action.Status)">
+                </span>
+                <span mjRowTrailing class="action-status">
+                  <mj-badge [Tone]="getStatusColor(action.Status)" Variant="subtle" Size="xs" Pill>
                     {{ action.Status }}
-                  </span>
-                </div>
-              </div>
+                  </mj-badge>
+                </span>
+              </mj-row>
             }
           </div>
         } @else {
@@ -168,10 +182,10 @@
             Title="No recent actions found" />
         }
       </div>
-    </div>
+    </mj-card>
 
     <!-- Recent Executions -->
-    <div class="panel recent-executions">
+    <mj-card class="panel recent-executions" Level="elevated" Elevation="sm" Padding="none" Gap="none">
       <div class="panel-header">
         <h3><i class="fa-solid fa-history"></i> Recent Executions</h3>
       </div>
@@ -189,9 +203,9 @@
                     <div class="execution-user">{{ execution.User || 'User ID: ' + execution.UserID }}</div>
                   </div>
                   <div class="execution-result">
-                    <span class="status-chip" [attr.data-color]="isExecutionSuccess(execution) ? 'success' : 'error'">
+                    <mj-badge [Tone]="isExecutionSuccess(execution) ? 'success' : 'error'" Variant="subtle" Size="xs" Pill>
                       {{ execution.ResultCode || 'Unknown' }}
-                    </span>
+                    </mj-badge>
                   </div>
                 </ng-template>
                 <ng-template mjAccordionBody>
@@ -224,7 +238,7 @@
             Title="No recent executions found" />
         }
       </div>
-    </div>
+    </mj-card>
   </div>
 
   @if (isLoading) {

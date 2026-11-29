@@ -37,27 +37,27 @@
     {
       "viewport": "desktop-default",
       "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-default.png",
-      "bytes": 133978,
-      "sha256": "41bebfd45d07c796f1910c3ba8a748935a7dea5f265ec17b1ffc11cb1367756b"
+      "bytes": 101416,
+      "sha256": "a139bf2a55d3ce0d8e64574a112ed4eb64b88bba774ce039eb7e29b9104b9922"
     },
     {
       "viewport": "desktop-customized",
       "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-customized.png",
-      "bytes": 168391,
-      "sha256": "ad09c6cf902b7302c1e5c75ad83e23c1e0d11a4caa1fa721f20ef2de8ffebeb6"
+      "bytes": 137921,
+      "sha256": "8f03d89b6e3132ddcc32b2d89d4453efcd5f81c33883e1e3d55d66d174f9b967"
     },
     {
       "viewport": "desktop-reset",
       "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-reset.png",
-      "bytes": 134457,
-      "sha256": "04689be0c58b1766b28d582ed1546b63809b92c73f7905efc76d0875f7bc92be"
+      "bytes": 101903,
+      "sha256": "c45a44b94d6d36f8d463b6e192b260c6b833282e90a5b515db9c22e7a3e11c2b"
     },
     {
       "viewport": "mobile",
       "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-mobile.png",
-      "bytes": 98911,
-      "sha256": "42dbfe6626d5151fb34d9a893c3d25319475328b6b6df6f330fcb6390067a4cd"
+      "bytes": 93691,
+      "sha256": "7fc51a0c89339b03321c9b11969794749dacc72dc3fbdde4417d7b4900c7e66b"
     }
   ],
-  "durationMs": 4719
+  "durationMs": 5952
 }

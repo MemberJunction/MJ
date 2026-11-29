@@ -32,20 +32,11 @@
   font-weight: var(--mj-font-semibold);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--mj-text-muted);
+  color: var(--mj-text-secondary);
 }
 
 .qa-count-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  padding: 1px var(--mj-space-2);
-  border-radius: var(--mj-radius-full);
-  background: var(--mj-bg-surface-sunken);
-  color: var(--mj-text-secondary);
-  font-size: var(--mj-text-xs);
-  font-weight: var(--mj-font-semibold);
+  font-variant-numeric: tabular-nums;
 }
 
 .qa-toggle-btn {
@@ -71,34 +62,22 @@
 
 .qa-apps-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  align-items: start;
   gap: var(--mj-space-2);
 }
 
 .qa-app-card {
   --qa-app-color: var(--mj-brand-primary);
-  display: flex;
-  align-items: flex-start;
-  gap: var(--mj-space-3);
+  --mj-card-bg: var(--mj-bg-surface-card);
+  --mj-row-padding-inline: var(--mj-space-1);
+  --mj-row-padding-block: var(--mj-space-1);
+  --mj-row-gap: var(--mj-space-2);
+  min-height: 0;
+  height: auto;
+  flex: 0 0 auto;
   padding: var(--mj-space-3);
-  border: 1px solid var(--mj-border-default);
-  border-radius: var(--mj-radius-md);
-  background: var(--mj-bg-surface-card);
-  color: var(--mj-text-primary);
   text-align: left;
-  font: inherit;
-  cursor: pointer;
-  transition: border-color var(--mj-transition-fast), background-color var(--mj-transition-fast);
-}
-
-.qa-app-card:hover {
-  border-color: var(--mj-border-strong);
-  background: var(--mj-bg-surface-hover);
-}
-
-.qa-app-card:focus-visible {
-  outline: none;
-  box-shadow: var(--mj-focus-ring);
 }
 
 .qa-app-icon {
@@ -138,65 +117,46 @@
   overflow: hidden;
 }
 
-.qa-recents-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--mj-space-1);
+.qa-app-trailing {
+  color: var(--mj-text-secondary);
+  transform: rotate(45deg);
 }
 
-.qa-recent-item {
-  display: flex;
-  align-items: center;
-  gap: var(--mj-space-2);
-  padding: var(--mj-space-2) var(--mj-space-3);
-  border: 1px solid var(--mj-border-subtle);
-  border-radius: var(--mj-radius-sm);
-  background: var(--mj-bg-surface-card);
-  color: var(--mj-text-primary);
-  font: inherit;
-  font-size: var(--mj-text-xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.qa-recent-item:hover {
-  background: var(--mj-bg-surface-hover);
-  border-color: var(--mj-border-default);
-}
-
-.qa-recent-item:focus-visible {
-  outline: none;
-  box-shadow: var(--mj-focus-ring);
-}
-
-.qa-recent-item > i {
+.qa-recent-icon {
   color: var(--mj-brand-primary);
-  width: 14px;
+  width: 16px;
   text-align: center;
 }
 
+.qa-recents-list {
+  min-height: 0;
+  height: auto;
+  flex: 0 0 auto;
+  padding: var(--mj-space-2);
+}
+
 .qa-recent-title {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--mj-text-xs);
   font-weight: var(--mj-font-medium);
 }
 
+.qa-recent-trailing {
+  color: var(--mj-text-secondary);
+}
+
 .qa-recent-kind {
-  color: var(--mj-text-muted);
   text-transform: capitalize;
   flex-shrink: 0;
 }
 
 .qa-empty {
-  display: flex;
-  align-items: center;
-  gap: var(--mj-space-2);
-  padding: var(--mj-space-4);
-  border: 1px dashed var(--mj-border-default);
-  border-radius: var(--mj-radius-md);
-  color: var(--mj-text-muted);
+  min-height: 0;
+  height: auto;
+  flex: 0 0 auto;
+  padding: var(--mj-space-3);
+  color: var(--mj-text-secondary);
   font-size: var(--mj-text-sm);
 }

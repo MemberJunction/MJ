@@ -1975,11 +1975,26 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (entityIds.length === 0) {
             return [];
         }
+        const recordIdCandidates = new Set<string>();
+        for (const view of staleViews) {
+            const pkName = provider.EntityByName(view.EntityName)?.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
+            const normalizedId = view.RecordID.trim().toLowerCase();
+            if (normalizedId) {
+                recordIdCandidates.add(normalizedId);
+                recordIdCandidates.add(`${pkName.toLowerCase()}|${normalizedId}`);
+            }
+        }
+        if (recordIdCandidates.size === 0) {
+            return [];
+        }
         const entityFilter = entityIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const recordIdFilter = Array.from(recordIdCandidates)
+            .map((id) => `'${EscapeSQLString(id)}'`)
+            .join(', ');
         const res = await RunView.FromMetadataProvider(provider).RunView<RecordChangeSnapshotRow>(
             {
                 EntityName: RECORD_CHANGES_ENTITY,
-                ExtraFilter: `EntityID IN (${entityFilter}) AND Status = 'Complete' AND FullRecordJSON IS NOT NULL`,
+                ExtraFilter: `EntityID IN (${entityFilter}) AND LOWER(RecordID) IN (${recordIdFilter}) AND Status = 'Complete' AND FullRecordJSON IS NOT NULL`,
                 Fields: ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'Status', 'ChangedAt'],
                 OrderBy: 'ChangedAt DESC',
                 ResultType: 'simple',

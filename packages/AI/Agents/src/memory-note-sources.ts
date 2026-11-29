@@ -197,11 +197,13 @@ async function loadExistingSourceIdsForEdge(
 /**
  * Batched `RunView` loader for `MJ: AI Agent Note Sources` rows keyed by `NoteID`.
  * Uses `ResultType: 'simple'` and `NoteID IN (...)` batches ordered by `Sequence ASC`.
+ * When `relationshipTypes` is provided, only rows matching those relationship kinds are returned.
  */
 export async function LoadRelationalSourcesBatch(
     noteIds: readonly string[],
     contextUser: UserInfo,
-    metadataProvider?: IMetadataProvider
+    metadataProvider?: IMetadataProvider,
+    relationshipTypes?: readonly NoteSourceRelationshipType[]
 ): Promise<UUIDMap<NoteSourceEdgeRow[]>> {
     const byNoteId = new UUIDMap<NoteSourceEdgeRow[]>();
     const uniqueIds: string[] = [];
@@ -218,12 +220,19 @@ export async function LoadRelationalSourcesBatch(
         return byNoteId;
     }
 
+    const allowedRelationships = relationshipTypes && relationshipTypes.length > 0
+        ? new Set<NoteSourceRelationshipType>(relationshipTypes)
+        : null;
+    const relationshipFilter = allowedRelationships
+        ? ` AND RelationshipType IN (${Array.from(allowedRelationships).map(t => `'${EscapeSQLString(t)}'`).join(',')})`
+        : '';
+
     const rv = createRunView(metadataProvider);
     for (const batch of chunkArray(uniqueIds, NOTE_SOURCE_BATCH_SIZE)) {
         const inClause = batch.map(id => `'${EscapeSQLString(id)}'`).join(',');
         const res = await rv.RunView<NoteSourceEdgeRow>({
             EntityName: 'MJ: AI Agent Note Sources',
-            ExtraFilter: `NoteID IN (${inClause})`,
+            ExtraFilter: `NoteID IN (${inClause})${relationshipFilter}`,
             OrderBy: 'Sequence ASC',
             Fields: ['NoteID', 'SourceNoteID', 'RelationshipType', 'Sequence'],
             ResultType: 'simple',
@@ -234,6 +243,7 @@ export async function LoadRelationalSourcesBatch(
         }
         for (const row of res.Results) {
             if (!row.NoteID || !row.SourceNoteID) continue;
+            if (allowedRelationships && !allowedRelationships.has(row.RelationshipType)) continue;
             let list = byNoteId.Get(row.NoteID);
             if (!list) {
                 list = [];
@@ -247,12 +257,13 @@ export async function LoadRelationalSourcesBatch(
 }
 
 /**
- * Walks note lineage breadth-first to resolve generation-0 original source notes.
+ * Walks consolidation lineage breadth-first to resolve generation-0 original source notes.
  *
- * Reads relational `MJ: AI Agent Note Sources` rows via batched `RunView` (`ResultType: 'simple'`)
- * first, and falls back to legacy `DerivedFromNoteIDs` JSON **only** for notes that have no
- * relational source rows. Enforces both a `UUIDSet` cycle guard and
- * {@link MAX_SOURCE_RESOLUTION_DEPTH}.
+ * Reads relational `MJ: AI Agent Note Sources` (`'Consolidated From'`) rows via batched `RunView`
+ * (`ResultType: 'simple'`) first — never walking `'Supersedes'` contradiction links so revoked
+ * superseded notes are not resurrected during consolidation — and falls back to legacy
+ * `DerivedFromNoteIDs` JSON **only** for notes that have no `'Consolidated From'` rows.
+ * Enforces both a `UUIDSet` cycle guard and {@link MAX_SOURCE_RESOLUTION_DEPTH}.
  */
 export async function ResolveOriginalSources(
     noteIds: readonly string[],
@@ -291,7 +302,8 @@ export async function ResolveOriginalSources(
         const relationalByNoteId = await LoadRelationalSourcesBatch(
             results.map(r => r.ID),
             contextUser,
-            metadataProvider
+            metadataProvider,
+            ['Consolidated From']
         );
 
         currentIds = collectNextLevelSourceIds(results, relationalByNoteId, originals, originalIds, visited);

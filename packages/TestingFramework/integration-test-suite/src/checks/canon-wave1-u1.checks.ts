@@ -20,11 +20,14 @@ import {
     CORE_CANON_MEMBER_ADAPTERS,
     GraphEngine,
     LoadCoreCanonMemberAdapters,
+    MJComponentEntity,
+    MJDashboardEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
     MJGraphEntity,
     MJQueryCategoryEntity,
     MJQueryEntity,
+    MJUserViewEntity,
     QueryEngine,
     type CanonMemberEvaluation,
 } from '@memberjunction/core-entities';
@@ -167,23 +170,38 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 Assert(primaryGraph != null, `Primary Canon graph '${canonGraphName}' must exist`);
                 AssertEqual(primaryGraph!.StaleMemberPolicy, 'Hide', `${canonGraphName} must ship StaleMemberPolicy='Hide'`);
 
-                const [conceptTypesRes, edgeTypesRes, graphTypesRes] = await rv.RunViews<{ ID: string; Name: string }>([
+                const [conceptTypesRes, edgeTypesRes, relatedEdgeTypesRes, graphTypesRes] = await rv.RunViews<{ ID: string; Name: string }>([
                     { EntityName: 'MJ: Graph Concept Types', ExtraFilter: `Name = 'Term'`, Fields: ['ID', 'Name'], ResultType: 'simple' },
                     { EntityName: 'MJ: Graph Edge Types', ExtraFilter: `Name = 'Measures'`, Fields: ['ID', 'Name'], ResultType: 'simple' },
+                    { EntityName: 'MJ: Graph Edge Types', ExtraFilter: `Name = 'RelatedTo'`, Fields: ['ID', 'Name'], ResultType: 'simple' },
                     { EntityName: 'MJ: Graph Types', ExtraFilter: `Name = 'Canon'`, Fields: ['ID', 'Name'], ResultType: 'simple' },
                 ], ctx.User);
                 Assert(conceptTypesRes.Success && conceptTypesRes.Results.length > 0, 'Seeded Term ConceptType required');
                 Assert(edgeTypesRes.Success && edgeTypesRes.Results.length > 0, 'Seeded Measures EdgeType required');
+                Assert(relatedEdgeTypesRes.Success && relatedEdgeTypesRes.Results.length > 0, 'Seeded RelatedTo EdgeType required');
                 Assert(graphTypesRes.Success && graphTypesRes.Results.length > 0, 'Seeded Canon GraphType required');
 
                 const conceptTypeId = conceptTypesRes.Results[0].ID;
                 const measuresEdgeTypeId = edgeTypesRes.Results[0].ID;
+                const relatedEdgeTypeId = relatedEdgeTypesRes.Results[0].ID;
                 const canonGraphTypeId = graphTypesRes.Results[0].ID;
                 const queryEntityInfo = ctx.Provider.EntityByName('MJ: Queries');
+                const componentEntityInfo = ctx.Provider.EntityByName('MJ: Components');
+                const userViewEntityInfo = ctx.Provider.EntityByName('MJ: User Views');
+                const dashboardEntityInfo = ctx.Provider.EntityByName('MJ: Dashboards');
                 const conceptEntityInfo = ctx.Provider.EntityByName('MJ: Graph Concepts');
-                Assert(queryEntityInfo != null && conceptEntityInfo != null, 'Queries and Graph Concepts metadata required');
+                const usersEntityInfo = ctx.Provider.EntityByName('MJ: Users');
+                Assert(
+                    queryEntityInfo != null &&
+                        componentEntityInfo != null &&
+                        userViewEntityInfo != null &&
+                        dashboardEntityInfo != null &&
+                        conceptEntityInfo != null &&
+                        usersEntityInfo != null,
+                    'Queries, Components, User Views, Dashboards, Users, and Graph Concepts metadata required',
+                );
 
-                // 1. Create and approve throwaway Query in real DB (server stamps ApprovedFingerprint + writes Record Change)
+                // 1. Create and approve throwaway fixtures for ALL 4 fingerprinted kinds in real DB
                 const categoryId = await resolveQueryCategoryId(ctx, suffix, cleanups);
                 const query = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
                 query.NewRecord();
@@ -204,7 +222,62 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     'Approved query save must stamp ApprovedFingerprint on server',
                 );
 
-                // 2. Create throwaway Approved Concept + Measures Edge on primary 'MJ Canon' graph (StaleMemberPolicy='Hide')
+                const compSpecV1 = JSON.stringify({ name: `CW1U1Comp_${suffix}`, version: '1.0.0', template: '<div>v1</div>' });
+                const compSpecV2 = JSON.stringify({ name: `CW1U1Comp_${suffix}`, version: '1.0.0', template: '<div>v2</div>' });
+                const component = await ctx.Provider.GetEntityObject<MJComponentEntity>('MJ: Components', ctx.User);
+                component.NewRecord();
+                component.Name = `CW1U1Comp_${suffix}`;
+                component.Title = `CW1 U1 Component ${suffix} ${FIXTURE_TAG}`;
+                component.Version = '1.0.0';
+                component.Status = 'Published';
+                component.Specification = compSpecV1;
+                component.ApprovalStatus = 'Approved';
+                Assert(await component.Save(), `Initial approved component save failed: ${component.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Components', component.ID);
+                    await component.Delete();
+                });
+                const reloadedComponent = await ctx.Provider.GetEntityObject<MJComponentEntity>('MJ: Components', ctx.User);
+                Assert(await reloadedComponent.InnerLoad(CompositeKey.FromID(component.ID)), 'Failed reloading approved component');
+                Assert(Boolean(reloadedComponent.ApprovedFingerprint), 'Approved component save must stamp ApprovedFingerprint on server');
+
+                const userView = await ctx.Provider.GetEntityObject<MJUserViewEntity>('MJ: User Views', ctx.User);
+                userView.NewRecord();
+                userView.Name = `CW1 U1 View ${suffix} ${FIXTURE_TAG}`;
+                userView.UserID = ctx.User.ID;
+                userView.EntityID = usersEntityInfo!.ID;
+                userView.IsShared = true;
+                userView.WhereClause = 'IsActive = 1';
+                userView.ApprovalStatus = 'Approved';
+                Assert(await userView.Save(), `Initial approved user view save failed: ${userView.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: User Views', userView.ID);
+                    await userView.Delete();
+                });
+                const reloadedUserView = await ctx.Provider.GetEntityObject<MJUserViewEntity>('MJ: User Views', ctx.User);
+                Assert(await reloadedUserView.InnerLoad(CompositeKey.FromID(userView.ID)), 'Failed reloading approved user view');
+                Assert(Boolean(reloadedUserView.ApprovedFingerprint), 'Approved user view save must stamp ApprovedFingerprint on server');
+
+                const dashUiV1 = JSON.stringify({ layout: 'grid', widgets: ['u1-v1'] });
+                const dashUiV2 = JSON.stringify({ layout: 'grid', widgets: ['u1-v2'] });
+                const dashboard = await ctx.Provider.GetEntityObject<MJDashboardEntity>('MJ: Dashboards', ctx.User);
+                dashboard.NewRecord();
+                dashboard.Name = `CW1 U1 Dashboard ${suffix} ${FIXTURE_TAG}`;
+                dashboard.UserID = ctx.User.ID;
+                dashboard.Type = 'Config';
+                dashboard.Scope = 'Global';
+                dashboard.UIConfigDetails = dashUiV1;
+                dashboard.ApprovalStatus = 'Approved';
+                Assert(await dashboard.Save(), `Initial approved dashboard save failed: ${dashboard.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Dashboards', dashboard.ID);
+                    await dashboard.Delete();
+                });
+                const reloadedDashboard = await ctx.Provider.GetEntityObject<MJDashboardEntity>('MJ: Dashboards', ctx.User);
+                Assert(await reloadedDashboard.InnerLoad(CompositeKey.FromID(dashboard.ID)), 'Failed reloading approved dashboard');
+                Assert(Boolean(reloadedDashboard.ApprovedFingerprint), 'Approved dashboard save must stamp ApprovedFingerprint on server');
+
+                // 2. Create throwaway Approved Concept + Edges on primary 'MJ Canon' graph (StaleMemberPolicy='Hide')
                 const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
                 concept.NewRecord();
                 concept.GraphID = primaryGraph!.ID;
@@ -219,22 +292,29 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     await concept.Delete();
                 });
 
-                const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-                edge.NewRecord();
-                edge.GraphID = primaryGraph!.ID;
-                edge.EdgeTypeID = measuresEdgeTypeId;
-                edge.SourceEntityID = queryEntityInfo!.ID;
-                edge.SourceRecordID = query.ID;
-                edge.TargetEntityID = conceptEntityInfo!.ID;
-                edge.TargetRecordID = concept.ID;
-                edge.Status = 'Approved';
-                edge.Origin = 'Declared';
-                edge.Weight = 0.95;
-                Assert(await edge.Save(), `Failed saving throwaway Measures edge: ${edge.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', edge.ID);
-                    await edge.Delete();
-                });
+                const createPrimaryEdge = async (edgeTypeId: string, sourceEntityId: string, sourceRecordId: string): Promise<void> => {
+                    const e = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                    e.NewRecord();
+                    e.GraphID = primaryGraph!.ID;
+                    e.EdgeTypeID = edgeTypeId;
+                    e.SourceEntityID = sourceEntityId;
+                    e.SourceRecordID = sourceRecordId;
+                    e.TargetEntityID = conceptEntityInfo!.ID;
+                    e.TargetRecordID = concept.ID;
+                    e.Status = 'Approved';
+                    e.Origin = 'Declared';
+                    e.Weight = 0.95;
+                    Assert(await e.Save(), `Failed saving throwaway edge (${sourceEntityId}): ${e.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', e.ID);
+                        await e.Delete();
+                    });
+                };
+
+                await createPrimaryEdge(measuresEdgeTypeId, queryEntityInfo!.ID, query.ID);
+                await createPrimaryEdge(relatedEdgeTypeId, componentEntityInfo!.ID, component.ID);
+                await createPrimaryEdge(relatedEdgeTypeId, userViewEntityInfo!.ID, userView.ID);
+                await createPrimaryEdge(relatedEdgeTypeId, dashboardEntityInfo!.ID, dashboard.ID);
 
                 // Also create throwaway Canon graph with D20 StaleMemberPolicy = 'Show With Warning'
                 const warnGraph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
@@ -285,17 +365,46 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-                // 3. Before edit: approved query appears in CanonContext with CanonState === 'Approved'
-                const initialContext = await CanonGraphEngine.Instance.CanonContext(conceptToken, { Depth: 2 }, ctx.User);
-                const initialNode = initialContext.Nodes.find((n) => n.EntityName === 'MJ: Queries' && n.RecordID === query.ID);
-                Assert(initialNode != null, 'Approved query must appear in CanonContext before definition edit');
-                AssertEqual(initialNode!.CanonState, 'Approved', 'Initial query node CanonState must be Approved');
+                const fingerprintedFixtures: ReadonlyArray<{ EntityName: string; RecordID: string }> = [
+                    { EntityName: 'MJ: Queries', RecordID: query.ID },
+                    { EntityName: 'MJ: Components', RecordID: component.ID },
+                    { EntityName: 'MJ: User Views', RecordID: userView.ID },
+                    { EntityName: 'MJ: Dashboards', RecordID: dashboard.ID },
+                ];
 
-                // 4. Unratified SQL edit after approval (keep Status='Approved'): Approved -> Stale
+                // 3. Before edit: all 4 fingerprinted kinds appear in CanonContext with CanonState === 'Approved'
+                const initialContext = await CanonGraphEngine.Instance.CanonContext(
+                    conceptToken,
+                    { GraphName: canonGraphName, Depth: 2 },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                for (const item of fingerprintedFixtures) {
+                    const found = initialContext.Nodes.find((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID);
+                    Assert(found != null, `Approved ${item.EntityName} must appear in CanonContext before definition edit`);
+                    AssertEqual(found!.CanonState, 'Approved', `Initial ${item.EntityName} node CanonState must be Approved`);
+                }
+
+                // 4. Unratified definition edits after approval (keep Status/ApprovalStatus='Approved'): Approved -> Stale
                 reloadedApprovedQuery.SQL = editedSql;
                 Assert(
                     await reloadedApprovedQuery.Save(FixtureQuerySaveOptions()),
                     `Post-approval query edit save failed: ${reloadedApprovedQuery.LatestResult?.CompleteMessage}`,
+                );
+                reloadedComponent.Specification = compSpecV2;
+                Assert(
+                    await reloadedComponent.Save(),
+                    `Post-approval component edit save failed: ${reloadedComponent.LatestResult?.CompleteMessage}`,
+                );
+                reloadedUserView.WhereClause = 'IsActive = 0';
+                Assert(
+                    await reloadedUserView.Save(),
+                    `Post-approval user view edit save failed: ${reloadedUserView.LatestResult?.CompleteMessage}`,
+                );
+                reloadedDashboard.UIConfigDetails = dashUiV2;
+                Assert(
+                    await reloadedDashboard.Save(),
+                    `Post-approval dashboard edit save failed: ${reloadedDashboard.LatestResult?.CompleteMessage}`,
                 );
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
@@ -304,21 +413,29 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 const staleEval = await queryAdapter.Evaluate(cachedEditedQuery, { Provider: ctx.Provider });
                 AssertEqual(staleEval.State, 'Stale', 'Edited query must evaluate to Stale without re-approval');
 
-                // Must disappear from CanonContext (primary graph ceiling is 'Hide') even if caller passes 'Show With Warning'
-                const staleHiddenContext = await CanonGraphEngine.Instance.CanonContext(conceptToken, { Depth: 2 }, ctx.User);
-                Assert(
-                    !staleHiddenContext.Nodes.some((n) => n.EntityName === 'MJ: Queries' && n.RecordID === query.ID),
-                    'Stale query must disappear from CanonContext after unratified SQL edit',
+                // All 4 stale kinds must disappear from CanonContext (primary graph ceiling is 'Hide') even if caller passes 'Show With Warning'
+                const staleHiddenContext = await CanonGraphEngine.Instance.CanonContext(
+                    conceptToken,
+                    { GraphName: canonGraphName, Depth: 2 },
+                    ctx.User,
+                    ctx.Provider,
                 );
                 const blockedCallerOverrideContext = await CanonGraphEngine.Instance.CanonContext(
                     conceptToken,
-                    { Depth: 2, StaleMemberPolicy: 'Show With Warning' },
+                    { GraphName: canonGraphName, Depth: 2, StaleMemberPolicy: 'Show With Warning' },
                     ctx.User,
+                    ctx.Provider,
                 );
-                Assert(
-                    !blockedCallerOverrideContext.Nodes.some((n) => n.EntityName === 'MJ: Queries' && n.RecordID === query.ID),
-                    'D20 graph ceiling Hide must block caller Show With Warning on CanonContext',
-                );
+                for (const item of fingerprintedFixtures) {
+                    Assert(
+                        !staleHiddenContext.Nodes.some((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID),
+                        `Stale ${item.EntityName} must disappear from CanonContext after unratified edit`,
+                    );
+                    Assert(
+                        !blockedCallerOverrideContext.Nodes.some((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID),
+                        `D20 graph ceiling Hide must block caller Show With Warning for stale ${item.EntityName}`,
+                    );
+                }
 
                 // D20 'Show With Warning' on warnGraph surfaces CanonState='Stale', StaleWarning, and pre-edit Record Changes snapshot
                 const warnSubgraph = await GraphEngine.Instance.Subgraph(
@@ -350,24 +467,43 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     'D20 Show With Warning graph must honor caller StaleMemberPolicy=Hide',
                 );
 
-                // 5. Re-approve edited query (Pending -> Approved stamps new ApprovedFingerprint) -> reappears in CanonContext
+                // 5. Re-approve all 4 edited kinds (Pending -> Approved stamps new ApprovedFingerprint) -> all 4 reappear in CanonContext
                 reloadedApprovedQuery.Status = 'Pending';
                 Assert(
                     await reloadedApprovedQuery.Save(FixtureQuerySaveOptions()),
-                    `Re-approval transition Pending save failed: ${reloadedApprovedQuery.LatestResult?.CompleteMessage}`,
+                    `Re-approval query Pending save failed: ${reloadedApprovedQuery.LatestResult?.CompleteMessage}`,
                 );
                 reloadedApprovedQuery.Status = 'Approved';
                 Assert(
                     await reloadedApprovedQuery.Save(FixtureQuerySaveOptions()),
-                    `Re-approval transition Approved save failed: ${reloadedApprovedQuery.LatestResult?.CompleteMessage}`,
+                    `Re-approval query Approved save failed: ${reloadedApprovedQuery.LatestResult?.CompleteMessage}`,
                 );
+                reloadedComponent.ApprovalStatus = 'Pending';
+                Assert(await reloadedComponent.Save(), `Re-approval component Pending save failed: ${reloadedComponent.LatestResult?.CompleteMessage}`);
+                reloadedComponent.ApprovalStatus = 'Approved';
+                Assert(await reloadedComponent.Save(), `Re-approval component Approved save failed: ${reloadedComponent.LatestResult?.CompleteMessage}`);
+                reloadedUserView.ApprovalStatus = 'Pending';
+                Assert(await reloadedUserView.Save(), `Re-approval user view Pending save failed: ${reloadedUserView.LatestResult?.CompleteMessage}`);
+                reloadedUserView.ApprovalStatus = 'Approved';
+                Assert(await reloadedUserView.Save(), `Re-approval user view Approved save failed: ${reloadedUserView.LatestResult?.CompleteMessage}`);
+                reloadedDashboard.ApprovalStatus = 'Pending';
+                Assert(await reloadedDashboard.Save(), `Re-approval dashboard Pending save failed: ${reloadedDashboard.LatestResult?.CompleteMessage}`);
+                reloadedDashboard.ApprovalStatus = 'Approved';
+                Assert(await reloadedDashboard.Save(), `Re-approval dashboard Approved save failed: ${reloadedDashboard.LatestResult?.CompleteMessage}`);
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-                const reapprovedContext = await CanonGraphEngine.Instance.CanonContext(conceptToken, { Depth: 2 }, ctx.User);
-                const reapprovedNode = reapprovedContext.Nodes.find((n) => n.EntityName === 'MJ: Queries' && n.RecordID === query.ID);
-                Assert(reapprovedNode != null, 'Re-approved query must reappear in CanonContext');
-                AssertEqual(reapprovedNode!.CanonState, 'Approved', 'Re-approved query must report CanonState=Approved');
-                Assert(reapprovedNode!.StaleWarning === undefined, 'Re-approved query must not carry StaleWarning');
+                const reapprovedContext = await CanonGraphEngine.Instance.CanonContext(
+                    conceptToken,
+                    { GraphName: canonGraphName, Depth: 2 },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                for (const item of fingerprintedFixtures) {
+                    const reapprovedNode = reapprovedContext.Nodes.find((n) => n.EntityName === item.EntityName && n.RecordID === item.RecordID);
+                    Assert(reapprovedNode != null, `Re-approved ${item.EntityName} must reappear in CanonContext`);
+                    AssertEqual(reapprovedNode!.CanonState, 'Approved', `Re-approved ${item.EntityName} must report CanonState=Approved`);
+                    Assert(reapprovedNode!.StaleWarning === undefined, `Re-approved ${item.EntityName} must not carry StaleWarning`);
+                }
             } catch (err) {
                 failed = true;
                 throw err;

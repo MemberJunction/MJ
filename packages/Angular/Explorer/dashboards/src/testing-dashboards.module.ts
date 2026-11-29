@@ -22,6 +22,17 @@ import {
   MJAlertComponent,
   MJAccordionModule
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { TestingModule } from '@memberjunction/ng-testing';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
@@ -92,6 +103,15 @@ import { TestingInstrumentationService } from './Testing/services/testing-instru
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
     SharedGenericModule,
     SharedDashboardWidgetsModule,
     SharedPipesModule

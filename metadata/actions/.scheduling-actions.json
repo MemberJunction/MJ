@@ -19,7 +19,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Job status filter (Active, Disabled)",
+            "Description": "Job status filter (Active, Disabled, Expired, Paused, Pending)",
             "IsRequired": false
           },
           "primaryKey": {
@@ -37,7 +37,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Filter by job type ID",
+            "Description": "Filter by job type UUID or name (e.g., 'Agent', 'Action')",
             "IsRequired": false
           },
           "primaryKey": {
@@ -126,9 +126,9 @@
             "ActionID": "@parent:ID",
             "Name": "Jobs",
             "Type": "Output",
-            "ValueType": "BaseEntity Sub-Class",
+            "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "Array of ScheduledJobEntity records matching the filter criteria",
+            "Description": "Array of scheduled job summary objects matching the filter criteria",
             "IsRequired": true
           },
           "primaryKey": {
@@ -237,7 +237,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "ID of the job type (e.g., Agent or Action)",
+            "Description": "Job type UUID or name (e.g., 'Agent', 'Action') from MJ: Scheduled Job Types",
             "IsRequired": true
           },
           "primaryKey": {

@@ -339,6 +339,12 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 Assert(resolvedRelational.some(r => UUIDsEqual(r.ID, origB.ID)), 'Resolved originals must include origB');
                 Assert(!resolvedRelational.some(r => UUIDsEqual(r.ID, staleGhost.ID)), 'Must NOT fall back to DerivedFromNoteIDs when relational rows exist');
 
+                // Verify Supersedes edges are NOT walked during consolidation lineage resolution (never resurrect revoked superseded notes)
+                const resolvedSuperseder = await ResolveOriginalSources([supWinner.ID], ctx.User, ctx.Provider);
+                AssertEqual(resolvedSuperseder.length, 1, 'ResolveOriginalSources on superseding note must keep the current note terminal');
+                Assert(UUIDsEqual(resolvedSuperseder[0].ID, supWinner.ID), 'ResolveOriginalSources must return supWinner, not revoked supLoser');
+                Assert(!resolvedSuperseder.some(r => UUIDsEqual(r.ID, supLoser.ID)), 'ResolveOriginalSources must never resurrect a revoked Supersedes source');
+
                 // Verify legacy fallback when no relational rows exist
                 const resolvedLegacy = await ResolveOriginalSources([legacyNote.ID], ctx.User, ctx.Provider);
                 AssertEqual(resolvedLegacy.length, 1, 'Legacy fallback must resolve origA');

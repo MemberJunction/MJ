@@ -8,7 +8,7 @@ import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine
 import type { MJDashboardEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
-import { DASHBOARD_NAME_MAX_LENGTH } from '@memberjunction/ng-dashboard-viewer';
+import { DASHBOARD_NAME_MAX_LENGTH, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
 import type {
   CardGridLayoutConfig,
   CardGridUserOverrides,
@@ -19,6 +19,7 @@ import type {
   DashboardViewerComponent,
   PanelInteractionEvent,
   ResolvedCardGridLayout,
+  WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
 import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings/user-settings.module';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -28,18 +29,24 @@ import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
 import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
 import {
+  AddHomeCardGridWidget,
   ApplyHomeCardGridOverride,
   BuildDefaultHomeCardGridConfig,
   BuildDefaultHomeDashboardConfig,
+  BuildHomeWidgetCatalogItems,
   BuildVirtualHomeDashboardEntity,
   CORE_HOME_DASHBOARD_SCOPE_ID,
+  FilterHomeWidgetCatalog,
   HOME_CARD_GRID_ENABLED_SETTING,
   HOME_CUSTOMIZE_COL_SPAN_PRESETS,
   HasHomeCardGridOverrides,
   HomeCustomizablePlacement,
+  HomeWidgetCatalogFilterKind,
+  HomeWidgetCatalogItem,
   IsHomeCardGridSettingEnabled,
   ListHomeCustomizablePlacements,
   LoadHomeCardGridUserOverlay,
+  RemoveHomeCardGridUserWidget,
   ReorderHomeCardGridPlacement,
   ResetHomeCardGridToDefault,
   ResizeHomeCardGridPlacement,
@@ -49,7 +56,7 @@ import {
 } from './home-layered-layout';
 import { LoadHomeNotificationsSummaryWidget } from './home-notifications-summary-widget.component';
 import { LoadHomePinnedShortcutsWidget } from './home-pinned-shortcuts-widget.component';
-import { LoadHomeQuickAccessWidget } from './home-quick-access-widget.component';
+import { LoadHomeQuickAccessWidget, IsApplicationAccessibleForUser } from './home-quick-access-widget.component';
 import { MenuAnchor, MenuAnchorOf, NextMenuFocusIndex, PlaceMenu } from './home-menus';
 import {
   BuildPinDashboardNames,
@@ -332,6 +339,24 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public IsDashboardEditing = false;
   /** The pinned Config dashboards, in pin order, for the Dashboards switcher. */
   public PinnedDashboards: HomeSwitcherDashboard[] = [];
+
+  /** Total dashboards accessible to the current user (used by Card Grid KPI strip). */
+  public ActiveDashboardsCount = 0;
+
+  /** Count of accessible applications (excluding Home) shown in Card Grid KPI strip. */
+  public get ConnectedAppsCount(): number {
+    return this.Apps.filter(app => IsApplicationAccessibleForUser(app.ID, this.ProviderToUse)).length;
+  }
+
+  /** Count of pinned shortcuts shown in Card Grid KPI strip. */
+  public get PinnedShortcutsCount(): number {
+    return this.PinnedItems.length;
+  }
+
+  /** Count of unread notifications shown in Card Grid KPI strip. */
+  public get UnreadNotificationsCount(): number {
+    return this.UnreadNotifications.length;
+  }
   /** The names dashboard pins show, by pin id: their dashboards' names from the dashboard cache. */
   private pinDashboardNames = new Map<string, string>();
   /** True once the first load of the dashboard cache has finished, also when it failed. */
@@ -373,6 +398,15 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public CustomizableCardGridPlacements: HomeCustomizablePlacement[] = [];
   public readonly CardGridColSpanPresets: readonly number[] = HOME_CUSTOMIZE_COL_SPAN_PRESETS;
   public readonly CoreHomeScopeId = CORE_HOME_DASHBOARD_SCOPE_ID;
+
+  // Core Home Widget Catalog Picker state
+  public WidgetCatalogOpen = false;
+  public WidgetCatalogLoading = false;
+  public WidgetCatalogFilter: HomeWidgetCatalogFilterKind = 'all';
+  public WidgetCatalogSearchQuery = '';
+  public DiscoveredHomeWidgets: WidgetDiscoveryMetadata[] = [];
+  public WidgetCatalogItems: HomeWidgetCatalogItem[] = [];
+  public FilteredWidgetCatalogItems: HomeWidgetCatalogItem[] = [];
 
   // Cached icon lookups to avoid repeated method calls
   private resourceIconCache = new Map<string, string>();
@@ -1162,6 +1196,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** Re-reads the switcher's list and the names dashboard pins show, and keeps the open dashboard in step with the cache. */
   private refreshPinnedDashboards(): void {
     const dashboards = this.accessibleDashboards();
+    this.ActiveDashboardsCount = dashboards.length;
     this.PinnedDashboards = BuildPinnedDashboards(this.PinnedItems, dashboards);
     this.pinDashboardNames = BuildPinDashboardNames(this.PinnedItems, dashboards);
     this.syncCurrentDashboard(dashboards);
@@ -1225,8 +1260,104 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** Toggles Customize & Reorder mode on the Core Home Card Grid. */
   public ToggleCardGridCustomize(): void {
     this.IsCardGridCustomizing = !this.IsCardGridCustomizing;
+    if (!this.IsCardGridCustomizing) {
+      this.WidgetCatalogOpen = false;
+    }
     this.refreshCustomizablePlacements();
     this.cdr.markForCheck();
+  }
+
+  /** Opens or closes the Core Home Widget Catalog Picker and discovers pluggable widgets when opened. */
+  public async ToggleWidgetCatalog(open?: boolean): Promise<void> {
+    const next = open !== undefined ? open : !this.WidgetCatalogOpen;
+    this.WidgetCatalogOpen = next;
+    if (!next) {
+      this.cdr.markForCheck();
+      return;
+    }
+    this.WidgetCatalogLoading = true;
+    this.cdr.markForCheck();
+    await this.LoadHomeWidgetCatalog();
+    this.WidgetCatalogLoading = false;
+    this.cdr.markForCheck();
+  }
+
+  /** Discovers compiled Angular and published+approved runtime ComponentSpec widgets for the Home surface. */
+  public async LoadHomeWidgetCatalog(): Promise<void> {
+    this.DiscoveredHomeWidgets = await DiscoverPluggableWidgets(this.ProviderToUse, 'home');
+    this.refreshWidgetCatalogItems();
+  }
+
+  /** Switches the active kind filter tab in the Home Widget Catalog Picker. */
+  public SetWidgetCatalogFilter(filter: HomeWidgetCatalogFilterKind): void {
+    this.WidgetCatalogFilter = filter;
+    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
+      this.WidgetCatalogItems,
+      this.WidgetCatalogFilter,
+      this.WidgetCatalogSearchQuery,
+    );
+    this.cdr.markForCheck();
+  }
+
+  /** Updates the live search query in the Home Widget Catalog Picker. */
+  public OnWidgetCatalogSearchChange(query: string): void {
+    this.WidgetCatalogSearchQuery = query;
+    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
+      this.WidgetCatalogItems,
+      this.WidgetCatalogFilter,
+      this.WidgetCatalogSearchQuery,
+    );
+    this.cdr.markForCheck();
+  }
+
+  /** Adds a discovered pluggable widget to Core Home's user overlay and persists via `UserInfoEngine`. */
+  public AddWidgetFromCatalog(widget: WidgetDiscoveryMetadata): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = AddHomeCardGridWidget(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      widget,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.applyResolvedHomeCardGrid(activeConfig);
+      this.refreshWidgetCatalogItems();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Removes a user-added widget placement from Core Home's overlay and cleans up its per-placement state. */
+  public async RemoveUserAddedWidget(placementId: string): Promise<void> {
+    const res = await RemoveHomeCardGridUserWidget(
+      this.HomeCardGridOverrides,
+      placementId,
+      {
+        Provider: this.ProviderToUse,
+        DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+      },
+    );
+    if (res.Removed) {
+      const activeConfig = this.HomeCardGridValidation?.Valid
+        ? this.resolveCandidateCardGridConfig()
+        : BuildDefaultHomeCardGridConfig();
+      this.HomeCardGridOverrides = res.Overrides;
+      this.applyResolvedHomeCardGrid(activeConfig);
+      this.refreshWidgetCatalogItems();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Removes a catalog widget's added placement directly from the Widget Catalog Picker. */
+  public async RemoveWidgetFromCatalog(item: HomeWidgetCatalogItem): Promise<void> {
+    const targetId = item.AddedPlacementIds[item.AddedPlacementIds.length - 1];
+    if (!targetId) return;
+    await this.RemoveUserAddedWidget(targetId);
   }
 
   /** Moves an unlocked Core Home Card Grid placement up or down and persists via `UserInfoEngine`. */
@@ -1307,13 +1438,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       UserRoleIds: this.EffectiveUserRoleIds,
       Provider: this.ProviderToUse,
       DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+      ExistingOverrides: this.HomeCardGridOverrides,
     });
     this.HomeCardGridOverrides = resetResult.EmptyOverrides;
     if (this.homeCardGridViewer) {
       await this.homeCardGridViewer.ResetToDefault();
     }
     this.applyResolvedHomeCardGrid(activeConfig);
+    this.refreshWidgetCatalogItems();
     this.IsCardGridCustomizing = false;
+    this.WidgetCatalogOpen = false;
     this.cdr.markForCheck();
   }
 
@@ -1356,7 +1490,14 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public OnHomeCardGridPanelInteraction(event: PanelInteractionEvent): void {
     const action = event.payload?.['action'];
     if (action === 'remove-part-requested' && event.panelId) {
-      this.ToggleCardGridPlacementHidden(event.panelId);
+      const isUserAdded = this.CustomizableCardGridPlacements.some(
+        p => p.PlacementId === event.panelId && p.IsUserAdded,
+      );
+      if (isUserAdded) {
+        void this.RemoveUserAddedWidget(event.panelId);
+      } else {
+        this.ToggleCardGridPlacementHidden(event.panelId);
+      }
       return;
     }
     if (action === 'configure-part') {
@@ -1419,7 +1560,20 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       CORE_HOME_DASHBOARD_SCOPE_ID,
     );
     this.refreshCustomizablePlacements(result.EffectiveConfig);
+    this.refreshWidgetCatalogItems();
     this.cdr.markForCheck();
+  }
+
+  private refreshWidgetCatalogItems(): void {
+    this.WidgetCatalogItems = BuildHomeWidgetCatalogItems(
+      this.DiscoveredHomeWidgets,
+      this.HomeCardGridOverrides,
+    );
+    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
+      this.WidgetCatalogItems,
+      this.WidgetCatalogFilter,
+      this.WidgetCatalogSearchQuery,
+    );
   }
 
   private refreshCustomizablePlacements(effectiveConfig?: CardGridLayoutConfig): void {

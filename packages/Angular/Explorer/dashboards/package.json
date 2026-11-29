@@ -199,6 +199,7 @@
     "@memberjunction/templates-base-types": "6.3.0-edge.2",
     "@memberjunction/testing-engine-base": "6.3.0-edge.2",
     "@memberjunction/theme-engine": "6.3.0-edge.2",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.2",
     "@memberjunction/video-studio-core": "6.3.0-edge.2",
     "@memberjunction/work-queue-base": "6.3.0-edge.2",
     "@memberjunction/work-queue-core": "6.3.0-edge.2",

@@ -1,10 +1,10 @@
 <div class="ps-widget">
   <div class="ps-summary-bar">
     <div class="ps-metrics">
-      <span class="ps-metric-pill">{{ TotalPinCount }} pinned</span>
-      <span class="ps-metric-pill">{{ DashboardPinCount }} dashboards</span>
+      <mj-badge class="ps-metric-pill" Tone="info" Variant="subtle" Size="sm" Pill>{{ TotalPinCount }} pinned</mj-badge>
+      <mj-badge class="ps-metric-pill" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ DashboardPinCount }} dashboards</mj-badge>
       @if (GroupCount > 0) {
-        <span class="ps-metric-pill">{{ GroupCount }} groups</span>
+        <mj-badge class="ps-metric-pill" Tone="neutral" Variant="outline" Size="sm" Pill>{{ GroupCount }} groups</mj-badge>
       }
     </div>
     <div class="ps-filter-tabs" role="tablist" aria-label="Filter pinned shortcuts">
@@ -35,42 +35,57 @@
   @if (Shortcuts.length > 0) {
     <div class="ps-grid">
       @for (item of Shortcuts; track item.Id) {
-        <button
-          type="button"
+        <mj-card
           class="ps-card"
-          (click)="OnShortcutClick(item)">
-          <span class="ps-card-icon" aria-hidden="true">
-            <i [class]="item.Icon"></i>
-          </span>
-          <span class="ps-card-body">
-            <span class="ps-card-name">{{ item.DisplayName }}</span>
-            <span class="ps-card-meta">
-              <span>{{ item.KindLabel }}</span>
-              @if (item.GroupName) {
-                <span>· {{ item.GroupName }}</span>
-              }
+          Level="elevated"
+          Elevation="sm"
+          Padding="sm"
+          Gap="none"
+          [Interactive]="true"
+          [AriaLabel]="'Open ' + item.DisplayName"
+          (AfterActivate)="OnShortcutClick(item)">
+          <mj-row Density="sm" VisualRole="row">
+            <span mjRowLeading class="ps-card-icon" aria-hidden="true">
+              <i [class]="item.Icon"></i>
             </span>
-          </span>
-          <i class="fa-solid fa-chevron-right ps-card-chevron" aria-hidden="true"></i>
-        </button>
+            <span mjRowContent class="ps-card-body">
+              <span class="ps-card-name">{{ item.DisplayName }}</span>
+              <span class="ps-card-meta">
+                <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ item.KindLabel }}</mj-badge>
+                @if (item.GroupName) {
+                  <span>· {{ item.GroupName }}</span>
+                }
+              </span>
+            </span>
+            <span mjRowTrailing class="ps-card-chevron" aria-hidden="true">
+              <mj-icon Name="arrow-up" Size="xs" Tone="neutral" [Decorative]="true" />
+            </span>
+          </mj-row>
+        </mj-card>
       }
     </div>
   } @else {
-    <div class="ps-empty">
-      <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-      <div class="ps-empty-copy">
-        <span class="ps-empty-title">No pinned shortcuts match</span>
-        <span class="ps-empty-subtitle">Pin dashboards, views, queries, or app pages for instant access.</span>
-      </div>
-      <button
-        type="button"
-        mjButton
-        Variant="secondary"
-        Size="sm"
-        (click)="RequestAddPin()">
-        <i class="fa-solid fa-plus" aria-hidden="true"></i>
-        Add Pin
-      </button>
-    </div>
+    <mj-card class="ps-empty" Level="sunken" Padding="md" Gap="sm">
+      <mj-row Density="md">
+        <span mjRowLeading class="ps-empty-icon" aria-hidden="true">
+          <mj-icon Name="info" Size="md" Tone="info" [Decorative]="true" />
+        </span>
+        <span mjRowContent class="ps-empty-copy">
+          <span class="ps-empty-title">No pinned shortcuts match</span>
+          <span class="ps-empty-subtitle">Pin dashboards, views, queries, or app pages for instant access.</span>
+        </span>
+        <span mjRowTrailing>
+          <button
+            type="button"
+            mjButton
+            Variant="secondary"
+            Size="sm"
+            (click)="RequestAddPin()">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            Add Pin
+          </button>
+        </span>
+      </mj-row>
+    </mj-card>
   }
 </div>
