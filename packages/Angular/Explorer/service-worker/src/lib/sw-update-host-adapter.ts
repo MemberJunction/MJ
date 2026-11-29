@@ -146,7 +146,7 @@ function extractTargetVersion(version: { hash: string; appData?: object }): stri
     return version.hash && version.hash.trim().length > 0 ? version.hash.trim() : undefined;
 }
 
-function extractErrorMessage(err: unknown): string {
+function extractErrorMessage(err: Error | string | null | undefined): string {
     if (err instanceof Error && err.message.trim().length > 0) {
         return err.message.trim();
     }
@@ -156,7 +156,7 @@ function extractErrorMessage(err: unknown): string {
     return 'Update operation failed.';
 }
 
-function classifyCheckErrorCode(err: unknown, doc: Document): UpdateErrorCode {
+function classifyCheckErrorCode(err: Error | string | null | undefined, doc: Document): UpdateErrorCode {
     const online = doc.defaultView?.navigator?.onLine;
     if (online === false) {
         return 'network-offline';
@@ -187,7 +187,10 @@ function buildErrorDescriptor(code: UpdateErrorCode, message: string, recoverabl
  * and multi-window-safe `inject(DOCUMENT)`.
  */
 @Injectable({ providedIn: 'root' })
-export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
+export class SwUpdateHostAdapter implements OnDestroy {
+    public readonly Platform: UpdatePlatform = 'web';
+
+    // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
     public readonly platform: UpdatePlatform = 'web';
 
     private readonly swUpdate = inject(SwUpdate, { optional: true });
@@ -228,12 +231,17 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
         return this.lastCheckFoundUpdate;
     }
 
+    /** Returns this adapter typed as {@link UpdateHostAdapter} to verify structural compatibility at compile time. */
+    public ToUpdateHostAdapter(): UpdateHostAdapter {
+        return this;
+    }
+
     /**
      * Checks for updates (coalescing concurrent calls onto one in-flight promise),
      * enforces `minSupportedClientVersion` policy, and recovers cleanly to `'idle'`
      * with an {@link UpdateErrorDescriptor} on transient failures.
      */
-    public checkForUpdates = (): Promise<UpdateStateSnapshot> => {
+    public CheckForUpdates = (): Promise<UpdateStateSnapshot> => {
         if (this.inFlightCheck !== null) {
             return this.inFlightCheck;
         }
@@ -244,12 +252,15 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
         return pending;
     };
 
+    // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
+    public checkForUpdates = (): Promise<UpdateStateSnapshot> => this.CheckForUpdates();
+
     /**
      * Activates a staged Service Worker update (when supported) and reloads the
      * active window through the injectable reload seam. Rejects when status is
      * `'store-upgrade-required'`.
      */
-    public applyUpdate = async (): Promise<void> => {
+    public ApplyUpdate = async (): Promise<void> => {
         if (this.snapshot.status === 'store-upgrade-required') {
             throw new Error('Cannot apply OTA update while status is "store-upgrade-required".');
         }
@@ -258,7 +269,8 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
             try {
                 await this.swUpdate.activateUpdate();
             } catch (err) {
-                const error = buildErrorDescriptor('apply-failed', extractErrorMessage(err), true);
+                const typedErr = err instanceof Error || typeof err === 'string' ? err : undefined;
+                const error = buildErrorDescriptor('apply-failed', extractErrorMessage(typedErr), true);
                 this.recoverToIdleWithError(error);
                 throw err;
             }
@@ -278,11 +290,14 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
         this.PerformReload();
     };
 
+    // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
+    public applyUpdate = (): Promise<void> => this.ApplyUpdate();
+
     /**
      * Subscribes to state snapshot transitions and returns an idempotent
      * unsubscribe callback.
      */
-    public subscribe = (listener: UpdateStateListener): UpdateUnsubscribe => {
+    public Subscribe = (listener: UpdateStateListener): UpdateUnsubscribe => {
         let active = true;
         this.listeners.add(listener);
         return () => {
@@ -293,6 +308,9 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
             this.listeners.delete(listener);
         };
     };
+
+    // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
+    public subscribe = (listener: UpdateStateListener): UpdateUnsubscribe => this.Subscribe(listener);
 
     /**
      * Injectable reload seam backed by `UPDATE_HOST_ADAPTER_CONFIG.reloadHandler`,
@@ -343,7 +361,7 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
 
         this.swUpdate.versionUpdates
             .pipe(
-                catchError((err) => {
+                catchError((err: Error | string | null | undefined) => {
                     const error = buildErrorDescriptor('check-failed', extractErrorMessage(err), true);
                     this.recoverToIdleWithError(error);
                     return EMPTY;
@@ -493,9 +511,10 @@ export class SwUpdateHostAdapter implements UpdateHostAdapter, OnDestroy {
             return this.snapshot;
         } catch (err) {
             this.lastCheckFoundUpdate = false;
+            const typedErr = err instanceof Error || typeof err === 'string' ? err : undefined;
             const error = buildErrorDescriptor(
-                classifyCheckErrorCode(err, this.doc),
-                extractErrorMessage(err),
+                classifyCheckErrorCode(typedErr, this.doc),
+                extractErrorMessage(typedErr),
                 true
             );
             if (this.isStoreUpgradeEnforced()) {

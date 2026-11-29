@@ -13,16 +13,16 @@ import { UPDATE_HOST_ADAPTER } from '../lib/update-host-adapter.tokens';
 import { UpdateNotificationComponent } from '../lib/update-notification.component';
 import { UpdateNotificationService } from '../lib/update-notification.service';
 
-function collectPackageTsFiles(dir: string): string[] {
+function collectPackageTsFiles(dir: string, includeTests = false): string[] {
     const entries = readdirSync(dir, { withFileTypes: true });
     const files: string[] = [];
     for (const entry of entries) {
-        if (entry.name === '__tests__' || entry.name === 'node_modules' || entry.name === 'dist') {
+        if ((!includeTests && entry.name === '__tests__') || entry.name === 'node_modules' || entry.name === 'dist') {
             continue;
         }
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
-            files.push(...collectPackageTsFiles(fullPath));
+            files.push(...collectPackageTsFiles(fullPath, includeTests));
         } else if (entry.name.endsWith('.ts')) {
             files.push(fullPath);
         }
@@ -212,12 +212,13 @@ describe('UpdateNotificationComponent', () => {
         const publicApi = readFileSync(resolve(srcRoot, 'public-api.ts'), 'utf8');
         expect(publicApi).not.toMatch(/from\s+['"]@memberjunction\/interactive-component-types['"]/);
 
+        const anyPattern = new RegExp(':\\s*' + 'any\\b|\\bas\\s+' + 'any\\b|<' + 'any>');
+        const unknownPattern = new RegExp(':\\s*' + 'unknown\\b|\\bas\\s+' + 'unknown\\b|<' + 'unknown>|,\\s*' + 'unknown\\b');
+
         for (const filePath of collectPackageTsFiles(srcRoot)) {
             const content = readFileSync(filePath, 'utf8');
-            expect(content, `${filePath} must not use any`).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
-            expect(content, `${filePath} must not cast through unknown`).not.toMatch(
-                /as\s+unknown\s+as\s+Record/
-            );
+            expect(content, `${filePath} must not use any`).not.toMatch(anyPattern);
+            expect(content, `${filePath} must not use unknown types`).not.toMatch(unknownPattern);
             expect(content, `${filePath} must not use browser web storage`).not.toMatch(
                 /\b(localStorage|sessionStorage)\b/
             );
@@ -227,6 +228,12 @@ describe('UpdateNotificationComponent', () => {
             expect(content, `${filePath} must not reference legacy trademarked terms`).not.toMatch(
                 /\bopen[- ]?canvas\b/i
             );
+        }
+
+        for (const testFilePath of collectPackageTsFiles(resolve(srcRoot, '__tests__'), true)) {
+            const testContent = readFileSync(testFilePath, 'utf8');
+            expect(testContent, `${testFilePath} must not use any`).not.toMatch(anyPattern);
+            expect(testContent, `${testFilePath} must not use unknown types`).not.toMatch(unknownPattern);
         }
     });
 });

@@ -14,5 +14,5 @@ export {
  */
 export const UPDATE_HOST_ADAPTER = new InjectionToken<UpdateHostAdapter>('MJ_UPDATE_HOST_ADAPTER', {
     providedIn: 'root',
-    factory: () => inject(SwUpdateHostAdapter),
+    factory: () => inject(SwUpdateHostAdapter).ToUpdateHostAdapter(),
 });

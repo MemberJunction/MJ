@@ -28,10 +28,16 @@ function createMockSw(isEnabled = true): MockSwUpdate {
     };
 }
 
+interface MockWindow {
+    location: { reload: ReturnType<typeof vi.fn> };
+    navigator: { onLine: boolean };
+    __mjUpdateNotificationService__?: UpdateNotificationService;
+}
+
 function createDocWithWindow(reloadSpy: ReturnType<typeof vi.fn>): {
     doc: Document;
     setHidden: (hidden: boolean) => void;
-    mockWindow: Record<string, unknown>;
+    mockWindow: MockWindow;
 } {
     const doc = document.implementation.createHTMLDocument('svc-doc');
     let hidden = false;
@@ -39,7 +45,7 @@ function createDocWithWindow(reloadSpy: ReturnType<typeof vi.fn>): {
         get: () => hidden,
         configurable: true,
     });
-    const mockWindow: Record<string, unknown> = {
+    const mockWindow: MockWindow = {
         location: { reload: reloadSpy },
         navigator: { onLine: true },
     };
