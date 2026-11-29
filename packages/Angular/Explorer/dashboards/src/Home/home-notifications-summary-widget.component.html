@@ -1,0 +1,55 @@
+<div class="ns-widget">
+  <div class="ns-header-bar">
+    <div class="ns-metrics">
+      <span class="ns-unread-pill" [class.has-unread]="UnreadCount > 0">
+        <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+        {{ UnreadCount }} unread
+      </span>
+      <span class="ns-total-pill">{{ TotalCount }} recent</span>
+    </div>
+    <div class="ns-filter-tabs" role="tablist" aria-label="Filter notifications">
+      <button
+        type="button"
+        role="tab"
+        class="ns-filter-btn"
+        [class.active]="!EffectiveUnreadOnly"
+        [attr.aria-selected]="!EffectiveUnreadOnly"
+        (click)="SetUnreadOnly(false)">All</button>
+      <button
+        type="button"
+        role="tab"
+        class="ns-filter-btn"
+        [class.active]="EffectiveUnreadOnly"
+        [attr.aria-selected]="EffectiveUnreadOnly"
+        (click)="SetUnreadOnly(true)">Unread</button>
+    </div>
+  </div>
+
+  @if (Notifications.length > 0) {
+    <div class="ns-list">
+      @for (item of Notifications; track item.ID) {
+        <button
+          type="button"
+          class="ns-row"
+          [class.unread]="item.Unread"
+          (click)="OnNotificationClick(item)">
+          <span class="ns-status-dot" [class.unread]="item.Unread" aria-hidden="true"></span>
+          <span class="ns-row-body">
+            <span class="ns-row-title">{{ item.Title }}</span>
+            @if (item.Preview) {
+              <span class="ns-row-preview">{{ item.Preview }}</span>
+            }
+          </span>
+          @if (item.Unread) {
+            <span class="ns-unread-tag">Unread</span>
+          }
+        </button>
+      }
+    </div>
+  } @else {
+    <div class="ns-empty">
+      <i class="fa-solid fa-bell-slash" aria-hidden="true"></i>
+      <span>{{ EffectiveUnreadOnly ? 'No unread notifications.' : 'You are all caught up.' }}</span>
+    </div>
+  }
+</div>

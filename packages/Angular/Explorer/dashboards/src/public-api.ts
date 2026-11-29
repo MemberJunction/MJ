@@ -179,9 +179,27 @@ export {
 export { DashboardsCategoriesResourceComponent, LoadDashboardsCategoriesResource } from './DashboardBrowser/dashboards-categories-resource.component';
 export * from './shared/dashboards-app.helpers';
 
-// Home Application and Dashboard
+// Home Application, Dashboard, Layered Card Grid & Compiled Default Widgets
 export { HomeApplication } from './Home/home-application';
 export { HomeDashboardComponent } from './Home/home-dashboard.component';
+export * from './Home/home-layered-layout';
+export {
+  HomeQuickAccessWidgetComponent,
+  HomeQuickAccessAppItem,
+  HomeQuickAccessRecentItem,
+  IsApplicationAccessibleForUser,
+  LoadHomeQuickAccessWidget,
+} from './Home/home-quick-access-widget.component';
+export {
+  HomePinnedShortcutsWidgetComponent,
+  HomePinnedShortcutSummary,
+  LoadHomePinnedShortcutsWidget,
+} from './Home/home-pinned-shortcuts-widget.component';
+export {
+  HomeNotificationsSummaryWidgetComponent,
+  HomeNotificationSummaryItem,
+  LoadHomeNotificationsSummaryWidget,
+} from './Home/home-notifications-summary-widget.component';
 
 // Application Roles
 export { ApplicationRolesResourceComponent, LoadApplicationRolesResource } from './ApplicationRoles/application-roles-resource.component';
