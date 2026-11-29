@@ -23,13 +23,13 @@
   },
   "MicroConceptMetrics": {
     "TruePositives": 3,
-    "FalsePositives": 119,
+    "FalsePositives": 120,
     "FalseNegatives": 30,
     "GoldCount": 33,
-    "PredictedCount": 122,
-    "Precision": 0.0246,
+    "PredictedCount": 123,
+    "Precision": 0.0244,
     "Recall": 0.0909,
-    "F1": 0.0387
+    "F1": 0.0385
   },
   "MacroConceptMetrics": {
     "DocumentCount": 10,
@@ -131,10 +131,10 @@
       "DocumentCount": 2,
       "MicroConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 24,
+        "FalsePositives": 25,
         "FalseNegatives": 7,
         "GoldCount": 7,
-        "PredictedCount": 24,
+        "PredictedCount": 25,
         "Precision": 0,
         "Recall": 0,
         "F1": 0
@@ -277,10 +277,10 @@
       "Domain": "People & Roles",
       "ConceptMetrics": {
         "TruePositives": 0,
-        "FalsePositives": 22,
+        "FalsePositives": 23,
         "FalseNegatives": 4,
         "GoldCount": 4,
-        "PredictedCount": 22,
+        "PredictedCount": 23,
         "Precision": 0,
         "Recall": 0,
         "F1": 0

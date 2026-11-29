@@ -47,7 +47,7 @@ Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage`
 
 | Metric Scope | TP | FP | FN | Gold | Predicted | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|---|
-| **Concepts (Micro)** | 3 | 119 | 30 | 33 | 122 | **0.0246** | **0.0909** | **0.0387** |
+| **Concepts (Micro)** | 3 | 120 | 30 | 33 | 123 | **0.0244** | **0.0909** | **0.0385** |
 | **Concepts (Macro)** | — | — | — | — | — | **0.1000** | **0.0833** | **0.0905** |
 | **Edges (Micro)** | 0 | 49 | 23 | 23 | 49 | **0.0000** | **0.0000** | **0.0000** |
 | **Edges (Macro)** | — | — | — | — | — | **0.0000** | **0.0000** | **0.0000** |
