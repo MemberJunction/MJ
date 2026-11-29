@@ -52,4 +52,21 @@ describe('Home stylesheet', () => {
     expect(css).not.toMatch(/\.mj-btn(?:\b|-)/);
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
+
+  it('gives the Customized badge pill inline-flex centering and var(--mj-space-1) icon-to-text gap', () => {
+    expect(declared('.home-card-grid-pill', 'display')).toBe('inline-flex');
+    expect(declared('.home-card-grid-pill', 'align-items')).toBe('center');
+    expect(declared('.home-card-grid-pill', 'gap')).toBe('var(--mj-space-1, 4px)');
+    expect(declared('.home-card-grid-pill-content', 'display')).toBe('inline-flex');
+    expect(declared('.home-card-grid-pill-content', 'align-items')).toBe('center');
+    expect(declared('.home-card-grid-pill-content', 'gap')).toBe('var(--mj-space-1, 4px)');
+  });
+
+  it('keeps Widget Catalog Picker cards compact with height: auto and zero artificial min-height', () => {
+    expect(declared('.widget-catalog-card', 'height')).toBe('auto');
+    expect(declared('.widget-catalog-card', 'min-height')).toBe('0');
+    expect(declared('.widget-catalog-card', 'padding')).toBe('var(--mj-space-2) var(--mj-space-3)');
+    expect(declared('.widget-catalog-empty', 'height')).toBe('auto');
+    expect(declared('.widget-catalog-empty', 'min-height')).toBe('0');
+  });
 });
