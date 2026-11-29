@@ -1,6 +1,6 @@
 import '@angular/compiler';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     BuildWidgetPlacementStorageKey,
     CardGridLayoutConfig,
@@ -57,12 +57,13 @@ function createMemoryStore(initial: Record<string, string> = {}): HomeCardGridSe
 }
 
 function createFakeProvider(userId = 'USER-1'): IMetadataProvider {
-    const user = { ID: userId, Name: 'Test User', Email: 'test@example.com' } as unknown as UserInfo;
-    return {
+    const user = new UserInfo(undefined, { ID: userId, Name: 'Test User', Email: 'test@example.com' });
+    const providerPartial: Partial<IMetadataProvider> = {
         CurrentUser: user,
         EntityByName: () => undefined,
         Entities: [],
-    } as unknown as IMetadataProvider;
+    };
+    return providerPartial as IMetadataProvider;
 }
 
 describe('home-layered-layout', () => {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { CompositeKey, EntityInfo, type RunViewParams } from '@memberjunction/core';
 import { DashboardEngine, UserInfoEngine, type MJUserNotificationEntity } from '@memberjunction/core-entities';
-import { ApplicationManager, type BaseApplication } from '@memberjunction/ng-base-application';
+import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import {
     ComponentPartComponent,
     DashboardBreadcrumbComponent,
@@ -37,34 +37,36 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
     });
 
     it('HomeQuickAccessWidgetComponent honors application access filtering, strips Markdown, and emits upward navigation intents', async () => {
-        const homeApp = {
+        const homeApp = new BaseApplication({
             ID: 'APP-HOME',
             Name: 'Home',
             Description: 'Home',
             Icon: 'fa-solid fa-house',
-            GetColor: () => '',
-        } as unknown as BaseApplication;
-        const crmApp = {
+        });
+        vi.spyOn(homeApp, 'GetColor').mockReturnValue('');
+        const crmApp = new BaseApplication({
             ID: 'APP-CRM',
             Name: 'CRM',
             Description: '**Accounts** & [Pipeline](https://example.com)',
             Icon: 'fa-solid fa-handshake',
-            GetColor: () => 'var(--mj-brand-primary)',
-        } as unknown as BaseApplication;
-        const restrictedApp = {
+            Color: 'var(--mj-brand-primary)',
+        });
+        const restrictedApp = new BaseApplication({
             ID: 'APP-SECRET',
             Name: 'Restricted Admin',
             Description: 'Hidden',
             Icon: 'fa-solid fa-lock',
-            GetColor: () => '',
-        } as unknown as BaseApplication;
+        });
+        vi.spyOn(restrictedApp, 'GetColor').mockReturnValue('');
 
         const provider = installProvider();
-        vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue({
-            IsPermissionConstrained: false,
-            UserHasApplicationAccess: (id: string) => id !== 'APP-SECRET',
-            CheckUserApplicationAccess: (id: string) => (id === 'APP-SECRET' ? 'not_authorized' : 'installed_active'),
-        } as unknown as UserInfoEngine);
+        const userInfoEngine = UserInfoEngine.Instance;
+        vi.spyOn(userInfoEngine, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(userInfoEngine, 'UserHasApplicationAccess').mockImplementation((id: string) => id !== 'APP-SECRET');
+        vi.spyOn(userInfoEngine, 'CheckUserApplicationAccess').mockImplementation((id: string) =>
+            id === 'APP-SECRET' ? 'not_authorized' : 'installed_active',
+        );
+        vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue(userInfoEngine);
 
         const apps$ = new BehaviorSubject<BaseApplication[]>([homeApp, crmApp, restrictedApp]);
         const recents$ = new BehaviorSubject<RecentAccessItem[]>([
@@ -121,10 +123,8 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
 
     it('HomePinnedShortcutsWidgetComponent renders pinned summary, filters by kind, and emits upward dashboard navigation', async () => {
         const provider = installProvider();
-        vi.spyOn(DashboardEngine, 'Instance', 'get').mockReturnValue({
-            IsPermissionConstrained: false,
-            Dashboards: [],
-        } as unknown as DashboardEngine);
+        vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
 
         const pins: HomeAppPinnedItem[] = [
             {

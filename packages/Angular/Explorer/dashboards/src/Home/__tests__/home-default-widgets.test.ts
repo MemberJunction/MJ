@@ -47,17 +47,20 @@ describe('Core Home Compiled Angular Default Widgets (Registration & Access)', (
     });
 
     it('filters applications using UserInfoEngine access and installation status', () => {
-        const fakeEngine = {
-            IsPermissionConstrained: false,
-            UserHasApplicationAccess: vi.fn((id: string) => id !== 'app-denied-role'),
-            CheckUserApplicationAccess: vi.fn((id: string) => {
-                if (id === 'app-inactive') return 'installed_inactive';
-                if (id === 'app-denied-role') return 'not_authorized';
-                return 'installed_active';
-            }),
+        const engine = UserInfoEngine.Instance;
+        vi.spyOn(engine, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(engine, 'UserHasApplicationAccess').mockImplementation((id: string) => id !== 'app-denied-role');
+        vi.spyOn(engine, 'CheckUserApplicationAccess').mockImplementation((id: string) => {
+            if (id === 'app-inactive') return 'installed_inactive';
+            if (id === 'app-denied-role') return 'not_authorized';
+            return 'installed_active';
+        });
+        vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue(engine);
+        const providerPartial: Partial<IMetadataProvider> = {
+            EntityByName: () => undefined,
+            Entities: [],
         };
-        vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue(fakeEngine as unknown as UserInfoEngine);
-        const provider = {} as IMetadataProvider;
+        const provider = providerPartial as IMetadataProvider;
 
         expect(IsApplicationAccessibleForUser('app-ok', provider)).toBe(true);
         expect(IsApplicationAccessibleForUser('app-denied-role', provider)).toBe(false);
