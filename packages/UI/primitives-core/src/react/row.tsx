@@ -116,7 +116,7 @@ function mergeCssVarStyle(
 }
 
 /**
- * Plain Web React binding for the shared Lego `row` primitive (P4).
+ * Plain Web React binding for the shared MJ UI Primitives `row` primitive (P4).
  * Integrates React Aria hover/focus-ring hooks with `ComputeRowProps` and core roving navigation.
  */
 export function Row(props: RowProps) {

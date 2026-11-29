@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ui-primitives-core",
   "version": "6.3.0-edge.2",
-  "description": "MemberJunction Project Lego shared framework-agnostic UI primitives core (surface & row), publishable design tokens/CSS, 4-surface tracer bindings (Angular, Web React, ComponentSpec, React Native), catalog generator, and gates G1-G7.",
+  "description": "MemberJunction UI Primitives shared framework-agnostic UI primitives core (surface & row), publishable design tokens/CSS, 4-surface tracer bindings (Angular, Web React, ComponentSpec, React Native), catalog generator, and gates G1-G7.",
   "type": "module",
   "mjUILayer": "runtime",
   "sideEffects": false,
@@ -71,7 +71,7 @@
     "UI",
     "Primitives",
     "DesignSystem",
-    "Lego"
+    "MJ UI Primitives"
   ],
   "author": "MemberJunction.com",
   "repository": {

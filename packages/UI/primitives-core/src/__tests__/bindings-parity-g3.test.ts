@@ -15,7 +15,7 @@ import {
   MJWorkspaceMemberSurfaceComponent,
 } from '../angular/index.js';
 import {
-  CreateComponentSpecLegoHostProps,
+  CreateComponentSpecPrimitiveHostProps,
   DefaultUserRoleBadge,
   WorkspaceOrgDirectorySpecComponent,
   type WorkspaceDirectoryUserComponents,
@@ -103,7 +103,7 @@ class AngularParityHostComponent {
   }
 }
 
-describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec Lego prop, React Native)', () => {
+describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primitives prop, React Native)', () => {
   afterEach(() => {
     cleanup();
     TestBed.resetTestingModule();
@@ -159,11 +159,11 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec Lego p
         expect(reactSurface.style.getPropertyValue(cssVar)).toBe(cssVal);
       }
 
-      // 3. ComponentSpec dedicated Lego prop binding
-      const specHostProps = CreateComponentSpecLegoHostProps({ Data: {} });
-      const LegoSurface = specHostProps.lego.Surface;
+      // 3. ComponentSpec dedicated primitives prop binding
+      const specHostProps = CreateComponentSpecPrimitiveHostProps({ Data: {} });
+      const PrimitiveSurface = specHostProps.primitives.Surface;
       const specResult = renderReact(
-        createElement(LegoSurface, {
+        createElement(PrimitiveSurface, {
           'data-testid': `spec-${testCase.Label}`,
           Level: testCase.Level,
           Elevation: testCase.Elevation,
@@ -252,12 +252,12 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec Lego p
     domFireEvent.click(reactRow2);
     expect(reactSelected).toEqual(['mem-102']);
 
-    // 3. ComponentSpec dedicated Lego prop with colliding user `components.Surface` (P12 isolation)
+    // 3. ComponentSpec dedicated primitives prop with colliding user `components.Surface` (P12 isolation)
     const specSelected = vi.fn();
     const CollidingUserSurface = ({ label }: { label?: string }) =>
       createElement('div', { 'data-testid': 'colliding-user-surface' }, label ?? 'USER');
 
-    const hostProps = CreateComponentSpecLegoHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>({
+    const hostProps = CreateComponentSpecPrimitiveHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>({
       Data: {
         Organization: WORKSPACE_PARITY_FIXTURE.Organization,
         Memberships: WORKSPACE_PARITY_FIXTURE.Memberships,

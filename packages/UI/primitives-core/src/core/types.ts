@@ -1,5 +1,5 @@
 /**
- * Core framework-agnostic TypeScript types for Project Lego `surface` and `row` primitives (P1).
+ * Core framework-agnostic TypeScript types for MJ UI Primitives `surface` and `row` (P1).
  */
 
 /**
@@ -55,13 +55,13 @@ export const VALID_ROW_ITEM_ROLES = ['button', 'option', 'menuitem', 'menuitemra
 /** Closed ARIA item role union for interactive rows. */
 export type RowItemRole = (typeof VALID_ROW_ITEM_ROLES)[number];
 
-/** Cancelable before-transition event payload for Lego primitives. */
+/** Cancelable before-transition event payload for MJ UI Primitives. */
 export interface PrimitiveBeforeEvent<TReason extends string = string> {
   Cancel: boolean;
   Reason?: TReason;
 }
 
-/** Post-transition event payload for Lego primitives. */
+/** Post-transition event payload for MJ UI Primitives. */
 export interface PrimitiveAfterEvent<TReason extends string = string> {
   Reason?: TReason;
 }

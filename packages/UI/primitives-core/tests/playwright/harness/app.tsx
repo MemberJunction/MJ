@@ -24,7 +24,7 @@ import {
   SurfaceHeader,
 } from '../../../dist/react/index.js';
 import {
-  CreateComponentSpecLegoHostProps,
+  CreateComponentSpecPrimitiveHostProps,
   DefaultUserRoleBadge,
   WorkspaceOrgDirectorySpecComponent,
   type WorkspaceDirectoryUserComponents,
@@ -167,11 +167,11 @@ function ComponentSpecHarnessApp() {
   const CollidingUserSurface = () =>
     createElement('div', { 'data-testid': 'colliding-user-surface' }, 'COLLIDED');
 
-  const hostProps = CreateComponentSpecLegoHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>({
+  const hostProps = CreateComponentSpecPrimitiveHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>({
     Data: {
       Organization: {
         ID: 'org-acme-001',
-        Name: 'Acme Enterprise (ComponentSpec Lego Prop)',
+        Name: 'Acme Enterprise (ComponentSpec Primitives Prop)',
         Tier: 'Enterprise',
       },
       Memberships: SHARED_MEMBERS,

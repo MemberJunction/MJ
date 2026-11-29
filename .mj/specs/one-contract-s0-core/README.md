@@ -1,4 +1,4 @@
-# S0-Core: Shared Lego TS Core, 4-Surface Tracer Bullet & Gates G1–G7
+# S0-Core: Shared MJ UI Primitives TS Core, 4-Surface Tracer Bullet & Gates G1–G7
 
 - **Package:** `@memberjunction/ui-primitives-core` (`packages/UI/primitives-core`, `"mjUILayer": "runtime"`)
 - **Primary Docs:** [Package README](../../../packages/UI/primitives-core/README.md) · [NAMING.md](../../../packages/UI/primitives-core/NAMING.md) · [Catalog Schema](../../../packages/UI/primitives-core/schemas/components.schema.json)
@@ -13,7 +13,7 @@
 3. **4-Surface Tracer Bullet:**
    - `./angular`: Angular 21 standalone components (`ViewEncapsulation.None`, `OnPush`, `inject(DOCUMENT)`, `@if/@for/@switch`, `computed()`, `Object.prototype.hasOwnProperty.call`, partial-Ivy `ngc` build, `mj-ui-layers-allow` documented exemptions).
    - `./react`: Plain Web React binding with `react-aria` hooks (`useHover`, `useFocusRing`, `mergeProps`) and `RovingGroup`.
-   - `./component-spec`: P12 dedicated host `lego` prop registry strictly isolated from user-authored `props.components`, verified with `WorkspaceOrgDirectorySpecComponent`.
+   - `./component-spec`: P12 dedicated host `primitives` prop registry (`UIPrimitiveRegistry` / `ComponentSpecPrimitiveHostProps`) strictly isolated from user-authored `props.components`, verified with `WorkspaceOrgDirectorySpecComponent`.
    - `./react-native`: DOM-free React Native `MJSurface` / `MJRow` bindings compiled with `lib: ["ES2022"]` and verified with `@testing-library/react-native` under `environment: 'node'`.
 4. **Deterministic Catalog & CI Gates G1–G7:**
    - **G1:** JSON Schema validation (`schemas/components.schema.json` via `ajv`).
