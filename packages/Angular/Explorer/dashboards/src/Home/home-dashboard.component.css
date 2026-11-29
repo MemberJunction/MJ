@@ -1159,11 +1159,18 @@
 .home-card-grid-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--mj-space-1, 4px);
+  --mj-badge-gap: var(--mj-space-1, 4px);
   padding: 2px var(--mj-space-2);
   border-radius: var(--mj-radius-full);
   font-size: var(--mj-text-xs);
   font-weight: var(--mj-font-semibold);
+}
+
+.home-card-grid-pill-content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mj-space-1, 4px);
 }
 
 .home-card-grid-pill--role {
@@ -1393,15 +1400,29 @@
 .widget-catalog-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
-  gap: var(--mj-space-3);
+  gap: var(--mj-space-2-5, 10px);
 }
 
 .widget-catalog-card {
+  height: auto;
+  min-height: 0;
+  padding: var(--mj-space-2) var(--mj-space-3);
+  gap: var(--mj-space-1);
   border: 1px solid var(--mj-border-subtle);
+  border-radius: var(--mj-radius-md);
   --mj-card-bg: var(--mj-bg-surface-card);
+  --mj-card-padding: var(--mj-space-2);
+  --mj-row-min-height: 0;
   --mj-row-padding-inline: var(--mj-space-1);
-  --mj-row-padding-block: var(--mj-space-1);
+  --mj-row-padding-block: var(--mj-space-0-5);
   --mj-row-gap: var(--mj-space-2);
+}
+
+.widget-catalog-empty {
+  height: auto;
+  min-height: 0;
+  padding: var(--mj-space-3);
+  border-radius: var(--mj-radius-md);
 }
 
 .widget-catalog-card-icon {

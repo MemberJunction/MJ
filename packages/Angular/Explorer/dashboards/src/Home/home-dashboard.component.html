@@ -235,17 +235,26 @@
             <div meta class="home-card-grid-meta">
               @if (ResolvedHomeCardGrid?.WinningScope === 'role') {
                 <mj-badge class="home-card-grid-pill home-card-grid-pill--role" Tone="info" Variant="subtle" Size="xs" Pill>
-                  <i class="fa-solid fa-user-shield" aria-hidden="true"></i> Role layout
+                  <span class="home-card-grid-pill-content">
+                    <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                    <span>Role layout</span>
+                  </span>
                 </mj-badge>
               }
               @if (HasCardGridUserOverrides) {
                 <mj-badge class="home-card-grid-pill home-card-grid-pill--custom" Tone="info" Variant="subtle" Size="xs" Pill>
-                  <i class="fa-solid fa-sliders" aria-hidden="true"></i> Customized
+                  <span class="home-card-grid-pill-content">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    <span>Customized</span>
+                  </span>
                 </mj-badge>
               }
               @if (HomeCardGridUsedFallback) {
                 <mj-badge class="home-card-grid-pill home-card-grid-pill--fallback" Tone="warning" Variant="subtle" Size="xs" Pill>
-                  <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Default fallback
+                  <span class="home-card-grid-pill-content">
+                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                    <span>Default fallback</span>
+                  </span>
                 </mj-badge>
               }
             </div>
