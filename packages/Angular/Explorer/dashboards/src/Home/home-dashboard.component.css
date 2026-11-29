@@ -1173,9 +1173,9 @@
 }
 
 .home-card-grid-pill--custom {
-  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-  color: var(--mj-brand-primary);
-  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-default));
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border: 1px solid var(--mj-status-info-border);
 }
 
 .home-card-grid-pill--fallback {
@@ -1274,7 +1274,7 @@
   padding: 2px var(--mj-space-2);
   border-radius: var(--mj-radius-full);
   background: var(--mj-bg-surface-sunken);
-  color: var(--mj-text-muted);
+  color: var(--mj-text-secondary);
   font-size: var(--mj-text-xs);
 }
 

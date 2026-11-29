@@ -50,7 +50,7 @@
   padding: 2px var(--mj-space-2);
   border-radius: var(--mj-radius-full);
   background: var(--mj-bg-surface-sunken);
-  color: var(--mj-text-muted);
+  color: var(--mj-text-secondary);
   font-size: var(--mj-text-xs);
 }
 
