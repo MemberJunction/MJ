@@ -109,55 +109,57 @@ const PAGE_SIZE = 25;
             </div>
         } @else {
             <!-- Stats Summary Bar -->
-            <div class="stats-grid">
-                <div class="stat-card accent-brand">
-                    <div class="stat-label">Total Runs</div>
-                    <div class="stat-value">{{ Stats.TotalRuns | number }}</div>
-                    @if (Stats.FromSample && IsSampleTruncated) {
-                        <div class="stat-subtitle">within the latest {{ SampleSize | number }} runs</div>
-                    }
+            <mj-surface class="stats-surface" Level="base" Padding="sm" Radius="surface">
+                <div class="stats-grid">
+                    <mj-card class="stat-card accent-brand" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Total Runs</div>
+                        <div class="stat-value">{{ Stats.TotalRuns | number }}</div>
+                        @if (Stats.FromSample && IsSampleTruncated) {
+                            <div class="stat-subtitle">within the latest {{ SampleSize | number }} runs</div>
+                        }
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Avg Cost</div>
+                        <div class="stat-value">{{ FormatCurrency(Stats.AvgCost, 4) }}</div>
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Avg Tokens</div>
+                        <div class="stat-value">{{ Stats.AvgTokens | number:'1.0-0' }}</div>
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Avg Latency</div>
+                        <div class="stat-value">{{ Stats.AvgLatencySeconds | number:'1.2-2' }}s</div>
+                        @if (!Stats.FromSample && Stats.LatencySampleSize > 0) {
+                            <div class="stat-subtitle">latest {{ Stats.LatencySampleSize | number }} runs</div>
+                        }
+                    </mj-card>
+                    <mj-card class="stat-card accent-success" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Success Rate</div>
+                        <div class="stat-value">{{ Stats.SuccessRate | number:'1.1-1' }}%</div>
+                    </mj-card>
+                    <mj-card class="stat-card accent-warning" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">P95 Latency</div>
+                        <div class="stat-value">{{ Stats.P95LatencySeconds | number:'1.2-2' }}s</div>
+                        @if (!Stats.FromSample && Stats.LatencySampleSize > 0) {
+                            <div class="stat-subtitle">latest {{ Stats.LatencySampleSize | number }} runs</div>
+                        }
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Total Cost</div>
+                        <div class="stat-value">{{ FormatCurrency(Stats.TotalCost, 2) }}</div>
+                        @if (Stats.CoverageSubtitle) {
+                            <div class="stat-subtitle">{{ Stats.CoverageSubtitle }}</div>
+                        }
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs" title="Share of input tokens served from the provider's prompt cache">
+                        <div class="stat-label">Cache Hit Rate</div>
+                        <div class="stat-value">{{ Stats.CacheHitRate * 100 | number:'1.1-1' }}%</div>
+                    </mj-card>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-label">Avg Cost</div>
-                    <div class="stat-value">{{ FormatCurrency(Stats.AvgCost, 4) }}</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Avg Tokens</div>
-                    <div class="stat-value">{{ Stats.AvgTokens | number:'1.0-0' }}</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Avg Latency</div>
-                    <div class="stat-value">{{ Stats.AvgLatencySeconds | number:'1.2-2' }}s</div>
-                    @if (!Stats.FromSample && Stats.LatencySampleSize > 0) {
-                        <div class="stat-subtitle">latest {{ Stats.LatencySampleSize | number }} runs</div>
-                    }
-                </div>
-                <div class="stat-card accent-success">
-                    <div class="stat-label">Success Rate</div>
-                    <div class="stat-value">{{ Stats.SuccessRate | number:'1.1-1' }}%</div>
-                </div>
-                <div class="stat-card accent-warning">
-                    <div class="stat-label">P95 Latency</div>
-                    <div class="stat-value">{{ Stats.P95LatencySeconds | number:'1.2-2' }}s</div>
-                    @if (!Stats.FromSample && Stats.LatencySampleSize > 0) {
-                        <div class="stat-subtitle">latest {{ Stats.LatencySampleSize | number }} runs</div>
-                    }
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Total Cost</div>
-                    <div class="stat-value">{{ FormatCurrency(Stats.TotalCost, 2) }}</div>
-                    @if (Stats.CoverageSubtitle) {
-                        <div class="stat-subtitle">{{ Stats.CoverageSubtitle }}</div>
-                    }
-                </div>
-                <div class="stat-card" title="Share of input tokens served from the provider's prompt cache">
-                    <div class="stat-label">Cache Hit Rate</div>
-                    <div class="stat-value">{{ Stats.CacheHitRate * 100 | number:'1.1-1' }}%</div>
-                </div>
-            </div>
+            </mj-surface>
 
             <!-- Chart Panel -->
-            <div class="chart-panel">
+            <mj-card class="chart-panel" Level="base" Padding="md" Gap="sm">
                 <div class="chart-header">
                     <h3 class="chart-title">Runs Over Time</h3>
                     <mj-view-toggle class="chart-toggles" [Options]="ChartMetricToggleOptions"
@@ -182,7 +184,7 @@ const PAGE_SIZE = 25;
                         </div>
                     }
                 </div>
-            </div>
+            </mj-card>
 
             <!-- Breakdown Cards -->
             @if (IsSampleTruncated) {
@@ -190,7 +192,7 @@ const PAGE_SIZE = 25;
             }
             <div class="breakdown-grid">
                 <!-- By Model -->
-                <div class="breakdown-card">
+                <mj-card class="breakdown-card" Level="base" Padding="md" Gap="sm">
                     <h4 class="breakdown-title">By Model</h4>
                     @for (item of ModelBreakdown; track item.id) {
                         <div class="breakdown-row" [mjClickable]="'Filter by model ' + item.name" (click)="ApplyModelFilter(item.id)">
@@ -204,10 +206,10 @@ const PAGE_SIZE = 25;
                     @if (ModelBreakdown.length === 0) {
                         <mj-empty-state Size="compact" Variant="empty" Icon="fa-solid fa-cube" Title="No data" />
                     }
-                </div>
+                </mj-card>
 
                 <!-- By Prompt -->
-                <div class="breakdown-card">
+                <mj-card class="breakdown-card" Level="base" Padding="md" Gap="sm">
                     <h4 class="breakdown-title">By Prompt</h4>
                     @for (item of PromptBreakdown; track item.id) {
                         <div class="breakdown-row" [mjClickable]="'Filter by prompt ' + item.name" (click)="ApplyPromptFilter(item.id)">
@@ -221,10 +223,10 @@ const PAGE_SIZE = 25;
                     @if (PromptBreakdown.length === 0) {
                         <mj-empty-state Size="compact" Variant="empty" Icon="fa-solid fa-message" Title="No data" />
                     }
-                </div>
+                </mj-card>
 
                 <!-- By Status -->
-                <div class="breakdown-card">
+                <mj-card class="breakdown-card" Level="base" Padding="md" Gap="sm">
                     <h4 class="breakdown-title">By Status</h4>
                     @for (item of StatusBreakdown; track item.name) {
                         <div class="breakdown-row" [mjClickable]="'Filter by status ' + item.name" (click)="ApplyStatusFilter(item.name)">
@@ -236,11 +238,11 @@ const PAGE_SIZE = 25;
                     @if (StatusBreakdown.length === 0) {
                         <mj-empty-state Size="compact" Variant="empty" Icon="fa-solid fa-circle-dot" Title="No data" />
                     }
-                </div>
+                </mj-card>
             </div>
 
             <!-- Run Details Table -->
-            <div class="table-panel">
+            <mj-card class="table-panel" Level="base" Padding="md" Gap="sm">
                 <div class="table-header">
                     <h3 class="table-title">Run Details</h3>
                     <span class="table-count">{{ TableCountLabel }}</span>
@@ -268,7 +270,17 @@ const PAGE_SIZE = 25;
                                     <td class="cell-timestamp">{{ FormatTimestamp(run.RunAt) }}</td>
                                     <td class="cell-prompt">{{ run.Prompt ?? '(unnamed)' }}</td>
                                     <td><span class="model-tag">{{ run.Model ?? 'N/A' }}</span></td>
-                                    <td><span class="status-pill" [class]="GetStatusClass(run.Status)">{{ run.Status }}</span></td>
+                                    <td>
+                                        <mj-badge
+                                            class="status-pill"
+                                            [class.pill-completed]="run.Status === 'Completed'"
+                                            [class.pill-failed]="run.Status === 'Failed'"
+                                            [class.pill-running]="run.Status === 'Running'"
+                                            [Tone]="run.Status === 'Completed' ? 'success' : (run.Status === 'Failed' ? 'error' : 'info')"
+                                            Variant="subtle"
+                                            Size="xs"
+                                            Pill>{{ run.Status }}</mj-badge>
+                                    </td>
                                     <td class="cell-number">{{ FormatDuration(run.ExecutionTimeMS) }}</td>
                                     <td class="cell-number" title="Total tokens processed, including cached input">{{ run.TokensUsed != null ? (TrueTotalTokens(run) | number) : '-' }}</td>
                                     <td class="cell-number" [title]="run.Cost == null ? 'Unpriced — no pricing for this model' : ''">{{ FormatCurrency(run.Cost, 4) }}</td>
@@ -300,7 +312,7 @@ const PAGE_SIZE = 25;
                         </button>
                     </div>
                 }
-            </div>
+            </mj-card>
         }
     `,
     styles: [`

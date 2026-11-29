@@ -212,6 +212,7 @@ npm install @memberjunction/ng-dashboards
 | `@memberjunction/ng-dashboard-viewer` | Dashboard rendering |
 | `@memberjunction/ng-query-viewer` | Query execution and display |
 | `@memberjunction/ng-ui-components` | MJ UI components |
+| `@memberjunction/ui-primitives-core` | Standalone `@memberjunction/ui-primitives-core/angular` UI primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) |
 | `d3` | Data visualization |
 | `codemirror` | Code editing |
 
@@ -259,6 +260,23 @@ starts at the same baseline as the AI agent path.
 the server actions used by the cockpit's version-rail rows.
 
 See [/plans/interactive-forms/phase-2-runtime-loop.md](../../../../plans/interactive-forms/phase-2-runtime-loop.md) for the full architecture.
+
+## Core Home Card Grid & MJ UI Primitives
+
+`HomeDashboardComponent` (under `src/Home/`) composes standalone primitives directly from `@memberjunction/ui-primitives-core/angular` in Card Grid mode:
+
+- **KPI Summary Strip**: `<mj-surface class="home-kpi-strip">` wraps a responsive 4-tile `<mj-stat-tile>` grid (`Pinned Shortcuts`, `Connected Apps`, `Unread Notifications`, `Active Dashboards`) above the Card Grid customize bar and `mj-dashboard-viewer`, preserving Customize/Reorder and `Reset to default` (`UserInfoEngine` persistence).
+- **Compiled Angular Default Widgets**:
+  - `HomePinnedShortcutsWidgetComponent`: renders `<mj-card [Interactive]="true">`, `<mj-badge>`, `<mj-row>` (`[mjRowLeading]`, `[mjRowContent]`, `[mjRowTrailing]`), and `<mj-icon>`.
+  - `HomeQuickAccessWidgetComponent`: renders `<mj-card [Interactive]="true">` app tiles, `<mj-badge>` counts/kinds, `<mj-row>` recent items, and `<mj-icon>`.
+  - `HomeNotificationsSummaryWidgetComponent`: renders `<mj-card>`, `<mj-badge>`, `<mj-row [Interactive]="true">` notification rows, and `<mj-icon>`.
+- **Pluggable Widget Catalog Picker & Overlay Persistence** (see [Home README](src/Home/README.md)): Customize mode exposes **`+ Add Widget`** with a `<mj-surface>` / `<mj-card>` / `<mj-row>` / `<mj-badge>` catalog powered by `DiscoverPluggableWidgets(provider, 'home')` (combining compiled `BaseDashboardPart` widgets and `Published` + `Approved` `Widget` `MJ: Components` records), filter tabs (`All`, `Compiled Widgets`, `Runtime ComponentSpec (JSX / TSX)`), live search, kind badges, `+ Add` / `Remove`, and `UserInfoEngine` (`HomeApp.CardGridUserOverlay`) persistence across reloads.
+
+## AI, Admin, Diagnostics, Component Studio & Knowledge Hub Primitives (Wave S5 Slice 3)
+
+- **`AIAgentActivityWidgetComponent`** (`src/AI/components/widgets/`): standalone `BaseDashboardPart` (`SupportedSurfaces: ['home', 'dashboard', 'companion']`) exported and retained via `src/ai-dashboards.module.ts`, composing `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, and `<mj-icon>`.
+- **`SystemHealthWidgetComponent`** (`src/SystemDiagnostics/`): standalone `BaseDashboardPart` (`SupportedSurfaces: ['home', 'dashboard', 'tray']`) exported and retained via `src/core-dashboards.module.ts`, combining `BaseEngineRegistry`, `LocalCacheManager`, `TelemetryManager`, and `MJ: Error Logs` signals.
+- **Upgraded Dashboards**: `AI/` (Overview Hub, Analytics cards/KPIs, Models, Prompts, Agents), `Admin/` (`admin-container.component.html`), `SystemDiagnostics/`, `HealthObservatory/`, `ComponentStudio/` (`component-studio-dashboard`, `component-browser`), and `KnowledgeHub/` (`analytics`, `config`, `feature-pipelines`) compose `@memberjunction/ui-primitives-core/angular` elements with semantic `--mj-*` tokens. See [`src/AI/README.md`](src/AI/README.md) and [`src/SystemDiagnostics/README.md`](src/SystemDiagnostics/README.md).
 
 ## Build
 

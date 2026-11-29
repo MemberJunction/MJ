@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
     "build": "ngc"
   },
   "keywords": [
@@ -35,6 +36,7 @@
   },
   "dependencies": {
     "@memberjunction/interactive-component-types": "6.3.0-edge.2",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.2",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,
