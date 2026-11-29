@@ -780,8 +780,8 @@ describe('AIEngineBase 3-Table IAgentConfiguration Cascade (s14)', () => {
         expect(legEff.FinalPayloadValidationMode).toBe('Warn');
         expect(legEff.FinalPayloadValidationMaxRetries).toBe(7);
 
-        // Malformed legacy PayloadDownstreamPaths / PayloadUpstreamPaths must resolve to null
-        // (not ['not-valid-json {[']) so ComputeUpstreamDownstreamPaths fails open to ['*'].
+        // Malformed legacy PayloadDownstreamPaths / PayloadUpstreamPaths must fail open to ['*']
+        // (never ['not-valid-json {['] or CSV-split tokens) so ComputeUpstreamDownstreamPaths fails open (PG9).
         const malformedAgent = makeAgent({
             ID: 'a0000000-0000-4000-8000-000000000054',
             PayloadDownstreamPaths: 'not-valid-json {[',
@@ -790,7 +790,7 @@ describe('AIEngineBase 3-Table IAgentConfiguration Cascade (s14)', () => {
         });
         const malformedEngine = seedEngine({ _agents: [malformedAgent] });
         const malEff = malformedEngine.ResolveEffectiveAgentProperties(malformedAgent);
-        expect(malEff.PayloadDownstreamPaths).toBeNull();
-        expect(malEff.PayloadUpstreamPaths).toBeNull();
+        expect(malEff.PayloadDownstreamPaths).toEqual(['*']);
+        expect(malEff.PayloadUpstreamPaths).toEqual(['*']);
     });
 });
