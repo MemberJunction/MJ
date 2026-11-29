@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     CreatePkcePair,
+    EncodeBase64Url,
     KeychainAuthAdapter,
     KeychainAuthError,
     type ShellAuthSession,
@@ -139,5 +140,16 @@ describe('KeychainAuthAdapter (Electron safeStorage PKCE persistence, zero local
 
         await adapter.ClearSession();
         expect(await adapter.GetSession()).toBeNull();
+    });
+
+    it('encodes RFC 7636 base64url strings without trailing padding or unsafe characters', () => {
+        // 1 byte -> base64 "QQ==" -> base64url "QQ" (2 padding chars stripped)
+        expect(EncodeBase64Url(Uint8Array.from([0x41]))).toBe('QQ');
+        // 2 bytes -> base64 "QUI=" -> base64url "QUI" (1 padding char stripped)
+        expect(EncodeBase64Url(Uint8Array.from([0x41, 0x42]))).toBe('QUI');
+        // 3 bytes with '+' and '/' -> base64 "+/8=" -> base64url "-_8" / 0xfb 0xff 0xbf -> "+/+/" -> "-_-_"
+        expect(EncodeBase64Url(Uint8Array.from([0xfb, 0xff, 0xbf]))).toBe('-_-_');
+        // Empty input -> ""
+        expect(EncodeBase64Url(new Uint8Array(0))).toBe('');
     });
 });

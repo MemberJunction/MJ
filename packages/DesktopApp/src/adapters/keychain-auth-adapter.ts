@@ -105,11 +105,15 @@ export class KeychainAuthError extends Error {
 
 /** Computes a URL-safe RFC 7636 base64url digest from raw bytes. */
 export function EncodeBase64Url(bytes: Uint8Array): string {
-    return Buffer.from(bytes)
+    const encoded = Buffer.from(bytes)
         .toString('base64')
         .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/g, '');
+        .replace(/\//g, '_');
+    let end = encoded.length;
+    while (end > 0 && encoded[end - 1] === '=') {
+        end--;
+    }
+    return end === encoded.length ? encoded : encoded.slice(0, end);
 }
 
 /** Generates a 43-character RFC 7636 PKCE code_verifier and matching S256 code_challenge. */
