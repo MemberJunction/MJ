@@ -87,6 +87,7 @@ describe('P18 MobileUpdateHostAdapter & One-Tap Update Banner Controller (AC-MOB
         });
 
         expect(IsUpdateHostAdapter(adapter)).toBe(true);
+        expect(adapter.ToUpdateHostAdapter()).toBe(adapter);
         expect(adapter.platform).toBe('mobile');
         expect(adapter.CurrentSnapshot.status).toBe('idle');
 

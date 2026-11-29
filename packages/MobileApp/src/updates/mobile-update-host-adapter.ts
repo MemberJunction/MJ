@@ -232,7 +232,7 @@ function extractManifestMinSupportedVersion(
  * `expo-updates` OTA bundle checks/downloads/reloads with `minSupportedClientVersion`
  * App Store / Play Store upgrade enforcement.
  */
-export class MobileUpdateHostAdapter implements UpdateHostAdapter {
+export class MobileUpdateHostAdapter {
     public readonly Platform: UpdatePlatform = 'mobile';
 
     // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
@@ -283,6 +283,11 @@ export class MobileUpdateHostAdapter implements UpdateHostAdapter {
     /** Configured App Store / Google Play upgrade URL. */
     public get StoreUpgradeUrl(): string {
         return this.storeUpgradeUrl;
+    }
+
+    /** Returns this adapter typed as {@link UpdateHostAdapter} to verify structural compatibility at compile time. */
+    public ToUpdateHostAdapter(): UpdateHostAdapter {
+        return this;
     }
 
     /**
