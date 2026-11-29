@@ -818,7 +818,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (126 classes)
+// @memberjunction/ng-dashboards (129 classes)
 import {
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
@@ -881,6 +881,9 @@ import {
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
+    HomeNotificationsSummaryWidgetComponent,
+    HomePinnedShortcutsWidgetComponent,
+    HomeQuickAccessWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -1764,6 +1767,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
+    HomeNotificationsSummaryWidgetComponent,
+    HomePinnedShortcutsWidgetComponent,
+    HomeQuickAccessWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -1785,13 +1791,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     PSPredictionsResourceComponent,
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
-    PSUnitVersionsPanel,
-    PermissionsAuditLogResourceComponent,
-    PermissionsResourceAccessResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    PSUnitVersionsPanel,
+    PermissionsAuditLogResourceComponent,
+    PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
     PipelinesComponent,
     PromptManagementComponent,
@@ -1863,7 +1869,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 856;
+export const CLASS_REGISTRATIONS_COUNT = 859;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
