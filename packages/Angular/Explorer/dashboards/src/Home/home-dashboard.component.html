@@ -351,21 +351,186 @@
           @if (IsCardGridCustomizing) {
             <div class="home-card-grid-customize-bar" role="region" aria-label="Customize Home Card Grid">
               <div class="customize-bar-header">
-                <span class="customize-bar-title">
-                  <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
-                  Customize &amp; Reorder Cards
-                </span>
-                <span class="customize-bar-hint">Changes save automatically to your profile.</span>
+                <div class="customize-bar-heading">
+                  <span class="customize-bar-title">
+                    <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                    Customize &amp; Reorder Cards
+                  </span>
+                  <span class="customize-bar-hint">Changes save automatically to your profile.</span>
+                </div>
+                <div class="customize-bar-actions">
+                  <button
+                    type="button"
+                    mjButton
+                    [Variant]="WidgetCatalogOpen ? 'primary' : 'secondary'"
+                    Size="sm"
+                    class="customize-add-widget-btn"
+                    [attr.aria-expanded]="WidgetCatalogOpen"
+                    (click)="ToggleWidgetCatalog()">
+                    <i [class]="WidgetCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+                    {{ WidgetCatalogOpen ? 'Close Catalog' : '+ Add Widget' }}
+                  </button>
+                </div>
               </div>
+
+              @if (WidgetCatalogOpen) {
+                <mj-surface
+                  class="widget-catalog-picker"
+                  Level="elevated"
+                  Elevation="sm"
+                  Padding="md"
+                  Radius="surface"
+                  role="region"
+                  aria-label="Widget Catalog Picker">
+                  <div class="widget-catalog-header">
+                    <div class="widget-catalog-title-group">
+                      <h3 class="widget-catalog-title">
+                        <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                        Widget Catalog
+                      </h3>
+                      <mj-badge class="widget-catalog-count-badge" Tone="info" Variant="subtle" Size="xs" Pill>
+                        {{ FilteredWidgetCatalogItems.length }} available
+                      </mj-badge>
+                    </div>
+                    <div class="widget-catalog-search">
+                      <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                      <input
+                        type="search"
+                        class="widget-catalog-search-input"
+                        placeholder="Search widgets by name or description..."
+                        aria-label="Search widgets"
+                        [value]="WidgetCatalogSearchQuery"
+                        (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
+                    </div>
+                  </div>
+
+                  <div class="widget-catalog-tabs" role="tablist" aria-label="Widget kind filter">
+                    <button
+                      type="button"
+                      role="tab"
+                      class="widget-catalog-tab"
+                      [class.active]="WidgetCatalogFilter === 'all'"
+                      [attr.aria-selected]="WidgetCatalogFilter === 'all'"
+                      (click)="SetWidgetCatalogFilter('all')">
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="widget-catalog-tab"
+                      [class.active]="WidgetCatalogFilter === 'compiled-angular'"
+                      [attr.aria-selected]="WidgetCatalogFilter === 'compiled-angular'"
+                      (click)="SetWidgetCatalogFilter('compiled-angular')">
+                      Compiled Widgets
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="widget-catalog-tab"
+                      [class.active]="WidgetCatalogFilter === 'runtime-spec'"
+                      [attr.aria-selected]="WidgetCatalogFilter === 'runtime-spec'"
+                      (click)="SetWidgetCatalogFilter('runtime-spec')">
+                      Runtime ComponentSpec (JSX / TSX)
+                    </button>
+                  </div>
+
+                  @if (WidgetCatalogLoading) {
+                    <div class="widget-catalog-loading">
+                      <mj-loading text="Discovering pluggable widgets..." size="small"></mj-loading>
+                    </div>
+                  } @else if (FilteredWidgetCatalogItems.length === 0) {
+                    <mj-card class="widget-catalog-empty" Level="sunken" Padding="md" Gap="none">
+                      <mj-row Density="sm">
+                        <div mjRowLeading class="widget-catalog-card-icon">
+                          <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                        </div>
+                        <div mjRowContent>
+                          <div class="widget-catalog-empty-title">No matching widgets</div>
+                          <div class="widget-catalog-empty-desc">Try switching catalog tabs or clearing your search filter.</div>
+                        </div>
+                      </mj-row>
+                    </mj-card>
+                  } @else {
+                    <div class="widget-catalog-grid">
+                      @for (entry of FilteredWidgetCatalogItems; track entry.Metadata.WidgetId) {
+                        <mj-card
+                          class="widget-catalog-card"
+                          Level="base"
+                          Elevation="none"
+                          Padding="sm"
+                          Gap="sm"
+                          [attr.data-widget-id]="entry.Metadata.WidgetId"
+                          [attr.data-widget-kind]="entry.Metadata.Kind">
+                          <mj-row Density="md" VisualRole="row">
+                            <div mjRowLeading class="widget-catalog-card-icon">
+                              <i [class]="entry.Metadata.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                            </div>
+                            <div mjRowContent class="widget-catalog-card-body">
+                              <div class="widget-catalog-card-top">
+                                <span class="widget-catalog-card-title">{{ entry.Metadata.Title }}</span>
+                                <mj-badge
+                                  class="widget-catalog-kind-badge"
+                                  [Tone]="entry.Metadata.Kind === 'compiled-angular' ? 'info' : 'neutral'"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill>
+                                  {{ entry.KindLabel }}
+                                </mj-badge>
+                              </div>
+                              @if (entry.CleanDescription) {
+                                <p class="widget-catalog-card-desc">{{ entry.CleanDescription }}</p>
+                              }
+                            </div>
+                            <div mjRowTrailing class="widget-catalog-card-actions">
+                              @if (entry.IsAdded) {
+                                <button
+                                  type="button"
+                                  mjButton
+                                  Variant="outline"
+                                  Size="sm"
+                                  class="widget-catalog-remove-btn"
+                                  [attr.aria-label]="'Remove ' + entry.Metadata.Title"
+                                  (click)="RemoveWidgetFromCatalog(entry)">
+                                  <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                                  Remove
+                                </button>
+                              } @else {
+                                <button
+                                  type="button"
+                                  mjButton
+                                  Variant="primary"
+                                  Size="sm"
+                                  class="widget-catalog-add-btn"
+                                  [attr.aria-label]="'Add ' + entry.Metadata.Title"
+                                  (click)="AddWidgetFromCatalog(entry.Metadata)">
+                                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                                  Add
+                                </button>
+                              }
+                            </div>
+                          </mj-row>
+                        </mj-card>
+                      }
+                    </div>
+                  }
+                </mj-surface>
+              }
+
               <div class="customize-placement-list">
                 @for (item of CustomizableCardGridPlacements; track item.PlacementId; let first = $first; let last = $last) {
                   <div class="customize-placement-row"
                     [class.customize-placement-row--locked]="item.Locked"
                     [class.customize-placement-row--hidden]="item.Hidden"
+                    [class.customize-placement-row--added]="item.IsUserAdded"
                     [attr.data-placement-id]="item.PlacementId">
                     <div class="customize-placement-info">
                       <i [class]="item.Icon" aria-hidden="true"></i>
                       <span class="customize-placement-title">{{ item.Title }}</span>
+                      @if (item.IsUserAdded) {
+                        <mj-badge class="customize-added-badge" Tone="info" Variant="subtle" Size="xs" Pill>
+                          Added
+                        </mj-badge>
+                      }
                       @if (item.Locked) {
                         <span class="customize-locked-badge">
                           <i class="fa-solid fa-lock" aria-hidden="true"></i> Locked
@@ -401,15 +566,26 @@
                         (click)="MoveCardGridPlacement(item.PlacementId, 'down')">
                         <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
                       </button>
-                      <button
-                        type="button"
-                        class="customize-control-btn"
-                        [attr.aria-label]="(item.Hidden ? 'Show ' : 'Hide ') + item.Title"
-                        [disabled]="item.Locked"
-                        (click)="ToggleCardGridPlacementHidden(item.PlacementId)">
-                        <i [class]="item.Hidden ? 'fa-solid fa-eye' : 'fa-solid fa-eye-slash'" aria-hidden="true"></i>
-                        {{ item.Hidden ? 'Show' : 'Hide' }}
-                      </button>
+                      @if (item.IsUserAdded) {
+                        <button
+                          type="button"
+                          class="customize-control-btn customize-remove-widget-btn"
+                          [attr.aria-label]="'Remove ' + item.Title"
+                          (click)="RemoveUserAddedWidget(item.PlacementId)">
+                          <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                          Remove
+                        </button>
+                      } @else {
+                        <button
+                          type="button"
+                          class="customize-control-btn"
+                          [attr.aria-label]="(item.Hidden ? 'Show ' : 'Hide ') + item.Title"
+                          [disabled]="item.Locked"
+                          (click)="ToggleCardGridPlacementHidden(item.PlacementId)">
+                          <i [class]="item.Hidden ? 'fa-solid fa-eye' : 'fa-solid fa-eye-slash'" aria-hidden="true"></i>
+                          {{ item.Hidden ? 'Show' : 'Hide' }}
+                        </button>
+                      }
                     </div>
                   </div>
                 }

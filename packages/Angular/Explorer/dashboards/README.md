@@ -270,6 +270,7 @@ See [/plans/interactive-forms/phase-2-runtime-loop.md](../../../../plans/interac
   - `HomePinnedShortcutsWidgetComponent`: renders `<mj-card [Interactive]="true">`, `<mj-badge>`, `<mj-row>` (`[mjRowLeading]`, `[mjRowContent]`, `[mjRowTrailing]`), and `<mj-icon>`.
   - `HomeQuickAccessWidgetComponent`: renders `<mj-card [Interactive]="true">` app tiles, `<mj-badge>` counts/kinds, `<mj-row>` recent items, and `<mj-icon>`.
   - `HomeNotificationsSummaryWidgetComponent`: renders `<mj-card>`, `<mj-badge>`, `<mj-row [Interactive]="true">` notification rows, and `<mj-icon>`.
+- **Pluggable Widget Catalog Picker & Overlay Persistence** (see [Home README](src/Home/README.md)): Customize mode exposes **`+ Add Widget`** with a `<mj-surface>` / `<mj-card>` / `<mj-row>` / `<mj-badge>` catalog powered by `DiscoverPluggableWidgets(provider, 'home')` (combining compiled `BaseDashboardPart` widgets and `Published` + `Approved` `Widget` `MJ: Components` records), filter tabs (`All`, `Compiled Widgets`, `Runtime ComponentSpec (JSX / TSX)`), live search, kind badges, `+ Add` / `Remove`, and `UserInfoEngine` (`HomeApp.CardGridUserOverlay`) persistence across reloads.
 
 ## AI, Admin, Diagnostics, Component Studio & Knowledge Hub Primitives (Wave S5 Slice 3)
 
