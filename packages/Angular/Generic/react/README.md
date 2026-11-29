@@ -85,15 +85,29 @@ componentProps = {
 
 | Component | Selector | Purpose |
 |-----------|----------|---------|
-| `MJReactComponent` | `mj-react-component` | Renders a React component inside Angular |
+| `MJReactComponent` | `mj-react-component` | Renders a React component inside Angular (`in-realm` default or opt-in `iframe-opaque`) |
+| `ComponentFrameHost` | `mj-component-frame-host` | Hosts untrusted interactive components inside an opaque-origin `<iframe sandbox="allow-scripts">` |
 
 ### MJReactComponent Inputs
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `ComponentCode` | `string` | `''` | JSX/React code to transpile and render |
-| `Props` | `Record<string, unknown>` | `{}` | Props passed to the React component |
-| `EnableDebug` | `boolean` | `false` | Enable debug logging |
+| `Component` | `ComponentSpec` | — | Interactive component specification to render |
+| `ComponentProps` | `object` | `{}` | Props passed to the React component |
+| `EnableLogging` | `boolean` | `false` | Enable debug logging |
+| `SandboxMode` | `'in-realm' \| 'iframe-opaque'` | `'in-realm'` | Opt-in opaque-origin iframe sandbox isolation mode |
+| `SandboxFrameConfig` | `SandboxFrameConfigOptions` | `undefined` | HTTPS and `app://` CSP origins & nonces for `'iframe-opaque'` mode |
+| `SandboxOperationExecutor` | `SandboxHostOperationExecutor` | `undefined` | Custom host executor for allowlisted `utilities.ops.Execute` calls |
+
+### Opaque-Origin Sandbox Host (`lib/sandbox/`)
+
+When `[SandboxMode]="'iframe-opaque'"` is enabled on `<mj-react-component>` (or `<mj-component-frame-host>` is mounted directly):
+
+- **Strict Isolation (`SandboxFrameConfig`)**: Always emits `sandbox="allow-scripts"` (never `allow-same-origin`, `allow-top-navigation`, or `allow-forms`) and locks CSP down (`default-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`) while supporting `https://` and packaged `app://` Desktop/Mobile origins.
+- **Multi-Window Electron Safety (`ComponentFrameHost`)**: Uses `inject(DOCUMENT)` and `doc.defaultView` with zero bare global `document`/`window` references.
+- **Versioned RPC & Pluggable Transports (`SandboxProtocol`)**: Versioned (`v1`) discriminated messages (`init`, `ready`, `rpc-request`, `rpc-response`, `event`, `height`, `error`, `destroy`) over `MessagePortSandboxTransport` (Web/Electron) or `WebViewSandboxTransport` (Mobile WebView JSON bridge).
+- **Fail-Closed Governance (`ComponentAccessPolicy`)**: Enforces `ComponentDataRequirements` for entity CRUD, stored query names, and `utilities.ops` (`ComponentOperationDataRequirement` exact-key allowlist with default-deny).
+- **P11 Data Bridge Parity (`BridgeDataProvider` / `BridgeHostDispatcher`)**: Uniformly deserializes `RunView` simple-mode date/datetime fields into `Date` instances from entity metadata while preserving `RunQuery` date columns as ISO strings, and routes `utilities.ops.Execute` strictly through `ComponentAccessPolicy`.
 
 ### MJReactComponent Outputs
 
