@@ -705,16 +705,21 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-core (15 classes)
+// @memberjunction/ng-explorer-core (20 classes)
 import {
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ChatTasksResource,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
+    HumanHandoffConsoleResource,
     LibraryResource,
     ListDetailResource,
+    LiveKitRoomResource,
+    MeetingsResource,
+    NotificationsResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
     OmnibarRecordProvider,
@@ -729,7 +734,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (84 classes)
+// @memberjunction/ng-core-entity-forms (86 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -770,8 +775,10 @@ import {
     MJActionFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
+    MJEntityFormPolicy,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1463,11 +1470,16 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ChatTasksResource,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
+    HumanHandoffConsoleResource,
     LibraryResource,
     ListDetailResource,
+    LiveKitRoomResource,
+    MeetingsResource,
+    NotificationsResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
     OmnibarRecordProvider,
@@ -1515,8 +1527,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJActionFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
+    MJEntityFormPolicy,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1574,7 +1588,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 722;
+export const CLASS_REGISTRATIONS_COUNT = 729;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

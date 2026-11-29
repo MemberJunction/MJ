@@ -725,7 +725,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (84 classes)
+// @memberjunction/ng-core-entity-forms (86 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -766,8 +766,10 @@ import {
     MJActionFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
+    MJEntityFormPolicy,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -818,14 +820,16 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (129 classes)
+// @memberjunction/ng-dashboards (134 classes)
 import {
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
     ActionsOverviewComponent,
+    ActionsSummaryWidgetComponent,
     ActivityComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
@@ -868,6 +872,7 @@ import {
     DashboardBrowserResourceComponent,
     DashboardsCategoriesResourceComponent,
     DataExplorerDashboardComponent,
+    DataExplorerEntitiesWidgetComponent,
     DataExplorerResourceComponent,
     DatabaseDesignerDashboardComponent,
     DuplicateDetectionResourceComponent,
@@ -916,12 +921,14 @@ import {
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
+    SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
+    SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
     TelephonyOperationsDashboardComponent,
@@ -951,16 +958,21 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (15 classes)
+// @memberjunction/ng-explorer-core (20 classes)
 import {
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ChatTasksResource,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
+    HumanHandoffConsoleResource,
     LibraryResource,
     ListDetailResource,
+    LiveKitRoomResource,
+    MeetingsResource,
+    NotificationsResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
     OmnibarRecordProvider,
@@ -1660,8 +1672,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJActionFormComponentExtended,
     MJEntityActionFormComponentExtended,
     MJEntityFormComponentExtended,
+    MJEntityFormPolicy,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1706,12 +1720,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
     TagEngineBase,
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
     ActionsOverviewComponent,
+    ActionsSummaryWidgetComponent,
     ActivityComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
@@ -1754,6 +1770,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     DashboardBrowserResourceComponent,
     DashboardsCategoriesResourceComponent,
     DataExplorerDashboardComponent,
+    DataExplorerEntitiesWidgetComponent,
     DataExplorerResourceComponent,
     DatabaseDesignerDashboardComponent,
     DuplicateDetectionResourceComponent,
@@ -1786,15 +1803,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ModelManagementComponent,
     OverviewComponent,
     PSModelEvaluationPanel,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     PSModelsResourceComponent,
     PSPipelineBindingsPanel,
     PSPredictionsResourceComponent,
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     PSUnitVersionsPanel,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
@@ -1806,12 +1823,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
+    SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
+    SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
     TelephonyOperationsDashboardComponent,
@@ -1842,11 +1861,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ChatTasksResource,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
+    HumanHandoffConsoleResource,
     LibraryResource,
     ListDetailResource,
+    LiveKitRoomResource,
+    MeetingsResource,
+    NotificationsResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
     OmnibarRecordProvider,
@@ -1869,7 +1893,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 859;
+export const CLASS_REGISTRATIONS_COUNT = 871;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
