@@ -787,4 +787,41 @@ describe('IAgentConfiguration parser, deep-merge, and bidirectional sync (s14)',
         expect(IsLegacyAIAgentTypeConfigSqlDefault('CompactionTargetPercent', 40)).toBe(false);
         expect(IsLegacyAIAgentTypeConfigSqlDefault('ContextWindowMaxTokens', 200000)).toBe(false);
     });
+
+    it('omits malformed legacy payload path JSON instead of comma-splitting so sub-agent fail-open semantics stay intact (IT56/PG9)', () => {
+        const malformedBuilt = BuildAgentConfigurationFromLegacyFields({
+            PayloadDownstreamPaths: 'not-valid-json {[',
+            PayloadUpstreamPaths: 'also-bad,with,commas',
+            PayloadSelfReadPaths: '{bad',
+            PayloadSelfWritePaths: '123',
+        });
+        expect(malformedBuilt.payload).toBeUndefined();
+
+        // Explicit null / empty clears the JSON field; valid JSON arrays still map cleanly.
+        const mixedBuilt = BuildAgentConfigurationFromLegacyFields({
+            PayloadDownstreamPaths: 'not-valid-json {[',
+            PayloadUpstreamPaths: '["output.*"]',
+            PayloadSelfReadPaths: null,
+            PayloadSelfWritePaths: '   ',
+        });
+        expect(mixedBuilt.payload).toEqual({
+            upstreamPaths: ['output.*'],
+            selfReadPaths: null,
+            selfWritePaths: null,
+        });
+
+        // SyncAgentLegacyColumnsAndConfiguration on create with malformed PayloadDownstreamPaths
+        // must NOT write ['not-valid-json {['] into Configuration.payload.downstreamPaths.
+        const synced = SyncAgentLegacyColumnsAndConfiguration({
+            IsNewRecord: true,
+            ConfigurationJson: null,
+            ConfigurationDirty: false,
+            LegacyValues: {
+                PayloadDownstreamPaths: 'not-valid-json {[',
+            },
+            DirtyLegacyFields: new Set(['PayloadDownstreamPaths']),
+        });
+        const parsedSynced = ParseAgentConfiguration(synced.ConfigurationJson);
+        expect(parsedSynced?.payload?.downstreamPaths).toBeUndefined();
+    });
 });
