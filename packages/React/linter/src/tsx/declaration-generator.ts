@@ -1,0 +1,1558 @@
+import { createHash } from 'node:crypto';
+import { TypeScriptTypeFromSQLType } from '@memberjunction/core';
+import {
+  IsComponentOperationDataRequirement,
+  IsJsonObject,
+  ResolveAllowedOperations,
+  type ComponentDataRequirements,
+  type ComponentEntityDataRequirement,
+  type ComponentEvent,
+  type ComponentEventParameter,
+  type ComponentOperationDataRequirement,
+  type ComponentProperty,
+  type ComponentQueryDataRequirement,
+  type ComponentQueryParameterValue,
+  type ComponentSpec,
+  type ComponentTypeDefinition,
+  type JsonObject,
+  type JsonValue,
+  type SimpleEntityFieldInfo,
+  type SimpleEntityInfo,
+  type SimpleQueryFieldInfo,
+} from '@memberjunction/interactive-component-types';
+import type { DeclarationGeneratorOptions, GeneratedDeclarationsResult } from './types';
+
+interface NormalizedFieldDescriptor {
+  Name: string;
+  Type?: string;
+  AllowsNull: boolean;
+  PossibleValues?: readonly string[];
+}
+
+interface ResolvedEntityContract {
+  EntityName: string;
+  InterfaceName: string;
+  Fields: NormalizedFieldDescriptor[];
+  HasOpenIndexFallback: boolean;
+}
+
+interface ResolvedQueryContract {
+  QueryName: string;
+  CategoryPath: string;
+  RowInterfaceName: string;
+  ParamsInterfaceName: string;
+  Fields: NormalizedFieldDescriptor[];
+  Parameters: readonly ComponentQueryParameterValue[];
+  HasRequiredParams: boolean;
+  HasOpenIndexFallback: boolean;
+}
+
+interface ResolvedDependencyContract {
+  Name: string;
+  PropsInterfaceName: string;
+  HasDeclaredContract: boolean;
+  Properties: readonly ComponentProperty[];
+  Events: readonly ComponentEvent[];
+}
+
+const RESERVED_HOST_PROP_NAMES = new Set<string>([
+  'utilities',
+  'styles',
+  'callbacks',
+  'primitives',
+  'components',
+  'userState',
+  'savedUserSettings',
+  'onSaveUserSettings',
+  'onStateChanged',
+]);
+
+const EXPLICIT_DATE_TYPES = new Set<string>([
+  'date',
+  'datetime',
+  'datetime2',
+  'smalldatetime',
+  'datetimeoffset',
+  'time',
+  'timestamp',
+  'timestamptz',
+  'timetz',
+]);
+
+const EXPLICIT_JS_PRIMITIVE_TYPES = new Set<string>(['string', 'number', 'boolean']);
+
+function escapeStringLiteral(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+function toSafeIdentifier(raw: string, prefix: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  const base = cleaned.length > 0 ? cleaned : 'Anonymous';
+  return /^[0-9]/.test(base) ? `${prefix}_${base}` : base;
+}
+
+function allocateUniqueIdentifier(raw: string, prefix: string, used: Set<string>): string {
+  const candidateBase = toSafeIdentifier(raw, prefix);
+  let candidate = `${prefix}_${candidateBase}`;
+  if (!used.has(candidate)) {
+    used.add(candidate);
+    return candidate;
+  }
+  let suffix = 2;
+  while (used.has(`${candidate}_${suffix}`)) {
+    suffix++;
+  }
+  const unique = `${candidate}_${suffix}`;
+  used.add(unique);
+  return unique;
+}
+
+function normalizePropertyKey(name: string): string {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : `'${escapeStringLiteral(name)}'`;
+}
+
+function readFieldString(field: object, pascalKey: string, camelKey: string): string | undefined {
+  const pascalVal = Reflect.get(field, pascalKey);
+  if (typeof pascalVal === 'string') {
+    return pascalVal;
+  }
+  const camelVal = Reflect.get(field, camelKey);
+  return typeof camelVal === 'string' ? camelVal : undefined;
+}
+
+function readFieldBoolean(field: object, pascalKey: string, camelKey: string): boolean | undefined {
+  const pascalVal = Reflect.get(field, pascalKey);
+  if (typeof pascalVal === 'boolean') {
+    return pascalVal;
+  }
+  const camelVal = Reflect.get(field, camelKey);
+  return typeof camelVal === 'boolean' ? camelVal : undefined;
+}
+
+function readFieldStringArray(field: object, key: string): readonly string[] | undefined {
+  const val = Reflect.get(field, key);
+  if (!Array.isArray(val)) {
+    return undefined;
+  }
+  return val.filter((v): v is string => typeof v === 'string');
+}
+
+function readEntityFieldsList(entity: object): readonly SimpleEntityFieldInfo[] | undefined {
+  const pascalVal = Reflect.get(entity, 'Fields');
+  if (Array.isArray(pascalVal)) {
+    return pascalVal as readonly SimpleEntityFieldInfo[];
+  }
+  const camelVal = Reflect.get(entity, 'fields');
+  return Array.isArray(camelVal) ? (camelVal as readonly SimpleEntityFieldInfo[]) : undefined;
+}
+
+function normalizeFieldDescriptor(
+  field: SimpleEntityFieldInfo | SimpleQueryFieldInfo,
+): NormalizedFieldDescriptor | null {
+  const name = readFieldString(field, 'Name', 'name');
+  if (!name || name.trim().length === 0) {
+    return null;
+  }
+  const type = readFieldString(field, 'Type', 'type');
+  const allowsNullRaw = readFieldBoolean(field, 'AllowsNull', 'allowsNull');
+  const nullableRaw = readFieldBoolean(field, 'nullable', 'nullable');
+  const possibleValues = readFieldStringArray(field, 'possibleValues');
+
+  return {
+    Name: name,
+    Type: type,
+    AllowsNull: allowsNullRaw === true || nullableRaw === true,
+    PossibleValues: possibleValues,
+  };
+}
+
+function stripSqlTypePrecision(rawType: string): string {
+  const parenIndex = rawType.indexOf('(');
+  const base = parenIndex >= 0 ? rawType.slice(0, parenIndex) : rawType;
+  return base.trim().toLowerCase();
+}
+
+function mapSqlTypeToWireTs(
+  rawType: string | undefined,
+  allowsNull: boolean,
+  possibleValues: readonly string[] | undefined,
+  wireSource: 'runview' | 'runquery',
+): string {
+  let baseType: string;
+
+  if (possibleValues && possibleValues.length > 0) {
+    baseType = possibleValues.map((v) => `'${escapeStringLiteral(v)}'`).join(' | ');
+  } else if (!rawType || rawType.trim().length === 0) {
+    baseType = wireSource === 'runview' ? 'MJRunViewCellValue' : 'MJJsonValue';
+  } else {
+    const normalized = stripSqlTypePrecision(rawType);
+    if (EXPLICIT_JS_PRIMITIVE_TYPES.has(normalized)) {
+      baseType = normalized;
+    } else if (EXPLICIT_DATE_TYPES.has(normalized)) {
+      baseType = wireSource === 'runview' ? 'Date' : 'string';
+    } else {
+      const tsType = TypeScriptTypeFromSQLType(normalized);
+      baseType = tsType === 'Date'
+        ? (wireSource === 'runview' ? 'Date' : 'string')
+        : tsType;
+    }
+  }
+
+  return allowsNull && !baseType.endsWith('| null') && baseType !== 'MJRunViewCellValue'
+    ? `${baseType} | null`
+    : baseType;
+}
+
+function resolveEntityMetadataFields(
+  entityName: string,
+  specFieldMetadata: readonly SimpleEntityFieldInfo[] | undefined,
+  options: DeclarationGeneratorOptions | undefined,
+): Map<string, NormalizedFieldDescriptor> {
+  const merged = new Map<string, NormalizedFieldDescriptor>();
+
+  const addAll = (list: readonly SimpleEntityFieldInfo[] | undefined) => {
+    if (!list) return;
+    for (const raw of list) {
+      const normalized = normalizeFieldDescriptor(raw);
+      if (normalized && !merged.has(normalized.Name)) {
+        merged.set(normalized.Name, normalized);
+      }
+    }
+  };
+
+  addAll(specFieldMetadata);
+
+  if (options?.entityMetadata) {
+    const match = options.entityMetadata.find((e) => readFieldString(e, 'Name', 'name') === entityName);
+    if (match) {
+      addAll(readEntityFieldsList(match));
+    }
+  }
+
+  if (options?.entityMetadataResolver) {
+    const resolved = options.entityMetadataResolver(entityName);
+    if (Array.isArray(resolved)) {
+      addAll(resolved);
+    } else if (resolved && typeof resolved === 'object') {
+      addAll(readEntityFieldsList(resolved));
+    }
+  }
+
+  return merged;
+}
+
+function buildEntityContracts(
+  entities: readonly ComponentEntityDataRequirement[],
+  options: DeclarationGeneratorOptions | undefined,
+  usedNames: Set<string>,
+  warnings: string[],
+): ResolvedEntityContract[] {
+  const contracts: ResolvedEntityContract[] = [];
+
+  for (const entity of entities) {
+    if (!entity.name) continue;
+    const interfaceName = allocateUniqueIdentifier(entity.name, 'EntityRow', usedNames);
+    const metadataByName = resolveEntityMetadataFields(entity.name, entity.fieldMetadata, options);
+
+    const declaredNames: string[] = [];
+    const seenDeclared = new Set<string>();
+    for (const group of [entity.displayFields, entity.filterFields, entity.sortFields]) {
+      if (!Array.isArray(group)) continue;
+      for (const fieldName of group) {
+        if (typeof fieldName === 'string' && fieldName.trim().length > 0 && !seenDeclared.has(fieldName)) {
+          seenDeclared.add(fieldName);
+          declaredNames.push(fieldName);
+        }
+      }
+    }
+
+    const fields: NormalizedFieldDescriptor[] = [];
+    let hasOpenIndexFallback = false;
+
+    if (declaredNames.length > 0) {
+      for (const fieldName of declaredNames) {
+        const meta = metadataByName.get(fieldName);
+        if (meta) {
+          fields.push(meta);
+        } else {
+          warnings.push(
+            `Entity "${entity.name}" field "${fieldName}" has no fieldMetadata and no metadata resolver entry; falling back to MJRunViewCellValue.`,
+          );
+          fields.push({
+            Name: fieldName,
+            Type: undefined,
+            AllowsNull: true,
+          });
+        }
+      }
+    } else if (metadataByName.size > 0) {
+      for (const meta of metadataByName.values()) {
+        fields.push(meta);
+      }
+    } else {
+      hasOpenIndexFallback = true;
+      warnings.push(
+        `Entity "${entity.name}" has neither declared fields nor fieldMetadata; emitting index fallback.`,
+      );
+    }
+
+    contracts.push({
+      EntityName: entity.name,
+      InterfaceName: interfaceName,
+      Fields: fields,
+      HasOpenIndexFallback: hasOpenIndexFallback,
+    });
+  }
+
+  return contracts;
+}
+
+function buildQueryContracts(
+  queries: readonly ComponentQueryDataRequirement[],
+  usedNames: Set<string>,
+  warnings: string[],
+): ResolvedQueryContract[] {
+  const contracts: ResolvedQueryContract[] = [];
+
+  for (const query of queries) {
+    if (!query.name) continue;
+    const rowInterfaceName = allocateUniqueIdentifier(query.name, 'QueryRow', usedNames);
+    const paramsInterfaceName = allocateUniqueIdentifier(query.name, 'QueryParams', usedNames);
+
+    const fields: NormalizedFieldDescriptor[] = [];
+    if (Array.isArray(query.fields)) {
+      for (const rawField of query.fields) {
+        const normalized = normalizeFieldDescriptor(rawField);
+        if (normalized) {
+          fields.push(normalized);
+        }
+      }
+    }
+    const hasOpenIndexFallback = fields.length === 0;
+    if (hasOpenIndexFallback) {
+      warnings.push(`Query "${query.name}" has no declared fields; emitting index fallback.`);
+    }
+
+    const parameters = Array.isArray(query.parameters) ? query.parameters : [];
+    const hasRequiredParams = parameters.some((p) => p.isRequired === true);
+
+    contracts.push({
+      QueryName: query.name,
+      CategoryPath: query.categoryPath ?? '',
+      RowInterfaceName: rowInterfaceName,
+      ParamsInterfaceName: paramsInterfaceName,
+      Fields: fields,
+      Parameters: parameters,
+      HasRequiredParams: hasRequiredParams,
+      HasOpenIndexFallback: hasOpenIndexFallback,
+    });
+  }
+
+  return contracts;
+}
+
+function collectAllowedOperations(
+  requirements: ComponentDataRequirements | undefined,
+  warnings: string[],
+): ComponentOperationDataRequirement[] {
+  if (!requirements) {
+    return [];
+  }
+  const merged: ComponentOperationDataRequirement[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const op of ResolveAllowedOperations(requirements)) {
+    if (!seenKeys.has(op.operationKey)) {
+      seenKeys.add(op.operationKey);
+      merged.push(op);
+    }
+  }
+
+  const remoteOps = Reflect.get(requirements, 'remoteOperations');
+  if (Array.isArray(remoteOps)) {
+    for (const entry of remoteOps) {
+      if (IsComponentOperationDataRequirement(entry)) {
+        if (!seenKeys.has(entry.operationKey)) {
+          seenKeys.add(entry.operationKey);
+          merged.push(entry);
+        }
+      } else {
+        warnings.push('Ignored invalid entry in dataRequirements.remoteOperations.');
+      }
+    }
+  }
+
+  return merged;
+}
+
+function splitTopLevelTypeArgs(input: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let current = '';
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '<') angleDepth++;
+    else if (ch === '>' && angleDepth > 0) angleDepth--;
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}' && braceDepth > 0) braceDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+
+    if (
+      angleDepth === 0 &&
+      parenDepth === 0 &&
+      braceDepth === 0 &&
+      bracketDepth === 0 &&
+      ch === delimiter
+    ) {
+      parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim().length > 0) {
+    parts.push(current.trim());
+  }
+  return parts;
+}
+
+/**
+ * Translates legacy `ComponentProperty.type` / `ComponentTypeProperty.type` strings
+ * (such as `'array'`, `'object'`, `'function'`, `'any'`, `'Array<ColumnDef>'`, unions,
+ * or custom `typeDefinitions` identifiers) into strict, `any`-free TypeScript types.
+ */
+function translatePropertyTypeToTs(
+  rawType: string | undefined,
+  typeDefNameMap: ReadonlyMap<string, string>,
+): string {
+  if (!rawType || rawType.trim().length === 0) {
+    return 'MJJsonValue';
+  }
+  const trimmed = rawType.trim();
+
+  // Union splitting at top level
+  const unionParts = splitTopLevelTypeArgs(trimmed, '|');
+  if (unionParts.length > 1) {
+    return unionParts.map((part) => translatePropertyTypeToTs(part, typeDefNameMap)).join(' | ');
+  }
+
+  // Literal string/number/boolean
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    return `'${escapeStringLiteral(trimmed.slice(1, -1))}'`;
+  }
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Trailing array syntax `T[]`
+  if (trimmed.endsWith('[]')) {
+    const inner = trimmed.slice(0, -2).trim();
+    const mappedInner = translatePropertyTypeToTs(inner, typeDefNameMap);
+    const needsParens = mappedInner.includes('|') || mappedInner.includes('=>');
+    return needsParens ? `Array<${mappedInner}>` : `${mappedInner}[]`;
+  }
+
+  // Generic `Array<T>`
+  const arrayGenericMatch = /^Array<(.+)>$/.exec(trimmed);
+  if (arrayGenericMatch) {
+    const inner = translatePropertyTypeToTs(arrayGenericMatch[1], typeDefNameMap);
+    return `Array<${inner}>`;
+  }
+
+  // Generic `Record<K, V>`
+  const recordMatch = /^Record<(.+)>$/.exec(trimmed);
+  if (recordMatch) {
+    const args = splitTopLevelTypeArgs(recordMatch[1], ',');
+    if (args.length === 2) {
+      return `Record<${translatePropertyTypeToTs(args[0], typeDefNameMap)}, ${translatePropertyTypeToTs(args[1], typeDefNameMap)}>`;
+    }
+  }
+
+  // Known type definition reference
+  const customRef = typeDefNameMap.get(trimmed);
+  if (customRef) {
+    return customRef;
+  }
+
+  const lower = trimmed.toLowerCase();
+  switch (lower) {
+    case 'string':
+    case 'number':
+    case 'boolean':
+    case 'void':
+    case 'null':
+    case 'undefined':
+      return lower;
+    case 'date':
+      return 'Date';
+    case 'array':
+      return 'readonly MJJsonValue[]';
+    case 'object':
+      return 'Record<string, MJJsonValue>';
+    case 'function':
+      return 'MJComponentCallbackFn';
+    case 'any':
+    case 'unknown':
+      return 'MJJsonValue';
+    default:
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+        // Unresolved non-TS custom name falls back safely to MJJsonValue
+        return 'MJJsonValue';
+      }
+      return 'MJJsonValue';
+  }
+}
+
+function mapJsonSchemaToTs(schema: JsonObject | undefined): string {
+  if (!schema) {
+    return 'Record<string, MJJsonValue>';
+  }
+  const enumVals = schema.enum;
+  if (Array.isArray(enumVals) && enumVals.length > 0) {
+    const literals = enumVals
+      .filter((v): v is string | number | boolean => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+      .map((v) => (typeof v === 'string' ? `'${escapeStringLiteral(v)}'` : String(v)));
+    if (literals.length > 0) {
+      return literals.join(' | ');
+    }
+  }
+
+  const typeVal = schema.type;
+  if (typeVal === 'string') return 'string';
+  if (typeVal === 'number' || typeVal === 'integer') return 'number';
+  if (typeVal === 'boolean') return 'boolean';
+  if (typeVal === 'null') return 'null';
+  if (typeVal === 'array') {
+    const items = IsJsonObject(schema.items) ? mapJsonSchemaToTs(schema.items) : 'MJJsonValue';
+    return `Array<${items}>`;
+  }
+  if (typeVal === 'object' || IsJsonObject(schema.properties)) {
+    const props = IsJsonObject(schema.properties) ? schema.properties : null;
+    if (!props || Object.keys(props).length === 0) {
+      return 'Record<string, MJJsonValue>';
+    }
+    const requiredSet = new Set<string>(
+      Array.isArray(schema.required)
+        ? schema.required.filter((r): r is string => typeof r === 'string')
+        : [],
+    );
+    const members: string[] = [];
+    for (const [propName, propSchema] of Object.entries(props)) {
+      const propTs = IsJsonObject(propSchema) ? mapJsonSchemaToTs(propSchema) : 'MJJsonValue';
+      const opt = requiredSet.has(propName) ? '' : '?';
+      members.push(`${normalizePropertyKey(propName)}${opt}: ${propTs}`);
+    }
+    return `{ ${members.join('; ')} }`;
+  }
+  return 'MJJsonValue';
+}
+
+function emitTypeDefinitions(
+  typeDefinitions: Record<string, ComponentTypeDefinition> | undefined,
+  usedNames: Set<string>,
+): { declarations: string; nameMap: Map<string, string> } {
+  const nameMap = new Map<string, string>();
+  if (!typeDefinitions) {
+    return { declarations: '', nameMap };
+  }
+
+  for (const rawName of Object.keys(typeDefinitions)) {
+    const safe = /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawName) && !usedNames.has(rawName)
+      ? rawName
+      : allocateUniqueIdentifier(rawName, 'SpecType', usedNames);
+    usedNames.add(safe);
+    nameMap.set(rawName, safe);
+  }
+
+  const blocks: string[] = [];
+  for (const [rawName, def] of Object.entries(typeDefinitions)) {
+    const safeName = nameMap.get(rawName)!;
+    if (Array.isArray(def.allowedValues) && def.allowedValues.length > 0 && (!def.properties || Object.keys(def.properties).length === 0)) {
+      const literals = def.allowedValues.map((v) =>
+        typeof v === 'string' ? `'${escapeStringLiteral(v)}'` : String(v),
+      );
+      blocks.push(`type ${safeName} = ${literals.join(' | ')};`);
+      continue;
+    }
+
+    const extendsName = def.extends ? nameMap.get(def.extends) : undefined;
+    const extendsClause = extendsName ? ` extends ${extendsName}` : '';
+    const lines: string[] = [`interface ${safeName}${extendsClause} {`];
+    if (def.properties) {
+      for (const [propName, propDef] of Object.entries(def.properties)) {
+        const tsType = Array.isArray(propDef.allowedValues) && propDef.allowedValues.length > 0
+          ? propDef.allowedValues.map((v) => (typeof v === 'string' ? `'${escapeStringLiteral(v)}'` : String(v))).join(' | ')
+          : translatePropertyTypeToTs(propDef.type, nameMap);
+        const opt = propDef.required ? '' : '?';
+        lines.push(`  ${normalizePropertyKey(propName)}${opt}: ${tsType};`);
+      }
+    }
+    lines.push('}');
+    blocks.push(lines.join('\n'));
+  }
+
+  return { declarations: blocks.join('\n\n'), nameMap };
+}
+
+function eventToHandlerName(eventName: string): string {
+  if (/^on[A-Z]/.test(eventName)) {
+    return eventName;
+  }
+  const trimmed = eventName.trim();
+  if (trimmed.length === 0) {
+    return 'onEvent';
+  }
+  return `on${trimmed[0].toUpperCase()}${trimmed.slice(1)}`;
+}
+
+function buildEventSignature(
+  params: readonly ComponentEventParameter[] | undefined,
+  typeDefNameMap: ReadonlyMap<string, string>,
+): string {
+  if (!params || params.length === 0) {
+    return '() => void';
+  }
+  const formatted = params.map((p, idx) => {
+    const safeParam = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(p.name) ? p.name : `arg${idx}`;
+    const tsType = translatePropertyTypeToTs(p.type, typeDefNameMap);
+    return `${safeParam}: ${tsType}`;
+  });
+  return `(${formatted.join(', ')}) => void`;
+}
+
+function buildDependencyContracts(
+  dependencies: readonly ComponentSpec[] | undefined,
+  options: DeclarationGeneratorOptions | undefined,
+  usedNames: Set<string>,
+): ResolvedDependencyContract[] {
+  if (!dependencies || dependencies.length === 0) {
+    return [];
+  }
+  const contracts: ResolvedDependencyContract[] = [];
+  const seenDepNames = new Set<string>();
+
+  for (const dep of dependencies) {
+    if (!dep.name || seenDepNames.has(dep.name)) continue;
+    seenDepNames.add(dep.name);
+
+    const resolvedSpec =
+      (!dep.properties || dep.properties.length === 0) && options?.componentResolver
+        ? options.componentResolver(dep.name, dep.namespace, dep.registry) ?? dep
+        : dep;
+
+    const props = Array.isArray(resolvedSpec.properties) ? resolvedSpec.properties : [];
+    const events = Array.isArray(resolvedSpec.events) ? resolvedSpec.events : [];
+    const hasDeclaredContract = props.length > 0 || events.length > 0;
+    const propsInterfaceName = allocateUniqueIdentifier(dep.name, 'ChildProps', usedNames);
+
+    contracts.push({
+      Name: dep.name,
+      PropsInterfaceName: propsInterfaceName,
+      HasDeclaredContract: hasDeclaredContract,
+      Properties: props,
+      Events: events,
+    });
+  }
+
+  return contracts;
+}
+
+function emitBaseRuntimePrelude(): string {
+  return `type MJJsonPrimitive = string | number | boolean | null;
+type MJJsonArray = ReadonlyArray<MJJsonValue>;
+type MJJsonObject = { readonly [key: string]: MJJsonValue };
+type MJJsonValue = MJJsonPrimitive | MJJsonObject | MJJsonArray;
+type MJRunViewCellValue = MJJsonValue | Date | undefined;
+type MJComponentCallbackFn = { bivarianceHack(...args: MJJsonValue[]): MJJsonValue | void }['bivarianceHack'];
+type MJChildPropValue = MJJsonValue | Date | MJReactNode | MJComponentCallbackFn | undefined;
+
+interface MJReactElement {
+  type: unknown;
+  props: Record<string, MJChildPropValue>;
+  key: string | number | null;
+}
+type MJReactNode = MJReactElement | string | number | boolean | null | undefined | ReadonlyArray<MJReactNode>;
+type MJComponentType<P = Record<string, MJChildPropValue>> = (props: P) => MJReactElement | null;
+
+declare namespace JSX {
+  type Element = MJReactElement;
+  type ElementType = string | ((props: never) => MJReactNode);
+  interface ElementAttributesProperty { props: {}; }
+  interface ElementChildrenAttribute { children: {}; }
+  interface IntrinsicAttributes { key?: string | number | null; }
+  interface IntrinsicElements {
+    [elemName: string]: Record<string, MJChildPropValue> & {
+      children?: MJReactNode;
+      className?: string;
+      style?: Record<string, string | number | undefined>;
+      id?: string;
+      role?: string;
+      tabIndex?: number;
+      title?: string;
+      'aria-label'?: string;
+      'aria-labelledby'?: string;
+      'aria-describedby'?: string;
+      'aria-hidden'?: boolean | 'true' | 'false';
+      'data-testid'?: string;
+      onClick?: (event: MJJsonObject) => void;
+      onChange?: (event: MJJsonObject) => void;
+      onKeyDown?: (event: MJJsonObject) => void;
+    };
+  }
+}
+
+interface MJComponentStyles {
+  readonly colors: {
+    readonly primary: string;
+    readonly primaryHover: string;
+    readonly primaryActive?: string;
+    readonly primaryLight?: string;
+    readonly secondary: string;
+    readonly secondaryHover?: string;
+    readonly success: string;
+    readonly successLight?: string;
+    readonly successText?: string;
+    readonly successBorder?: string;
+    readonly warning?: string;
+    readonly warningLight?: string;
+    readonly warningText?: string;
+    readonly warningBorder?: string;
+    readonly error?: string;
+    readonly errorLight?: string;
+    readonly errorText?: string;
+    readonly errorBorder?: string;
+    readonly info?: string;
+    readonly infoLight?: string;
+    readonly infoText?: string;
+    readonly infoBorder?: string;
+    readonly background: string;
+    readonly surface: string;
+    readonly surfaceHover?: string;
+    readonly surfaceElevated?: string;
+    readonly surfaceCard?: string;
+    readonly surfaceSunken?: string;
+    readonly surfaceActive?: string;
+    readonly overlay?: string;
+    readonly text: string;
+    readonly textSecondary: string;
+    readonly textTertiary?: string;
+    readonly textInverse?: string;
+    readonly textDisabled?: string;
+    readonly textOnPrimary?: string;
+    readonly textOnWarning?: string;
+    readonly link?: string;
+    readonly linkHover?: string;
+    readonly border: string;
+    readonly borderLight?: string;
+    readonly borderStrong?: string;
+    readonly borderFocus?: string;
+    readonly borderError?: string;
+    readonly shadow?: string;
+    readonly shadowMedium?: string;
+    readonly shadowLarge?: string;
+    readonly surfaceBaseBg?: string;
+    readonly surfaceBaseBgHover?: string;
+    readonly surfaceBaseBgSelected?: string;
+    readonly surfaceBaseBorder?: string;
+    readonly surfaceBaseBorderSelected?: string;
+    readonly surfaceBaseTextSecondary?: string;
+    readonly surfaceBaseTextMuted?: string;
+    readonly surfaceBaseTextLink?: string;
+    readonly surfaceBaseTextLinkHover?: string;
+    readonly surfaceElevatedBg?: string;
+    readonly surfaceElevatedBgHover?: string;
+    readonly surfaceElevatedBgSelected?: string;
+    readonly surfaceElevatedBorder?: string;
+    readonly surfaceElevatedBorderSelected?: string;
+    readonly surfaceElevatedTextSecondary?: string;
+    readonly surfaceElevatedTextMuted?: string;
+    readonly surfaceElevatedTextLink?: string;
+    readonly surfaceElevatedTextLinkHover?: string;
+    readonly surfaceSunkenBg?: string;
+    readonly surfaceSunkenBorder?: string;
+    readonly surfaceSunkenTextSecondary?: string;
+    readonly surfaceSunkenTextMuted?: string;
+    readonly surfaceSunkenTextLink?: string;
+    readonly surfaceSunkenTextLinkHover?: string;
+    readonly surfaceOverlayBg?: string;
+    readonly surfaceOverlayBgHover?: string;
+    readonly surfaceOverlayBgSelected?: string;
+    readonly surfaceOverlayBorder?: string;
+    readonly surfaceOverlayBorderSelected?: string;
+    readonly surfaceOverlayTextSecondary?: string;
+    readonly surfaceOverlayTextMuted?: string;
+    readonly surfaceOverlayTextLink?: string;
+    readonly surfaceOverlayTextLinkHover?: string;
+    readonly surfaceTextMutedSelected?: string;
+  };
+  readonly spacing: {
+    readonly xs: string;
+    readonly sm: string;
+    readonly md: string;
+    readonly lg: string;
+    readonly xl: string;
+    readonly xxl?: string;
+    readonly xxxl?: string;
+  };
+  readonly typography: {
+    readonly fontFamily: string;
+    readonly fontSize: {
+      readonly xs?: string;
+      readonly sm: string;
+      readonly md: string;
+      readonly lg: string;
+      readonly xl: string;
+      readonly xxl?: string;
+      readonly xxxl?: string;
+    };
+    readonly fontWeight?: {
+      readonly light?: string;
+      readonly regular?: string;
+      readonly medium?: string;
+      readonly semibold?: string;
+      readonly bold?: string;
+    };
+    readonly lineHeight?: {
+      readonly tight?: string;
+      readonly normal?: string;
+      readonly relaxed?: string;
+    };
+  };
+  readonly borders: {
+    readonly radius: string | {
+      readonly sm?: string;
+      readonly md?: string;
+      readonly lg?: string;
+      readonly xl?: string;
+      readonly full?: string;
+    };
+    readonly width: string | {
+      readonly thin?: string;
+      readonly medium?: string;
+      readonly thick?: string;
+    };
+  };
+  readonly shadows?: {
+    readonly sm?: string;
+    readonly md?: string;
+    readonly lg?: string;
+    readonly xl?: string;
+    readonly inner?: string;
+  };
+  readonly transitions?: {
+    readonly fast?: string;
+    readonly normal?: string;
+    readonly slow?: string;
+  };
+  readonly overflow: string;
+  readonly chartPalette?: readonly string[];
+  readonly sequentialScale?: readonly string[];
+  readonly divergingScale?: {
+    readonly low: string;
+    readonly mid?: string;
+    readonly high: string;
+  };
+}
+
+interface MJCompositeKey {
+  KeyValuePairs: Array<{ FieldName: string; Value: string | number }>;
+}
+
+interface MJComponentCallbacks {
+  OpenEntityRecord: (entityName: string, key: MJCompositeKey) => void;
+  CreateSimpleNotification: (
+    message: string,
+    style: 'none' | 'success' | 'error' | 'warning' | 'info',
+    hideAfter?: number,
+  ) => void;
+  RegisterMethod: (methodName: string, handler: MJComponentCallbackFn) => void;
+  NotifyEvent?: (eventName: string, args: Record<string, MJJsonValue>) => Promise<void>;
+}
+
+interface MJRunViewResult<TRow = Record<string, MJRunViewCellValue>> {
+  Success: boolean;
+  Results: TRow[];
+  RowCount: number;
+  TotalRowCount: number;
+  ErrorMessage?: string;
+}
+
+interface MJRunQueryResult<TRow = Record<string, MJJsonValue>> {
+  Success: boolean;
+  Results: TRow[];
+  RowCount: number;
+  ErrorMessage?: string;
+}
+
+interface MJOperationExecuteResult<TOutput extends MJJsonValue = MJJsonValue> {
+  Success: boolean;
+  ResultCode: string;
+  ErrorMessage?: string;
+  Output?: TOutput;
+  Handle?: string;
+  ExecutionTimeMs?: number;
+}
+
+type MJOpenAxis<T extends string> = T | (string & Record<never, never>);
+type SurfaceLevel = MJOpenAxis<'sunken' | 'base' | 'elevated' | 'overlay'>;
+type SurfaceElevation = MJOpenAxis<'none' | 'sm' | 'md' | 'lg'>;
+type PrimitiveDensity = MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'>;
+type SurfacePadding = MJOpenAxis<'none' | 'xs' | 'sm' | 'md' | 'lg'>;
+type SurfaceRadius = MJOpenAxis<'none' | 'control' | 'surface' | 'overlay' | 'pill' | 'sm' | 'md' | 'lg' | 'full'>;
+type PrimitiveTone = MJOpenAxis<'neutral' | 'success' | 'warning' | 'error' | 'info'>;
+
+interface PrimitivePartProps {
+  children?: MJReactNode;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  role?: string;
+  'aria-label'?: string;
+}
+
+interface SurfaceProps {
+  Level?: SurfaceLevel | null;
+  Elevation?: SurfaceElevation | null;
+  Interactive?: boolean | null;
+  Selected?: boolean | null;
+  Hovered?: boolean | null;
+  Padding?: SurfacePadding | null;
+  Radius?: SurfaceRadius | null;
+  Tone?: PrimitiveTone | null;
+  VisualRole?: MJOpenAxis<'surface'> | null;
+  children?: MJReactNode;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  role?: string;
+  tabIndex?: number;
+  'aria-label'?: string;
+  'data-testid'?: string;
+  onClick?: () => void;
+}
+
+interface RowProps {
+  Density?: PrimitiveDensity | null;
+  Interactive?: boolean | null;
+  Selected?: boolean | null;
+  Hovered?: boolean | null;
+  Pressed?: boolean | null;
+  Disabled?: boolean | null;
+  Tone?: PrimitiveTone | null;
+  VisualRole?: MJOpenAxis<'row'> | null;
+  ItemRole?: 'button' | 'option' | 'menuitem' | 'menuitemradio' | string | null;
+  RovingTabStop?: boolean | null;
+  children?: MJReactNode;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  'aria-label'?: string;
+  'data-testid'?: string;
+  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
+  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
+}
+
+interface RovingGroupProps {
+  role: 'listbox' | 'menu' | 'menubar';
+  'aria-label'?: string;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  children?: MJReactNode;
+}
+
+interface BadgeProps {
+  Tone?: PrimitiveTone | null;
+  Variant?: MJOpenAxis<'subtle' | 'solid' | 'outline'> | null;
+  Size?: MJOpenAxis<'xs' | 'sm' | 'md'> | null;
+  Dot?: boolean | null;
+  Icon?: string | null;
+  Pill?: boolean | null;
+  Interactive?: boolean | null;
+  VisualRole?: MJOpenAxis<'badge'> | null;
+  AriaLabel?: string | null;
+  children?: MJReactNode;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  'data-testid'?: string;
+  OnActivated?: (event: { Reason?: 'user' }) => void;
+}
+
+interface MetricProps {
+  Label?: string | null;
+  Value?: string | number | null;
+  FormattedDelta?: string | null;
+  Trend?: 'up' | 'down' | 'flat' | string | null;
+  Unit?: string | null;
+  Size?: MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'> | null;
+  Density?: PrimitiveDensity | null;
+  Tone?: PrimitiveTone | null;
+  VisualRole?: MJOpenAxis<'metric'> | null;
+  AriaLabel?: string | null;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  'data-testid'?: string;
+}
+
+interface CardProps {
+  Level?: SurfaceLevel | null;
+  Elevation?: SurfaceElevation | null;
+  Interactive?: boolean | null;
+  Selected?: boolean | null;
+  Hovered?: boolean | null;
+  Disabled?: boolean | null;
+  Padding?: SurfacePadding | null;
+  Gap?: MJOpenAxis<'none' | 'xs' | 'sm' | 'md' | 'lg'> | null;
+  Radius?: SurfaceRadius | null;
+  Tone?: PrimitiveTone | null;
+  VisualRole?: MJOpenAxis<'card'> | null;
+  AriaLabel?: string | null;
+  children?: MJReactNode;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  'data-testid'?: string;
+  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
+  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
+}
+
+interface StatTileProps {
+  Level?: SurfaceLevel | null;
+  Elevation?: SurfaceElevation | null;
+  Interactive?: boolean | null;
+  Selected?: boolean | null;
+  Hovered?: boolean | null;
+  Disabled?: boolean | null;
+  Size?: MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'> | null;
+  Tone?: PrimitiveTone | null;
+  VisualRole?: MJOpenAxis<'stat-tile'> | null;
+  AriaLabel?: string | null;
+  Label?: string | null;
+  Value?: string | number | null;
+  FormattedDelta?: string | null;
+  Trend?: 'up' | 'down' | 'flat' | string | null;
+  Unit?: string | null;
+  BadgeText?: string | null;
+  BadgeTone?: PrimitiveTone | null;
+  BadgeVariant?: MJOpenAxis<'subtle' | 'solid' | 'outline'> | null;
+  IconName?: string | null;
+  IconTone?: PrimitiveTone | null;
+  SparklineSlot?: MJReactNode;
+  FooterSlot?: MJReactNode;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  'data-testid'?: string;
+  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
+  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
+}
+
+interface IconProps {
+  Name?: string | null;
+  Size?: MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'> | null;
+  Tone?: PrimitiveTone | null;
+  Decorative?: boolean | null;
+  AriaLabel?: string | null;
+  VisualRole?: MJOpenAxis<'icon'> | null;
+  className?: string;
+  style?: Record<string, string | number | undefined>;
+  id?: string;
+  'data-testid'?: string;
+}
+
+interface UIPrimitiveRegistry {
+  readonly Surface: MJComponentType<SurfaceProps>;
+  readonly SurfaceHeader: MJComponentType<PrimitivePartProps>;
+  readonly SurfaceBody: MJComponentType<PrimitivePartProps>;
+  readonly SurfaceFooter: MJComponentType<PrimitivePartProps>;
+  readonly Row: MJComponentType<RowProps>;
+  readonly RowLeading: MJComponentType<PrimitivePartProps>;
+  readonly RowContent: MJComponentType<PrimitivePartProps>;
+  readonly RowTrailing: MJComponentType<PrimitivePartProps>;
+  readonly RovingGroup: MJComponentType<RovingGroupProps>;
+  readonly Badge: MJComponentType<BadgeProps>;
+  readonly Metric: MJComponentType<MetricProps>;
+  readonly Card: MJComponentType<CardProps>;
+  readonly CardHeader: MJComponentType<PrimitivePartProps>;
+  readonly CardBody: MJComponentType<PrimitivePartProps>;
+  readonly CardFooter: MJComponentType<PrimitivePartProps>;
+  readonly StatTile: MJComponentType<StatTileProps>;
+  readonly Icon: MJComponentType<IconProps>;
+}
+
+declare const React: {
+  createElement: (type: MJComponentType<Record<string, MJChildPropValue>> | string, props?: Record<string, MJChildPropValue> | null, ...children: MJReactNode[]) => MJReactElement;
+  Fragment: MJComponentType<{ children?: MJReactNode }>;
+  useState: <S>(initialState: S | (() => S)) => [S, (value: S | ((prevState: S) => S)) => void];
+  useEffect: (effect: () => void | (() => void), deps?: readonly MJChildPropValue[]) => void;
+  useCallback: <T extends MJComponentCallbackFn>(callback: T, deps: readonly MJChildPropValue[]) => T;
+  useMemo: <T>(factory: () => T, deps: readonly MJChildPropValue[]) => T;
+  useRef: <T>(initialValue: T) => { current: T };
+  useContext: <T>(context: { _currentValue: T }) => T;
+  useLayoutEffect: (effect: () => void | (() => void), deps?: readonly MJChildPropValue[]) => void;
+};
+declare const useState: typeof React.useState;
+declare const useEffect: typeof React.useEffect;
+declare const useCallback: typeof React.useCallback;
+declare const useMemo: typeof React.useMemo;
+declare const useRef: typeof React.useRef;
+declare const useContext: typeof React.useContext;
+declare const useLayoutEffect: typeof React.useLayoutEffect;
+declare const unwrapLibraryComponent: <T = Record<string, MJChildPropValue>>(library: Record<string, MJChildPropValue>, componentName: string) => T;
+declare const unwrapLibraryComponents: <T = Record<string, MJChildPropValue>>(library: Record<string, MJChildPropValue>, ...componentNames: string[]) => Record<string, T>;
+declare const unwrapAllLibraryComponents: <T = Record<string, MJChildPropValue>>(library: Record<string, MJChildPropValue>) => Record<string, T>;
+declare const libraries: Record<string, Record<string, MJChildPropValue>>;`;
+}
+
+function emitEntityDeclarations(entities: readonly ResolvedEntityContract[]): string {
+  if (entities.length === 0) {
+    return '';
+  }
+  const blocks: string[] = [];
+  for (const entity of entities) {
+    const lines: string[] = [`interface ${entity.InterfaceName} {`];
+    for (const field of entity.Fields) {
+      const tsType = mapSqlTypeToWireTs(field.Type, field.AllowsNull, field.PossibleValues, 'runview');
+      lines.push(`  ${normalizePropertyKey(field.Name)}: ${tsType};`);
+    }
+    if (entity.HasOpenIndexFallback) {
+      lines.push('  [fieldName: string]: MJRunViewCellValue;');
+    }
+    lines.push('}');
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
+
+function emitQueryDeclarations(queries: readonly ResolvedQueryContract[]): string {
+  if (queries.length === 0) {
+    return '';
+  }
+  const blocks: string[] = [];
+  for (const query of queries) {
+    const rowLines: string[] = [`interface ${query.RowInterfaceName} {`];
+    for (const field of query.Fields) {
+      // S1-Sandbox / row-type-shaping parity: RunQuery date columns remain ISO strings on the wire.
+      const tsType = mapSqlTypeToWireTs(field.Type, field.AllowsNull, field.PossibleValues, 'runquery');
+      rowLines.push(`  ${normalizePropertyKey(field.Name)}: ${tsType};`);
+    }
+    if (query.HasOpenIndexFallback) {
+      rowLines.push('  [columnName: string]: MJJsonValue;');
+    }
+    rowLines.push('}');
+    blocks.push(rowLines.join('\n'));
+
+    const paramLines: string[] = [`interface ${query.ParamsInterfaceName} {`];
+    for (const param of query.Parameters) {
+      const tsType = mapSqlTypeToWireTs(param.type, false, undefined, 'runquery');
+      const opt = param.isRequired ? '' : '?';
+      paramLines.push(`  ${normalizePropertyKey(param.name)}${opt}: ${tsType};`);
+    }
+    paramLines.push('}');
+    blocks.push(paramLines.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
+
+function emitUtilitiesDeclarations(
+  entities: readonly ResolvedEntityContract[],
+  queries: readonly ResolvedQueryContract[],
+  operations: readonly ComponentOperationDataRequirement[],
+  usedNames: Set<string>,
+): string {
+  const rvOverloads: string[] = [];
+  if (entities.length === 0) {
+    rvOverloads.push(
+      `  RunView(params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; Fields?: readonly string[]; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only' }): Promise<MJRunViewResult<Record<string, MJRunViewCellValue>>>;`,
+    );
+  } else {
+    for (const entity of entities) {
+      rvOverloads.push(
+        `  RunView(params: { EntityName: '${escapeStringLiteral(entity.EntityName)}'; ExtraFilter?: string; OrderBy?: string; Fields?: readonly (keyof ${entity.InterfaceName} & string)[]; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only' }): Promise<MJRunViewResult<${entity.InterfaceName}>>;`,
+      );
+    }
+  }
+  rvOverloads.push(
+    `  RunViews(paramsArray: ReadonlyArray<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; Fields?: readonly string[]; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only' }>): Promise<Array<MJRunViewResult<Record<string, MJRunViewCellValue>>>>;`,
+  );
+
+  const rqOverloads: string[] = [];
+  if (queries.length === 0) {
+    rqOverloads.push(
+      `  RunQuery(params: { QueryName?: string; QueryID?: string; CategoryPath?: string; CategoryID?: string; Parameters?: Record<string, MJJsonValue>; MaxRows?: number; StartRow?: number }): Promise<MJRunQueryResult<Record<string, MJJsonValue>>>;`,
+    );
+  } else {
+    for (const query of queries) {
+      const paramsProp = query.Parameters.length > 0
+        ? (query.HasRequiredParams
+          ? `Parameters: ${query.ParamsInterfaceName}`
+          : `Parameters?: ${query.ParamsInterfaceName}`)
+        : 'Parameters?: Record<string, never>';
+      rqOverloads.push(
+        `  RunQuery(params: { QueryName: '${escapeStringLiteral(query.QueryName)}'; CategoryPath?: string; ${paramsProp}; MaxRows?: number; StartRow?: number }): Promise<MJRunQueryResult<${query.RowInterfaceName}>>;`,
+      );
+    }
+  }
+
+  const opInterfaces: string[] = [];
+  const opOverloads: string[] = [];
+  if (operations.length === 0) {
+    opOverloads.push(
+      `  Execute(operationKey: never, input?: Record<string, MJJsonValue>): Promise<MJOperationExecuteResult>;`,
+    );
+  } else {
+    for (const op of operations) {
+      let inputType = 'Record<string, MJJsonValue>';
+      if (op.inputSchema) {
+        const opInputName = allocateUniqueIdentifier(op.operationKey, 'OpInput', usedNames);
+        const schemaBody = mapJsonSchemaToTs(op.inputSchema);
+        if (schemaBody.startsWith('{')) {
+          opInterfaces.push(`type ${opInputName} = ${schemaBody};`);
+          inputType = opInputName;
+        } else {
+          inputType = schemaBody;
+        }
+      }
+      opOverloads.push(
+        `  Execute<TOutput extends MJJsonValue = MJJsonValue>(operationKey: '${escapeStringLiteral(op.operationKey)}', input: ${inputType}): Promise<MJOperationExecuteResult<TOutput>>;`,
+      );
+    }
+  }
+
+  const opInterfacesBlock = opInterfaces.length > 0 ? `${opInterfaces.join('\n')}\n\n` : '';
+
+  return `${opInterfacesBlock}interface MJComponentRunView {
+${rvOverloads.join('\n')}
+}
+
+interface MJComponentRunQuery {
+${rqOverloads.join('\n')}
+}
+
+interface MJComponentRemoteOperations {
+${opOverloads.join('\n')}
+}
+
+interface MJComponentUtilities {
+  readonly md: {
+    readonly Entities: ReadonlyArray<{ readonly Name: string; readonly Fields: ReadonlyArray<{ readonly Name: string; readonly Type: string; readonly AllowsNull: boolean }> }>;
+  };
+  readonly rv: MJComponentRunView;
+  readonly rq: MJComponentRunQuery;
+  readonly ops: MJComponentRemoteOperations;
+  readonly ai?: {
+    ExecutePrompt: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Result?: MJJsonValue; ErrorMessage?: string }>;
+    EmbedText: (params: Record<string, MJJsonValue>) => Promise<{ Result: number[] }>;
+  };
+  readonly search?: {
+    Search: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Results: Array<Record<string, MJJsonValue>>; TotalCount: number }>;
+    PreviewSearch: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Results: Array<Record<string, MJJsonValue>> }>;
+  };
+  readonly geoDataEngine?: {
+    ResolveCoordinates: (lat: number, lng: number) => Promise<Record<string, MJJsonValue> | null>;
+  };
+  readonly ml?: {
+    ListModels: () => Promise<Array<Record<string, MJJsonValue>>>;
+    ScoreRecords: (params: Record<string, MJJsonValue>) => Promise<Record<string, MJJsonValue>>;
+  };
+}`;
+}
+
+function emitDependencyDeclarations(
+  dependencies: readonly ResolvedDependencyContract[],
+  rootComponentName: string,
+  typeDefNameMap: ReadonlyMap<string, string>,
+): { declarations: string; componentsMapType: string; ambientVars: string } {
+  if (dependencies.length === 0) {
+    return {
+      declarations: '',
+      componentsMapType: 'Readonly<Record<string, MJComponentType<Record<string, MJChildPropValue>>>>',
+      ambientVars: '',
+    };
+  }
+
+  const blocks: string[] = [];
+  const mapEntries: string[] = [];
+  const ambientDecls: string[] = [];
+
+  for (const dep of dependencies) {
+    const lines: string[] = [`interface ${dep.PropsInterfaceName} {`];
+    const seenKeys = new Set<string>();
+
+    for (const prop of dep.Properties) {
+      if (!prop.name || seenKeys.has(prop.name)) continue;
+      seenKeys.add(prop.name);
+      const tsType = Array.isArray(prop.possibleValues) && prop.possibleValues.length > 0
+        ? prop.possibleValues.map((v) => `'${escapeStringLiteral(v)}'`).join(' | ')
+        : translatePropertyTypeToTs(prop.type, typeDefNameMap);
+      const opt = prop.required ? '' : '?';
+      lines.push(`  ${normalizePropertyKey(prop.name)}${opt}: ${tsType};`);
+    }
+
+    for (const event of dep.Events) {
+      if (!event.name) continue;
+      const handlerName = eventToHandlerName(event.name);
+      if (seenKeys.has(handlerName)) continue;
+      seenKeys.add(handlerName);
+      lines.push(`  ${normalizePropertyKey(handlerName)}?: ${buildEventSignature(event.parameters, typeDefNameMap)};`);
+    }
+
+    for (const [stdName, stdType] of [
+      ['styles', 'MJComponentStyles'],
+      ['utilities', 'MJComponentUtilities'],
+      ['callbacks', 'MJComponentCallbacks'],
+      ['primitives', 'UIPrimitiveRegistry'],
+      ['components', 'Readonly<Record<string, MJComponentType<Record<string, MJChildPropValue>>>>'],
+      ['savedUserSettings', 'Record<string, MJJsonValue>'],
+      ['onSaveUserSettings', '(settings: Record<string, MJJsonValue>) => void'],
+    ] as const) {
+      if (!seenKeys.has(stdName)) {
+        lines.push(`  ${stdName}?: ${stdType};`);
+      }
+    }
+
+    if (!dep.HasDeclaredContract) {
+      lines.push('  [propName: string]: MJChildPropValue;');
+    }
+
+    lines.push('}');
+    blocks.push(lines.join('\n'));
+
+    mapEntries.push(`  readonly ${normalizePropertyKey(dep.Name)}: MJComponentType<${dep.PropsInterfaceName}>;`);
+    if (dep.Name !== rootComponentName && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(dep.Name)) {
+      ambientDecls.push(`declare const ${dep.Name}: MJComponentType<${dep.PropsInterfaceName}>;`);
+    }
+  }
+
+  return {
+    declarations: blocks.join('\n\n'),
+    componentsMapType: `{\n${mapEntries.join('\n')}\n}`,
+    ambientVars: ambientDecls.join('\n'),
+  };
+}
+
+function emitRootPropsInterface(
+  spec: ComponentSpec,
+  componentInterfaceName: string,
+  componentsMapType: string,
+  typeDefNameMap: ReadonlyMap<string, string>,
+  warnings: string[],
+): string {
+  const propMap = new Map<string, { required: boolean; type: string }>();
+
+  // Built-in host props (primitives strictly typed and isolated from components)
+  propMap.set('data', { required: false, type: 'Record<string, MJJsonValue>' });
+  propMap.set('userState', { required: false, type: 'Record<string, MJJsonValue>' });
+  propMap.set('savedUserSettings', { required: false, type: 'Record<string, MJJsonValue>' });
+  propMap.set('onSaveUserSettings', { required: false, type: '(settings: Record<string, MJJsonValue>) => void' });
+  propMap.set('onStateChanged', { required: false, type: '(stateUpdate: Record<string, MJJsonValue>) => void' });
+  propMap.set('utilities', { required: true, type: 'MJComponentUtilities' });
+  propMap.set('styles', { required: true, type: 'MJComponentStyles' });
+  propMap.set('callbacks', { required: true, type: 'MJComponentCallbacks' });
+  propMap.set('primitives', { required: true, type: 'UIPrimitiveRegistry' });
+  propMap.set('components', { required: true, type: componentsMapType });
+
+  if (Array.isArray(spec.properties)) {
+    const seenSpecProps = new Set<string>();
+    for (const prop of spec.properties) {
+      if (!prop.name) continue;
+      if (seenSpecProps.has(prop.name)) {
+        warnings.push(`Duplicate property "${prop.name}" in spec.properties; keeping first declaration.`);
+        continue;
+      }
+      seenSpecProps.add(prop.name);
+
+      if (RESERVED_HOST_PROP_NAMES.has(prop.name)) {
+        warnings.push(
+          `Property "${prop.name}" collides with reserved host prop; keeping host contract.`,
+        );
+        continue;
+      }
+
+      const tsType = Array.isArray(prop.possibleValues) && prop.possibleValues.length > 0
+        ? prop.possibleValues.map((v) => `'${escapeStringLiteral(v)}'`).join(' | ')
+        : translatePropertyTypeToTs(prop.type, typeDefNameMap);
+      propMap.set(prop.name, { required: prop.required === true, type: tsType });
+    }
+  }
+
+  if (Array.isArray(spec.events)) {
+    const seenEvents = new Set<string>();
+    for (const event of spec.events) {
+      if (!event.name) continue;
+      const handlerName = eventToHandlerName(event.name);
+      if (seenEvents.has(handlerName)) {
+        warnings.push(`Duplicate event "${event.name}" (mapped to "${handlerName}") in spec.events.`);
+        continue;
+      }
+      seenEvents.add(handlerName);
+
+      if (propMap.has(handlerName)) {
+        warnings.push(
+          `Event "${event.name}" maps to "${handlerName}" which collides with an existing property; keeping property declaration.`,
+        );
+        continue;
+      }
+
+      propMap.set(handlerName, {
+        required: false,
+        type: buildEventSignature(event.parameters, typeDefNameMap),
+      });
+    }
+  }
+
+  const lines: string[] = [`interface ${componentInterfaceName} {`];
+  for (const [name, info] of propMap.entries()) {
+    const opt = info.required ? '' : '?';
+    lines.push(`  ${normalizePropertyKey(name)}${opt}: ${info.type};`);
+  }
+  lines.push('}');
+  if (componentInterfaceName !== 'ComponentProps') {
+    lines.push(`type ComponentProps = ${componentInterfaceName};`);
+  }
+  return lines.join('\n');
+}
+
+function computeCanonicalContractHash(spec: ComponentSpec, declarations: string): string {
+  const canonicalPayload = JSON.stringify({
+    name: spec.name ?? '',
+    language: spec.language ?? 'jsx',
+    erasableSyntaxOnly: spec.erasableSyntaxOnly ?? null,
+    tsxMetadata: spec.tsxMetadata ?? null,
+    properties: spec.properties ?? [],
+    events: spec.events ?? [],
+    typeDefinitions: spec.typeDefinitions ?? null,
+    dataRequirements: spec.dataRequirements ?? null,
+    dependencies: (spec.dependencies ?? []).map((d) => ({
+      name: d.name,
+      namespace: d.namespace ?? null,
+      registry: d.registry ?? null,
+      properties: d.properties ?? [],
+      events: d.events ?? [],
+    })),
+    declarations,
+  });
+
+  return createHash('sha256').update(canonicalPayload).digest('hex');
+}
+
+/**
+ * Generates self-contained ambient `.d.ts` TypeScript declarations for a {@link ComponentSpec},
+ * covering `dataRequirements.entities` (`Date` wire semantics), `dataRequirements.queries`
+ * (`string` date wire semantics), `dataRequirements.operations` / `remoteOperations` (`utilities.ops`),
+ * `typeDefinitions`, `properties`, `events` (with collision resolution), `dependencies`
+ * (including missing `properties` fallback), and isolated host `props.primitives: UIPrimitiveRegistry`.
+ */
+export function GenerateComponentSpecDeclarations(
+  spec: ComponentSpec,
+  options?: DeclarationGeneratorOptions,
+): GeneratedDeclarationsResult {
+  const warnings: string[] = [];
+  const usedNames = new Set<string>([
+    'MJJsonPrimitive',
+    'MJJsonArray',
+    'MJJsonObject',
+    'MJJsonValue',
+    'MJRunViewCellValue',
+    'MJComponentCallbackFn',
+    'MJChildPropValue',
+    'MJReactElement',
+    'MJReactNode',
+    'MJComponentType',
+    'MJComponentStyles',
+    'MJCompositeKey',
+    'MJComponentCallbacks',
+    'MJRunViewResult',
+    'MJRunQueryResult',
+    'MJOperationExecuteResult',
+    'MJComponentRunView',
+    'MJComponentRunQuery',
+    'MJComponentRemoteOperations',
+    'MJComponentUtilities',
+    'UIPrimitiveRegistry',
+    'SurfaceProps',
+    'RowProps',
+    'RovingGroupProps',
+    'BadgeProps',
+    'MetricProps',
+    'CardProps',
+    'StatTileProps',
+    'IconProps',
+    'PrimitivePartProps',
+  ]);
+
+  const safeRootName = toSafeIdentifier(spec.name || 'InteractiveComponent', 'Comp');
+  const componentInterfaceName = `${safeRootName}Props`;
+  usedNames.add(componentInterfaceName);
+
+  const entities = buildEntityContracts(
+    spec.dataRequirements?.entities ?? [],
+    options,
+    usedNames,
+    warnings,
+  );
+  const queries = buildQueryContracts(
+    spec.dataRequirements?.queries ?? [],
+    usedNames,
+    warnings,
+  );
+  const operations = collectAllowedOperations(spec.dataRequirements, warnings);
+  const typeDefResult = emitTypeDefinitions(spec.typeDefinitions, usedNames);
+  const dependencies = buildDependencyContracts(spec.dependencies, options, usedNames);
+
+  const depResult = emitDependencyDeclarations(
+    dependencies,
+    spec.name || 'InteractiveComponent',
+    typeDefResult.nameMap,
+  );
+
+  const rootPropsBlock = emitRootPropsInterface(
+    spec,
+    componentInterfaceName,
+    depResult.componentsMapType,
+    typeDefResult.nameMap,
+    warnings,
+  );
+
+  const sections = [
+    '// Generated by @memberjunction/react-linter (S1-TSX declaration generator)',
+    emitBaseRuntimePrelude(),
+    typeDefResult.declarations,
+    emitEntityDeclarations(entities),
+    emitQueryDeclarations(queries),
+    emitUtilitiesDeclarations(entities, queries, operations, usedNames),
+    depResult.declarations,
+    depResult.ambientVars,
+    rootPropsBlock,
+  ].filter((section) => section.trim().length > 0);
+
+  const declarations = `${sections.join('\n\n')}\n`;
+  const contractHash = computeCanonicalContractHash(spec, declarations);
+
+  return {
+    declarations,
+    contractHash,
+    componentInterfaceName,
+    entityInterfaces: entities.map((e) => e.InterfaceName),
+    queryInterfaces: queries.map((q) => q.RowInterfaceName),
+    dependencyInterfaces: dependencies.map((d) => d.PropsInterfaceName),
+    operationKeys: operations.map((o) => o.operationKey),
+    warnings,
+  };
+}
