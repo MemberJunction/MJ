@@ -105,6 +105,21 @@ test.describe('Gate G6 — Playwright + @axe-core/playwright across Angular, Web
     await expect(page.locator('#spec-row-mem-101')).toBeVisible();
     await expect(page.locator('[data-testid="colliding-user-surface"]')).toHaveCount(0);
 
+    // Verify Wave 1 primitives rendered across Angular, React, and ComponentSpec
+    await expect(page.locator('#ng-wave1-badge')).toHaveClass(/\bmj-badge-solid\b/);
+    await expect(page.locator('#react-wave1-badge')).toHaveClass(/\bmj-badge-subtle\b/);
+    await expect(page.locator('#ng-wave1-stat-tile')).toHaveClass(/\bmj-stat-tile-compact\b/);
+    await expect(page.locator('#react-wave1-stat-tile')).toHaveClass(/\bmj-stat-tile-compact\b/);
+    await expect(page.locator('#spec-active-members-tile')).toHaveClass(/\bmj-stat-tile\b/);
+    await expect(page.locator('#ng-wave1-icon')).toHaveAttribute('role', 'img');
+    await expect(page.locator('#react-wave1-icon')).toHaveAttribute('role', 'img');
+
+    // Desktop no-drag check on interactive Wave 1 Card & StatTile
+    await expect(page.locator('#ng-wave1-card')).toHaveCSS('-webkit-app-region', 'no-drag');
+    await expect(page.locator('#react-wave1-card')).toHaveCSS('-webkit-app-region', 'no-drag');
+    await expect(page.locator('#ng-wave1-stat-tile')).toHaveCSS('-webkit-app-region', 'no-drag');
+    await expect(page.locator('#react-wave1-stat-tile')).toHaveCSS('-webkit-app-region', 'no-drag');
+
     // Sunken surface suppresses interactive/selected classes
     const ngSunken = page.locator('#ng-nested-sunken');
     await expect(ngSunken).toHaveClass(/\bmj-surface-sunken\b/);

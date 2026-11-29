@@ -48,7 +48,8 @@
     "./tokens.css": "./styles/tokens.css",
     "./primitives.css": "./styles/primitives.css",
     "./styles/*": "./styles/*",
-    "./components.json": "./catalog/components.json"
+    "./components.json": "./catalog/components.json",
+    "./tokens.json": "./catalog/tokens.json"
   },
   "scripts": {
     "clean": "rimraf dist",

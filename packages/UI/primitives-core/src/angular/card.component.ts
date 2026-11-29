@@ -1,0 +1,151 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DOCUMENT,
+  Directive,
+  ViewEncapsulation,
+  booleanAttribute,
+  computed,
+  inject,
+  input,
+  output,
+} from '@angular/core'; // mj-ui-layers-allow: optional ./angular tracer subpath binding isolated from L0 ./core
+import {
+  ComputeCardProps,
+  ResolveDocument,
+  type PrimitiveAfterEvent,
+  type PrimitiveBeforeEvent,
+  type StructuralDocument,
+} from '../core/index.js';
+
+function readOwnCssVar(vars: Readonly<Record<string, string>>, key: string): string | null {
+  return Object.prototype.hasOwnProperty.call(vars, key) ? (vars[key] ?? null) : null;
+}
+
+/** Named header part directive for `mj-card`. */
+@Directive({
+  selector: '[mjCardHeader]',
+  standalone: true,
+  host: { class: 'mj-card-header' },
+})
+export class MJCardHeaderDirective {}
+
+/** Named body part directive for `mj-card`. */
+@Directive({
+  selector: '[mjCardBody]',
+  standalone: true,
+  host: { class: 'mj-card-body' },
+})
+export class MJCardBodyDirective {}
+
+/** Named footer part directive for `mj-card`. */
+@Directive({
+  selector: '[mjCardFooter]',
+  standalone: true,
+  host: { class: 'mj-card-footer' },
+})
+export class MJCardFooterDirective {}
+
+/**
+ * Angular 21 binding for the shared MJ UI Primitives `card` primitive.
+ * Delegates elevation, sunken/disabled guards, interactive no-drag, and ARIA state to `ComputeCardProps`.
+ */
+@Component({
+  selector: 'mj-card',
+  standalone: true,
+  encapsulation: ViewEncapsulation.None,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<ng-content />`,
+  host: {
+    '[class]': 'computedProps().ClassName',
+    '[attr.role]': 'computedProps().AriaRole',
+    '[attr.tabindex]': 'computedProps().TabIndex',
+    '[attr.aria-pressed]': 'computedProps().AriaPressed',
+    '[attr.aria-disabled]': 'computedProps().AriaDisabled',
+    '[attr.aria-label]': 'computedProps().AriaLabel',
+    '[style.--_mj-card-level-bg]': 'cssVar("--_mj-card-level-bg")',
+    '[style.--_mj-card-level-border]': 'cssVar("--_mj-card-level-border")',
+    '[style.--_mj-card-level-shadow]': 'cssVar("--_mj-card-level-shadow")',
+    '[style.--_mj-card-elevation-shadow]': 'cssVar("--_mj-card-elevation-shadow")',
+    '[style.--_mj-card-explicit-padding]': 'cssVar("--_mj-card-explicit-padding")',
+    '[style.--_mj-card-explicit-gap]': 'cssVar("--_mj-card-explicit-gap")',
+    '[style.--_mj-card-explicit-radius]': 'cssVar("--_mj-card-explicit-radius")',
+    '[style.--_mj-tone-text]': 'cssVar("--_mj-tone-text")',
+    '[style.--_mj-tone-border]': 'cssVar("--_mj-tone-border")',
+    '[style.--_mj-tone-bg]': 'cssVar("--_mj-tone-bg")',
+    '[style.--_mj-visual-role-bg]': 'cssVar("--_mj-visual-role-bg")',
+    '[style.--_mj-visual-role-border]': 'cssVar("--_mj-visual-role-border")',
+    '[style.--_mj-visual-role-radius]': 'cssVar("--_mj-visual-role-radius")',
+    '[style.--_mj-visual-role-padding]': 'cssVar("--_mj-visual-role-padding")',
+    '(click)': 'OnActivate()',
+    '(keydown.enter)': 'OnKeyActivate($event)',
+    '(keyup.space)': 'OnKeyActivate($event)',
+  },
+})
+export class MJCardComponent {
+  private readonly injectedDoc = inject(DOCUMENT, { optional: true });
+
+  public readonly Level = input<string>('elevated');
+  public readonly Elevation = input<string>('sm');
+  public readonly Interactive = input(false, { transform: booleanAttribute });
+  public readonly Selected = input(false, { transform: booleanAttribute });
+  public readonly Hovered = input(false, { transform: booleanAttribute });
+  public readonly Disabled = input(false, { transform: booleanAttribute });
+  public readonly Padding = input<string>('md');
+  public readonly Gap = input<string>('md');
+  public readonly Radius = input<string>('surface');
+  public readonly Tone = input<string>('neutral');
+  public readonly VisualRole = input<string>('card');
+  public readonly AriaLabel = input<string | null>(null);
+
+  public readonly BeforeActivate = output<PrimitiveBeforeEvent<'user'>>();
+  public readonly AfterActivate = output<PrimitiveAfterEvent<'user'>>();
+
+  protected readonly computedProps = computed(() =>
+    ComputeCardProps({
+      Level: this.Level(),
+      Elevation: this.Elevation(),
+      Interactive: this.Interactive(),
+      Selected: this.Selected(),
+      Hovered: this.Hovered(),
+      Disabled: this.Disabled(),
+      Padding: this.Padding(),
+      Gap: this.Gap(),
+      Radius: this.Radius(),
+      Tone: this.Tone(),
+      VisualRole: this.VisualRole(),
+      AriaLabel: this.AriaLabel(),
+    }),
+  );
+
+  /** Exposes the DI-injected document via the framework-free DOCUMENT seam. */
+  public GetResolvedDocument(): StructuralDocument | null {
+    return ResolveDocument(this.injectedDoc as StructuralDocument | null);
+  }
+
+  protected cssVar(name: string): string | null {
+    return readOwnCssVar(this.computedProps().CssVars, name);
+  }
+
+  protected OnActivate(): void {
+    const state = this.computedProps();
+    if (!state.IsInteractive || state.IsDisabled) {
+      return;
+    }
+    const before: PrimitiveBeforeEvent<'user'> = { Cancel: false, Reason: 'user' };
+    this.BeforeActivate.emit(before);
+    if (before.Cancel) {
+      return;
+    }
+    this.AfterActivate.emit({ Reason: 'user' });
+  }
+
+  protected OnKeyActivate(event: Event): void {
+    const state = this.computedProps();
+    if (!state.IsInteractive || state.IsDisabled) {
+      return;
+    }
+    event.preventDefault();
+    this.OnActivate();
+  }
+}

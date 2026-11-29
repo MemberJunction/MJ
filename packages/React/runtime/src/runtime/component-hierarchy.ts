@@ -10,7 +10,7 @@ import {
   RuntimeContext,
   CompiledComponent
 } from '../types';
-import { ComponentCompiler } from '../compiler';
+import { ComponentCompiler, ResolveSpecCodeLanguage } from '../compiler';
 import { ComponentRegistry } from '../registry';
 
 import { ComponentSpec, ComponentStyles } from '@memberjunction/interactive-component-types';
@@ -170,6 +170,7 @@ export class ComponentHierarchyRegistrar {
         const compileOptions: CompileOptions = {
           componentName: spec.name,
           componentCode: spec.code,
+          codeLanguage: ResolveSpecCodeLanguage(spec),
           styles,
           libraries: validLibraries,
           dependencies: spec.dependencies,
@@ -365,6 +366,7 @@ export class ComponentHierarchyRegistrar {
       const compileOptions: CompileOptions = {
         componentName: spec.name,
         componentCode: spec.code,
+        codeLanguage: ResolveSpecCodeLanguage(spec),
         styles,
         libraries: validLibraries, // Pass along filtered library dependencies
         dependencies: spec.dependencies, // Pass along child component dependencies

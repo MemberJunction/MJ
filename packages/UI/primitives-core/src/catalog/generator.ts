@@ -3,10 +3,9 @@
  */
 
 import {
+  CORE_COMPONENT_DESCRIPTORS,
   CORE_GRAMMAR_ARRAYS,
   CORE_PUBLIC_TOKENS,
-  CORE_ROW_DESCRIPTOR,
-  CORE_SURFACE_DESCRIPTOR,
   type NamingGrammarArrays,
   type PrimitiveComponentDescriptor,
 } from '../core/descriptors.js';
@@ -114,7 +113,7 @@ function mapComponentDescriptor(desc: PrimitiveComponentDescriptor): CatalogComp
 
 /** Builds the deterministic `components.json` document directly from `core/descriptors.ts`. */
 export function BuildComponentCatalog(): ComponentCatalogDocument {
-  const components = [CORE_ROW_DESCRIPTOR, CORE_SURFACE_DESCRIPTOR]
+  const components = [...CORE_COMPONENT_DESCRIPTORS]
     .map(mapComponentDescriptor)
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -163,6 +162,13 @@ function formatPropLine(prop: CatalogPropEntry): string {
   return `  /** ${prop.description} (default: ${JSON.stringify(prop.defaultValue)}) */\n  ${prop.name}?: ${valueUnion};`;
 }
 
+function toPascalCase(kebabName: string): string {
+  return kebabName
+    .split('-')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('');
+}
+
 /** Generates deterministic, timestamp-free AI authoring declarations from the catalog. */
 export function GenerateAiDeclarations(catalog: ComponentCatalogDocument = BuildComponentCatalog()): string {
   const lines: string[] = [
@@ -172,16 +178,20 @@ export function GenerateAiDeclarations(catalog: ComponentCatalogDocument = Build
   ];
 
   for (const comp of catalog.components) {
-    const pascal = comp.name.charAt(0).toUpperCase() + comp.name.slice(1);
+    const pascal = toPascalCase(comp.name);
     lines.push(`/** ${comp.description} */`);
     lines.push(`export interface MJ${pascal}Contract {`);
     for (const prop of comp.props) {
       lines.push(formatPropLine(prop));
     }
     lines.push('}');
-    lines.push(
-      `export type MJ${pascal}Parts = ${comp.parts.map((p) => `'${p.name}'`).join(' | ')};`,
-    );
+    if (comp.parts.length > 0) {
+      lines.push(
+        `export type MJ${pascal}Parts = ${comp.parts.map((p) => `'${p.name}'`).join(' | ')};`,
+      );
+    } else {
+      lines.push(`export type MJ${pascal}Parts = never;`);
+    }
     lines.push(
       `export type MJ${pascal}Tokens = ${comp.publicTokens.map((t) => `'${t}'`).join(' | ')};`,
     );

@@ -67,3 +67,30 @@ export function RowTrailing({ children, className, style, id, role, 'aria-label'
     </span>
   );
 }
+
+/** Named header part for React `Card`. */
+export function CardHeader({ children, className, style, id, role, 'aria-label': ariaLabel }: PrimitivePartProps) {
+  return (
+    <div id={id} role={role} aria-label={ariaLabel} className={joinClasses('mj-card-header', className)} style={style}>
+      {children}
+    </div>
+  );
+}
+
+/** Named body part for React `Card`. */
+export function CardBody({ children, className, style, id, role, 'aria-label': ariaLabel }: PrimitivePartProps) {
+  return (
+    <div id={id} role={role} aria-label={ariaLabel} className={joinClasses('mj-card-body', className)} style={style}>
+      {children}
+    </div>
+  );
+}
+
+/** Named footer part for React `Card`. */
+export function CardFooter({ children, className, style, id, role, 'aria-label': ariaLabel }: PrimitivePartProps) {
+  return (
+    <div id={id} role={role} aria-label={ariaLabel} className={joinClasses('mj-card-footer', className)} style={style}>
+      {children}
+    </div>
+  );
+}

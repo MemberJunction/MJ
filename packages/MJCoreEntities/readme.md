@@ -519,7 +519,7 @@ Source: [`src/engines/knowledgeHubMetadata.ts`](src/engines/knowledgeHubMetadata
 | `EncryptionEngineBase` | Caches encryption keys, algorithms, and key sources |
 | `FileStorageEngine` | Caches file storage accounts and providers |
 | `MCPEngine` | Caches MCP servers, connections, and tools |
-| `ComponentMetadataEngine` | Caches component definitions, libraries, and registries |
+| `ComponentMetadataEngine` | Caches component libraries/registries and performs targeted `FindComponent` / `FindComponentByID` queries supporting `FindComponentOptions` (`version`, `approvalStatus`, `orderByLatestVersion` via `VersionSequence DESC`, and custom `provider`) |
 | `ArtifactMetadataEngine` | Caches artifact type definitions |
 | `TypeTablesCache` | Caches entity relationship display components |
 

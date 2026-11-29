@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { mergeProps, useHover } from 'react-aria';
 import { ComputeSurfaceProps, type SurfaceInputProps } from '../core/index.js';
+import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `Surface` binding. */
 export interface SurfaceProps extends SurfaceInputProps {
@@ -13,22 +14,6 @@ export interface SurfaceProps extends SurfaceInputProps {
   'aria-label'?: string;
   'data-testid'?: string;
   onClick?: () => void;
-}
-
-function mergeCssVarStyle(
-  cssVars: Readonly<Record<string, string>>,
-  userStyle?: CSSProperties,
-): CSSProperties {
-  const merged: Record<string, string | number | undefined> = {};
-  for (const [key, value] of Object.entries(cssVars)) {
-    if (Object.prototype.hasOwnProperty.call(cssVars, key)) {
-      merged[key] = value;
-    }
-  }
-  if (userStyle) {
-    Object.assign(merged, userStyle);
-  }
-  return merged as CSSProperties;
 }
 
 /**
@@ -73,7 +58,7 @@ export function Surface(props: SurfaceProps) {
   });
 
   const combinedClassName = className ? `${computed.ClassName} ${className}` : computed.ClassName;
-  const combinedStyle = mergeCssVarStyle(computed.CssVars, style);
+  const combinedStyle = MergeCssVarStyle(computed.CssVars, style);
 
   const domProps = mergeProps(hoverProps, {
     id,

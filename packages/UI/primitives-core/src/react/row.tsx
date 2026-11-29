@@ -24,6 +24,7 @@ import {
   type RowInputProps,
   type RovingItemDescriptor,
 } from '../core/index.js';
+import { MergeCssVarStyle } from './style-utils.js';
 
 interface RovingContextValue {
   RegisterItem: (item: RovingItemDescriptor) => void;
@@ -97,22 +98,6 @@ export interface RowProps extends RowInputProps {
   'data-testid'?: string;
   OnBeforeSelect?: (event: PrimitiveBeforeEvent<'user'>) => void;
   OnAfterSelect?: (event: PrimitiveAfterEvent<'user'>) => void;
-}
-
-function mergeCssVarStyle(
-  cssVars: Readonly<Record<string, string>>,
-  userStyle?: CSSProperties,
-): CSSProperties {
-  const merged: Record<string, string | number | undefined> = {};
-  for (const [key, value] of Object.entries(cssVars)) {
-    if (Object.prototype.hasOwnProperty.call(cssVars, key)) {
-      merged[key] = value;
-    }
-  }
-  if (userStyle) {
-    Object.assign(merged, userStyle);
-  }
-  return merged as CSSProperties;
 }
 
 /**
@@ -272,7 +257,7 @@ export function Row(props: RowProps) {
   );
 
   const combinedClassName = className ? `${computed.ClassName} ${className}` : computed.ClassName;
-  const combinedStyle = mergeCssVarStyle(computed.CssVars, style);
+  const combinedStyle = MergeCssVarStyle(computed.CssVars, style);
 
   const mergedDomProps = mergeProps(hoverProps, focusProps, {
     id: itemId,
