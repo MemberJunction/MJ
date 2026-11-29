@@ -451,9 +451,14 @@
     font-family: var(--mj-font-family);
     color: var(--_mj-visual-role-text, var(--_mj-tone-text, var(--mj-metric-text, var(--mj-text-primary))));
     background: var(--_mj-visual-role-bg, var(--_mj-tone-bg, var(--mj-metric-bg, transparent)));
-    border: 1px solid var(--_mj-tone-border, var(--mj-metric-border, transparent));
+    border: 1px solid var(--mj-metric-border, transparent);
     min-height: var(--_mj-metric-min-height, var(--mj-metric-min-height, auto));
     gap: var(--_mj-metric-gap, var(--mj-metric-gap, var(--mj-space-1)));
+  }
+
+  .mj-stat-tile .mj-metric {
+    background: transparent;
+    border-color: transparent;
   }
 
   .mj-metric-xs {
