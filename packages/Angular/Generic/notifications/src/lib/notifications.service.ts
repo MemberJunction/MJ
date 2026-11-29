@@ -247,8 +247,10 @@ export class MJNotificationService {
       const action = this.readStringField(statusObj, 'action')?.toLowerCase()
         ?? this.readStringField(details, 'action')?.toLowerCase();
       if (action === 'create') {
-        // Always refresh the notification list (badge count, unread state, popover)
-        MJNotificationService.RefreshUserNotifications();
+        // Always refresh the notification list (badge count, unread state, popover), bypassing
+        // LocalCacheManager so we never read stale cached rows if PushStatusUpdates wins the race
+        // against CACHE_INVALIDATION.
+        MJNotificationService.RefreshUserNotifications(true);
 
         const notificationId = this.readStringField(statusObj, 'notificationId');
         if (notificationId && this.consumeClientCreatedNotificationId(notificationId)) {
@@ -514,9 +516,13 @@ export class MJNotificationService {
    * potential race). RefreshItem() eliminates that race by doing a targeted RunView
    * for just notifications.
    */
-  public static async RefreshUserNotifications() {
+  public static async RefreshUserNotifications(bypassCache: boolean = false) {
     try {
-      await UserInfoEngine.Instance.RefreshItem('_userNotifications');
+      if (bypassCache) {
+        await UserInfoEngine.Instance.RefreshItem('_userNotifications', true);
+      } else {
+        await UserInfoEngine.Instance.RefreshItem('_userNotifications');
+      }
       MJNotificationService._loaded = true;
     }
     catch (e) {
