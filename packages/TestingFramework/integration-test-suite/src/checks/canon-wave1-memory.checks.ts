@@ -104,7 +104,7 @@ async function deleteRecordChangesForRecord(
 async function deleteRecordChangesForUser(ctx: IntegrationCheckContext, userId: string): Promise<void> {
     const rcTable = qTable(ctx, 'RecordChange');
     const safeId = EscapeSQLString(userId.toLowerCase());
-    await execSql(ctx, `DELETE FROM ${rcTable} WHERE LOWER(${qIdent(ctx, 'UserID')}) = '${safeId}'`);
+    await execSql(ctx, `DELETE FROM ${rcTable} WHERE ${qIdent(ctx, 'UserID')} = '${safeId}'`);
 }
 
 async function resolveAiNoteTypeId(ctx: IntegrationCheckContext): Promise<string> {
