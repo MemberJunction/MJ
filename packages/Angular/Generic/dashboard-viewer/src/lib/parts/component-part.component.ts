@@ -266,6 +266,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     private reactHostRef: ReactHostViewRef | null = null;
     private compiledWidgetRef: ComponentRef<CompiledWidgetComponentInstance> | null = null;
     private compiledWidgetSubscriptions: Subscription[] = [];
+    private mountGeneration = 0;
 
     private readonly environmentInjector = inject(EnvironmentInjector, { optional: true });
     private readonly injector = inject(Injector, { optional: true });
@@ -361,12 +362,15 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     }
 
     private async mountRuntimeSpec(config: PanelConfig): Promise<void> {
+        const generation = ++this.mountGeneration;
         this.destroyCompiledWidget();
         this.IsCompiledWidget = false;
         this.CompiledWidgetClassName = null;
 
         const record = await this.loadSpecRecord(config);
+        if (generation !== this.mountGeneration) return;
         const approval = await this.evaluateApprovalIfPresent(record);
+        if (generation !== this.mountGeneration) return;
         this.LastApprovalResult = approval;
         if (approval && !approval.Allowed) {
             this.HasComponent = false;
@@ -382,6 +386,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         this.HasComponent = true;
 
         await this.prepareWidgetHostContext(undefined);
+        if (generation !== this.mountGeneration) return;
 
         const resolution = this.UpdateInputs(ComponentPartInterface(record.Spec).Inputs);
         if (!this.showInputs(resolution)) return;
@@ -391,6 +396,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     }
 
     private async mountCompiledWidget(compiledClassName: string, config: PanelConfig | null): Promise<void> {
+        const generation = ++this.mountGeneration;
         this.destroyCompiledWidget();
         this.Spec = null;
         this.IsAuthorPreview = false;
@@ -410,6 +416,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         this.HasComponent = true;
 
         await this.prepareWidgetHostContext(discovery?.SettingsSchema);
+        if (generation !== this.mountGeneration) return;
 
         const declaredInputs = discovery?.Properties
             ? ComponentPartInterface({ properties: [...discovery.Properties], events: [] }).Inputs
@@ -424,8 +431,10 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
 
         this.setLoading(false);
         this.cdr.detectChanges();
+        if (generation !== this.mountGeneration) return;
 
         if (this.CompiledWidgetHost) {
+            this.destroyCompiledWidget();
             const widgetClass = reg.SubClass as Type<CompiledWidgetComponentInstance>;
             const ref = this.CompiledWidgetHost.createComponent(widgetClass, {
                 environmentInjector: this.environmentInjector ?? undefined,
