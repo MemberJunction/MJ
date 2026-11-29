@@ -51,6 +51,9 @@ export interface IPairwiseJudgeClient {
     JudgePair(input: PairwiseJudgeCallInput): Promise<SingleOrderJudgment>;
 }
 
+/** Outcome recorded on a both-order pairwise verdict, including distinct judge parse failures. */
+export type PairwiseVerdictOutcome = QuestionOutcomeComparison | 'judge-parse-error';
+
 /** D34 both-order pairwise verdict for one question. */
 export interface BothOrderPairwiseVerdict {
     readonly QuestionID: string;
@@ -63,17 +66,17 @@ export interface BothOrderPairwiseVerdict {
     readonly CanonOffAnswerText: string;
     readonly CanonOnTokens: number | null;
     readonly CanonOffTokens: number | null;
-    readonly ForwardWinner: QuestionOutcomeComparison;
-    readonly ReversedWinner: QuestionOutcomeComparison;
-    readonly Outcome: QuestionOutcomeComparison;
+    readonly ForwardWinner: PairwiseVerdictOutcome;
+    readonly ReversedWinner: PairwiseVerdictOutcome;
+    readonly Outcome: PairwiseVerdictOutcome;
     readonly OrderConsistent: boolean;
     readonly PositionBiasDetected: boolean;
-    readonly CanonOnAccuracy: number;
-    readonly CanonOffAccuracy: number;
-    readonly CanonOnCompleteness: number;
-    readonly CanonOffCompleteness: number;
-    readonly AccuracyDelta: number;
-    readonly CompletenessDelta: number;
+    readonly CanonOnAccuracy: number | null;
+    readonly CanonOffAccuracy: number | null;
+    readonly CanonOnCompleteness: number | null;
+    readonly CanonOffCompleteness: number | null;
+    readonly AccuracyDelta: number | null;
+    readonly CompletenessDelta: number | null;
     readonly ForwardRationale: string;
     readonly ReversedRationale: string;
     readonly JudgeParseError?: string;
@@ -491,7 +494,7 @@ function summarizeVerdicts(
 
     for (const v of verdicts) {
         if (v.CanonContextUsed) contextMatched++;
-        if (v.JudgeParseError) {
+        if (v.JudgeParseError || v.Outcome === 'judge-parse-error') {
             parseErrors++;
             continue;
         }
@@ -500,17 +503,17 @@ function summarizeVerdicts(
         else ties++;
         if (v.OrderConsistent) consistent++;
         if (v.PositionBiasDetected) biasCount++;
-        onAcc += v.CanonOnAccuracy;
-        offAcc += v.CanonOffAccuracy;
-        onComp += v.CanonOnCompleteness;
-        offComp += v.CanonOffCompleteness;
+        onAcc += v.CanonOnAccuracy ?? 0;
+        offAcc += v.CanonOffAccuracy ?? 0;
+        onComp += v.CanonOnCompleteness ?? 0;
+        offComp += v.CanonOffCompleteness ?? 0;
     }
 
-    const scoredCount = Math.max(1, count - parseErrors);
-    const canonOnMeanAcc = RoundEvalMetric(onAcc / scoredCount);
-    const canonOffMeanAcc = RoundEvalMetric(offAcc / scoredCount);
-    const canonOnMeanComp = RoundEvalMetric(onComp / scoredCount);
-    const canonOffMeanComp = RoundEvalMetric(offComp / scoredCount);
+    const scoredCount = count - parseErrors;
+    const canonOnMeanAcc = scoredCount > 0 ? RoundEvalMetric(onAcc / scoredCount) : 0;
+    const canonOffMeanAcc = scoredCount > 0 ? RoundEvalMetric(offAcc / scoredCount) : 0;
+    const canonOnMeanComp = scoredCount > 0 ? RoundEvalMetric(onComp / scoredCount) : 0;
+    const canonOffMeanComp = scoredCount > 0 ? RoundEvalMetric(offComp / scoredCount) : 0;
 
     return {
         GraphID: graphId,

@@ -8,6 +8,8 @@ import { AgentRunFinalizationHelper } from '../helpers/setup/AgentRunFinalizatio
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import {
     BuildAuthoritativeExtractionOptions,
+    DetermineExtractedNotePersistence,
+    NormalizeExtractionScopeLevel,
     ReadTaintProvenanceFromRunData,
     ResolveAuthoritativeExtractionOrigin,
 } from '../memory-manager-hardening';
@@ -1314,6 +1316,92 @@ describe('MemoryManagerAgent Slice 0.4 Hardening', () => {
             );
             expect(exCount).toBe(0);
             expect(savedExamples).toHaveLength(0);
+        });
+
+        it('normalizes scopeLevel once, skips unknown values, and holds capitalized "Global" or any all-null scope as Pending rather than Active (#40)', async () => {
+            const loadedConvNoRun = '40404040-5050-4060-8070-808080808080';
+            const realUserId = '22222222-2222-4222-8222-222222222222';
+
+            expect(NormalizeExtractionScopeLevel(undefined)).toBe('user');
+            expect(NormalizeExtractionScopeLevel(' Global ')).toBe('global');
+            expect(NormalizeExtractionScopeLevel('COMPANY')).toBe('company');
+            expect(NormalizeExtractionScopeLevel('unknown-scope')).toBeNull();
+            expect(NormalizeExtractionScopeLevel('')).toBeNull();
+
+            // Direct rule check: all-null resolved scope is ALWAYS Pending regardless of label
+            for (const label of ['Global', 'global', 'user', 'company', 'agent', 'weird']) {
+                const decision = DetermineExtractedNotePersistence({
+                    type: 'Preference',
+                    scopeLevel: label,
+                    agentId: null,
+                    userId: null,
+                    companyId: null,
+                    isTainted: false,
+                });
+                expect(decision.Status).toBe('Pending');
+                expect(decision.ExpiresAt).toBeInstanceOf(Date);
+            }
+
+            const savedNotes: MJAIAgentNoteEntity[] = [];
+            agent.mockProvider = {
+                GetEntityObject: vi.fn(async () => {
+                    const n = makeNote(`note-global-case-${savedNotes.length + 1}`);
+                    n.Save = vi.fn(async () => {
+                        savedNotes.push(n);
+                        return true;
+                    });
+                    return n;
+                }),
+            };
+
+            const authOpts = {
+                loadedConversations: new Map([
+                    [loadedConvNoRun, { conversationId: loadedConvNoRun, userId: realUserId, agentRunId: null }],
+                ]),
+                allowedRunIds: new Set<string>(),
+            };
+
+            // Capitalized "Global" and padded " GLOBAL " on a conversation with no linked run ->
+            // saved ONLY as Pending with ExpiresAt, NEVER Active; unknown scopeLevel -> skipped.
+            await agent.InvokeCreateNoteRecords(
+                [
+                    {
+                        type: 'Preference',
+                        content: 'Capitalized Global preference from conversation without linked run',
+                        confidence: 95,
+                        sourceConversationId: loadedConvNoRun,
+                        scopeLevel: 'Global' as 'global',
+                    },
+                    {
+                        type: 'Context',
+                        content: 'Padded uppercase GLOBAL context from conversation without linked run',
+                        confidence: 95,
+                        sourceConversationId: loadedConvNoRun,
+                        scopeLevel: ' GLOBAL ' as 'global',
+                    },
+                    {
+                        type: 'Preference',
+                        content: 'Note with invalid scopeLevel must be skipped',
+                        confidence: 95,
+                        sourceConversationId: loadedConvNoRun,
+                        scopeLevel: 'tenant-wide' as 'global',
+                    },
+                ],
+                contextUser,
+                authOpts
+            );
+
+            // Nothing Active was saved; the two Global notes were held Pending and the invalid scopeLevel was skipped
+            const activeNotes = savedNotes.filter((n) => n.Status === 'Active');
+            expect(activeNotes).toHaveLength(0);
+            expect(savedNotes).toHaveLength(2);
+            for (const note of savedNotes) {
+                expect(note.Status).toBe('Pending');
+                expect(note.ExpiresAt).toBeInstanceOf(Date);
+                expect(note.AgentID).toBeNull();
+                expect(note.UserID).toBeNull();
+                expect(note.CompanyID).toBeNull();
+            }
         });
     });
 });

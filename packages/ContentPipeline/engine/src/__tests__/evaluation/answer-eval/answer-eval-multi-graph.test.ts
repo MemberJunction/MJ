@@ -206,4 +206,83 @@ describe('Answer Evaluation Harness Unit Tests & D34 Pairwise Judge (Slice 0.6)'
         expect(snapshot.OverallSummary.WinCount).toBe(1);
         expect(snapshot.PerGraphSummaries).toHaveLength(1);
     });
+
+    it('counts judge parse failures separately from ties and excludes them from accuracy/completeness means', () => {
+        const question = SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Graphs[0].Questions[0];
+        const snapshot = BuildLiveModelBaselineSnapshot({
+            CorpusName: SEEDED_GRAPHS_LIVE_EVAL_CORPUS.CorpusName,
+            CorpusVersion: SEEDED_GRAPHS_LIVE_EVAL_CORPUS.Version,
+            EvaluatedAtIso: '2026-11-29T12:00:00.000Z',
+            AnsweringModel: ANSWERING_MODEL,
+            JudgeModel: JUDGE_MODEL,
+            GraphDomains: new Map([[question.GraphID, question.Domain]]),
+            Verdicts: [
+                {
+                    QuestionID: question.QuestionID,
+                    GraphID: question.GraphID,
+                    GraphName: question.GraphName,
+                    QuestionText: question.QuestionText,
+                    CanonContextChars: 400,
+                    CanonContextUsed: true,
+                    CanonOnAnswerText: 'On answer',
+                    CanonOffAnswerText: 'Off answer',
+                    CanonOnTokens: 100,
+                    CanonOffTokens: 80,
+                    ForwardWinner: 'canon-win',
+                    ReversedWinner: 'canon-win',
+                    Outcome: 'canon-win',
+                    OrderConsistent: true,
+                    PositionBiasDetected: false,
+                    CanonOnAccuracy: 0.9,
+                    CanonOffAccuracy: 0.4,
+                    CanonOnCompleteness: 0.8,
+                    CanonOffCompleteness: 0.3,
+                    AccuracyDelta: 0.5,
+                    CompletenessDelta: 0.5,
+                    ForwardRationale: 'A better',
+                    ReversedRationale: 'B better',
+                },
+                {
+                    QuestionID: `${question.QuestionID}-parse-err`,
+                    GraphID: question.GraphID,
+                    GraphName: question.GraphName,
+                    QuestionText: question.QuestionText,
+                    CanonContextChars: 400,
+                    CanonContextUsed: true,
+                    CanonOnAnswerText: 'On answer 2',
+                    CanonOffAnswerText: 'Off answer 2',
+                    CanonOnTokens: 100,
+                    CanonOffTokens: 80,
+                    ForwardWinner: 'judge-parse-error',
+                    ReversedWinner: 'judge-parse-error',
+                    Outcome: 'judge-parse-error',
+                    OrderConsistent: false,
+                    PositionBiasDetected: false,
+                    CanonOnAccuracy: null,
+                    CanonOffAccuracy: null,
+                    CanonOnCompleteness: null,
+                    CanonOffCompleteness: null,
+                    AccuracyDelta: null,
+                    CompletenessDelta: null,
+                    ForwardRationale: '',
+                    ReversedRationale: '',
+                    JudgeParseError: 'Judge response did not contain a JSON object',
+                },
+            ],
+        });
+
+        expect(snapshot.OverallSummary.QuestionCount).toBe(2);
+        expect(snapshot.OverallSummary.WinCount).toBe(1);
+        expect(snapshot.OverallSummary.LossCount).toBe(0);
+        expect(snapshot.OverallSummary.TieCount).toBe(0);
+        expect(snapshot.OverallSummary.JudgeParseErrorCount).toBe(1);
+        // Means reflect ONLY the 1 scored question, never diluted by the parse failure
+        expect(snapshot.OverallSummary.CanonOnMeanAccuracy).toBe(0.9);
+        expect(snapshot.OverallSummary.CanonOffMeanAccuracy).toBe(0.4);
+        expect(snapshot.OverallSummary.CanonOnMeanCompleteness).toBe(0.8);
+        expect(snapshot.OverallSummary.CanonOffMeanCompleteness).toBe(0.3);
+        expect(snapshot.PerGraphSummaries[0].JudgeParseErrorCount).toBe(1);
+        expect(snapshot.PerGraphSummaries[0].TieCount).toBe(0);
+        expect(snapshot.PerGraphSummaries[0].CanonOnMeanAccuracy).toBe(0.9);
+    });
 });

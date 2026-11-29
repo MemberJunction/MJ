@@ -21,6 +21,7 @@ import {
     HasRequiredAuthoritativeScope,
     IsSourceRunTainted,
     LoadExpiredPendingNotes,
+    NormalizeExtractionScopeLevel,
     ReconcileConversationDetailRatings,
     ResolveAuthoritativeExtractionOrigin,
     RevokeSameScopeMergeTargets,
@@ -2035,7 +2036,12 @@ export class MemoryManagerAgent extends BaseAgent {
                     // Authoritative scope comes ONLY from sourceRun / loaded conversation owner — never model output.
                     const agentId: string | null = sourceRun?.AgentID ?? null;
                     const companyId: string | null = sourceRun?.CompanyID ?? null;
-                    const scopeLevel = extracted.scopeLevel || 'user';
+                    // Finding #40: normalize model-emitted scopeLevel once at entry; skip unknown values.
+                    const scopeLevel = NormalizeExtractionScopeLevel(extracted.scopeLevel);
+                    if (!scopeLevel) {
+                        skipped++;
+                        continue;
+                    }
                     const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID ?? origin.OwnerUserId ?? null) : null;
                     // Finding #37: skip if requested scopeLevel cannot be filled from authoritative origin (never fall through to all-null global).
                     if (!HasRequiredAuthoritativeScope(scopeLevel, { AgentID: agentId, UserID: userId, CompanyID: companyId })) {
@@ -4184,7 +4190,12 @@ export class MemoryManagerAgent extends BaseAgent {
                 const isTainted =
                     IsSourceRunTainted(sourceRun) ||
                     Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
-                const scopeLevel = extracted.scopeLevel || 'user';
+                // Finding #40: normalize model-emitted scopeLevel once at entry; skip unknown values.
+                const scopeLevel = NormalizeExtractionScopeLevel(extracted.scopeLevel);
+                if (!scopeLevel) {
+                    skipped++;
+                    return;
+                }
                 const resolvedCompanyId = sourceRun.CompanyID ?? null;
                 const resolvedUserId = scopeLevel === 'user' ? (sourceRun.UserID ?? origin.OwnerUserId ?? null) : null;
                 // Finding #37: skip if requested scopeLevel cannot be filled from authoritative origin.

@@ -400,7 +400,7 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                             verdicts.push(verdict);
                         } catch (err) {
                             if (err instanceof PairwiseJudgeParseError) {
-                                // Finding #39: record a judge parse failure as a failed question and carry on.
+                                // Finding #39 / #40 non-blocking: record judge parse failures separately (not as ties or zero scores).
                                 verdicts.push({
                                     QuestionID: question.QuestionID,
                                     GraphID: question.GraphID,
@@ -412,17 +412,17 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                                     CanonOffAnswerText: answerPair.CanonOff.AnswerText,
                                     CanonOnTokens: answerPair.CanonOn.EstimatedTokens ?? null,
                                     CanonOffTokens: answerPair.CanonOff.EstimatedTokens ?? null,
-                                    ForwardWinner: 'tie',
-                                    ReversedWinner: 'tie',
-                                    Outcome: 'tie',
+                                    ForwardWinner: 'judge-parse-error',
+                                    ReversedWinner: 'judge-parse-error',
+                                    Outcome: 'judge-parse-error',
                                     OrderConsistent: false,
                                     PositionBiasDetected: false,
-                                    CanonOnAccuracy: 0,
-                                    CanonOffAccuracy: 0,
-                                    CanonOnCompleteness: 0,
-                                    CanonOffCompleteness: 0,
-                                    AccuracyDelta: 0,
-                                    CompletenessDelta: 0,
+                                    CanonOnAccuracy: null,
+                                    CanonOffAccuracy: null,
+                                    CanonOnCompleteness: null,
+                                    CanonOffCompleteness: null,
+                                    AccuracyDelta: null,
+                                    CompletenessDelta: null,
                                     ForwardRationale: '',
                                     ReversedRationale: '',
                                     JudgeParseError: err.message,
@@ -463,7 +463,7 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                     `      → Live Answer Eval (${pair.Answering.Descriptor.APIName} judged by ${pair.Judge.Descriptor.APIName} in both orders): ` +
                         snapshot.PerGraphSummaries.map(
                             (g) =>
-                                `${g.GraphName}: ON=${g.CanonOnMeanAccuracy}/${g.CanonOnMeanCompleteness} vs OFF=${g.CanonOffMeanAccuracy}/${g.CanonOffMeanCompleteness} (W=${g.WinCount} L=${g.LossCount} T=${g.TieCount})`,
+                                `${g.GraphName}: ON=${g.CanonOnMeanAccuracy}/${g.CanonOnMeanCompleteness} vs OFF=${g.CanonOffMeanAccuracy}/${g.CanonOffMeanCompleteness} (W=${g.WinCount} L=${g.LossCount} T=${g.TieCount}${g.JudgeParseErrorCount ? ` ParseErr=${g.JudgeParseErrorCount}` : ''})`,
                         ).join(' | ') +
                         ' | Library Knowledge: no-content-no-baseline',
                 );

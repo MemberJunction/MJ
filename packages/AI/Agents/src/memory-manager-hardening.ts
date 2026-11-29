@@ -267,9 +267,38 @@ export function HasTaintedConversationContent(messages: ReadonlyArray<{ role: st
     return false;
 }
 
+/** Canonical lowercase scope levels accepted for Memory Manager extractions. */
+export type NormalizedExtractionScopeLevel = 'global' | 'company' | 'user' | 'agent';
+
+/**
+ * Normalizes a model-emitted `scopeLevel` string once at the boundary to one of the four known
+ * values (`'global' | 'company' | 'user' | 'agent'`). Omitted (`undefined`/`null`) defaults to
+ * `'user'`; any unrecognized or empty string returns `null` so the caller skips the extraction (#40).
+ */
+export function NormalizeExtractionScopeLevel(
+    scopeLevel: string | null | undefined
+): NormalizedExtractionScopeLevel | null {
+    if (scopeLevel === undefined || scopeLevel === null) {
+        return 'user';
+    }
+    if (typeof scopeLevel !== 'string') {
+        return null;
+    }
+    const normalized = scopeLevel.trim().toLowerCase();
+    if (
+        normalized === 'global' ||
+        normalized === 'company' ||
+        normalized === 'user' ||
+        normalized === 'agent'
+    ) {
+        return normalized;
+    }
+    return null;
+}
+
 /**
  * Validates that the authoritative resolved `(AgentID, UserID, CompanyID)` actually satisfies
- * the model-requested `scopeLevel` (#37). Prevents a model from widening a note or example to
+ * the model-requested `scopeLevel` (#37, #40). Prevents a model from widening a note or example to
  * all-null global scope by requesting `company`, `agent`, or `user` when the authoritative origin
  * does not supply that scope dimension.
  */
@@ -277,7 +306,7 @@ export function HasRequiredAuthoritativeScope(
     scopeLevel: string | undefined,
     scope: { AgentID: string | null; UserID: string | null; CompanyID: string | null }
 ): boolean {
-    const normalized = (scopeLevel || 'user').trim().toLowerCase();
+    const normalized = NormalizeExtractionScopeLevel(scopeLevel);
     if (normalized === 'user') {
         return scope.UserID != null;
     }
@@ -296,14 +325,15 @@ export function HasRequiredAuthoritativeScope(
 /**
  * Applies the §2.4 in-flight write rules to Memory Manager note extraction:
  * 1. Any note mined from a tainted run or tainted conversation lands in `Pending` with a 7-day TTL.
- * 2. Any global `Constraint` — or any all-null global extraction (`agentId`, `userId`, `companyId`
- *    all null) — lands in `Pending` with a 7-day TTL so it never lands `Active` globally without
- *    human approval.
- * 3. Clean, scoped non-global-Constraint extractions proceed to `Active`.
+ * 2. Any global `Constraint` lands in `Pending` with a 7-day TTL.
+ * 3. Any note whose resolved `(agentId, userId, companyId)` are all null lands in `Pending` with
+ *    a 7-day TTL regardless of what `scopeLevel` label was emitted (#40) — the rule depends on the
+ *    resolved scope, never on the label.
+ * 4. Clean, scoped non-global-Constraint extractions proceed to `Active`.
  */
 export function DetermineExtractedNotePersistence(args: {
     type: MJAIAgentNoteEntity['Type'];
-    scopeLevel: 'global' | 'company' | 'user' | 'agent';
+    scopeLevel: string | undefined;
     agentId?: string | null;
     userId: string | null;
     companyId: string | null;
@@ -321,9 +351,10 @@ export function DetermineExtractedNotePersistence(args: {
         };
     }
 
+    const normalizedScopeLevel = NormalizeExtractionScopeLevel(args.scopeLevel);
     const isGlobalConstraint =
         args.type === 'Constraint' &&
-        (args.scopeLevel === 'global' || (args.userId == null && args.companyId == null));
+        (normalizedScopeLevel === 'global' || (args.userId == null && args.companyId == null));
     if (isGlobalConstraint) {
         return {
             Status: 'Pending',
@@ -332,16 +363,16 @@ export function DetermineExtractedNotePersistence(args: {
         };
     }
 
-    const isAllNullGlobal =
-        args.scopeLevel === 'global' &&
+    // Finding #40: hold any all-null resolved scope as Pending regardless of the scopeLevel label.
+    const isAllNullScope =
         (args.agentId ?? null) == null &&
         args.userId == null &&
         args.companyId == null;
-    if (isAllNullGlobal) {
+    if (isAllNullScope) {
         return {
             Status: 'Pending',
             ExpiresAt: pendingExpiresAt,
-            ReasonComment: 'Unscoped global note extracted by Memory Manager: held as Pending for human approval.',
+            ReasonComment: 'Unscoped note (all scope IDs null) extracted by Memory Manager: held as Pending for human approval.',
         };
     }
 
