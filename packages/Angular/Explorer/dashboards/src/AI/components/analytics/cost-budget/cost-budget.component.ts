@@ -100,39 +100,41 @@ function CostBudgetUTCDayKey(d: Date): string {
             </div>
         } @else {
             <!-- Cost KPI Row -->
-            <div class="kpi-row">
-                @for (kpi of CostKpis; track kpi.Label) {
-                    <div class="kpi-card" [class.kpi-card--highlighted]="kpi.Highlighted">
-                        <div class="kpi-icon">
-                            <i [class]="kpi.Icon"></i>
-                        </div>
-                        <div class="kpi-content">
-                            <div class="kpi-label">{{ kpi.Label }}</div>
-                            <div class="kpi-value-row">
-                                <div class="kpi-value">{{ kpi.Value }}</div>
-                                @if (kpi.IsUnpriced) {
-                                    <span class="unpriced-chip">unpriced</span>
+            <mj-surface class="kpi-strip" Level="base" Padding="sm" Radius="surface">
+                <div class="kpi-row">
+                    @for (kpi of CostKpis; track kpi.Label) {
+                        <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm" [class.kpi-card--highlighted]="kpi.Highlighted">
+                            <div class="kpi-icon">
+                                <i [class]="kpi.Icon"></i>
+                            </div>
+                            <div class="kpi-content">
+                                <div class="kpi-label">{{ kpi.Label }}</div>
+                                <div class="kpi-value-row">
+                                    <div class="kpi-value">{{ kpi.Value }}</div>
+                                    @if (kpi.IsUnpriced) {
+                                        <mj-badge class="unpriced-chip" Tone="warning" Variant="subtle" Size="xs" Pill>unpriced</mj-badge>
+                                    }
+                                </div>
+                                @if (kpi.Subtitle) {
+                                    <div class="kpi-subtitle">{{ kpi.Subtitle }}</div>
+                                }
+                                @if (kpi.Delta != null) {
+                                    <div class="kpi-delta"
+                                         [class.kpi-delta--up]="kpi.DeltaDirection === 'up'"
+                                         [class.kpi-delta--down]="kpi.DeltaDirection === 'down'">
+                                        @if (kpi.DeltaDirection === 'up') {
+                                            <i class="fa-solid fa-arrow-up"></i>
+                                        } @else if (kpi.DeltaDirection === 'down') {
+                                            <i class="fa-solid fa-arrow-down"></i>
+                                        }
+                                        {{ kpi.Delta | number:'1.1-1' }}% vs prev
+                                    </div>
                                 }
                             </div>
-                            @if (kpi.Subtitle) {
-                                <div class="kpi-subtitle">{{ kpi.Subtitle }}</div>
-                            }
-                            @if (kpi.Delta != null) {
-                                <div class="kpi-delta"
-                                     [class.kpi-delta--up]="kpi.DeltaDirection === 'up'"
-                                     [class.kpi-delta--down]="kpi.DeltaDirection === 'down'">
-                                    @if (kpi.DeltaDirection === 'up') {
-                                        <i class="fa-solid fa-arrow-up"></i>
-                                    } @else if (kpi.DeltaDirection === 'down') {
-                                        <i class="fa-solid fa-arrow-down"></i>
-                                    }
-                                    {{ kpi.Delta | number:'1.1-1' }}% vs prev
-                                </div>
-                            }
-                        </div>
-                    </div>
-                }
-            </div>
+                        </mj-card>
+                    }
+                </div>
+            </mj-surface>
 
             <!-- Two-Column Layout -->
             <div class="two-col">

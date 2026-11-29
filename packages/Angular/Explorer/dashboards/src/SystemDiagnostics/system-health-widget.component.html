@@ -1,0 +1,83 @@
+<mj-surface class="sh-widget" Level="base" Padding="md" Radius="surface">
+  <div class="sh-header">
+    <div class="sh-badges">
+      <mj-badge
+        class="sh-overall-pill"
+        [Tone]="OverallTone"
+        Variant="subtle"
+        Size="sm"
+        Pill
+        Dot>
+        {{ OverallStatusLabel }}
+      </mj-badge>
+      <mj-badge class="sh-memory-pill" Tone="neutral" Variant="outline" Size="sm" Pill>
+        {{ MemoryDisplay }}
+      </mj-badge>
+    </div>
+    <button
+      type="button"
+      class="sh-toggle-btn"
+      (click)="ToggleShowCacheStats()">
+      {{ EffectiveShowCacheStats ? 'Hide cache' : 'Show cache' }}
+    </button>
+  </div>
+
+  <div class="sh-kpi-grid">
+    <mj-stat-tile
+      class="sh-stat-tile"
+      Label="Loaded Engines"
+      [Value]="LoadedEngines + '/' + TotalEngines"
+      IconName="activity"
+      IconTone="info"
+      Size="sm"
+      Level="elevated"
+      Elevation="sm"
+      [AriaLabel]="'Loaded Engines: ' + LoadedEngines + ' of ' + TotalEngines" />
+    @if (EffectiveShowCacheStats) {
+      <mj-stat-tile
+        class="sh-stat-tile"
+        Label="Cache Hit Rate"
+        [Value]="CacheHitRateDisplay"
+        IconName="check"
+        IconTone="success"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [AriaLabel]="'Cache Hit Rate: ' + CacheHitRateDisplay" />
+    }
+    <mj-card class="sh-telemetry-card" Level="elevated" Elevation="sm" Padding="sm" Gap="xs">
+      <mj-metric
+        Label="Telemetry Events"
+        [Value]="TelemetryEvents"
+        Size="sm"
+        Density="sm"
+        [Tone]="InsightCount > 0 ? 'warning' : 'neutral'" />
+    </mj-card>
+  </div>
+
+  @if (Signals.length > 0) {
+    <mj-card class="sh-signals-card" Level="base" Padding="xs" Gap="xs">
+      @for (sig of Signals; track sig.Id) {
+        <mj-row
+          class="sh-signal-row"
+          Density="sm"
+          [Interactive]="true"
+          [Tone]="sig.Tone"
+          (AfterSelect)="OnSignalClick()">
+          <span mjRowLeading class="sh-signal-icon" aria-hidden="true">
+            <mj-icon [Name]="sig.IconName" Size="sm" [Tone]="sig.Tone" [Decorative]="true" />
+          </span>
+          <span mjRowContent class="sh-signal-body">
+            <span class="sh-signal-label">{{ sig.Label }}</span>
+            <span class="sh-signal-detail">{{ sig.Detail }}</span>
+          </span>
+          <span mjRowTrailing>
+            <mj-badge class="sh-signal-badge" [Tone]="sig.Tone" Variant="subtle" Size="xs" Pill>
+              {{ sig.StatusText }}
+            </mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  }
+</mj-surface>
