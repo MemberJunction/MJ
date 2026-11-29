@@ -6,7 +6,6 @@ import {
     ApplyCardGridPlacementOverride,
     BaseDashboardPart,
     CardGridLayoutConfig,
-    CardGridPlacement,
     CardGridUserOverrides,
     CardGridUserPlacementOverride,
     CardGridValidationResult,
