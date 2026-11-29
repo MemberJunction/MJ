@@ -280,4 +280,78 @@ describe('GenerateComponentSpecDeclarations', () => {
     expect(hash1).toBe(hash2);
     expect(hash1).not.toBe(hash3);
   });
+
+  it('protects reserved host prop "data" from spec.properties overrides and warns on collision', () => {
+    const spec = createBaseTsxSpec({
+      properties: [
+        { name: 'data', description: 'Attempted override', type: 'string', required: true },
+        { name: 'utilities', description: 'Attempted utilities override', type: 'number', required: false },
+      ],
+    });
+
+    const result = GenerateComponentSpecDeclarations(spec);
+
+    expect(result.declarations).toContain('data?: Record<string, MJJsonValue>;');
+    expect(result.declarations).not.toContain('data: string;');
+    expect(result.warnings.some((w) => w.includes('"data"') && w.includes('reserved host prop'))).toBe(true);
+    expect(result.warnings.some((w) => w.includes('"utilities"') && w.includes('reserved host prop'))).toBe(true);
+  });
+
+  it('resolves entity fieldMetadata case-insensitively with a warning instead of downgrading to MJRunViewCellValue', () => {
+    const spec = createBaseTsxSpec({
+      dataRequirements: {
+        mode: 'views',
+        entities: [
+          {
+            name: 'Deals',
+            displayFields: ['id', 'orderDate', 'STAGE'],
+            fieldMetadata: [
+              new SimpleEntityFieldInfo({ Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false }),
+              new SimpleEntityFieldInfo({ Name: 'OrderDate', Type: 'datetime2', AllowsNull: false }),
+              new SimpleEntityFieldInfo({
+                Name: 'Stage',
+                Type: 'nvarchar',
+                AllowsNull: false,
+                possibleValues: ['Open', 'Closed'],
+              }),
+            ],
+            permissionLevelNeeded: ['read'],
+          },
+        ],
+        queries: [],
+      },
+    });
+
+    const result = GenerateComponentSpecDeclarations(spec);
+
+    expect(result.declarations).toContain('id: string;');
+    expect(result.declarations).toContain('orderDate: Date;');
+    expect(result.declarations).toContain("STAGE: 'Open' | 'Closed';");
+    expect(result.declarations).not.toContain('id: MJRunViewCellValue');
+    expect(result.declarations).not.toContain('orderDate: MJRunViewCellValue');
+    expect(result.declarations).not.toContain('STAGE: MJRunViewCellValue');
+    expect(result.warnings.some((w) => w.includes('orderDate') && w.includes('OrderDate'))).toBe(true);
+  });
+
+  it('emits a warning when spec.dependencies contains duplicate dependency names', () => {
+    const childA = createBaseTsxSpec({
+      name: 'DupChild',
+      properties: [{ name: 'firstProp', description: 'First', type: 'string', required: true }],
+    });
+    const childB = createBaseTsxSpec({
+      name: 'DupChild',
+      properties: [{ name: 'secondProp', description: 'Second', type: 'number', required: true }],
+    });
+
+    const spec = createBaseTsxSpec({
+      dependencies: [childA, childB],
+    });
+
+    const result = GenerateComponentSpecDeclarations(spec);
+
+    expect(result.dependencyInterfaces).toEqual(['ChildProps_DupChild']);
+    expect(result.declarations).toContain('firstProp: string;');
+    expect(result.declarations).not.toContain('secondProp');
+    expect(result.warnings.some((w) => w.includes('Duplicate dependency "DupChild"'))).toBe(true);
+  });
 });

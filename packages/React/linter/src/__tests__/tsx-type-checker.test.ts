@@ -311,18 +311,24 @@ describe('TypeCheckTsxComponentSpec (Gate G8)', () => {
     expect(result.diagnostics.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('enforces erasableSyntaxOnly by rejecting enum, value namespace, parameter properties, and decorators', () => {
+  it('enforces erasableSyntaxOnly without duplicate diagnostics for enum, namespace, parameter properties, and decorators', () => {
     const spec = makeTsxSpec(`
       enum DealStatus { Open = 1 }
       namespace Helpers { export const x = 1; }
       class Model { constructor(public id: string) {} }
+      function dec(_target: object) { return undefined; }
+      @dec
+      class Decorated {}
       function DealBoard({}: DealBoardProps) {
-        return <div>{DealStatus.Open + Helpers.x + new Model('1').id}</div>;
+        return <div>{DealStatus.Open + Helpers.x + new Model('1').id + String(Boolean(Decorated))}</div>;
       }
     `);
     const result = TypeCheckTsxComponentSpec(spec);
     expect(result.passed).toBe(false);
-    expect(result.diagnostics.some((d) => d.category === 'erasable-syntax')).toBe(true);
+    const erasableDiagnostics = result.diagnostics.filter((d) => d.category === 'erasable-syntax');
+    // Exactly 1 diagnostic per construct: enum (line 2), namespace (line 3), parameter-property (line 4), decorator (line 6)
+    expect(erasableDiagnostics.length).toBe(4);
+    expect(erasableDiagnostics.map((d) => d.line)).toEqual([2, 3, 4, 6]);
   });
 
   it('stamps a deterministic Gate G8 contractHash across runs and updates when code or spec changes', () => {

@@ -57,14 +57,33 @@ function isNamespaceWithRuntimeCode(node: ts.ModuleDeclaration): boolean {
   return node.body !== undefined;
 }
 
+interface DiagnosticSpan {
+  start: number;
+  end: number;
+}
+
+function isCoveredBySpan(
+  node: ts.Node,
+  sourceFile: ts.SourceFile,
+  spans: readonly DiagnosticSpan[],
+): boolean {
+  const nodeStart = node.getStart(sourceFile);
+  const nodeEnd = node.getEnd();
+  return spans.some((span) => span.start >= nodeStart && span.start < nodeEnd);
+}
+
 function collectDisallowedSyntaxDiagnostics(
   sourceFile: ts.SourceFile,
   disallowed: readonly ComponentTsxDisallowedSyntax[],
+  nativeErasableSpans: readonly DiagnosticSpan[],
 ): TsxDiagnostic[] {
   const disallowedSet = new Set<ComponentTsxDisallowedSyntax>(disallowed);
   const diagnostics: TsxDiagnostic[] = [];
 
   const recordNode = (node: ts.Node, message: string, code: number) => {
+    if (isCoveredBySpan(node, sourceFile, nativeErasableSpans)) {
+      return;
+    }
     const pos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     diagnostics.push({
       code,
@@ -205,7 +224,7 @@ function deduplicateDiagnostics(diagnostics: readonly TsxDiagnostic[]): TsxDiagn
   const seen = new Set<string>();
   const unique: TsxDiagnostic[] = [];
   for (const diag of diagnostics) {
-    const key = `${diag.code}:${diag.line}:${diag.column}:${diag.message}`;
+    const key = `${diag.code}:${diag.line}:${diag.column}`;
     if (!seen.has(key)) {
       seen.add(key);
       unique.push(diag);
@@ -275,12 +294,19 @@ export function TypeCheckTsxComponentSpec(
   const program = ts.createProgram([contractPath, componentPath], compilerOptions, host);
 
   const rawDiagnostics: TsxDiagnostic[] = [];
+  const nativeErasableSpans: DiagnosticSpan[] = [];
 
   for (const diag of program.getSyntacticDiagnostics(componentFile)) {
     rawDiagnostics.push(mapTsDiagnostic(diag, true));
   }
   for (const diag of program.getSemanticDiagnostics(componentFile)) {
     rawDiagnostics.push(mapTsDiagnostic(diag, false));
+    if (isErasableDiagnosticCode(diag.code) && diag.start !== undefined) {
+      nativeErasableSpans.push({
+        start: diag.start,
+        end: diag.start + (diag.length ?? 0),
+      });
+    }
   }
   for (const diag of program.getSemanticDiagnostics(contractFile)) {
     rawDiagnostics.push({
@@ -290,7 +316,9 @@ export function TypeCheckTsxComponentSpec(
   }
 
   if (erasableSyntaxOnly) {
-    rawDiagnostics.push(...collectDisallowedSyntaxDiagnostics(componentFile, disallowedSyntax));
+    rawDiagnostics.push(
+      ...collectDisallowedSyntaxDiagnostics(componentFile, disallowedSyntax, nativeErasableSpans),
+    );
   }
 
   const diagnostics = deduplicateDiagnostics(rawDiagnostics);

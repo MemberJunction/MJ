@@ -56,6 +56,7 @@ interface ResolvedDependencyContract {
 }
 
 const RESERVED_HOST_PROP_NAMES = new Set<string>([
+  'data',
   'utilities',
   'styles',
   'callbacks',
@@ -207,19 +208,29 @@ function mapSqlTypeToWireTs(
     : baseType;
 }
 
+interface ResolvedEntityMetadataLookup {
+  exact: Map<string, NormalizedFieldDescriptor>;
+  lower: Map<string, NormalizedFieldDescriptor>;
+}
+
 function resolveEntityMetadataFields(
   entityName: string,
   specFieldMetadata: readonly SimpleEntityFieldInfo[] | undefined,
   options: DeclarationGeneratorOptions | undefined,
-): Map<string, NormalizedFieldDescriptor> {
-  const merged = new Map<string, NormalizedFieldDescriptor>();
+): ResolvedEntityMetadataLookup {
+  const exact = new Map<string, NormalizedFieldDescriptor>();
+  const lower = new Map<string, NormalizedFieldDescriptor>();
 
   const addAll = (list: readonly SimpleEntityFieldInfo[] | undefined) => {
     if (!list) return;
     for (const raw of list) {
       const normalized = normalizeFieldDescriptor(raw);
-      if (normalized && !merged.has(normalized.Name)) {
-        merged.set(normalized.Name, normalized);
+      if (normalized && !exact.has(normalized.Name)) {
+        exact.set(normalized.Name, normalized);
+        const lowerKey = normalized.Name.toLowerCase();
+        if (!lower.has(lowerKey)) {
+          lower.set(lowerKey, normalized);
+        }
       }
     }
   };
@@ -242,7 +253,7 @@ function resolveEntityMetadataFields(
     }
   }
 
-  return merged;
+  return { exact, lower };
 }
 
 function buildEntityContracts(
@@ -256,7 +267,7 @@ function buildEntityContracts(
   for (const entity of entities) {
     if (!entity.name) continue;
     const interfaceName = allocateUniqueIdentifier(entity.name, 'EntityRow', usedNames);
-    const metadataByName = resolveEntityMetadataFields(entity.name, entity.fieldMetadata, options);
+    const metadataLookup = resolveEntityMetadataFields(entity.name, entity.fieldMetadata, options);
 
     const declaredNames: string[] = [];
     const seenDeclared = new Set<string>();
@@ -275,9 +286,20 @@ function buildEntityContracts(
 
     if (declaredNames.length > 0) {
       for (const fieldName of declaredNames) {
-        const meta = metadataByName.get(fieldName);
-        if (meta) {
-          fields.push(meta);
+        const exactMeta = metadataLookup.exact.get(fieldName);
+        if (exactMeta) {
+          fields.push(exactMeta);
+          continue;
+        }
+        const caseInsensitiveMeta = metadataLookup.lower.get(fieldName.toLowerCase());
+        if (caseInsensitiveMeta) {
+          warnings.push(
+            `Entity "${entity.name}" field "${fieldName}" differs in casing from metadata field "${caseInsensitiveMeta.Name}"; using strict type from "${caseInsensitiveMeta.Name}".`,
+          );
+          fields.push({
+            ...caseInsensitiveMeta,
+            Name: fieldName,
+          });
         } else {
           warnings.push(
             `Entity "${entity.name}" field "${fieldName}" has no fieldMetadata and no metadata resolver entry; falling back to MJRunViewCellValue.`,
@@ -289,8 +311,8 @@ function buildEntityContracts(
           });
         }
       }
-    } else if (metadataByName.size > 0) {
-      for (const meta of metadataByName.values()) {
+    } else if (metadataLookup.exact.size > 0) {
+      for (const meta of metadataLookup.exact.values()) {
         fields.push(meta);
       }
     } else {
@@ -638,6 +660,7 @@ function buildDependencyContracts(
   dependencies: readonly ComponentSpec[] | undefined,
   options: DeclarationGeneratorOptions | undefined,
   usedNames: Set<string>,
+  warnings: string[],
 ): ResolvedDependencyContract[] {
   if (!dependencies || dependencies.length === 0) {
     return [];
@@ -646,7 +669,11 @@ function buildDependencyContracts(
   const seenDepNames = new Set<string>();
 
   for (const dep of dependencies) {
-    if (!dep.name || seenDepNames.has(dep.name)) continue;
+    if (!dep.name) continue;
+    if (seenDepNames.has(dep.name)) {
+      warnings.push(`Duplicate dependency "${dep.name}" in spec.dependencies; keeping first declaration.`);
+      continue;
+    }
     seenDepNames.add(dep.name);
 
     const resolvedSpec =
@@ -1514,7 +1541,7 @@ export function GenerateComponentSpecDeclarations(
   );
   const operations = collectAllowedOperations(spec.dataRequirements, warnings);
   const typeDefResult = emitTypeDefinitions(spec.typeDefinitions, usedNames);
-  const dependencies = buildDependencyContracts(spec.dependencies, options, usedNames);
+  const dependencies = buildDependencyContracts(spec.dependencies, options, usedNames, warnings);
 
   const depResult = emitDependencyDeclarations(
     dependencies,
