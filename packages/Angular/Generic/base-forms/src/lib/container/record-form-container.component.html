@@ -339,9 +339,10 @@
                       class="mj-forms-chrome-rail-pin"
                       [class.is-pinned]="ChromeRailPinned"
                       [attr.aria-pressed]="ChromeRailPinned"
+                      [attr.aria-label]="ChromeRailPinned ? 'Unpin sections' : 'Pin sections open'"
                       [title]="ChromeRailPinned ? 'Unpin sections — they hide after you switch' : 'Pin sections open'"
                       (click)="OnChromeRailPinToggle()">
-                <i class="fa-solid fa-thumbtack"></i>
+                <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
               </button>
               <button type="button"
                       class="mj-forms-chrome-rail-collapse"
