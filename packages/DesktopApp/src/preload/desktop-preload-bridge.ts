@@ -73,7 +73,8 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
 export type DesktopIpcChannel = (typeof DESKTOP_IPC_CHANNELS)[keyof typeof DESKTOP_IPC_CHANNELS];
 
 const ALLOWED_CHANNEL_SET: ReadonlySet<string> = new Set(Object.values(DESKTOP_IPC_CHANNELS));
-const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell', 'app://mj-libs']);
+/** Explicit allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`. */
+export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell', 'app://mj-libs']);
 const FORBIDDEN_SANDBOX_TOKEN_SET: ReadonlySet<string> = new Set(FORBIDDEN_COMPONENT_SANDBOX_TOKENS);
 
 /** Error thrown when an untrusted frame, disallowed IPC channel, or unsafe sandbox config is detected. */
@@ -187,16 +188,20 @@ export function BuildPreloadWebPreferences(preloadScriptPath?: string): Electron
 /**
  * Asserts that a renderer frame is a trusted top-level shell frame rather than an opaque-origin
  * (`origin === 'null'`) ComponentSpec iframe or external web page.
+ * Fails closed when `frame` is missing and restricts trusted origins to {@link ALLOWED_SHELL_ORIGINS}.
  */
-export function AssertTrustedShellFrame(frame: PreloadFrameContext): void {
+export function AssertTrustedShellFrame(frame: PreloadFrameContext | null | undefined): void {
+    if (!frame || typeof frame !== 'object') {
+        throw new DesktopSecurityError('Missing frame security context; desktop preload bridge access denied.');
+    }
     if (!frame.IsTopFrame) {
         throw new DesktopSecurityError('Desktop preload bridge cannot be exposed to nested/iframe documents.');
     }
-    const normalizedOrigin = frame.Origin.trim().toLowerCase();
+    const normalizedOrigin = typeof frame.Origin === 'string' ? frame.Origin.trim().toLowerCase() : '';
     if (!normalizedOrigin || normalizedOrigin === 'null') {
         throw new DesktopSecurityError('Opaque origin ("null") frame is strictly denied desktop preload bridge access.');
     }
-    if (!ALLOWED_SHELL_ORIGINS.has(normalizedOrigin) && !normalizedOrigin.startsWith('https://')) {
+    if (!ALLOWED_SHELL_ORIGINS.has(normalizedOrigin)) {
         throw new DesktopSecurityError(
             `Untrusted origin "${frame.Origin}" denied access to desktop preload bridge.`
         );
@@ -375,18 +380,17 @@ export function CreateFrozenDesktopPreloadBridge(
 }
 
 /**
- * Verifies frame origin trust (rejecting opaque-origin iframes) and exposes the deeply frozen
- * {@link DesktopPreloadBridgeApi} via `contextBridge.exposeInMainWorld('mjDesktopBridge', ...)`.
+ * Verifies frame origin trust unconditionally (rejecting missing contexts, external origins,
+ * and opaque-origin iframes) and exposes the deeply frozen {@link DesktopPreloadBridgeApi}
+ * via `contextBridge.exposeInMainWorld('mjDesktopBridge', ...)`.
  */
 export function RegisterDesktopPreloadBridge(params: {
     readonly ContextBridge: ElectronContextBridgeHost;
     readonly IpcRenderer: ElectronIpcRendererHost;
     readonly Platform: DesktopPlatform;
-    readonly FrameContext?: PreloadFrameContext;
+    readonly FrameContext: PreloadFrameContext;
 }): DesktopPreloadBridgeApi {
-    if (params.FrameContext) {
-        AssertTrustedShellFrame(params.FrameContext);
-    }
+    AssertTrustedShellFrame(params.FrameContext);
     const bridge = CreateFrozenDesktopPreloadBridge(params.IpcRenderer, params.Platform);
     params.ContextBridge.ExposeInMainWorld(DESKTOP_BRIDGE_GLOBAL_KEY, bridge);
     return bridge;

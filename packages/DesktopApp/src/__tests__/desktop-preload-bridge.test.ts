@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    ALLOWED_SHELL_ORIGINS,
     AssertTrustedShellFrame,
     BuildDesktopComponentIframeConfig,
     BuildPreloadWebPreferences,
@@ -93,7 +94,54 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
             })
         ).toThrow(DesktopSecurityError);
 
+        // CR-2: Reject arbitrary https:// origins not in ALLOWED_SHELL_ORIGINS
+        expect(() =>
+            AssertTrustedShellFrame({
+                Origin: 'https://untrusted.example.com',
+                IsTopFrame: true,
+                Href: 'https://untrusted.example.com/app',
+            })
+        ).toThrow(DesktopSecurityError);
+
+        expect(() =>
+            RegisterDesktopPreloadBridge({
+                ContextBridge: contextBridge,
+                IpcRenderer: ipcRenderer,
+                Platform: 'linux',
+                FrameContext: {
+                    Origin: 'https://app.example.com',
+                    IsTopFrame: true,
+                    Href: 'https://app.example.com',
+                },
+            })
+        ).toThrow(DesktopSecurityError);
+
+        // CR-1: Missing FrameContext fails closed at runtime even if invoked from untyped JS
+        expect(() => AssertTrustedShellFrame(undefined)).toThrow(DesktopSecurityError);
+        expect(() => AssertTrustedShellFrame(null)).toThrow(DesktopSecurityError);
+        const partialParams: Record<string, object | string> = {
+            ContextBridge: contextBridge,
+            IpcRenderer: ipcRenderer,
+            Platform: 'win32',
+        };
+        expect(() => Reflect.apply(RegisterDesktopPreloadBridge, undefined, [partialParams])).toThrow(
+            DesktopSecurityError
+        );
+
         expect(contextBridge.Exposed.size).toBe(0);
+    });
+
+    it('permits all explicitly allowlisted app:// shell origins in ALLOWED_SHELL_ORIGINS', () => {
+        expect([...ALLOWED_SHELL_ORIGINS].sort()).toEqual(['app://mj-libs', 'app://mj-shell']);
+        for (const origin of ALLOWED_SHELL_ORIGINS) {
+            expect(() =>
+                AssertTrustedShellFrame({
+                    Origin: origin,
+                    IsTopFrame: true,
+                    Href: `${origin}/index.html`,
+                })
+            ).not.toThrow();
+        }
     });
 
     it('enforces #5257 opaque-origin iframe sandbox="allow-scripts" and hardened webPreferences', () => {
