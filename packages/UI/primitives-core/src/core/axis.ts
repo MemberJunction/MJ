@@ -15,3 +15,14 @@ export function SanitizeAxisSlug(value: string | null | undefined, fallback: str
   const trimmed = value.trim();
   return SAFE_AXIS_SLUG_RE.test(trimmed) ? trimmed : fallback;
 }
+
+/**
+ * Trims optional text values and collapses null, undefined, or whitespace-only strings to `null`.
+ */
+export function SanitizeOptionalText(value: string | null | undefined): string | null {
+  if (value == null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
