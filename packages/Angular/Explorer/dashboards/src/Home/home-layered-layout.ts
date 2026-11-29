@@ -6,6 +6,7 @@ import {
     AddCardGridUserWidget,
     AddCardGridUserWidgetOptions,
     ApplyCardGridPlacementOverride,
+    ApplyCardGridReorderOrder,
     BaseDashboardPart,
     CardGridLayoutConfig,
     CardGridPlacement,
@@ -57,17 +58,20 @@ export const HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS = 'HomeNotificationsSummary
 /** Standard 12-column CSS grid track count for Core Home Card Grid layouts. */
 export const HOME_CARD_GRID_COLUMNS = 12; // 12-column responsive Card Grid layout standard
 
-/** Standard gutter in pixels between Core Home cards (matches `--mj-space-4`). */
-export const HOME_CARD_GRID_GAP_PX = 16; // 16px card grid gutter matching design-system spacing
+/** Standard gutter in pixels between Core Home sections (matches classic Quiet Home vertical rhythm). */
+export const HOME_CARD_GRID_GAP_PX = 24; // 24px airy section rhythm matching classic Quiet Home
 
 /** Default grid row height span for summary widgets in Core Home. */
 const HOME_DEFAULT_SUMMARY_ROW_SPAN = 1; // Single-row height for compact top-to-bottom notifications banner
 
 /** Default grid row height span for primary list/tile widgets in Core Home. */
-const HOME_DEFAULT_PRIMARY_ROW_SPAN = 2; // Two-row height for Pinned Shortcuts and Quick Access grids
+const HOME_DEFAULT_PRIMARY_ROW_SPAN = 1; // Natural content-driven height for classic Quiet Home sections
 
 /** Half-width column span on a 12-column Core Home grid. */
 const HOME_HALF_WIDTH_COL_SPAN = 6; // 6 of 12 columns = 50% width on desktop grids
+
+/** Two-thirds column span on a 12-column Core Home grid. */
+const HOME_TWO_THIRDS_COL_SPAN = 8; // 8 of 12 columns = 66% width on desktop grids
 
 /** Full-width column span on a 12-column Core Home grid. */
 const HOME_FULL_WIDTH_COL_SPAN = 12; // 12 of 12 columns = 100% width row span
@@ -79,6 +83,7 @@ export const HOME_MIN_CUSTOMIZE_COL_SPAN = 4; // 4 of 12 columns = one-third com
 export const HOME_CUSTOMIZE_COL_SPAN_PRESETS: readonly number[] = [
     HOME_MIN_CUSTOMIZE_COL_SPAN,
     HOME_HALF_WIDTH_COL_SPAN,
+    HOME_TWO_THIRDS_COL_SPAN,
     HOME_FULL_WIDTH_COL_SPAN,
 ];
 
@@ -211,6 +216,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
         columns: HOME_CARD_GRID_COLUMNS,
         gapPx: HOME_CARD_GRID_GAP_PX,
         surface: 'home',
+        frameless: true,
         globalLayout: {
             columns: HOME_CARD_GRID_COLUMNS,
             gapPx: HOME_CARD_GRID_GAP_PX,
@@ -218,24 +224,32 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                 {
                     placementId: 'home-pinned-shortcuts',
                     widgetRef: { compiledWidgetClassName: HOME_PINNED_SHORTCUTS_WIDGET_CLASS },
-                    title: 'Pinned Shortcuts',
+                    title: 'Pinned',
                     icon: 'fa-solid fa-thumbtack',
-                    colSpan: HOME_HALF_WIDTH_COL_SPAN,
+                    colSpan: HOME_FULL_WIDTH_COL_SPAN,
                     rowSpan: HOME_DEFAULT_PRIMARY_ROW_SPAN,
                     order: 1,
                     locked: false,
+                    frameless: true,
                     surface: 'home',
                 },
                 {
                     placementId: 'home-quick-access',
                     widgetRef: { compiledWidgetClassName: HOME_QUICK_ACCESS_WIDGET_CLASS },
-                    title: 'Quick Access',
+                    title: 'My applications',
                     icon: 'fa-solid fa-grid-2',
-                    colSpan: HOME_HALF_WIDTH_COL_SPAN,
+                    colSpan: HOME_FULL_WIDTH_COL_SPAN,
                     rowSpan: HOME_DEFAULT_PRIMARY_ROW_SPAN,
                     order: 2,
                     locked: false,
+                    frameless: true,
                     surface: 'home',
+                    config: {
+                        props: {
+                            maxApps: 24,
+                            showRecents: false,
+                        },
+                    },
                 },
                 {
                     placementId: 'home-notifications-summary',
@@ -246,6 +260,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     rowSpan: HOME_DEFAULT_SUMMARY_ROW_SPAN,
                     order: 3,
                     locked: false,
+                    frameless: true,
                     surface: 'home',
                 },
             ],
@@ -662,6 +677,37 @@ export function ReorderHomeCardGridPlacement(
     SaveHomeCardGridUserOverlay(updatedOverrides, options.Provider, options.Store);
     return {
         Overrides: updatedOverrides,
+        Applied: true,
+    };
+}
+
+/**
+ * Applies a direct-manipulation drag-and-drop placement order across visible unlocked cards
+ * and persists the updated `order` overrides via `UserInfoEngine.SetSettingDebounced`.
+ */
+export function ApplyHomeCardGridReorderOrder(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    orderedPlacementIds: readonly string[],
+    options: HomeOverlayPersistenceOptions = {},
+): ApplyHomeOverlayResult {
+    const res = ApplyCardGridReorderOrder(
+        config,
+        currentOverrides,
+        orderedPlacementIds,
+        options.UserRoleIds,
+    );
+    if (!res.Applied) {
+        return {
+            Overrides: res.Overrides,
+            Applied: false,
+            Reason: 'No unlocked placements were reordered.',
+        };
+    }
+
+    SaveHomeCardGridUserOverlay(res.Overrides, options.Provider, options.Store);
+    return {
+        Overrides: res.Overrides,
         Applied: true,
     };
 }

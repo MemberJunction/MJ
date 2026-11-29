@@ -57,7 +57,7 @@ interface ErrorHotspot {
     }
 
     <!-- KPI Row -->
-    <mj-surface class="kpi-strip" Level="base" Padding="sm" Radius="surface">
+    <mj-surface class="kpi-strip" Level="bare" [Frameless]="true" Padding="none">
       <div class="kpi-row">
         @for (card of KpiCards; track card.Label) {
           <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs" [style.border-left-color]="card.BorderColor">

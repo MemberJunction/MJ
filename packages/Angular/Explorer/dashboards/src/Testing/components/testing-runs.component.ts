@@ -117,7 +117,7 @@ interface FilteredStats {
 
       <!-- Summary Stats Row -->
       @if (FilteredStats$ | async; as stats) {
-        <mj-surface class="stats-surface" Level="base" Padding="md" Radius="surface" style="margin-bottom: 20px;">
+        <mj-surface class="stats-surface" Level="bare" [Frameless]="true" Padding="none" style="margin-bottom: 20px;">
           <div class="stats-row" style="margin-bottom: 0;">
             <mj-stat-tile class="stat-card" Label="Total Runs" [Value]="stats.totalRuns" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="stat-card" Label="Pass Rate" [Value]="FormatPercent(stats.passRate)" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />

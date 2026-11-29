@@ -3014,23 +3014,13 @@ describe('HomeDashboardComponent (DOM)', () => {
       ],
     };
 
-    it('renders <mj-page-layout> and <mj-dashboard-viewer> with compiled Angular default widgets when HomeApp.CardGridEnabled is true', async () => {
+    it('renders classic Quiet Home overview wrapper and <mj-dashboard-viewer> with compiled Angular default widgets when HomeApp.CardGridEnabled is true', async () => {
       const { fixture } = await renderHome({
         settings: { 'HomeApp.CardGridEnabled': 'true' },
       });
 
-      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).not.toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
       expect(Query(fixture, 'mj-dashboard-viewer')).not.toBeNull();
-      const kpiSurface = Query(fixture, 'mj-surface.home-kpi-strip');
-      expect(kpiSurface).not.toBeNull();
-      const statTiles = Array.from(kpiSurface?.querySelectorAll('mj-stat-tile') ?? []);
-      expect(statTiles).toHaveLength(4);
-      expect(statTiles.map(tile => tile.querySelector('.mj-metric-label')?.textContent?.trim())).toEqual([
-        'Pinned Shortcuts',
-        'Connected Apps',
-        'Unread Notifications',
-        'Active Dashboards',
-      ]);
       const items = QueryAll(fixture, '.card-grid-item');
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
@@ -3057,7 +3047,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.some(el => el.getAttribute('data-placement-id') === 'standard-pins')).toBe(false);
     });
 
-    it('supports customize/reorder/resize/hide, persists HomeApp.CardGridUserOverlay via UserInfoEngine, and Reset to default cleans up', async () => {
+    it('supports Montessori customize/reorder/resize/hide, persists HomeApp.CardGridUserOverlay via UserInfoEngine, and Reset to default cleans up', async () => {
       const { fixture, userInfo } = await renderHome({
         useCardGridLayout: true,
         cardGridLayoutConfig: roleLayeredConfig,
@@ -3070,11 +3060,14 @@ describe('HomeDashboardComponent (DOM)', () => {
       // Enter Customize mode
       Click(fixture, '.home-card-grid-customize-btn');
       fixture.detectChanges();
-      expect(Query(fixture, '.home-card-grid-customize-bar')).not.toBeNull();
+      expect(Query(fixture, '.home-overview--customizing')).not.toBeNull();
+      expect(Query(fixture, '.customize-add-widget-btn')).not.toBeNull();
 
-      // Locked placement controls are disabled
-      const lockedRow = Query(fixture, '.customize-placement-row[data-placement-id="exec-pins-locked"]');
-      expect(lockedRow?.querySelector('.customize-locked-badge')).not.toBeNull();
+      // Locked placement stays protected
+      const lockedPlacement = fixture.componentInstance.CustomizableCardGridPlacements.find(
+        p => p.PlacementId === 'exec-pins-locked',
+      );
+      expect(lockedPlacement?.Locked).toBe(true);
 
       // Resize exec-qa to Full (12 cols) and move exec-notifs up
       fixture.componentInstance.ResizeCardGridPlacement('exec-qa', 12);
@@ -3139,24 +3132,24 @@ describe('HomeDashboardComponent (DOM)', () => {
       ]);
     });
 
-    it('preserves ?dashboard= switching and mj-home-dashboard-switcher from Card Grid mode', async () => {
+    it('preserves ?dashboard= switching from Card Grid mode', async () => {
       const { fixture, navigation } = await renderHome({
         useCardGridLayout: true,
         pins: [REVENUE_PIN],
       });
 
-      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout mj-home-dashboard-switcher')).not.toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
 
       await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
       await settleAndRender(fixture);
 
       expect(editor(fixture)?.Id).toBe(REVENUE.ID);
       expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
-      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
 
       await fixture.componentInstance.GoHome();
       await settleAndRender(fixture);
-      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).not.toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
     });
   });
 });

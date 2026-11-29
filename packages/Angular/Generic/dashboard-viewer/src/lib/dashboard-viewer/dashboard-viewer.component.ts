@@ -43,11 +43,14 @@ import {
 } from '../models/dashboard-types';
 import {
     ApplyCardGridPlacementOverride,
+    ApplyCardGridReorderOrder,
     CardGridUserOverrides,
     CardGridUserPlacementOverride,
     CardGridWidgetDescriptor,
     CardGridWidgetRef,
     ClearCardGridUserOverrides,
+    ComputeReorderedPlacementIds,
+    FormatColSpanLabel,
     LoadCardGridUserOverrides,
     ResetCardGridResult,
     ResetCardGridToDefault,
@@ -56,6 +59,8 @@ import {
     ResolveLayeredCardGridLayout,
     ResolvePlacementSizeClass,
     SaveCardGridUserOverrides,
+    SnapColSpanFromRatio,
+    StepColSpanPreset,
     ValidateCardGridLayout
 } from '../models/card-grid-layout';
 import { CleanupPlacementUserState, WidgetUserSettingsStore } from '../models/widget-discovery';
@@ -301,6 +306,18 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** Optional Gate G11 widget resolver invoked when validating Card Grid saves. */
     @Input() CardGridWidgetResolver: ((widgetRef: CardGridWidgetRef) => CardGridWidgetDescriptor | null | undefined) | null = null;
 
+    /** Whether to render the Montessori floating glass customization bar in Card Grid edit mode. */
+    @Input() ShowCardGridFloatingBar = true;
+
+    /** True when the host manages overrides and wants the floating bar's Reset button shown. */
+    @Input() CardGridHasOverrides: boolean | null = null;
+
+    /** Number of hidden base placements available to restore (displayed as a subtle pill when > 0). */
+    @Input() CardGridHiddenCount = 0;
+
+    /** True when the host's Widget Gallery is currently open (highlights the floating bar's Add Widget button). */
+    @Input() CardGridCatalogOpen = false;
+
     /**
      * Values for the dashboard's properties, keyed by property name, set once by the host (for
      * example a chapter space's chapter). Each part takes them through its own input mappings. A host
@@ -459,9 +476,40 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     @Output() layoutDeferred = this.LayoutDeferred;
 
+    /** Emitted when a Card Grid placement is directly reordered via Montessori drag-and-drop. */
+    @Output() CardGridPlacementReordered = new EventEmitter<{
+        placementId: string;
+        targetIndex: number;
+        orderedIds: string[];
+    }>();
+
+    /** Emitted when a Card Grid placement is directly resized via the edge/corner drag handle or keyboard. */
+    @Output() CardGridPlacementResized = new EventEmitter<{
+        placementId: string;
+        colSpan: number;
+    }>();
+
+    /** Emitted when the user clicks "+ Add Widget" in the Montessori floating glass bar. */
+    @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
+
+    /** Emitted when the user clicks "Reset" in the Montessori floating glass bar. */
+    @Output() CardGridResetRequested = new EventEmitter<void>();
+
+    /** Emitted when the user clicks "Done" in the Montessori floating glass bar. */
+    @Output() CardGridDoneCustomizing = new EventEmitter<void>();
+
+    /** Emitted when the user drops a widget from the Widget Gallery directly onto the Card Grid canvas. */
+    @Output() CardGridWidgetDropped = new EventEmitter<{
+        widgetId: string;
+        targetIndex: number;
+    }>();
+
     // ========================================
     // View Children
     // ========================================
+
+    @ViewChild('cardGridContainer')
+    public CardGridContainerEl?: ElementRef<HTMLElement>;
 
     @ViewChild('layoutContainer', { static: true }) LayoutContainer!: ElementRef<HTMLElement>;
 
@@ -1471,6 +1519,267 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         return true;
     }
 
+    /** Montessori direct-manipulation drag-reorder & drag-resize live state. */
+    public DraggingPlacementId: string | null = null;
+    public DropTargetPlacementId: string | null = null;
+    public DropTargetPosition: 'before' | 'after' | null = null;
+    public ResizingPlacementId: string | null = null;
+    public ResizingPreviewColSpan: number | null = null;
+    public CanvasWidgetDragOver = false;
+
+    private activeDragPointerId: number | null = null;
+    private activeResizePointerId: number | null = null;
+    private resizeStartX = 0;
+    private resizeStartWidth = 0;
+    private resizeGridWidth = 0;
+
+    public get EffectiveHasCardGridOverrides(): boolean {
+        if (this.CardGridHasOverrides !== null) {
+            return this.CardGridHasOverrides;
+        }
+        return this.HasActiveCardGridOverrides;
+    }
+
+    public FormatPlacementWidth(colSpan: number): string {
+        return FormatColSpanLabel(colSpan, this.ResolvedCardGrid?.Columns ?? 12);
+    }
+
+    public EffectiveCardColSpan(placement: ResolvedCardGridPlacement): number {
+        if (this.ResizingPlacementId === placement.placementId && this.ResizingPreviewColSpan !== null) {
+            return this.ResizingPreviewColSpan;
+        }
+        return placement.colSpan;
+    }
+
+    public OnCardDragPointerDown(event: PointerEvent, placement: ResolvedCardGridPlacement): void {
+        if (!this.IsEditing || placement.locked || event.button !== 0) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('button, input, select, textarea, a, [data-resize-handle]')) {
+            return;
+        }
+        event.preventDefault();
+        this.activeDragPointerId = event.pointerId;
+        this.DraggingPlacementId = placement.placementId;
+        this.DropTargetPlacementId = null;
+        this.DropTargetPosition = null;
+        (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+        this.cdr.markForCheck();
+    }
+
+    public OnCardDragPointerMove(event: PointerEvent): void {
+        if (!this.DraggingPlacementId || event.pointerId !== this.activeDragPointerId) return;
+        const container = this.CardGridContainerEl?.nativeElement;
+        if (!container) return;
+
+        const items = Array.from(container.querySelectorAll<HTMLElement>('.card-grid-item[data-placement-id]'));
+        let matchedId: string | null = null;
+        let matchedPos: 'before' | 'after' | null = null;
+
+        for (const el of items) {
+            const pid = el.getAttribute('data-placement-id');
+            if (!pid || pid === this.DraggingPlacementId) continue;
+            const rect = el.getBoundingClientRect();
+            const inVert = event.clientY >= rect.top - 12 && event.clientY <= rect.bottom + 12;
+            const inHoriz = event.clientX >= rect.left - 12 && event.clientX <= rect.right + 12;
+            if (inVert && inHoriz) {
+                matchedId = pid;
+                const midY = rect.top + rect.height / 2;
+                const midX = rect.left + rect.width / 2;
+                const isNarrow = rect.width < container.getBoundingClientRect().width * 0.75;
+                matchedPos = isNarrow
+                    ? (event.clientX < midX ? 'before' : 'after')
+                    : (event.clientY < midY ? 'before' : 'after');
+                break;
+            }
+        }
+
+        if (matchedId !== this.DropTargetPlacementId || matchedPos !== this.DropTargetPosition) {
+            this.DropTargetPlacementId = matchedId;
+            this.DropTargetPosition = matchedPos;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnCardDragPointerUp(event: PointerEvent): void {
+        if (!this.DraggingPlacementId || event.pointerId !== this.activeDragPointerId) return;
+        const draggedId = this.DraggingPlacementId;
+        const targetId = this.DropTargetPlacementId;
+        const position = this.DropTargetPosition;
+
+        (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId);
+        this.activeDragPointerId = null;
+        this.DraggingPlacementId = null;
+        this.DropTargetPlacementId = null;
+        this.DropTargetPosition = null;
+
+        if (targetId && targetId !== draggedId && this.ResolvedCardGrid) {
+            const currentIds = this.ResolvedCardGrid.Placements.map(p => p.placementId);
+            const filteredWithoutDragged = currentIds.filter(id => id !== draggedId);
+            const rawIdx = filteredWithoutDragged.indexOf(targetId);
+            if (rawIdx >= 0) {
+                const targetIndex = position === 'after' ? rawIdx + 1 : rawIdx;
+                const orderedIds = ComputeReorderedPlacementIds(currentIds, draggedId, targetIndex);
+                this.commitCardGridReorder(draggedId, targetIndex, orderedIds);
+            }
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnCardResizePointerDown(event: PointerEvent, placement: ResolvedCardGridPlacement): void {
+        if (!this.IsEditing || placement.locked || event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+
+        const container = this.CardGridContainerEl?.nativeElement;
+        const cardEl = (event.currentTarget as HTMLElement | null)?.closest('.card-grid-item') as HTMLElement | null;
+        if (!container || !cardEl) return;
+
+        this.activeResizePointerId = event.pointerId;
+        this.ResizingPlacementId = placement.placementId;
+        this.ResizingPreviewColSpan = placement.colSpan;
+        this.resizeStartX = event.clientX;
+        this.resizeStartWidth = cardEl.getBoundingClientRect().width;
+        this.resizeGridWidth = Math.max(container.getBoundingClientRect().width, 1);
+
+        (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+        this.cdr.markForCheck();
+    }
+
+    public OnCardResizePointerMove(event: PointerEvent): void {
+        if (!this.ResizingPlacementId || event.pointerId !== this.activeResizePointerId) return;
+        const columns = this.ResolvedCardGrid?.Columns ?? 12;
+        const deltaX = event.clientX - this.resizeStartX;
+        const targetWidth = Math.max(80, this.resizeStartWidth + deltaX);
+        const snapped = SnapColSpanFromRatio(targetWidth / this.resizeGridWidth, columns);
+        if (snapped !== this.ResizingPreviewColSpan) {
+            this.ResizingPreviewColSpan = snapped;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnCardResizePointerUp(event: PointerEvent): void {
+        if (!this.ResizingPlacementId || event.pointerId !== this.activeResizePointerId) return;
+        const placementId = this.ResizingPlacementId;
+        const finalColSpan = this.ResizingPreviewColSpan;
+
+        (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId);
+        this.activeResizePointerId = null;
+        this.ResizingPlacementId = null;
+        this.ResizingPreviewColSpan = null;
+
+        if (finalColSpan !== null) {
+            this.commitCardGridResize(placementId, finalColSpan);
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnCardResizeKeydown(event: KeyboardEvent, placement: ResolvedCardGridPlacement): void {
+        if (!this.IsEditing || placement.locked) return;
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        event.stopPropagation();
+        const columns = this.ResolvedCardGrid?.Columns ?? 12;
+        const nextSpan = StepColSpanPreset(placement.colSpan, event.key === 'ArrowRight' ? 1 : -1, columns);
+        if (nextSpan !== placement.colSpan) {
+            this.commitCardGridResize(placement.placementId, nextSpan);
+        }
+    }
+
+    public OnCanvasDragOver(event: DragEvent): void {
+        if (!this.IsEditing) return;
+        const types = event.dataTransfer?.types ?? [];
+        if (types.includes('application/x-mj-widget-id') || types.includes('text/plain')) {
+            event.preventDefault();
+            if (event.dataTransfer) {
+                event.dataTransfer.dropEffect = 'copy';
+            }
+            if (!this.CanvasWidgetDragOver) {
+                this.CanvasWidgetDragOver = true;
+                this.cdr.markForCheck();
+            }
+        }
+    }
+
+    public OnCanvasDragLeave(event: DragEvent): void {
+        const container = this.CardGridContainerEl?.nativeElement;
+        const related = event.relatedTarget as Node | null;
+        if (container && related && container.contains(related)) return;
+        if (this.CanvasWidgetDragOver) {
+            this.CanvasWidgetDragOver = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnCanvasDrop(event: DragEvent): void {
+        if (!this.IsEditing) return;
+        const widgetId = event.dataTransfer?.getData('application/x-mj-widget-id')
+            || event.dataTransfer?.getData('text/plain');
+        this.CanvasWidgetDragOver = false;
+        if (!widgetId?.trim()) {
+            this.cdr.markForCheck();
+            return;
+        }
+        event.preventDefault();
+        const targetIndex = this.ResolvedCardGrid?.Placements.length ?? 0;
+        this.CardGridWidgetDropped.emit({ widgetId: widgetId.trim(), targetIndex });
+        this.cdr.markForCheck();
+    }
+
+    public OnFloatingAddWidgetClick(): void {
+        if (this.CardGridAddWidgetRequested.observers.length > 0) {
+            this.CardGridAddWidgetRequested.emit();
+        } else {
+            this.onAddPanelClick();
+        }
+    }
+
+    public OnFloatingResetClick(): void {
+        if (this.CardGridResetRequested.observers.length > 0) {
+            this.CardGridResetRequested.emit();
+        } else {
+            void this.ResetToDefault();
+        }
+    }
+
+    public OnFloatingDoneClick(): void {
+        if (this.CardGridDoneCustomizing.observers.length > 0) {
+            this.CardGridDoneCustomizing.emit();
+        } else if (this.IsEditing) {
+            this.toggleEditMode();
+        }
+    }
+
+    private commitCardGridReorder(placementId: string, targetIndex: number, orderedIds: string[]): void {
+        this.CardGridPlacementReordered.emit({ placementId, targetIndex, orderedIds });
+        if (this._explicitUserOverrides !== null || !this.config) {
+            return;
+        }
+        const res = ApplyCardGridReorderOrder(
+            this.config.cardGrid,
+            this.activeCardGridOverrides,
+            orderedIds,
+            this.effectiveRoleIds(),
+        );
+        if (res.Applied) {
+            this.activeCardGridOverrides = res.Overrides;
+            void SaveCardGridUserOverrides(
+                this._dashboard?.ID,
+                this.activeCardGridOverrides,
+                this.ProviderToUse,
+                this.UserSettingsStore,
+            );
+            void this.initializeCardGridLayout(this._layoutInitGeneration);
+        }
+    }
+
+    private commitCardGridResize(placementId: string, colSpan: number): void {
+        this.CardGridPlacementResized.emit({ placementId, colSpan });
+        if (this._explicitUserOverrides !== null) {
+            return;
+        }
+        void this.ApplyCardGridOverride({ placementId, colSpan });
+    }
+
     public OnConfigureCardGridPlacement(placementId: string): void {
         this.onConfigurePart(placementId);
     }
@@ -2026,7 +2335,20 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.PanelInteraction.emit({ panelId, interactionType: 'record-select', payload: { event: event.Event, values: event.Values } });
         }
         const wires = this.GetWires().filter(w => w.Panel === panelId && w.Event === event.Event);
-        if (wires.length === 0 || !this.propertyResolver) return;
+        if (wires.length === 0) {
+            if (event.Event && event.Event !== RECORD_SELECTED_EVENT && event.Event !== ROW_SELECTED_EVENT) {
+                this.PanelInteraction.emit({
+                    panelId,
+                    interactionType: 'custom',
+                    payload: {
+                        action: event.Event,
+                        values: event.Values ?? {},
+                    },
+                });
+            }
+            return;
+        }
+        if (!this.propertyResolver) return;
         for (const wire of wires) {
             const value = event.Values ? NormalizeEventValue(event.Values[wire.Value]) : null;
             this.propertyResolver.SetEventValue(wire.Property, value, panelId);

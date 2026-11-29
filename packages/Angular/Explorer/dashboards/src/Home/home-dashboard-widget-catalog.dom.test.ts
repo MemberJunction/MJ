@@ -194,6 +194,12 @@ class CatalogTestDashboardViewerStub {
     @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
     @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
     @Output() configChanged = new EventEmitter<DashboardConfigChangedEvent>();
+    @Output() CardGridPlacementReordered = new EventEmitter<{ placementId: string; targetIndex: number; orderedIds: string[] }>();
+    @Output() CardGridPlacementResized = new EventEmitter<{ placementId: string; colSpan: number }>();
+    @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
+    @Output() CardGridResetRequested = new EventEmitter<void>();
+    @Output() CardGridDoneCustomizing = new EventEmitter<void>();
+    @Output() CardGridWidgetDropped = new EventEmitter<{ widgetId: string; targetIndex: number }>();
 
     public ResolvedLayout: ResolvedCardGridLayout | null = null;
 
@@ -564,19 +570,20 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         addRuntimeBtn.click();
         f1.detectChanges();
 
-        // Verify both added widgets appear in Customize placement list and Card Grid viewer
+        // Verify both added widgets appear in Card Grid viewer and customizable placements
         expect(QueryAll(f1, '.card-grid-item')).toHaveLength(4);
-        const addedRows = QueryAll(f1, '.customize-placement-row--added');
-        expect(addedRows).toHaveLength(2);
-        const runtimePlacementId = addedRows[1].getAttribute('data-placement-id')!;
+        const addedPlacements = f1.componentInstance.CustomizableCardGridPlacements.filter(p => p.IsUserAdded);
+        expect(addedPlacements).toHaveLength(2);
+        const runtimePlacementId = addedPlacements[1].PlacementId;
         expect(runtimePlacementId).toContain('user-widget-');
 
-        // Resize the added runtime widget to Full (12 cols) and move it up
-        const fullBtn = addedRows[1].querySelectorAll('.customize-size-group button')[2] as HTMLButtonElement;
-        fullBtn.click();
-        f1.detectChanges();
-        const moveUpBtn = Query(f1, `.customize-placement-row[data-placement-id="${runtimePlacementId}"] button[aria-label*="up"]`) as HTMLButtonElement;
-        moveUpBtn.click();
+        // Resize the added runtime widget to Full (12 cols) and reorder via Montessori direct-manipulation handlers
+        f1.componentInstance.OnCardGridPlacementResized({ placementId: runtimePlacementId, colSpan: 12 });
+        f1.componentInstance.OnCardGridPlacementReordered({
+            placementId: runtimePlacementId,
+            targetIndex: 1,
+            orderedIds: ['base-pins', runtimePlacementId, 'base-qa', addedPlacements[0].PlacementId],
+        });
         f1.detectChanges();
 
         expect(firstSession.setSettingDebouncedSpy).toHaveBeenCalledWith(
@@ -600,15 +607,19 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         expect(reloadedRuntimeItem?.getAttribute('data-col-span')).toBe('12');
         expect(reloadedRuntimeItem?.getAttribute('data-component-name')).toBe('RevenuePulseWidget');
 
-        // 4. Enter Customize mode and remove the runtime widget directly via Remove button
+        // 4. Enter Customize mode and remove the runtime widget via direct card remove interaction
         Click(f2, '.home-card-grid-customize-btn');
         f2.detectChanges();
-        Click(f2, `.customize-placement-row[data-placement-id="${runtimePlacementId}"] button.customize-remove-widget-btn`);
+        f2.componentInstance.OnHomeCardGridPanelInteraction({
+            panelId: runtimePlacementId,
+            interactionType: 'custom',
+            payload: { action: 'remove-part-requested' },
+        });
         await settle();
         f2.detectChanges();
 
         expect(QueryAll(f2, '.card-grid-item')).toHaveLength(3);
-        expect(Query(f2, `.customize-placement-row[data-placement-id="${runtimePlacementId}"]`)).toBeNull();
+        expect(f2.componentInstance.CustomizableCardGridPlacements.some(p => p.PlacementId === runtimePlacementId)).toBe(false);
 
         // 5. Reset to default clears remaining added widget & HomeApp.CardGridUserOverlay
         Click(f2, '.home-card-grid-reset-btn');

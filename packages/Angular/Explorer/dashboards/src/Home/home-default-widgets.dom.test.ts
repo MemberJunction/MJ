@@ -15,7 +15,7 @@ import {
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { HomeAppPinService, NavigationService, RecentAccessService, type HomeAppPinnedItem, type RecentAccessItem } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent, UseFakeGlobalProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
-import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJAccordionModule, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import {
     MJBadgeComponent,
     MJCardComponent,
@@ -133,10 +133,8 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
 
         const appBtn = Query(fixture, '.qa-app-card') as HTMLElement;
         expect(appBtn.tagName.toLowerCase()).toBe('mj-card');
-        expect(Query(fixture, 'mj-badge.qa-count-pill')?.textContent?.trim()).toBe('1');
-        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowLeading]')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowContent]')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowTrailing] mj-icon')).not.toBeNull();
+        expect(Query(fixture, '.qa-app-icon')).not.toBeNull();
+        expect(Query(fixture, '.qa-app-name')?.textContent?.trim()).toBe('CRM');
         appBtn.click();
         expect(navEvents).toHaveLength(1);
         expect(navEvents[0].request).toMatchObject({ type: 'OpenApplication', applicationId: 'APP-CRM' });
@@ -151,7 +149,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(navEvents[1].request).toMatchObject({ type: 'OpenDashboard', dashboardId: 'DASH-1' });
     });
 
-    it('HomePinnedShortcutsWidgetComponent renders pinned summary, filters by kind, and emits upward dashboard navigation', async () => {
+    it('HomePinnedShortcutsWidgetComponent renders classic Pinned cards, supports User Views entity pins, and emits upward dashboard navigation', async () => {
         const provider = installProvider();
         vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
         vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
@@ -168,25 +166,26 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
             },
             {
                 Id: 'pin-2',
-                DisplayName: 'Open Pipeline',
-                ResourceType: 'Queries',
-                Configuration: { queryId: 'Q-PIPE' },
+                DisplayName: 'MJ: Entities (489 Live Entities)',
+                ResourceType: 'User Views',
+                Configuration: { entity: 'MJ: Entities', resourceType: 'User Views' },
                 Sequence: 1,
                 PinnedAt: '2026-11-01T00:00:00.000Z',
             },
         ];
         const pins$ = new BehaviorSubject<HomeAppPinnedItem[]>(pins);
+        const navStub = { OpenDashboard: vi.fn(), OpenQuery: vi.fn(), OpenDynamicView: vi.fn(), OpenView: vi.fn() };
 
         const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
-            imports: [CommonModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            imports: [CommonModule, MJAccordionModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [HomePinnedShortcutsWidgetComponent],
             providers: [
                 { provide: HomeAppPinService, useValue: { Pins$: pins$.asObservable(), LoadPins: vi.fn(async () => undefined) } },
-                { provide: NavigationService, useValue: { OpenDashboard: vi.fn(), OpenQuery: vi.fn() } },
+                { provide: NavigationService, useValue: navStub },
             ],
             setup: (instance) => {
                 instance.Provider = provider;
-                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned Shortcuts', partTypeId: '', config: { type: 'Component' } };
+                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned', partTypeId: '', config: { type: 'Component' } };
             },
         });
 
@@ -197,19 +196,21 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(fixture.componentInstance.DashboardPinCount).toBe(1);
         expect(fixture.componentInstance.GroupCount).toBe(1);
         expect(QueryAll(fixture, 'mj-card.ps-card')).toHaveLength(2);
-        expect(QueryAll(fixture, 'mj-badge.ps-metric-pill').length).toBeGreaterThanOrEqual(3);
-        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowLeading]')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowContent] mj-badge')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowTrailing] mj-icon')).not.toBeNull();
+        expect(Query(fixture, 'mj-card.ps-card .ps-thumbnail')).not.toBeNull();
 
-        const filterButtons = QueryAll(fixture, '.ps-filter-btn') as HTMLButtonElement[];
-        filterButtons[1].click(); // Dashboards only
+        // Clicking a User Views pin that specifies `entity` (without `isDynamic: true`) opens the dynamic entity view
+        const cards = QueryAll(fixture, 'mj-card.ps-card') as HTMLElement[];
+        cards[1].click();
+        expect(navStub.OpenDynamicView).toHaveBeenCalledWith('MJ: Entities', undefined);
+
+        // Filtering via SetFilterKind filters to dashboards only
+        fixture.componentInstance.SetFilterKind('dashboards');
         fixture.detectChanges();
         expect(QueryAll(fixture, '.ps-card')).toHaveLength(1);
 
         const navEvents: DashboardNavRequestEvent[] = [];
         fixture.componentInstance.NavigationRequested.subscribe(e => navEvents.push(e));
-        (Query(fixture, '.ps-card') as HTMLButtonElement).click();
+        (Query(fixture, '.ps-card') as HTMLElement).click();
         expect(navEvents[0].request).toMatchObject({ type: 'OpenDashboard', dashboardId: 'DASH-EXEC' });
     });
 
@@ -314,7 +315,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         };
 
         const fixture = RenderComponentFixture(DashboardViewerComponent, {
-            imports: [CommonModule, MJEmptyStateComponent, StubLoadingComponent, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            imports: [CommonModule, MJAccordionModule, MJEmptyStateComponent, StubLoadingComponent, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [
                 DashboardViewerComponent,
                 DashboardBreadcrumbComponent,

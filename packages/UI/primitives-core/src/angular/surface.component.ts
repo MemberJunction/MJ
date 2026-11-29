@@ -78,6 +78,7 @@ export class MJSurfaceComponent {
   public readonly Interactive = input(false, { transform: booleanAttribute });
   public readonly Selected = input(false, { transform: booleanAttribute });
   public readonly Hovered = input(false, { transform: booleanAttribute });
+  public readonly Frameless = input(false, { transform: booleanAttribute });
   public readonly Padding = input<string>('md');
   public readonly Radius = input<string>('surface');
   public readonly Tone = input<string>('neutral');
@@ -90,6 +91,7 @@ export class MJSurfaceComponent {
       Interactive: this.Interactive(),
       Selected: this.Selected(),
       Hovered: this.Hovered(),
+      Frameless: this.Frameless(),
       Padding: this.Padding(),
       Radius: this.Radius(),
       Tone: this.Tone(),
