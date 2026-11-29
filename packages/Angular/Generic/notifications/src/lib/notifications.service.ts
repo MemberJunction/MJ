@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { IMetadataProvider, LogError, Metadata, StartupManager } from '@memberjunction/core';
 import { UserInfoEngine, MJUserNotificationEntity } from '@memberjunction/core-entities';
-import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal, GetGlobalObjectStore } from '@memberjunction/global';
+import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal, GetGlobalObjectStore, NormalizeUUID } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BehaviorSubject, merge, Observable, Subject, Subscription } from 'rxjs';
 import { map, shareReplay } from 'rxjs/operators';
@@ -129,6 +129,14 @@ export class MJNotificationService {
   public ShouldSuppressToast?: (statusObj: Record<string, unknown>) => boolean;
 
   /**
+   * Optional callback invoked when the user clicks a toast created from a real-time
+   * server notification push (`type: 'notification', action: 'create'`).
+   * Consuming apps (such as MJ Explorer) wire this to navigate to the notification's
+   * target (conversation, routine run, agent request, record, etc.) and mark it read.
+   */
+  public OnPushNotificationClick?: (statusObj: Record<string, unknown>) => void;
+
+  /**
    * Host hook: the image for agent-completion toasts. A white-label host brands the
    * assistant itself — the avatar on its chat bubbles — and that is the face the toast
    * should wear, whichever path announced the completion. Return null/undefined to fall back
@@ -144,6 +152,15 @@ export class MJNotificationService {
   private readonly liveRichToasts = new Map<string, { element: HTMLElement; shownAt: number; extend: (hideAfter: number | undefined) => void }>();
   /** Rich toasts held back by `deferMs`, by dedupe key — a same-key call takes their place. */
   private readonly pendingRichToasts = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Recently processed server push notification IDs (timestamped) to prevent duplicate toasts. */
+  private recentPushNotificationIds?: Map<string, number>;
+  /** Notification IDs created locally by this tab via CreateNotification(..., displayToUser=true). */
+  private clientCreatedNotificationIds?: Map<string, number>;
+  /**
+   * 10s deduplication window: covers cross-replica fan-out jitter and local GraphQL
+   * mutation-vs-WebSocket echo ordering when this tab creates a notification itself.
+   */
+  private static readonly PUSH_DEDUPE_TTL_MS = 10_000;
 
   constructor() {
     const g = GetGlobalObjectStore()!;
@@ -185,63 +202,219 @@ export class MJNotificationService {
           // got the login, now subscribe to push status updates here so we can then raise them as events in MJ Global locally.
           // Unsubscribe any prior subscription first so replayed or repeated LoggedIn events do not stack duplicate listeners.
           this._pushStatusSub?.unsubscribe();
-          this._pushStatusSub = this.PushStatusUpdates().subscribe( (message: string) => {
-            // Handle undefined/null messages gracefully
-            if (!message) {
-              return;
-            }
-
-            const statusObj = JSON.parse(message);
-
-            // pass along as an event so anyone else who wants to know about the push status update can do stuff
-            MJGlobal.Instance.RaiseEvent({
-              event: MJEventType.ComponentEvent,
-              eventCode: "PushStatusUpdates",
-              args: statusObj,
-              component: this
-            })
-
-            const type = statusObj.type?.trim().toLowerCase();
-            if (type === 'notification' || type === 'usernotifications') {
-              // Server sends type:'notification', legacy used 'usernotifications' — support both
-              const action = statusObj.action?.trim().toLowerCase()
-                          || statusObj.details?.action?.trim().toLowerCase();
-              if (action === 'create') {
-                // Check if the consuming app wants to suppress this toast
-                // (e.g., user is actively viewing the conversation that triggered it)
-                const suppress = this.ShouldSuppressToast?.(statusObj) ?? false;
-                if (!suppress) {
-                  if (statusObj.conversationId) {
-                    // An agent finished in a conversation. The client that ran it announces the
-                    // same completion from message-input; the shared key folds the two into one.
-                    this.CreateRichNotification({
-                      title: statusObj.title || 'Finished',
-                      message: statusObj.message || null,
-                      hideAfter: 5000,
-                      dedupeKey: `agent-completion:${statusObj.conversationId}`,
-                      deferMs: 1500,
-                      context: { conversationId: statusObj.conversationId }
-                    });
-                  } else {
-                    this.CreateSimpleNotification(statusObj.title || 'New Notification Available', "success", 3000);
-                  }
-                }
-                // Always refresh the notification list (badge count, unread state)
-                MJNotificationService.RefreshUserNotifications();
-              }
-            }
-            else {
-              // otherwise just post it as a simple notification, except Skip messages, we will let Skip handle those.
-              // 'realtimedelegationprogress' carries a per-step message that the voice session consumes + narrates
-              // itself — it must NOT raise a toast (otherwise a live voice call spams a toast per progress step).
-              if (type !== 'askskip' && type !== 'entityobjectstatusmessage' && type !== 'realtimedelegationprogress' && typeof statusObj.message === 'string') {
-                this.CreateSimpleNotification(statusObj.message, "success", 2500);
-              }
-            }
+          this._pushStatusSub = this.PushStatusUpdates().subscribe((message: string) => {
+            this.HandlePushStatusMessage(message);
           });
           break;
       }      
     });
+  }
+
+  /**
+   * Processes a single JSON message received on the `PushStatusUpdates` subscription:
+   * re-emits it locally on `MJGlobal` and, for `type: 'notification' | 'usernotifications'`
+   * create events, refreshes the notification cache (bell badge + popover) and renders a
+   * deduplicated rich toast (clickable when {@link OnPushNotificationClick} is wired).
+   */
+  public HandlePushStatusMessage(message: string): void {
+    if (!message) {
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return;
+    }
+    const statusObj = parsed as Record<string, unknown>;
+
+    // Pass along as an event so anyone else listening for push status updates can react
+    MJGlobal.Instance.RaiseEvent({
+      event: MJEventType.ComponentEvent,
+      eventCode: 'PushStatusUpdates',
+      args: statusObj,
+      component: this
+    });
+
+    const type = this.readStringField(statusObj, 'type')?.toLowerCase();
+    if (type === 'notification' || type === 'usernotifications') {
+      // Server sends type:'notification', legacy used 'usernotifications' — support both
+      const details = this.readObjectField(statusObj, 'details');
+      const action = this.readStringField(statusObj, 'action')?.toLowerCase()
+        ?? this.readStringField(details, 'action')?.toLowerCase();
+      if (action === 'create') {
+        // Always refresh the notification list (badge count, unread state, popover)
+        MJNotificationService.RefreshUserNotifications();
+
+        const notificationId = this.readStringField(statusObj, 'notificationId');
+        if (notificationId && this.consumeClientCreatedNotificationId(notificationId)) {
+          // This tab just created & toasted this notification locally; avoid duplicate toast.
+          return;
+        }
+        if (notificationId && this.hasSeenRecentPushNotification(notificationId)) {
+          return;
+        }
+
+        // Check if the consuming app wants to suppress this toast
+        // (e.g., user is actively viewing the conversation that triggered it)
+        const suppress = this.ShouldSuppressToast?.(statusObj) ?? false;
+        if (!suppress) {
+          this.displayPushNotificationToast(statusObj, notificationId);
+        }
+      }
+      return;
+    }
+
+    // Otherwise post as a simple notification, except channels owned by dedicated UI consumers.
+    // 'realtimedelegationprogress' carries a per-step message that the voice session consumes + narrates
+    // itself — it must NOT raise a toast (otherwise a live voice call spams a toast per progress step).
+    const simpleMessage = statusObj['message'];
+    if (
+      type !== 'askskip'
+      && type !== 'entityobjectstatusmessage'
+      && type !== 'realtimedelegationprogress'
+      && typeof simpleMessage === 'string'
+    ) {
+      this.CreateSimpleNotification(simpleMessage, 'success', 2500);
+    }
+  }
+
+  private displayPushNotificationToast(
+    statusObj: Record<string, unknown>,
+    notificationId: string | null
+  ): void {
+    const resourceConfig = this.readObjectField(statusObj, 'resourceConfiguration');
+    const resourceType = this.readStringField(resourceConfig, 'type')?.toLowerCase() ?? '';
+    const conversationId = this.readStringField(statusObj, 'conversationId')
+      ?? this.readStringField(resourceConfig, 'conversationId');
+    const title = this.readStringField(statusObj, 'title');
+    const detail = this.readStringField(statusObj, 'message');
+    const onClick = this.OnPushNotificationClick
+      ? () => this.OnPushNotificationClick?.(statusObj)
+      : undefined;
+
+    if (conversationId && resourceType !== 'userroutine') {
+      // An interactive agent finished in a conversation. The client that ran it announces the
+      // same completion from message-input; the shared key + deferMs folds the two into one.
+      this.CreateRichNotification({
+        title: title || 'Finished',
+        message: detail,
+        hideAfter: 5000,
+        dedupeKey: `agent-completion:${conversationId}`,
+        deferMs: 1500,
+        context: { conversationId },
+        onClick
+      });
+      return;
+    }
+
+    const dedupeKey = notificationId
+      ? `notification:${NormalizeUUID(notificationId)}`
+      : (conversationId ? `routine:${NormalizeUUID(conversationId)}` : undefined);
+
+    this.CreateRichNotification({
+      title: title || 'New Notification Available',
+      message: detail,
+      iconClass: this.resolvePushNotificationIconClass(resourceType),
+      hideAfter: resourceType === 'userroutine' ? 6000 : 5000,
+      dedupeKey,
+      context: conversationId ? { conversationId } : undefined,
+      onClick
+    });
+  }
+
+  private resolvePushNotificationIconClass(resourceType: string): string {
+    switch (resourceType) {
+      case 'userroutine':
+        return 'fa-solid fa-clock';
+      case 'agent-request':
+        return 'fa-solid fa-robot';
+      case 'meeting':
+      case 'meeting-invitation':
+      case 'meet-room':
+        return 'fa-solid fa-video';
+      case 'handoff-offer':
+        return 'fa-solid fa-headset';
+      default:
+        return 'fa-solid fa-bell';
+    }
+  }
+
+  private readStringField(obj: Record<string, unknown> | null, key: string): string | null {
+    if (!obj) {
+      return null;
+    }
+    const raw = obj[key];
+    if (typeof raw !== 'string') {
+      return null;
+    }
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  private readObjectField(obj: Record<string, unknown> | null, key: string): Record<string, unknown> | null {
+    if (!obj) {
+      return null;
+    }
+    const raw = obj[key];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return null;
+    }
+    return raw as Record<string, unknown>;
+  }
+
+  private pruneTimestampMap(map: Map<string, number>, now: number): void {
+    for (const [id, seenAt] of map.entries()) {
+      if (now - seenAt > MJNotificationService.PUSH_DEDUPE_TTL_MS) {
+        map.delete(id);
+      }
+    }
+  }
+
+  private recordClientCreatedNotificationId(notificationId: string): void {
+    const now = Date.now();
+    this.clientCreatedNotificationIds ??= new Map<string, number>();
+    this.pruneTimestampMap(this.clientCreatedNotificationIds, now);
+    this.clientCreatedNotificationIds.set(NormalizeUUID(notificationId), now);
+  }
+
+  private consumeClientCreatedNotificationId(notificationId: string): boolean {
+    if (!this.clientCreatedNotificationIds) {
+      return false;
+    }
+    const now = Date.now();
+    this.pruneTimestampMap(this.clientCreatedNotificationIds, now);
+    const key = NormalizeUUID(notificationId);
+    if (this.clientCreatedNotificationIds.has(key)) {
+      this.clientCreatedNotificationIds.delete(key);
+      return true;
+    }
+    return false;
+  }
+
+  private hasSeenRecentPushNotification(notificationId: string): boolean {
+    const now = Date.now();
+    this.recentPushNotificationIds ??= new Map<string, number>();
+    this.pruneTimestampMap(this.recentPushNotificationIds, now);
+    const key = NormalizeUUID(notificationId);
+    if (this.recentPushNotificationIds.has(key)) {
+      return true;
+    }
+    this.recentPushNotificationIds.set(key, now);
+    return false;
+  }
+
+  private wasRecentlyPushed(notificationId: string): boolean {
+    if (!this.recentPushNotificationIds) {
+      return false;
+    }
+    const now = Date.now();
+    this.pruneTimestampMap(this.recentPushNotificationIds, now);
+    return this.recentPushNotificationIds.has(NormalizeUUID(notificationId));
   }
 
   public PushStatusUpdates(): Observable<string> {
@@ -315,11 +488,15 @@ export class MJNotificationService {
     notification.UserID = md.CurrentUser.ID;
     notification.Unread = true;
     const result = await notification.Save();
+    const alreadyPushed = Boolean(result && notification.ID && this.wasRecentlyPushed(notification.ID));
     if (result) {
+        if (displayToUser && notification.ID && !alreadyPushed) {
+          this.recordClientCreatedNotificationId(notification.ID);
+        }
         MJNotificationService.RefreshUserNotifications();
     }
 
-    if (displayToUser)
+    if (displayToUser && !alreadyPushed)
         this.CreateSimpleNotification(notification.Message, "success", 2500);
 
     return notification;

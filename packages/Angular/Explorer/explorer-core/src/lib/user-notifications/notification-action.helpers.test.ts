@@ -4,8 +4,10 @@ import { EntityInfo, type IMetadataProvider, type TransactionGroupBase } from '@
 import { MJUserNotificationEntity } from '@memberjunction/core-entities';
 import type { ApplicationManager } from '@memberjunction/ng-base-application';
 import type { NavigationService, SharedService } from '@memberjunction/ng-shared';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   FormatRelativeNotificationTime,
+  HandlePushNotificationToastClick,
   IsNotificationClickable,
   MarkNotificationAsRead,
   NavigateToNotificationTarget,
@@ -155,5 +157,85 @@ describe('notification-action.helpers', () => {
 
     expect(ok).toBe(false);
     expect(entity.Unread).toBe(false);
+  });
+
+  it('HandlePushNotificationToastClick opens the routine conversation when clicking a live UserRoutine toast', async () => {
+    const openNavItemByName = vi.fn().mockResolvedValue(undefined);
+    const refreshSpy = vi.spyOn(MJNotificationService, 'RefreshUserNotifications').mockResolvedValue(undefined);
+    const listSpy = vi.spyOn(MJNotificationService, 'UserNotifications', 'get').mockReturnValue([]);
+
+    try {
+      const handled = await HandlePushNotificationToastClick(
+        {
+          type: 'notification',
+          action: 'create',
+          notificationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          routineId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          resourceConfiguration: {
+            type: 'UserRoutine',
+            routineId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          },
+        },
+        {
+          SharedService: { ResourceTypeByID: vi.fn() } as unknown as SharedService,
+          NavigationService: { OpenNavItemByName: openNavItemByName } as unknown as NavigationService,
+          AppManager: {
+            GetAppByName: (name: string) => (name === 'Chat' ? { ID: 'chat-app-1', GetColor: () => '#2563eb' } : null),
+            GetActiveApp: () => null,
+          } as unknown as ApplicationManager,
+          Provider: {} as IMetadataProvider,
+        }
+      );
+
+      expect(handled).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(openNavItemByName).toHaveBeenCalledWith(
+        'Conversations',
+        { conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
+        'chat-app-1',
+        { queryParams: { conversationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' } }
+      );
+    } finally {
+      refreshSpy.mockRestore();
+      listSpy.mockRestore();
+    }
+  });
+
+  it('HandlePushNotificationToastClick falls back to Routines -> My Routines when no conversationId is present', async () => {
+    const openNavItemByName = vi.fn().mockResolvedValue(undefined);
+    const refreshSpy = vi.spyOn(MJNotificationService, 'RefreshUserNotifications').mockResolvedValue(undefined);
+    const listSpy = vi.spyOn(MJNotificationService, 'UserNotifications', 'get').mockReturnValue([]);
+
+    try {
+      const handled = await HandlePushNotificationToastClick(
+        {
+          type: 'notification',
+          action: 'create',
+          notificationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          routineId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        },
+        {
+          SharedService: { ResourceTypeByID: vi.fn() } as unknown as SharedService,
+          NavigationService: { OpenNavItemByName: openNavItemByName } as unknown as NavigationService,
+          AppManager: {
+            GetAppByName: (name: string) => (name === 'Routines' ? { ID: 'routines-app-1', GetColor: () => '#7c3aed' } : null),
+            GetActiveApp: () => null,
+          } as unknown as ApplicationManager,
+          Provider: {} as IMetadataProvider,
+        }
+      );
+
+      expect(handled).toBe(true);
+      expect(openNavItemByName).toHaveBeenCalledWith(
+        'My Routines',
+        { routine: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
+        'routines-app-1'
+      );
+    } finally {
+      refreshSpy.mockRestore();
+      listSpy.mockRestore();
+    }
   });
 });
