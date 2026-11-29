@@ -230,7 +230,9 @@ const OUTLIER_PROMOTION_MIN_COHORT = 20;
 const VALID_NOTE_TYPES = ['Constraint', 'Context', 'Example', 'Issue', 'Preference'] as const;
 type ValidNoteType = typeof VALID_NOTE_TYPES[number];
 
-function isValidNoteType(value: unknown): value is ValidNoteType {
+type RunStepPayloadMap = ReturnType<MemoryManagerAgent['buildAgentTypePromptParams']>;
+
+function isValidNoteType(value: RunStepPayloadMap[string]): value is ValidNoteType {
     return typeof value === 'string' && (VALID_NOTE_TYPES as readonly string[]).includes(value);
 }
 
@@ -346,7 +348,7 @@ interface ConsolidationNoteProjection {
     companyId: string | null;
 }
 
-interface ConsolidationPromptData extends Record<string, unknown> {
+interface ConsolidationPromptData extends RunStepPayloadMap {
     anchoredMode: boolean;
     notesToConsolidate: ConsolidationNoteProjection[];
 }
@@ -579,7 +581,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * The run's merged agent-type prompt params, read when the run starts. They carry the master
      * switch for decision-model use ({@link DecisionsEnabled}), which the note gate needs.
      */
-    private _runPromptParams: Record<string, unknown> | undefined;
+    private _runPromptParams: ReturnType<MemoryManagerAgent['buildAgentTypePromptParams']> | undefined;
     /** The run's cancellation signal, passed to the decision gate's calls */
     private _cancellationToken: AbortSignal | undefined;
 
@@ -611,7 +613,7 @@ export class MemoryManagerAgent extends BaseAgent {
     protected async createRunStep(
         stepType: 'Prompt' | 'Decision' | 'Validation',
         stepName: string,
-        inputData?: Record<string, unknown>,
+        inputData?: RunStepPayloadMap,
         targetId?: string
     ): Promise<MJAIAgentRunStepEntityExtended | null> {
         if (!this._agentRunID || !this._contextUser) {
@@ -655,7 +657,7 @@ export class MemoryManagerAgent extends BaseAgent {
     private async finalizeRunStep(
         step: MJAIAgentRunStepEntity | null,
         success: boolean,
-        outputData?: Record<string, unknown>,
+        outputData?: RunStepPayloadMap,
         targetLogId?: string,
         errorMessage?: string
     ): Promise<void> {
@@ -2881,7 +2883,7 @@ export class MemoryManagerAgent extends BaseAgent {
             newNoteId: null,
             verification: null
         };
-        let stepOutput: Record<string, unknown> = { clusterSize: cluster.length };
+        let stepOutput: RunStepPayloadMap = { clusterSize: cluster.length };
 
         try {
             const { notesForPrompt, promptData } = await this.buildConsolidationPromptData(cluster, contextUser);
@@ -4128,7 +4130,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * agent's own `AgentTypePromptParams`, then the run's `data.__agentTypePromptParams`. This agent
      * renders no Loop prompt, so it merges them itself, once per run.
      */
-    private runPromptParams(params: ExecuteAgentParams): Record<string, unknown> {
+    private runPromptParams(params: ExecuteAgentParams) {
         const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, params.agent.TypeID));
         const override = params.data?.__agentTypePromptParams;
         return this.buildAgentTypePromptParams(agentType, params.agent, IsPlainObject(override) ? override : undefined);
@@ -4137,7 +4139,7 @@ export class MemoryManagerAgent extends BaseAgent {
     /**
      * Main execution method called by scheduler
      */
-    protected async executeAgentInternal<P = any>(
+    protected async executeAgentInternal<P = RunStepPayloadMap>(
         params: ExecuteAgentParams,
         config: AgentConfiguration
     ): Promise<{finalStep: BaseAgentNextStep<P>, stepCount: number}> {
@@ -4309,21 +4311,23 @@ export class MemoryManagerAgent extends BaseAgent {
 
             const maintenanceSummary = this.buildMaintenanceSummary(maintenance);
 
-            const finalStep: BaseAgentNextStep<P> = {
+            const payloadSummary: RunStepPayloadMap = {
+                notesCreated,
+                examplesCreated,
+                conversationsProcessed: conversations.length,
+                messagesProcessed: totalMessages,
+                agentRunsProcessed: agentRuns.length,
+                pendingNotesExpired: pendingExpiry.notesExpired,
+                maintenanceRan: triggerDecision.shouldRun,
+                ...maintenance
+            };
+            const summaryStep: BaseAgentNextStep<RunStepPayloadMap> = {
                 terminate: true,
                 step: 'Success',
                 message: `Processed ${conversations.length} conversations (${totalMessages} messages) and ${agentRuns.length} agent runs. Created ${notesCreated} notes and ${examplesCreated} examples.${hardeningSummary}${maintenanceSummary}`,
-                newPayload: {
-                    notesCreated,
-                    examplesCreated,
-                    conversationsProcessed: conversations.length,
-                    messagesProcessed: totalMessages,
-                    agentRunsProcessed: agentRuns.length,
-                    pendingNotesExpired: pendingExpiry.notesExpired,
-                    maintenanceRan: triggerDecision.shouldRun,
-                    ...maintenance
-                } as unknown as P
+                newPayload: payloadSummary
             };
+            const finalStep = summaryStep as BaseAgentNextStep<P>;
 
             return { finalStep, stepCount: 1 };
 

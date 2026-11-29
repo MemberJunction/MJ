@@ -12,10 +12,26 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+    BaseEntity,
+    CompositeKey,
+    DatasetResultType,
+    DatasetStatusResultType,
     EntityInfo,
+    EntityRecordNameResult,
     FieldPermissionAccess,
+    GetEntityObjectOptions,
+    ILocalStorageProvider,
     IMetadataProvider,
+    PotentialDuplicateResponse,
+    ProviderBase,
+    ProviderType,
+    RecordDependency,
+    RecordMergeResult,
+    RunQueryResult,
     RunView,
+    RunViewResult,
+    ScoredCandidate,
+    TransactionGroupBase,
     UserInfo,
     UserRoleInfo,
 } from '@memberjunction/core';
@@ -41,6 +57,70 @@ const NOTE_TYPE_ID = '44444444-4444-4444-8444-444444444444';
 
 function makeUser(id = USER_ID): UserInfo {
     return new UserInfo(null, { ID: id, Name: 'Phase1 User', Email: 'phase1@example.com', Type: 'Owner' });
+}
+
+function makeRunViewResult<T>(results: T[]): RunViewResult<T> {
+    return {
+        Success: true,
+        Results: results,
+        RowCount: results.length,
+        TotalRowCount: results.length,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+    };
+}
+
+class TestMetadataProvider extends ProviderBase {
+    private readonly getEntityFn: (entityName: string) => Promise<BaseEntity>;
+
+    constructor(getEntityFn: (entityName: string) => Promise<BaseEntity>, private readonly currentUser: UserInfo = makeUser()) {
+        super();
+        this.getEntityFn = getEntityFn;
+    }
+
+    public override get CurrentUser(): UserInfo { return this.currentUser; }
+    public get ProviderType(): ProviderType { return 'Database'; }
+    public get DatabaseConnection(): null { return null; }
+    public get InstanceConnectionString(): string { return 'test://memory-phase1'; }
+    public get LocalStorageProvider(): ILocalStorageProvider { throw new Error('Not used in unit test'); }
+    protected get AllowRefresh(): boolean { return false; }
+    protected get Metadata(): IMetadataProvider { return this; }
+
+    public override GetEntityObject<T extends BaseEntity>(entityName: string, _contextUser?: UserInfo): Promise<T>;
+    public override GetEntityObject<T extends BaseEntity>(entityName: string, _loadKey: CompositeKey, _contextUser?: UserInfo): Promise<T>;
+    public override GetEntityObject<T extends BaseEntity>(
+        entityName: string,
+        _loadKeyOrUser?: CompositeKey | UserInfo,
+        _contextUser?: UserInfo
+    ): Promise<T> {
+        return this.getEntityFn(entityName) as Promise<T>;
+    }
+
+    public override GetEntityObjectWithOptions<T extends BaseEntity>(
+        entityName: string,
+        _options: GetEntityObjectOptions,
+        _contextUser?: UserInfo
+    ): Promise<T> {
+        return this.getEntityFn(entityName) as Promise<T>;
+    }
+
+    protected InternalGetEntityRecordName(): Promise<string> { throw new Error('Not used in unit test'); }
+    protected InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> { throw new Error('Not used in unit test'); }
+    public GetRecordFavoriteStatus(): Promise<boolean> { throw new Error('Not used in unit test'); }
+    public SetRecordFavoriteStatus(): Promise<void> { throw new Error('Not used in unit test'); }
+    protected InternalRunView<T>(): Promise<RunViewResult<T>> { throw new Error('Not used in unit test'); }
+    protected InternalRunViews<T>(): Promise<RunViewResult<T>[]> { throw new Error('Not used in unit test'); }
+    protected InternalRunQuery(): Promise<RunQueryResult> { throw new Error('Not used in unit test'); }
+    protected InternalRunQueries(): Promise<RunQueryResult[]> { throw new Error('Not used in unit test'); }
+    protected searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> { throw new Error('Not used in unit test'); }
+    protected InternalExecuteQueryFromSpec(): Promise<RunQueryResult> { throw new Error('Not used in unit test'); }
+    protected GetCurrentUser(): Promise<UserInfo> { return Promise.resolve(this.currentUser); }
+    public GetRecordDependencies(): Promise<RecordDependency[]> { throw new Error('Not used in unit test'); }
+    public GetRecordDuplicates(): Promise<PotentialDuplicateResponse> { throw new Error('Not used in unit test'); }
+    public MergeRecords(): Promise<RecordMergeResult> { throw new Error('Not used in unit test'); }
+    public GetDatasetByName(): Promise<DatasetResultType> { throw new Error('Not used in unit test'); }
+    public GetDatasetStatusByName(): Promise<DatasetStatusResultType> { throw new Error('Not used in unit test'); }
+    public CreateTransactionGroup(): Promise<TransactionGroupBase> { throw new Error('Not used in unit test'); }
 }
 
 const NOTE_ENTITY_INFO = new EntityInfo({
@@ -179,22 +259,19 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
         const srcExisting = 'bbbbbbbb-0000-4000-8000-000000000003';
         const savedEdges: MJAIAgentNoteSourceEntity[] = [];
 
-        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
-            Success: true,
-            Results: [{ SourceNoteID: srcExisting.toLowerCase() }],
-        } as never);
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue(
+            makeRunViewResult([{ SourceNoteID: srcExisting.toLowerCase() }])
+        );
 
-        const mockProvider = {
-            GetEntityObject: vi.fn(async (entityName: string) => {
-                expect(entityName).toBe('MJ: AI Agent Note Sources');
-                const row = new MJAIAgentNoteSourceEntity(NOTE_SOURCE_ENTITY_INFO);
-                vi.spyOn(row, 'Save').mockImplementation(async () => {
-                    savedEdges.push(row);
-                    return true;
-                });
-                return row;
-            }),
-        } as unknown as IMetadataProvider;
+        const mockProvider = new TestMetadataProvider(async (entityName: string) => {
+            expect(entityName).toBe('MJ: AI Agent Note Sources');
+            const row = new MJAIAgentNoteSourceEntity(NOTE_SOURCE_ENTITY_INFO);
+            vi.spyOn(row, 'Save').mockImplementation(async () => {
+                savedEdges.push(row);
+                return true;
+            });
+            return row;
+        });
 
         const outcome = await PersistNoteSources({
             NoteID: noteId,
@@ -263,7 +340,7 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                         __mj_CreatedAt: new Date('2026-11-01T00:00:00Z'),
                     });
                 }
-                return { Success: true, Results: results } as never;
+                return makeRunViewResult(results);
             }
             if (params.EntityName === 'MJ: AI Agent Note Sources') {
                 if (params.ExtraFilter?.includes(consolidatedId.toLowerCase())) {
@@ -273,11 +350,11 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                         RelationshipType: 'Consolidated From',
                         Sequence: 0,
                     }];
-                    return { Success: true, Results: edges } as never;
+                    return makeRunViewResult(edges);
                 }
-                return { Success: true, Results: [] } as never;
+                return makeRunViewResult<NoteSourceEdgeRow>([]);
             }
-            return { Success: true, Results: [] } as never;
+            return makeRunViewResult<ResolvedNoteRecord>([]);
         });
 
         const originals = await ResolveOriginalSources([consolidatedId], contextUser);
@@ -295,7 +372,7 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
         vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([]);
         vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
             if (params.EntityName === 'MJ: AI Agent Note Sources') {
-                return { Success: true, Results: [] } as never; // No relational rows
+                return makeRunViewResult<NoteSourceEdgeRow>([]); // No relational rows
             }
             if (params.EntityName === 'MJ: AI Agent Notes') {
                 const results: ResolvedNoteRecord[] = [];
@@ -329,9 +406,9 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                         __mj_CreatedAt: new Date('2026-11-01T00:00:00Z'),
                     });
                 }
-                return { Success: true, Results: results } as never;
+                return makeRunViewResult(results);
             }
-            return { Success: true, Results: [] } as never;
+            return makeRunViewResult<ResolvedNoteRecord>([]);
         });
 
         const originals = await ResolveOriginalSources([legacyConsolidatedId], contextUser);
@@ -364,7 +441,7 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                         });
                     }
                 }
-                return { Success: true, Results: results } as never;
+                return makeRunViewResult(results);
             }
             if (params.EntityName === 'MJ: AI Agent Note Sources') {
                 const edges: NoteSourceEdgeRow[] = [];
@@ -375,9 +452,9 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                 if (params.ExtraFilter?.includes(nodeB)) {
                     edges.push({ NoteID: nodeB, SourceNoteID: nodeA.toUpperCase(), RelationshipType: 'Consolidated From', Sequence: 0 });
                 }
-                return { Success: true, Results: edges } as never;
+                return makeRunViewResult(edges);
             }
-            return { Success: true, Results: [] } as never;
+            return makeRunViewResult<ResolvedNoteRecord>([]);
         });
 
         const originals = await ResolveOriginalSources([nodeA], contextUser);
@@ -410,7 +487,7 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                         });
                     }
                 }
-                return { Success: true, Results: results } as never;
+                return makeRunViewResult(results);
             }
             if (params.EntityName === 'MJ: AI Agent Note Sources') {
                 const edges: NoteSourceEdgeRow[] = [];
@@ -419,9 +496,9 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
                         edges.push({ NoteID: chainIds[i], SourceNoteID: chainIds[i + 1], RelationshipType: 'Consolidated From', Sequence: 0 });
                     }
                 }
-                return { Success: true, Results: edges } as never;
+                return makeRunViewResult(edges);
             }
-            return { Success: true, Results: [] } as never;
+            return makeRunViewResult<ResolvedNoteRecord>([]);
         });
 
         const originals = await ResolveOriginalSources([chainIds[0]], contextUser);
@@ -436,7 +513,7 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
         const consolidatedNote = makeNoteEntity('aaaaaaaa-0000-4000-8000-000000000199', { UserID: USER_ID });
         const savedNoteSources: MJAIAgentNoteSourceEntity[] = [];
 
-        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({ Success: true, Results: [] } as never);
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue(makeRunViewResult<NoteSourceEdgeRow>([]));
         vi.spyOn(consolidatedNote, 'Save').mockResolvedValue(true);
 
         const loser = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000201', { UserID: USER_ID });
@@ -445,20 +522,18 @@ describe('AC-1.3-1: Relational MJ: AI Agent Note Sources & ResolveOriginalSource
         vi.spyOn(loser, 'Save').mockResolvedValue(true);
 
         let noteGetCount = 0;
-        agent.TestProvider = {
-            GetEntityObject: vi.fn(async (entityName: string) => {
-                if (entityName === 'MJ: AI Agent Note Sources') {
-                    const edge = new MJAIAgentNoteSourceEntity(NOTE_SOURCE_ENTITY_INFO);
-                    vi.spyOn(edge, 'Save').mockImplementation(async () => {
-                        savedNoteSources.push(edge);
-                        return true;
-                    });
-                    return edge;
-                }
-                noteGetCount++;
-                return noteGetCount === 1 ? consolidatedNote : loser;
-            }),
-        } as unknown as IMetadataProvider;
+        agent.TestProvider = new TestMetadataProvider(async (entityName: string) => {
+            if (entityName === 'MJ: AI Agent Note Sources') {
+                const edge = new MJAIAgentNoteSourceEntity(NOTE_SOURCE_ENTITY_INFO);
+                vi.spyOn(edge, 'Save').mockImplementation(async () => {
+                    savedNoteSources.push(edge);
+                    return true;
+                });
+                return edge;
+            }
+            noteGetCount++;
+            return noteGetCount === 1 ? consolidatedNote : loser;
+        });
 
         const created = await agent.InvokeCreateConsolidatedNote([src1, src2], 'Combined rule', 'Preference', 'Merged similar notes', contextUser);
         expect(created).not.toBeNull();

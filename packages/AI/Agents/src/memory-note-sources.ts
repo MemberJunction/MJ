@@ -9,7 +9,7 @@
  *   legacy `DerivedFromNoteIDs` JSON only when no relational source rows exist.
  */
 
-import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, ToEpochMs, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IsInjectableNoteStatus, MJAIAgentNoteEntity, MJAIAgentNoteSourceEntity } from '@memberjunction/core-entities';
 import { AIEngine, NoteMatchResult } from '@memberjunction/aiengine';
@@ -75,8 +75,11 @@ export interface NoteSourceEdgeRow {
 
 /** Creates a `RunView` bound to `provider` when it exposes `RunView`, falling back to global `new RunView()`. */
 function createRunView(provider?: IMetadataProvider): RunView {
-    if (provider && 'RunView' in provider && typeof (provider as { RunView?: unknown }).RunView === 'function') {
-        return RunView.FromMetadataProvider(provider);
+    if (provider) {
+        const candidate: Partial<IRunViewProvider> = provider;
+        if (typeof candidate.RunView === 'function') {
+            return RunView.FromMetadataProvider(provider);
+        }
     }
     return new RunView();
 }
@@ -450,13 +453,16 @@ function collectNextLevelSourceIds(
     return nextLevelIds;
 }
 
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
 /** Parses legacy `DerivedFromNoteIDs` JSON array; returns `null` when malformed. */
 function parseLegacyDerivedFromNoteIDs(note: ResolvedNoteRecord): string[] | null {
     if (!note.DerivedFromNoteIDs) {
         return [];
     }
     try {
-        const parsed: unknown = JSON.parse(note.DerivedFromNoteIDs);
+        const parsed = JSON.parse(note.DerivedFromNoteIDs) as JsonValue;
         if (!Array.isArray(parsed)) {
             LogError(`Memory Manager: Malformed DerivedFromNoteIDs on note ${note.ID} — treating as terminal source`);
             return null;

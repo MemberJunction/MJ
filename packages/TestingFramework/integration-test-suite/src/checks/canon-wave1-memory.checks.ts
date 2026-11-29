@@ -43,14 +43,14 @@ interface SqlExecProvider {
     ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
-type CleanupFn = () => Promise<unknown>;
+type CleanupFn = () => Promise<void | boolean>;
 
 async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
     const errors: string[] = [];
     for (let i = cleanups.length - 1; i >= 0; i--) {
         try {
             await cleanups[i]();
-        } catch (err: unknown) {
+        } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             errors.push(`cleanup[${i}]: ${msg}`);
             console.error(`[${BUNDLE}] Cleanup step ${i} failed: ${msg}`);
@@ -78,7 +78,9 @@ function qTable(ctx: IntegrationCheckContext, table: string): string {
     return isPostgres(ctx) ? `"${schema}"."${table}"` : `[${schema}].[${table}]`;
 }
 
-async function execSql<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
+type SqlRow = Record<string, string | number | boolean | Date | null>;
+
+async function execSql<T = SqlRow>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
     const p = getSqlExecProvider(ctx);
     Assert(typeof p.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
     return p.ExecuteSQL!<T>(sql);

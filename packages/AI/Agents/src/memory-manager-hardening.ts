@@ -64,13 +64,23 @@ export interface ExtractedNotePersistenceDecision {
     ReasonComment: string | null;
 }
 
+type RunDataJsonValue =
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | AgentTaintedSource[]
+    | RunDataJsonValue[]
+    | { [key: string]: RunDataJsonValue };
+
 interface RunDataWithSecurityEnvelope {
     SecurityEnvelope?: {
         IsRunTainted?: boolean;
         TaintedSources?: AgentTaintedSource[];
-        [key: string]: unknown;
+        [key: string]: RunDataJsonValue;
     };
-    [key: string]: unknown;
+    [key: string]: RunDataJsonValue;
 }
 
 /**
