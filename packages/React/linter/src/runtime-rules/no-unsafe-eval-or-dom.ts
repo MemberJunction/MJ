@@ -2,27 +2,204 @@ import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
-import { Traverse, NodePath, CreateViolation, TruncateCode } from '../lint-utils';
+import {
+  Traverse,
+  NodePath,
+  CreateViolation,
+  TruncateCode,
+  IsMemberOrOptionalMember,
+  GetMemberPropertyName,
+} from '../lint-utils';
 
 const UNSAFE_DOM_WRITE_PROPS = new Set(['innerHTML', 'outerHTML']);
 const UNSAFE_STORAGE_GLOBALS = new Set(['localStorage', 'sessionStorage']);
 const UNSAFE_DOCUMENT_METHODS = new Set(['write', 'writeln']);
 const UNSAFE_TIMER_FUNCTIONS = new Set(['setTimeout', 'setInterval']);
+const UNSAFE_EXECUTION_PROPS = new Set(['eval', 'Function']);
+
+type MemberLike = t.MemberExpression | t.OptionalMemberExpression;
+type CallLike = t.CallExpression | t.OptionalCallExpression;
+
+function getGlobalHostObjectName(node: t.Node): 'window' | 'globalThis' | null {
+  if (t.isIdentifier(node) && (node.name === 'window' || node.name === 'globalThis')) {
+    return node.name;
+  }
+  return null;
+}
+
+function isDocumentObject(node: t.Node): boolean {
+  if (t.isIdentifier(node) && node.name === 'document') {
+    return true;
+  }
+  return (
+    IsMemberOrOptionalMember(node) &&
+    getGlobalHostObjectName(node.object) !== null &&
+    GetMemberPropertyName(node) === 'document'
+  );
+}
 
 function getUnsafeTimerCallName(callee: t.Expression | t.V8IntrinsicIdentifier): string | null {
   if (t.isIdentifier(callee) && UNSAFE_TIMER_FUNCTIONS.has(callee.name)) {
     return `${callee.name}()`;
   }
-  if (
-    t.isMemberExpression(callee) &&
-    t.isIdentifier(callee.object) &&
-    (callee.object.name === 'window' || callee.object.name === 'globalThis') &&
-    t.isIdentifier(callee.property) &&
-    UNSAFE_TIMER_FUNCTIONS.has(callee.property.name)
-  ) {
-    return `${callee.object.name}.${callee.property.name}()`;
+  if (IsMemberOrOptionalMember(callee)) {
+    const host = getGlobalHostObjectName(callee.object);
+    const propName = GetMemberPropertyName(callee);
+    if (host && propName && UNSAFE_TIMER_FUNCTIONS.has(propName)) {
+      return `${host}.${propName}()`;
+    }
   }
   return null;
+}
+
+function isInvocationCallee(path: NodePath<MemberLike>): boolean {
+  const parent = path.parentPath;
+  if (!parent) {
+    return false;
+  }
+  return (
+    (parent.isCallExpression() || parent.isOptionalCallExpression() || parent.isNewExpression()) &&
+    parent.node.callee === path.node
+  );
+}
+
+function checkUnsafeCall(
+  path: NodePath<CallLike>,
+  componentName: string,
+  violations: Violation[],
+): void {
+  const { callee } = path.node;
+
+  if (t.isIdentifier(callee) && callee.name === 'eval') {
+    violations.push(
+      CreateViolation(
+        'no-unsafe-eval-or-dom',
+        'critical',
+        path.node,
+        `Component "${componentName}" must not call eval(). Dynamic code execution is prohibited.`,
+        TruncateCode(path.toString(), 120),
+      ),
+    );
+    return;
+  }
+
+  if (t.isIdentifier(callee) && callee.name === 'Function') {
+    violations.push(
+      CreateViolation(
+        'no-unsafe-eval-or-dom',
+        'critical',
+        path.node,
+        `Component "${componentName}" must not invoke Function(). Dynamic code execution is prohibited.`,
+        TruncateCode(path.toString(), 120),
+      ),
+    );
+    return;
+  }
+
+  const timerCallName = getUnsafeTimerCallName(callee);
+  if (timerCallName) {
+    const firstArg = path.node.arguments[0];
+    if (firstArg && (t.isStringLiteral(firstArg) || t.isTemplateLiteral(firstArg))) {
+      violations.push(
+        CreateViolation(
+          'no-unsafe-eval-or-dom',
+          'critical',
+          path.node,
+          `Component "${componentName}" must not pass a string or template literal to ${timerCallName}. Dynamic code execution is prohibited.`,
+          TruncateCode(path.toString(), 120),
+        ),
+      );
+      return;
+    }
+  }
+
+  if (IsMemberOrOptionalMember(callee)) {
+    const propName = GetMemberPropertyName(callee);
+    if (!propName) {
+      return;
+    }
+
+    const host = getGlobalHostObjectName(callee.object);
+    if (host && UNSAFE_EXECUTION_PROPS.has(propName)) {
+      violations.push(
+        CreateViolation(
+          'no-unsafe-eval-or-dom',
+          'critical',
+          path.node,
+          `Component "${componentName}" must not call ${host}.${propName}(). Dynamic code execution is prohibited.`,
+          TruncateCode(path.toString(), 120),
+        ),
+      );
+      return;
+    }
+
+    if (isDocumentObject(callee.object) && UNSAFE_DOCUMENT_METHODS.has(propName)) {
+      violations.push(
+        CreateViolation(
+          'no-unsafe-eval-or-dom',
+          'critical',
+          path.node,
+          `Component "${componentName}" must not call document.${propName}(). Direct DOM injection is prohibited.`,
+          TruncateCode(path.toString(), 120),
+        ),
+      );
+    }
+  }
+}
+
+function checkUnsafeMemberAccess(
+  path: NodePath<MemberLike>,
+  componentName: string,
+  violations: Violation[],
+): void {
+  const { object } = path.node;
+  const propName = GetMemberPropertyName(path.node);
+  if (!propName) {
+    return;
+  }
+
+  if (isDocumentObject(object) && propName === 'cookie') {
+    violations.push(
+      CreateViolation(
+        'no-unsafe-eval-or-dom',
+        'critical',
+        path.node,
+        `Component "${componentName}" must not access document.cookie.`,
+        TruncateCode(path.toString(), 120),
+      ),
+    );
+    return;
+  }
+
+  const host = getGlobalHostObjectName(object);
+  if (!host) {
+    return;
+  }
+
+  if (UNSAFE_STORAGE_GLOBALS.has(propName)) {
+    violations.push(
+      CreateViolation(
+        'no-unsafe-eval-or-dom',
+        'critical',
+        path.node,
+        `Component "${componentName}" must not access ${host}.${propName}. Persist preferences via onSaveUserSettings / UserInfoEngine instead.`,
+        TruncateCode(path.toString(), 120),
+      ),
+    );
+    return;
+  }
+
+  if (UNSAFE_EXECUTION_PROPS.has(propName) && !isInvocationCallee(path)) {
+    violations.push(
+      CreateViolation(
+        'no-unsafe-eval-or-dom',
+        'critical',
+        path.node,
+        `Component "${componentName}" must not access ${host}.${propName}. Dynamic code execution is prohibited.`,
+        TruncateCode(path.toString(), 120),
+      ),
+    );
+  }
 }
 
 /**
@@ -30,9 +207,10 @@ function getUnsafeTimerCallName(callee: t.Expression | t.V8IntrinsicIdentifier):
  *
  * Security and policy rule enforcing sandbox hygiene across JSX and TSX interactive components:
  * - Blocks `eval(...)`, `window.eval(...)`, `globalThis.eval(...)`, `new Function(...)` / `Function(...)`,
- *   and string/template-literal `setTimeout(...)` / `setInterval(...)` calls
+ *   string/template-literal `setTimeout(...)` / `setInterval(...)` calls, bracket-access equivalents,
+ *   and optional-chained invocations (`eval?.()`, `window?.eval?.()`, `setTimeout?.()`, etc.)
  * - Blocks `dangerouslySetInnerHTML`, `.innerHTML = ...`, `.outerHTML = ...`, `document.write(...)`, `document.cookie`
- * - Blocks direct `localStorage` and `sessionStorage` access (components must use `savedUserSettings` / `onSaveUserSettings`)
+ * - Blocks direct `localStorage` and `sessionStorage` access (including via `window`/`globalThis`)
  *
  * Severity: critical
  * Applies to: all components
@@ -51,77 +229,11 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
 
     Traverse(ast, {
       CallExpression(path: NodePath<t.CallExpression>) {
-        const { callee } = path.node;
+        checkUnsafeCall(path, componentName, violations);
+      },
 
-        if (t.isIdentifier(callee) && callee.name === 'eval') {
-          violations.push(
-            CreateViolation(
-              'no-unsafe-eval-or-dom',
-              'critical',
-              path.node,
-              `Component "${componentName}" must not call eval(). Dynamic code execution is prohibited.`,
-              TruncateCode(path.toString(), 120),
-            ),
-          );
-          return;
-        }
-
-        if (t.isIdentifier(callee) && callee.name === 'Function') {
-          violations.push(
-            CreateViolation(
-              'no-unsafe-eval-or-dom',
-              'critical',
-              path.node,
-              `Component "${componentName}" must not invoke Function(). Dynamic code execution is prohibited.`,
-              TruncateCode(path.toString(), 120),
-            ),
-          );
-          return;
-        }
-
-        const timerCallName = getUnsafeTimerCallName(callee);
-        if (timerCallName) {
-          const firstArg = path.node.arguments[0];
-          if (firstArg && (t.isStringLiteral(firstArg) || t.isTemplateLiteral(firstArg))) {
-            violations.push(
-              CreateViolation(
-                'no-unsafe-eval-or-dom',
-                'critical',
-                path.node,
-                `Component "${componentName}" must not pass a string or template literal to ${timerCallName}. Dynamic code execution is prohibited.`,
-                TruncateCode(path.toString(), 120),
-              ),
-            );
-            return;
-          }
-        }
-
-        if (t.isMemberExpression(callee) && t.isIdentifier(callee.property)) {
-          if (callee.property.name === 'eval' && t.isIdentifier(callee.object) && (callee.object.name === 'window' || callee.object.name === 'globalThis')) {
-            violations.push(
-              CreateViolation(
-                'no-unsafe-eval-or-dom',
-                'critical',
-                path.node,
-                `Component "${componentName}" must not call ${callee.object.name}.eval(). Dynamic code execution is prohibited.`,
-                TruncateCode(path.toString(), 120),
-              ),
-            );
-            return;
-          }
-
-          if (t.isIdentifier(callee.object) && callee.object.name === 'document' && UNSAFE_DOCUMENT_METHODS.has(callee.property.name)) {
-            violations.push(
-              CreateViolation(
-                'no-unsafe-eval-or-dom',
-                'critical',
-                path.node,
-                `Component "${componentName}" must not call document.${callee.property.name}(). Direct DOM injection is prohibited.`,
-                TruncateCode(path.toString(), 120),
-              ),
-            );
-          }
-        }
+      OptionalCallExpression(path: NodePath<t.OptionalCallExpression>) {
+        checkUnsafeCall(path, componentName, violations);
       },
 
       NewExpression(path: NodePath<t.NewExpression>) {
@@ -136,6 +248,22 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
               TruncateCode(path.toString(), 120),
             ),
           );
+          return;
+        }
+        if (IsMemberOrOptionalMember(callee)) {
+          const host = getGlobalHostObjectName(callee.object);
+          const propName = GetMemberPropertyName(callee);
+          if (host && propName === 'Function') {
+            violations.push(
+              CreateViolation(
+                'no-unsafe-eval-or-dom',
+                'critical',
+                path.node,
+                `Component "${componentName}" must not construct new ${host}.Function(). Dynamic code execution is prohibited.`,
+                TruncateCode(path.toString(), 120),
+              ),
+            );
+          }
         }
       },
 
@@ -155,32 +283,28 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
 
       AssignmentExpression(path: NodePath<t.AssignmentExpression>) {
         const { left } = path.node;
-        if (t.isMemberExpression(left) && t.isIdentifier(left.property) && UNSAFE_DOM_WRITE_PROPS.has(left.property.name)) {
-          violations.push(
-            CreateViolation(
-              'no-unsafe-eval-or-dom',
-              'critical',
-              path.node,
-              `Component "${componentName}" must not assign to .${left.property.name}. Direct HTML injection is prohibited.`,
-              TruncateCode(path.toString(), 120),
-            ),
-          );
+        if (IsMemberOrOptionalMember(left)) {
+          const propName = GetMemberPropertyName(left);
+          if (propName && UNSAFE_DOM_WRITE_PROPS.has(propName)) {
+            violations.push(
+              CreateViolation(
+                'no-unsafe-eval-or-dom',
+                'critical',
+                path.node,
+                `Component "${componentName}" must not assign to .${propName}. Direct HTML injection is prohibited.`,
+                TruncateCode(path.toString(), 120),
+              ),
+            );
+          }
         }
       },
 
       MemberExpression(path: NodePath<t.MemberExpression>) {
-        const { object, property } = path.node;
-        if (t.isIdentifier(object) && object.name === 'document' && t.isIdentifier(property) && property.name === 'cookie') {
-          violations.push(
-            CreateViolation(
-              'no-unsafe-eval-or-dom',
-              'critical',
-              path.node,
-              `Component "${componentName}" must not access document.cookie.`,
-              TruncateCode(path.toString(), 120),
-            ),
-          );
-        }
+        checkUnsafeMemberAccess(path, componentName, violations);
+      },
+
+      OptionalMemberExpression(path: NodePath<t.OptionalMemberExpression>) {
+        checkUnsafeMemberAccess(path, componentName, violations);
       },
 
       Identifier(path: NodePath<t.Identifier>) {

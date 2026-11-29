@@ -148,6 +148,63 @@ describe('ComponentLinter — TSX Mode & JSX Legacy Parity', () => {
     expect(result.violations.some((v) => v.rule === 'no-import-statements')).toBe(true);
   });
 
+  it('catches bracket-notation, optional-chained, and globalThis bypasses in no-unsafe-eval-or-dom and no-window-access', async () => {
+    const bypassCode = `
+      function OrdersPanel({ styles }: OrdersPanelProps) {
+        const a = eval?.('1 + 1');
+        const b = window['eval']('2 + 2');
+        const c = window?.eval?.('3 + 3');
+        const d = globalThis['eval']('4 + 4');
+        const e = globalThis['Function']('return 5')();
+        const f = Function?.('return 6')();
+        setTimeout?.('alert(1)', 10);
+        window['setInterval'](\`console.log(\${a})\`, 50);
+        globalThis?.setTimeout?.('alert(2)', 20);
+        document['write']('bad');
+        document?.write?.('worse');
+        const ck = document['cookie'] + (document?.cookie ?? '');
+        const el = { innerHTML: '', outerHTML: '' };
+        el['innerHTML'] = '<b>x</b>';
+        el['outerHTML'] = '<i>y</i>';
+        const ls = globalThis.localStorage;
+        const ss = window['sessionStorage'];
+        const g = globalThis;
+        return (
+          <div style={{ color: styles.colors.text }}>
+            {String(b) + String(c) + String(d) + String(e) + String(f) + ck + String(ls) + String(ss) + String(g)}
+          </div>
+        );
+      }
+    `;
+
+    const spec = makeSpec('tsx', { code: bypassCode });
+    const result = await ComponentLinter.LintComponent(bypassCode, 'OrdersPanel', spec, true, undefined, false, {
+      skipTsxTypeCheck: true,
+    });
+
+    expect(result.success).toBe(false);
+    const securityViolations = result.violations.filter((v) => v.rule === 'no-unsafe-eval-or-dom');
+    const securityMessages = securityViolations.map((v) => v.message);
+
+    expect(securityMessages.some((m) => m.includes('eval()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('window.eval()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('globalThis.eval()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('globalThis.Function()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('Function()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('setTimeout()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('window.setInterval()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('globalThis.setTimeout()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('document.write()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('document.cookie'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('.innerHTML'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('.outerHTML'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('globalThis.localStorage'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('window.sessionStorage'))).toBe(true);
+
+    const windowViolations = result.violations.filter((v) => v.rule === 'no-window-access');
+    expect(windowViolations.some((v) => v.message.includes('globalThis'))).toBe(true);
+  });
+
   it('allows callback-argument setTimeout and setInterval in TSX and JSX mode', async () => {
     const safeTimerCode = `
       function OrdersPanel({ styles }: OrdersPanelProps) {
