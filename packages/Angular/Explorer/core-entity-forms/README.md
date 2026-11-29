@@ -501,3 +501,24 @@ import { ModelPredictionPanel } from '@memberjunction/ng-core-entity-forms';
 // <mj-model-prediction-panel [entity]="recordEntity" [recordId]="record.ID" />
 ```
 
+## One Contract Form Chrome, Lead Overview Panels & UI Primitives
+
+`@memberjunction/ng-core-entity-forms` standardizes overview panels and multi-section entity forms on the One Contract architecture (`<mj-record-form-container>`, `<mj-collapsible-panel>`, `BaseFormPolicy`, and `@memberjunction/ui-primitives-core/angular`):
+
+### Primary Overview Slot Panels (`inclusion: 'Primary'`, `sortKey: 250`)
+
+Five core entity overview panels render as standalone Lead Overview dashboards inside `<mj-collapsible-panel SectionKey="overview" SectionName="Overview" Icon="fa-solid fa-gauge-high">` using `<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, and `<mj-row>` with null-safe `FormComponent` handling:
+
+- **Companies** (`CompanyOverviewPanel`, `MJ: Companies`)
+- **Employees** (`EmployeeOverviewPanel`, `MJ: Employees`)
+- **AI Agent Categories** (`AIAgentCategoryOverviewPanel`, `MJ: AI Agent Categories`)
+- **Users** (`UserOverviewPanel`, `MJ: Users`)
+- **Conversations** (`ConversationOverviewPanel`, `MJ: Conversations`)
+
+### Standardized Multi-Section Forms (`MJ: Lists` and `MJ: Entities`)
+
+- **`MJListFormComponentExtended` + `MJListFormPolicy` (`MJ: Lists`)**: Renders inside `<mj-record-form-container>` with sticky `[before-toolbar]` header (inline name editing + clickable stat tiles), left-nav policy across all 6 `<mj-collapsible-panel Variant="related-entity">` sections (`overview`, `items`, `refresh`, `sharing`, `activity`, `settings`), full dialog support, and MJ UI Primitives cards/rows/badges.
+- **`MJEntityFormComponentExtended` + `MJEntityFormPolicy` (`MJ: Entities`)**: Renders inside `<mj-record-form-container [WidthMode]="EffectiveEntityWidthMode">` defaulting to `'full-width'` via `getDefaultFormWidthMode()` / `getFormWidthMode()` with toolbar width-toggle persistence through `FormStateService` (`UserInfoEngine`). Preserves IS-A hierarchy badges/breadcrumbs, clickable stat tiles, lazy-mounted live data viewer, slide-over field/relationship inspector, and left-nav policy ordering across all 9 `<mj-collapsible-panel Variant="related-entity">` sections.
+- **Studio Form Preservation**: Bespoke full-body studios (`OwnsEntireFormBody = true` — Queries, AI Agent Sessions, Actions, Entity Actions, Templates, AI Prompts, AI Prompt Runs) remain untouched and guarded by `src/__tests__/form-ngondestroy-super.test.ts`.
+
+
