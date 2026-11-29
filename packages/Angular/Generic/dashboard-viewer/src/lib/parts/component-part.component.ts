@@ -766,7 +766,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
     }
 }
 
-function readTrimmedString(value: unknown): string | null {
+function readTrimmedString<T>(value: T): string | null {
     return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 

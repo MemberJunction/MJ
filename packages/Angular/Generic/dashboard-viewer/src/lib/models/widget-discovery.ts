@@ -163,11 +163,20 @@ interface WidgetClassConstructorWithMetadata {
 }
 
 /**
+ * Class constructor signature accepted by {@link DiscoverCompiledWidgets} (matches
+ * concrete and abstract base classes such as `BaseDashboardPart`).
+ */
+export type WidgetBaseClassConstructor = {
+    prototype: object;
+    name: string;
+};
+
+/**
  * Discovers compiled Angular widgets registered in `MJGlobal.Instance.ClassFactory` under the
  * provided base class (typically `BaseDashboardPart`) that expose `WidgetDiscoveryMetadata`
  * either on registration metadata (`@RegisterClassEx`) or as a static class property.
  */
-export function DiscoverCompiledWidgets(baseClass: unknown): WidgetDiscoveryMetadata[] {
+export function DiscoverCompiledWidgets(baseClass: WidgetBaseClassConstructor): WidgetDiscoveryMetadata[] {
     const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(baseClass);
     const seen = new Set<string>();
     const results: WidgetDiscoveryMetadata[] = [];

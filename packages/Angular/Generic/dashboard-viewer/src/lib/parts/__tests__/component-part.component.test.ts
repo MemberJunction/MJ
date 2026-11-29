@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import type { IMetadataProvider, RunViewParams } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import type { ComponentSpec, JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { WidgetEventNames } from '@memberjunction/interactive-component-types';
+import type { ReactComponentEvent } from '@memberjunction/ng-react';
 import { CreateFakeProvider, renderComponentFixture } from '@memberjunction/ng-test-utils';
+import type { DashboardNavRequestEvent } from '../../models/dashboard-types';
 import { BaseDashboardPart } from '../base-dashboard-part';
 import { ComponentPartComponent } from '../component-part.component';
 import { ComponentSpecCacheStore } from '../../services/component-spec-cache.service';
@@ -23,9 +25,9 @@ import {
 class ReactHostStub {
     @Input() Provider: IMetadataProvider | null = null;
     @Input() Component: ComponentSpec | null = null;
-    @Input() ComponentProps: Record<string, unknown> = {};
-    @Output() ComponentEvent = new EventEmitter<{ type: string; payload: unknown }>();
-    @Output() OpenEntityRecord = new EventEmitter<unknown>();
+    @Input() ComponentProps: JsonObject = {};
+    @Output() ComponentEvent = new EventEmitter<ReactComponentEvent>();
+    @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
 }
 
 @Component({ standalone: true, selector: 'mj-loading', template: '' })
@@ -273,7 +275,7 @@ describe('ComponentPartComponent P13 Unified Widget Renderer & Governance', () =
         expect(reactHost.ComponentProps['period']).toBe('30d');
 
         // Verify upward widget intent bridge for RecordOpenRequested
-        const navRequests: unknown[] = [];
+        const navRequests: DashboardNavRequestEvent[] = [];
         previewPart.NavigationRequested.subscribe(e => navRequests.push(e));
         reactHost.ComponentEvent.emit({
             type: WidgetEventNames.RecordOpenRequested,

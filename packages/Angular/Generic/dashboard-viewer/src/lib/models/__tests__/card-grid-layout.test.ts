@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import {
     ApplyCardGridPlacementOverride,
     CardGridLayoutConfig,
@@ -230,7 +231,7 @@ describe('ResolveLayeredCardGridLayout', () => {
         const store = createMockUserInfoStore({
             'InteractiveComponents_UserState_Root/dashboard-widget-placement/dash-1/exec-revenue': '{"view":"chart"}',
         });
-        const provider = { CurrentUser: { ID: 'user-1' } } as unknown as Parameters<typeof SaveCardGridUserOverrides>[2];
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-1' } });
 
         const saved = await SaveCardGridUserOverrides(
             'dash-1',

@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
-import type { IMetadataProvider, RunViewParams } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import type { MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
-import { DashboardEngine } from '@memberjunction/core-entities';
-import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { DashboardEngine, MJDashboardEntity } from '@memberjunction/core-entities';
+import type { ComponentSpec, JsonObject } from '@memberjunction/interactive-component-types';
+import type { ReactComponentEvent } from '@memberjunction/ng-react';
 import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { DashboardBreadcrumbComponent } from '../breadcrumb/dashboard-breadcrumb.component';
@@ -19,9 +19,31 @@ import type { DashboardConfig } from '../models/dashboard-types';
 class ReactHostStub {
     @Input() Provider: IMetadataProvider | null = null;
     @Input() Component: ComponentSpec | null = null;
-    @Input() ComponentProps: Record<string, unknown> = {};
-    @Output() ComponentEvent = new EventEmitter<{ type: string; payload: unknown }>();
-    @Output() OpenEntityRecord = new EventEmitter<unknown>();
+    @Input() ComponentProps: JsonObject = {};
+    @Output() ComponentEvent = new EventEmitter<ReactComponentEvent>();
+    @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; key: CompositeKey }>();
+}
+
+function createDashboardEntity(
+    id: string,
+    name: string,
+    uiConfigDetails: string,
+    saveMock: () => Promise<boolean> = vi.fn(async () => true),
+): MJDashboardEntity {
+    const entityInfo = new EntityInfo({
+        Name: 'MJ: Dashboards',
+        Fields: [
+            { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+            { Name: 'Name', Type: 'nvarchar' },
+            { Name: 'UIConfigDetails', Type: 'nvarchar' },
+        ],
+    });
+    const dashboard = new MJDashboardEntity(entityInfo);
+    dashboard.ID = id;
+    dashboard.Name = name;
+    dashboard.UIConfigDetails = uiConfigDetails;
+    vi.spyOn(dashboard, 'Save').mockImplementation(saveMock);
+    return dashboard;
 }
 
 @RegisterClass(BaseDashboardPart, 'CardGridCompiledWidget')
@@ -70,8 +92,8 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
     });
 
     it('renders winning Role Card Grid layout, enforces locked placements, and resets overrides via UserInfoEngine', async () => {
-        const engine = { Config: vi.fn(async () => undefined), DashboardPartTypes: [] as MJDashboardPartTypeEntity[] };
-        vi.spyOn(DashboardEngine, 'Instance', 'get').mockReturnValue(engine as unknown as DashboardEngine);
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
 
         const roleExec = 'AAAAAAAA-0000-4000-8000-000000000001';
         const roleViewer = 'BBBBBBBB-0000-4000-8000-000000000002';
@@ -115,12 +137,11 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             },
         };
 
-        const dashboard = {
-            ID: 'dash-card-grid-1',
-            Name: 'Exec Grid',
-            UIConfigDetails: JSON.stringify(cardGridConfig),
-            Save: vi.fn(async () => true),
-        } as unknown as MJDashboardEntity;
+        const dashboard = createDashboardEntity(
+            'dash-card-grid-1',
+            'Exec Grid',
+            JSON.stringify(cardGridConfig),
+        );
 
         const provider = CreateFakeProvider({
             runViewResults: (_params: RunViewParams) => [{
@@ -193,14 +214,14 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
     });
 
     it('blocks save via Gate G11 when CardGridWidgetResolver reports a missing widget', async () => {
-        const engine = { Config: vi.fn(async () => undefined), DashboardPartTypes: [] as MJDashboardPartTypeEntity[] };
-        vi.spyOn(DashboardEngine, 'Instance', 'get').mockReturnValue(engine as unknown as DashboardEngine);
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
 
         const saveMock = vi.fn(async () => true);
-        const dashboard = {
-            ID: 'dash-g11',
-            Name: 'G11 Test',
-            UIConfigDetails: JSON.stringify({
+        const dashboard = createDashboardEntity(
+            'dash-g11',
+            'G11 Test',
+            JSON.stringify({
                 layout: null,
                 layoutMode: 'card-grid',
                 settings: {
@@ -219,8 +240,8 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
                     },
                 },
             }),
-            Save: saveMock,
-        } as unknown as MJDashboardEntity;
+            saveMock,
+        );
 
         const fixture = RenderComponentFixture(DashboardViewerComponent, {
             imports: [MJEmptyStateComponent, StubLoadingComponent],

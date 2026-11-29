@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BaseEntityEvent, RunView, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
+import { BaseEntityEvent, EntityInfo, type RunViewParams } from '@memberjunction/core';
+import { MJComponentEntity } from '@memberjunction/core-entities';
 import { MJGlobal, MJEventType } from '@memberjunction/global';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { LoadComponentSpec } from '../../models/dashboard-part-interfaces';
 import {
     ComponentApprovalNode,
@@ -36,35 +38,36 @@ describe('ComponentSpecCacheService (S1D-AC-3)', () => {
     });
 
     it('caches MJ: Components specs per provider and deduplicates concurrent in-flight loads', async () => {
-        const providerA = { CurrentUser: { ID: 'u1' } } as unknown as IMetadataProvider;
-        const providerB = { CurrentUser: { ID: 'u2' } } as unknown as IMetadataProvider;
-
-        const runViewA = vi.fn(async () => ({
-            Success: true,
-            Results: [{
-                ID: 'c1',
-                Name: 'RevenueCard',
-                Namespace: 'analytics',
-                Version: '1.0.0',
-                ApprovalStatus: 'Approved',
-                Specification: JSON.stringify(makeSpec('RevenueCard')),
-            }],
-        }));
-        const runViewB = vi.fn(async () => ({
-            Success: true,
-            Results: [{
-                ID: 'c2',
-                Name: 'RevenueCard',
-                Namespace: 'analytics',
-                Version: '2.0.0',
-                ApprovalStatus: 'Approved',
-                Specification: JSON.stringify(makeSpec('RevenueCard')),
-            }],
-        }));
-
-        vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation((p) =>
-            ({ RunView: p === providerA ? runViewA : runViewB }) as unknown as RunView,
-        );
+        const callsA: RunViewParams[] = [];
+        const callsB: RunViewParams[] = [];
+        const providerA = CreateFakeProvider({
+            currentUser: { ID: 'u1' },
+            runViewResults: (params: RunViewParams) => {
+                callsA.push(params);
+                return [{
+                    ID: 'c1',
+                    Name: 'RevenueCard',
+                    Namespace: 'analytics',
+                    Version: '1.0.0',
+                    ApprovalStatus: 'Approved',
+                    Specification: JSON.stringify(makeSpec('RevenueCard')),
+                }];
+            },
+        });
+        const providerB = CreateFakeProvider({
+            currentUser: { ID: 'u2' },
+            runViewResults: (params: RunViewParams) => {
+                callsB.push(params);
+                return [{
+                    ID: 'c2',
+                    Name: 'RevenueCard',
+                    Namespace: 'analytics',
+                    Version: '2.0.0',
+                    ApprovalStatus: 'Approved',
+                    Specification: JSON.stringify(makeSpec('RevenueCard')),
+                }];
+            },
+        });
 
         const service = new ComponentSpecCacheService();
 
@@ -76,44 +79,43 @@ describe('ComponentSpecCacheService (S1D-AC-3)', () => {
 
         expect(first.name).toBe('RevenueCard');
         expect(second.name).toBe('RevenueCard');
-        expect(runViewA).toHaveBeenCalledTimes(1);
-        expect((runViewA.mock.calls[0] as unknown as [RunViewParams])[0].ResultType).toBe('simple');
+        expect(callsA).toHaveLength(1);
+        expect(callsA[0].ResultType).toBe('simple');
 
         // Subsequent call hits memory cache
         await service.GetComponentSpec({ Name: 'RevenueCard', Namespace: 'analytics' }, providerA);
-        expect(runViewA).toHaveBeenCalledTimes(1);
+        expect(callsA).toHaveLength(1);
 
         // Separate provider maintains isolated cache
         await service.GetComponentSpec({ Name: 'RevenueCard', Namespace: 'analytics' }, providerB);
-        expect(runViewB).toHaveBeenCalledTimes(1);
+        expect(callsB).toHaveLength(1);
     });
 
     it('invalidates cached specs explicitly via Invalidate(name, namespace?) and on MJ: Components save events', async () => {
-        const provider = { CurrentUser: { ID: 'u1' } } as unknown as IMetadataProvider;
         let versionCounter = 1;
-
-        const runView = vi.fn(async (params: RunViewParams) => {
-            const isOther = String(params.ExtraFilter).includes('crm');
-            return {
-                Success: true,
-                Results: [{
+        const calls: RunViewParams[] = [];
+        const provider = CreateFakeProvider({
+            currentUser: { ID: 'u1' },
+            runViewResults: (params: RunViewParams) => {
+                calls.push(params);
+                const isOther = String(params.ExtraFilter).includes('crm');
+                return [{
                     ID: isOther ? 'c-crm' : 'c-sales',
                     Name: 'DealTile',
                     Namespace: isOther ? 'crm' : 'sales',
                     Version: `${versionCounter}.0.0`,
                     ApprovalStatus: 'Approved',
                     Specification: JSON.stringify({ ...makeSpec('DealTile'), version: `${versionCounter}.0.0` }),
-                }],
-            };
+                }];
+            },
         });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as unknown as RunView);
 
         const service = new ComponentSpecCacheService();
         const initialSales = await service.GetComponentSpec({ Name: 'DealTile', Namespace: 'sales' }, provider);
         const initialCrm = await service.GetComponentSpec({ Name: 'DealTile', Namespace: 'crm' }, provider);
         expect(initialSales.version).toBe('1.0.0');
         expect(initialCrm.version).toBe('1.0.0');
-        expect(runView).toHaveBeenCalledTimes(2);
+        expect(calls).toHaveLength(2);
 
         // Namespace-scoped invalidation removes only sales entry
         versionCounter = 2;
@@ -122,17 +124,25 @@ describe('ComponentSpecCacheService (S1D-AC-3)', () => {
         const stillCachedCrm = await service.GetComponentSpec({ Name: 'DealTile', Namespace: 'crm' }, provider);
         expect(reloadedSales.version).toBe('2.0.0');
         expect(stillCachedCrm.version).toBe('1.0.0');
-        expect(runView).toHaveBeenCalledTimes(3);
+        expect(calls).toHaveLength(3);
 
         // Save event on MJ: Components invalidates matching entries automatically
         versionCounter = 3;
+        const componentEntityInfo = new EntityInfo({
+            Name: 'MJ: Components',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { Name: 'Name', Type: 'nvarchar' },
+                { Name: 'Namespace', Type: 'nvarchar' },
+            ],
+        });
+        const savedEntity = new MJComponentEntity(componentEntityInfo);
+        savedEntity.Name = 'DealTile';
+        savedEntity.Namespace = 'crm';
+
         const saveEvent = new BaseEntityEvent();
         saveEvent.type = 'save';
-        saveEvent.baseEntity = {
-            EntityInfo: { Name: 'MJ: Components' },
-            Name: 'DealTile',
-            Namespace: 'crm',
-        } as unknown as BaseEntityEvent['baseEntity'];
+        saveEvent.baseEntity = savedEntity;
         MJGlobal.Instance.RaiseEvent({
             component: {},
             event: MJEventType.ComponentEvent,
@@ -142,19 +152,21 @@ describe('ComponentSpecCacheService (S1D-AC-3)', () => {
 
         const reloadedCrm = await service.GetComponentSpec({ Name: 'DealTile', Namespace: 'crm' }, provider);
         expect(reloadedCrm.version).toBe('3.0.0');
-        expect(runView).toHaveBeenCalledTimes(4);
+        expect(calls).toHaveLength(4);
     });
 
     it('batch-loads multiple cache misses in a single RunView call', async () => {
-        const provider = { CurrentUser: { ID: 'u1' } } as unknown as IMetadataProvider;
-        const runView = vi.fn(async () => ({
-            Success: true,
-            Results: [
-                { ID: '1', Name: 'WidgetOne', Namespace: 'ns', Version: '1.0.0', ApprovalStatus: 'Approved', Specification: JSON.stringify(makeSpec('WidgetOne')) },
-                { ID: '2', Name: 'WidgetTwo', Namespace: 'ns', Version: '1.0.0', ApprovalStatus: 'Approved', Specification: JSON.stringify(makeSpec('WidgetTwo')) },
-            ],
-        }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as unknown as RunView);
+        const calls: RunViewParams[] = [];
+        const provider = CreateFakeProvider({
+            currentUser: { ID: 'u1' },
+            runViewResults: (params: RunViewParams) => {
+                calls.push(params);
+                return [
+                    { ID: '1', Name: 'WidgetOne', Namespace: 'ns', Version: '1.0.0', ApprovalStatus: 'Approved', Specification: JSON.stringify(makeSpec('WidgetOne')) },
+                    { ID: '2', Name: 'WidgetTwo', Namespace: 'ns', Version: '1.0.0', ApprovalStatus: 'Approved', Specification: JSON.stringify(makeSpec('WidgetTwo')) },
+                ];
+            },
+        });
 
         const service = new ComponentSpecCacheService();
         const batch = await service.GetComponentRecordsBatch(
@@ -162,7 +174,7 @@ describe('ComponentSpecCacheService (S1D-AC-3)', () => {
             provider,
         );
 
-        expect(runView).toHaveBeenCalledTimes(1);
+        expect(calls).toHaveLength(1);
         expect(batch.size).toBe(2);
     });
 });
