@@ -8,6 +8,7 @@ import { MJGlobal } from '@memberjunction/global';
 import { BaseFormComponent, BaseFormPolicy, type FormChromeContext, type FormChromeGroup, type FormChromeSpec } from '@memberjunction/ng-base-forms';
 import { SharedService } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { MemberJunctionCoreEntityFormsModule } from '../custom-forms.module';
 import { LoadMJListFormComponentExtended, MJListFormComponentExtended, MJListFormPolicy } from './list-form.component';
 
@@ -45,20 +46,21 @@ async function makeListRecord(): Promise<MJListEntity> {
     return record;
 }
 
-const MOCK_PROVIDER = {
-    CurrentUser: { ID: 'user-1', Name: 'Ada Lovelace', Email: 'ada@example.com', UserRoles: [] },
-    Entities: [LIST_ENTITY_INFO],
-    EntityByName: (name: string) => (name === 'MJ: Lists' ? LIST_ENTITY_INFO : undefined),
-    EntityByID: (id: string) => (id === LIST_ENTITY_INFO.ID ? LIST_ENTITY_INFO : undefined),
-    GetRecordFavoriteStatus: vi.fn().mockResolvedValue(false),
-    SetRecordFavoriteStatus: vi.fn().mockResolvedValue(true),
-    GetRecordChanges: vi.fn().mockResolvedValue([]),
-    RunViews: vi.fn().mockResolvedValue([]),
-    Roles: [],
-    Authorizations: [],
-    Applications: [],
-    LocalMetadataStore: null,
-} as unknown as IMetadataProvider;
+const MOCK_PROVIDER: IMetadataProvider = Object.assign(
+    CreateFakeProvider({
+        currentUser: { ID: 'user-1', Name: 'Ada Lovelace', Email: 'ada@example.com', UserRoles: [] },
+        entities: [LIST_ENTITY_INFO],
+        roles: [],
+        entityByName: (name: string) => (name === 'MJ: Lists' ? LIST_ENTITY_INFO : undefined),
+    }),
+    {
+        Authorizations: [],
+        Applications: [],
+        GetRecordFavoriteStatus: vi.fn().mockResolvedValue(false),
+        SetRecordFavoriteStatus: vi.fn().mockResolvedValue(true),
+        GetRecordChanges: vi.fn().mockResolvedValue([]),
+    },
+);
 
 function makeGroup(Key: string, Title: string): FormChromeGroup {
     return {
@@ -146,9 +148,11 @@ describe('MJListFormComponentExtended API & DOM container', () => {
         });
         const form = TestBed.runInInjectionContext(() => new MJListFormComponentExtended());
         const activateSpy = vi.fn();
-        (form as unknown as { formContainer?: { OnChromeGroupActivate(k: string): void } }).formContainer = {
-            OnChromeGroupActivate: activateSpy,
-        };
+        Object.defineProperty(form, 'formContainer', {
+            value: { OnChromeGroupActivate: activateSpy },
+            configurable: true,
+            writable: true,
+        });
 
         form.SetActiveSection('items');
         expect(form.ActiveSection).toBe('items');

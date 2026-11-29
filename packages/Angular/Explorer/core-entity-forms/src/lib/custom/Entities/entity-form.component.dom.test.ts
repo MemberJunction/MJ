@@ -14,6 +14,7 @@ import {
     type FormChromeSpec,
 } from '@memberjunction/ng-base-forms';
 import { SharedService } from '@memberjunction/ng-shared';
+import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { MemberJunctionCoreEntityFormsModule } from '../custom-forms.module';
 import {
     LoadMJEntityFormComponentExtended,
@@ -59,20 +60,21 @@ const CHILD_ENTITY_INFO = new EntityInfo({
     ],
 });
 
-const MOCK_PROVIDER = {
-    CurrentUser: { ID: 'user-1', Name: 'Schema Admin', Email: 'admin@example.com', UserRoles: [] },
-    Entities: [PARENT_ENTITY_INFO, CHILD_ENTITY_INFO],
-    Roles: [{ ID: 'role-1', Name: 'Administrators' }],
-    Authorizations: [],
-    Applications: [],
-    EntityByName: (name: string) => [PARENT_ENTITY_INFO, CHILD_ENTITY_INFO].find((e) => e.Name === name),
-    EntityByID: (id: string) => [PARENT_ENTITY_INFO, CHILD_ENTITY_INFO].find((e) => e.ID === id),
-    GetRecordFavoriteStatus: vi.fn().mockResolvedValue(false),
-    SetRecordFavoriteStatus: vi.fn().mockResolvedValue(true),
-    GetRecordChanges: vi.fn().mockResolvedValue([]),
-    RunViews: vi.fn().mockResolvedValue([]),
-    LocalMetadataStore: null,
-} as unknown as IMetadataProvider;
+const MOCK_PROVIDER: IMetadataProvider = Object.assign(
+    CreateFakeProvider({
+        currentUser: { ID: 'user-1', Name: 'Schema Admin', Email: 'admin@example.com', UserRoles: [] },
+        entities: [PARENT_ENTITY_INFO, CHILD_ENTITY_INFO],
+        roles: [{ ID: 'role-1', Name: 'Administrators' }],
+        entityByName: (name: string) => [PARENT_ENTITY_INFO, CHILD_ENTITY_INFO].find((e) => e.Name === name),
+    }),
+    {
+        Authorizations: [],
+        Applications: [],
+        GetRecordFavoriteStatus: vi.fn().mockResolvedValue(false),
+        SetRecordFavoriteStatus: vi.fn().mockResolvedValue(true),
+        GetRecordChanges: vi.fn().mockResolvedValue([]),
+    },
+);
 
 async function makeEntityRecord(): Promise<MJEntityEntity> {
     const entityMeta = new EntityInfo({
@@ -229,9 +231,11 @@ describe('MJEntityFormComponentExtended width mode & DOM container', () => {
         });
         const form = TestBed.runInInjectionContext(() => new MJEntityFormComponentExtended());
         const activateSpy = vi.fn();
-        (form as unknown as { formContainer?: { OnChromeGroupActivate(k: string): void } }).formContainer = {
-            OnChromeGroupActivate: activateSpy,
-        };
+        Object.defineProperty(form, 'formContainer', {
+            value: { OnChromeGroupActivate: activateSpy },
+            configurable: true,
+            writable: true,
+        });
 
         form.SetActiveSection('data');
         expect(form.ActiveSection).toBe('data');
