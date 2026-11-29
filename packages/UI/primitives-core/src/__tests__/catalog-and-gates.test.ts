@@ -39,10 +39,23 @@ describe('Catalog generator and Gates G1, G2, G7', () => {
       'states',
       'variants',
     ]);
-    expect(catalog.components.map((c) => c.name)).toEqual(['row', 'surface']);
+    expect(catalog.components.map((c) => c.name)).toEqual([
+      'badge',
+      'card',
+      'icon',
+      'metric',
+      'row',
+      'stat-tile',
+      'surface',
+    ]);
     expect(FormatCatalogJson(catalog)).not.toMatch(/generatedAt|timestamp|createdAt/i);
     expect(GenerateAiDeclarations(catalog)).toContain('export interface MJSurfaceContract');
     expect(GenerateAiDeclarations(catalog)).toContain('export interface MJRowContract');
+    expect(GenerateAiDeclarations(catalog)).toContain('export interface MJBadgeContract');
+    expect(GenerateAiDeclarations(catalog)).toContain('export interface MJMetricContract');
+    expect(GenerateAiDeclarations(catalog)).toContain('export interface MJCardContract');
+    expect(GenerateAiDeclarations(catalog)).toContain('export interface MJStatTileContract');
+    expect(GenerateAiDeclarations(catalog)).toContain('export interface MJIconContract');
   });
 
   it('passes Gate G1 JSON Schema validation and rejects timestamp/malformed injections', () => {

@@ -67,10 +67,21 @@ export function WorkspaceOrgDirectorySpecComponent(
   props: ComponentSpecPrimitiveHostProps<WorkspaceOrgDirectoryData, WorkspaceDirectoryUserComponents>,
 ) {
   const { primitives, components, data, callbacks } = props;
-  const { Surface, SurfaceHeader, SurfaceBody, SurfaceFooter, Row, RowLeading, RowContent, RowTrailing, RovingGroup } =
-    primitives;
+  const {
+    Surface,
+    SurfaceHeader,
+    SurfaceBody,
+    SurfaceFooter,
+    Row,
+    RowLeading,
+    RowContent,
+    RowTrailing,
+    RovingGroup,
+    StatTile,
+  } = primitives;
   const RoleBadge = components.RoleBadge;
   const itemRole = data.ItemRole ?? 'option';
+  const activeCount = data.Memberships.filter((m) => !m.Disabled).length;
 
   return (
     <Surface Level={data.SurfaceLevel ?? 'elevated'} Elevation="sm" Padding="md">
@@ -82,6 +93,19 @@ export function WorkspaceOrgDirectorySpecComponent(
         <Surface Level="sunken" Interactive={true} Selected={true} Padding="sm">
           <span>Workspace Directory Summary (sunken well stays passive)</span>
         </Surface>
+        <StatTile
+          id="spec-active-members-tile"
+          Level="sunken"
+          Size="sm"
+          Label="Active Members"
+          Value={activeCount}
+          FormattedDelta="+1 this week"
+          Trend="up"
+          Tone="success"
+          BadgeText={data.Organization.Tier}
+          IconName="user"
+          SparklineValues={[1, 2, 2, activeCount]}
+        />
         <RovingGroup role={itemRole === 'option' ? 'listbox' : 'menu'} aria-label={data.Organization.Name}>
           {data.Memberships.map((member) => {
             const isSelected = data.SelectedMemberId === member.ID;

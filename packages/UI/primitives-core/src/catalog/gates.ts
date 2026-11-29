@@ -5,9 +5,19 @@
 import { Ajv } from 'ajv';
 import { generate as generateCss, parse as parseCss, walk as walkCss, type CssNode } from 'css-tree';
 import {
+  ComputeBadgeProps,
+  ComputeCardProps,
+  ComputeIconProps,
+  ComputeMetricProps,
   ComputeRowProps,
+  ComputeStatTileProps,
   ComputeSurfaceProps,
+  type BadgeInputProps,
+  type CardInputProps,
+  type IconInputProps,
+  type MetricInputProps,
   type RowInputProps,
+  type StatTileInputProps,
   type SurfaceInputProps,
 } from '../core/index.js';
 import {
@@ -16,6 +26,11 @@ import {
   GenerateAiDeclarations,
   type ComponentCatalogDocument,
 } from './generator.js';
+import {
+  BuildCrossPlatformTokensDocument,
+  FormatTokensJson,
+  GenerateCoreTokensTs,
+} from './token-generator.js';
 
 /** Result shape returned by each deterministic gate. */
 export interface GateCheckResult {
@@ -55,11 +70,15 @@ export function RunGateG1SchemaValidation(
 }
 
 /**
- * Gate G2: Ensures committed `components.json` and `ai-declarations.d.ts` match regenerated output byte-for-byte.
+ * Gate G2: Ensures committed `components.json`, `ai-declarations.d.ts`, `tokens.json`, and `src/core/tokens.ts`
+ * match deterministic generator output byte-for-byte.
  */
 export function RunGateG2RegenerateDiff(params: {
   CommittedCatalogJson: string;
   CommittedAiDeclarations?: string;
+  TokensCss?: string;
+  CommittedTokensJson?: string;
+  CommittedCoreTokensTs?: string;
 }): GateCheckResult {
   const expectedCatalog = FormatCatalogJson(BuildComponentCatalog());
   const expectedAi = GenerateAiDeclarations(BuildComponentCatalog());
@@ -74,14 +93,23 @@ export function RunGateG2RegenerateDiff(params: {
   ) {
     violations.push('catalog/ai-declarations.d.ts differs from deterministic generator output');
   }
+  if (params.TokensCss !== undefined) {
+    const tokenDoc = BuildCrossPlatformTokensDocument(params.TokensCss);
+    if (params.CommittedTokensJson !== undefined && params.CommittedTokensJson !== FormatTokensJson(tokenDoc)) {
+      violations.push('catalog/tokens.json differs from deterministic token generator output');
+    }
+    if (params.CommittedCoreTokensTs !== undefined && params.CommittedCoreTokensTs !== GenerateCoreTokensTs(tokenDoc)) {
+      violations.push('src/core/tokens.ts differs from deterministic token generator output');
+    }
+  }
 
   return {
     GateId: 'G2',
     Passed: violations.length === 0,
     Summary:
       violations.length === 0
-        ? 'Regenerated catalog and AI declarations match committed artifacts byte-for-byte.'
-        : 'Committed catalog artifacts are out of sync with core descriptors.',
+        ? 'Regenerated catalog, AI declarations, and cross-platform tokens match committed artifacts byte-for-byte.'
+        : 'Committed catalog or token artifacts are out of sync with core descriptors.',
     Violations: violations,
   };
 }
@@ -110,6 +138,26 @@ function serializeRowOutput(input: RowInputProps): string {
     AriaPressed: out.AriaPressed,
     AriaDisabled: out.AriaDisabled,
   });
+}
+
+function serializeBadgeOutput(input: BadgeInputProps): string {
+  return JSON.stringify(ComputeBadgeProps(input));
+}
+
+function serializeMetricOutput(input: MetricInputProps): string {
+  return JSON.stringify(ComputeMetricProps(input));
+}
+
+function serializeCardOutput(input: CardInputProps): string {
+  return JSON.stringify(ComputeCardProps(input));
+}
+
+function serializeStatTileOutput(input: StatTileInputProps): string {
+  return JSON.stringify(ComputeStatTileProps(input));
+}
+
+function serializeIconOutput(input: IconInputProps): string {
+  return JSON.stringify(ComputeIconProps(input));
 }
 
 /**
@@ -173,13 +221,116 @@ export function RunGateG4InputSensitivity(): GateCheckResult {
     ],
   });
 
-  const violations = [...surfaceInert, ...rowInert].map((label) => `Inert prop detected: ${label}`);
+  const badgeInert = CheckInputSensitivityMatrix<BadgeInputProps>({
+    Baseline: {},
+    Evaluate: serializeBadgeOutput,
+    Probes: [
+      { Label: 'Badge.Tone=success', Input: { Tone: 'success' } },
+      { Label: 'Badge.Variant=solid', Input: { Variant: 'solid' } },
+      { Label: 'Badge.Size=md', Input: { Size: 'md' } },
+      { Label: 'Badge.Dot=true', Input: { Dot: true } },
+      { Label: 'Badge.Icon=check', Input: { Icon: 'check' } },
+      { Label: 'Badge.Pill=true', Input: { Pill: true } },
+      { Label: 'Badge.Interactive=true', Input: { Interactive: true } },
+      { Label: 'Badge.VisualRole=status-pill', Input: { VisualRole: 'status-pill' } },
+      { Label: 'Badge.AriaLabel=Live', Input: { AriaLabel: 'Live' } },
+    ],
+  });
+
+  const metricInert = CheckInputSensitivityMatrix<MetricInputProps>({
+    Baseline: {},
+    Evaluate: serializeMetricOutput,
+    Probes: [
+      { Label: 'Metric.Label=Revenue', Input: { Label: 'Revenue' } },
+      { Label: 'Metric.Value=42', Input: { Value: 42 } },
+      { Label: 'Metric.FormattedDelta=+12%', Input: { FormattedDelta: '+12%' } },
+      { Label: 'Metric.Trend=up', Input: { Trend: 'up' } },
+      { Label: 'Metric.Unit=USD', Input: { Unit: 'USD' } },
+      { Label: 'Metric.Size=lg', Input: { Size: 'lg' } },
+      { Label: 'Metric.Density=xs', Input: { Density: 'xs' } },
+      { Label: 'Metric.Tone=success', Input: { Tone: 'success' } },
+      { Label: 'Metric.VisualRole=kpi', Input: { VisualRole: 'kpi' } },
+      { Label: 'Metric.AriaLabel=Custom', Input: { AriaLabel: 'Custom' } },
+    ],
+  });
+
+  const cardInert = CheckInputSensitivityMatrix<CardInputProps>({
+    Baseline: {},
+    Evaluate: serializeCardOutput,
+    Probes: [
+      { Label: 'Card.Level=sunken', Input: { Level: 'sunken' } },
+      { Label: 'Card.Elevation=lg', Input: { Elevation: 'lg' } },
+      { Label: 'Card.Interactive=true', Input: { Interactive: true } },
+      { Label: 'Card.Selected=true', Input: { Selected: true } },
+      { Label: 'Card.Hovered=true', Input: { Hovered: true } },
+      { Label: 'Card.Disabled=true', Input: { Disabled: true } },
+      { Label: 'Card.Padding=lg', Input: { Padding: 'lg' } },
+      { Label: 'Card.Gap=xs', Input: { Gap: 'xs' } },
+      { Label: 'Card.Radius=pill', Input: { Radius: 'pill' } },
+      { Label: 'Card.Tone=info', Input: { Tone: 'info' } },
+      { Label: 'Card.VisualRole=summary', Input: { VisualRole: 'summary' } },
+      { Label: 'Card.AriaLabel=Details', Input: { AriaLabel: 'Details' } },
+    ],
+  });
+
+  const statTileInert = CheckInputSensitivityMatrix<StatTileInputProps>({
+    Baseline: {},
+    Evaluate: serializeStatTileOutput,
+    Probes: [
+      { Label: 'StatTile.Level=sunken', Input: { Level: 'sunken' } },
+      { Label: 'StatTile.Elevation=lg', Input: { Elevation: 'lg' } },
+      { Label: 'StatTile.Interactive=true', Input: { Interactive: true } },
+      { Label: 'StatTile.Selected=true', Input: { Selected: true } },
+      { Label: 'StatTile.Hovered=true', Input: { Hovered: true } },
+      { Label: 'StatTile.Disabled=true', Input: { Disabled: true } },
+      { Label: 'StatTile.Size=xs', Input: { Size: 'xs' } },
+      { Label: 'StatTile.Tone=success', Input: { Tone: 'success' } },
+      { Label: 'StatTile.VisualRole=kpi-tile', Input: { VisualRole: 'kpi-tile' } },
+      { Label: 'StatTile.AriaLabel=Custom', Input: { AriaLabel: 'Custom' } },
+      { Label: 'StatTile.Label=Active', Input: { Label: 'Active' } },
+      { Label: 'StatTile.Value=99', Input: { Value: 99 } },
+      { Label: 'StatTile.FormattedDelta=+5%', Input: { FormattedDelta: '+5%' } },
+      { Label: 'StatTile.Trend=down', Input: { Trend: 'down' } },
+      { Label: 'StatTile.Unit=ms', Input: { Unit: 'ms' } },
+      { Label: 'StatTile.BadgeText=Live', Input: { BadgeText: 'Live' } },
+      { Label: 'StatTile.BadgeTone=warning', Input: { BadgeText: 'Live', BadgeTone: 'warning' } },
+      { Label: 'StatTile.BadgeVariant=solid', Input: { BadgeText: 'Live', BadgeVariant: 'solid' } },
+      { Label: 'StatTile.IconName=activity', Input: { IconName: 'activity' } },
+      { Label: 'StatTile.IconTone=info', Input: { IconName: 'activity', IconTone: 'info' } },
+      { Label: 'StatTile.HasSparkline=true', Input: { HasSparkline: true } },
+      { Label: 'StatTile.SparklineValues=[1,2,3]', Input: { SparklineValues: [1, 2, 3] } },
+    ],
+  });
+
+  const iconInert = CheckInputSensitivityMatrix<IconInputProps>({
+    Baseline: {},
+    Evaluate: serializeIconOutput,
+    Probes: [
+      { Label: 'Icon.Name=check', Input: { Name: 'check' } },
+      { Label: 'Icon.Size=xl', Input: { Size: 'xl' } },
+      { Label: 'Icon.Tone=error', Input: { Tone: 'error' } },
+      { Label: 'Icon.Decorative=false', Input: { Decorative: false } },
+      { Label: 'Icon.AriaLabel=Success', Input: { AriaLabel: 'Success' } },
+      { Label: 'Icon.VisualRole=status-icon', Input: { VisualRole: 'status-icon' } },
+    ],
+  });
+
+  const violations = [
+    ...surfaceInert,
+    ...rowInert,
+    ...badgeInert,
+    ...metricInert,
+    ...cardInert,
+    ...statTileInert,
+    ...iconInert,
+  ].map((label) => `Inert prop detected: ${label}`);
+  const totalProbes = 24 + 9 + 10 + 12 + 22 + 6;
   return {
     GateId: 'G4',
     Passed: violations.length === 0,
     Summary:
       violations.length === 0
-        ? 'All 24 single-input surface and row axis probes produced distinct observable output.'
+        ? `All ${totalProbes} single-input axis probes across 7 primitives produced distinct observable output.`
         : `${violations.length} inert prop(s) detected.`,
     Violations: violations,
   };
@@ -206,12 +357,20 @@ function collectAstFindings(params: {
   allowedTokens: ReadonlySet<string>;
   grammarRegex: RegExp;
   enforceNoOrphanClasses: boolean;
-}): { violations: string[]; sawAppRegionNoDrag: boolean; sawCoarsePointer: boolean; declaredControlHeights: Set<string>; layersSeen: Set<string> } {
+}): {
+  violations: string[];
+  sawAppRegionNoDrag: boolean;
+  sawCoarsePointer: boolean;
+  declaredControlHeights: Set<string>;
+  layersSeen: Set<string>;
+  seenBaseClasses: Set<string>;
+} {
   const violations: string[] = [];
   let sawAppRegionNoDrag = false;
   let sawCoarsePointer = false;
   const declaredControlHeights = new Set<string>();
   const layersSeen = new Set<string>();
+  const seenBaseClasses = new Set<string>();
 
   const ast = parseCss(params.cssText, {
     onParseError(err) {
@@ -235,9 +394,12 @@ function collectAstFindings(params: {
       }
     }
 
-    if (node.type === 'ClassSelector' && params.enforceNoOrphanClasses) {
-      if ((node.name.startsWith('mj-') || node.name.startsWith('is-')) && !params.allowedClasses.has(node.name)) {
-        violations.push(`${params.fileLabel}: orphan CSS class '.${node.name}' not declared in catalog`);
+    if (node.type === 'ClassSelector') {
+      seenBaseClasses.add(node.name);
+      if (params.enforceNoOrphanClasses) {
+        if ((node.name.startsWith('mj-') || node.name.startsWith('is-')) && !params.allowedClasses.has(node.name)) {
+          violations.push(`${params.fileLabel}: orphan CSS class '.${node.name}' not declared in catalog`);
+        }
       }
     }
 
@@ -267,7 +429,7 @@ function collectAstFindings(params: {
     }
   });
 
-  return { violations, sawAppRegionNoDrag, sawCoarsePointer, declaredControlHeights, layersSeen };
+  return { violations, sawAppRegionNoDrag, sawCoarsePointer, declaredControlHeights, layersSeen, seenBaseClasses };
 }
 
 function validatePublicTokenName(
@@ -334,6 +496,11 @@ export function RunGateG5CssParser(params: {
   for (const step of ['xs', 'sm', 'md', 'lg']) {
     if (!tokensResult.declaredControlHeights.has(`--mj-control-height-${step}`)) {
       violations.push(`styles/tokens.css: missing --mj-control-height-${step}`);
+    }
+  }
+  for (const comp of catalog.components) {
+    if (!primitivesResult.seenBaseClasses.has(comp.baseCssClass)) {
+      violations.push(`styles/primitives.css: missing base class '.${comp.baseCssClass}' for component '${comp.name}'`);
     }
   }
 

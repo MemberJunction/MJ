@@ -2,15 +2,24 @@ import { Text } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  MJBadge,
+  MJCard,
+  MJCardBody,
+  MJCardFooter,
+  MJCardHeader,
+  MJIcon,
+  MJMetric,
   MJRow,
   MJRowContent,
   MJRowLeading,
   MJRowTrailing,
+  MJStatTile,
   MJSurface,
   MJSurfaceBody,
   MJSurfaceFooter,
   MJSurfaceHeader,
   ResolveNativeRowStyle,
+  ResolveNativeStatTileStyle,
 } from '../react-native/index.js';
 import { WORKSPACE_PARITY_FIXTURE } from './fixtures/workspace-fixture.js';
 
@@ -106,5 +115,48 @@ describe('React Native tracer binding (DOM-free)', () => {
     const xsCoarse = ResolveNativeRowStyle({ Density: 'xs', CoarsePointer: true });
     expect(xsDesktop.minHeight).toBe(28);
     expect(xsCoarse.minHeight).toBe(44);
+  });
+
+  it('renders Wave 1 primitives MJBadge, MJMetric, MJCard, MJStatTile, and MJIcon cleanly without DOM', () => {
+    const onTilePress = vi.fn();
+    const onBadgePress = vi.fn();
+
+    render(
+      <MJCard testID="rn-card" Interactive={true} Selected={true} AriaLabel="KPI Summary Card">
+        <MJCardHeader testID="rn-card-header">
+          <MJIcon testID="rn-icon" Name="activity" Size="lg" Tone="info" AriaLabel="Activity" />
+          <MJBadge testID="rn-badge" Tone="success" Variant="solid" Pill={true} Interactive={true} OnActivated={onBadgePress}>
+            Live
+          </MJBadge>
+        </MJCardHeader>
+        <MJCardBody testID="rn-card-body">
+          <MJMetric testID="rn-metric" Label="Throughput" Value={980} Unit="req/s" FormattedDelta="+12%" Trend="up" Density="xs" />
+          <MJStatTile
+            testID="rn-stat-tile"
+            Interactive={true}
+            Size="xs"
+            CoarsePointer={true}
+            Label="Errors"
+            Value={0}
+            BadgeText="Healthy"
+            Tone="success"
+            OnAfterActivate={onTilePress}
+          />
+        </MJCardBody>
+        <MJCardFooter testID="rn-card-footer">
+          <Text>Updated just now</Text>
+        </MJCardFooter>
+      </MJCard>,
+    );
+
+    expect(screen.getByTestId('rn-icon').props.accessibilityRole).toBe('image');
+    expect(screen.getByTestId('rn-icon').props.accessibilityLabel).toBe('Activity');
+    fireEvent.press(screen.getByTestId('rn-badge'));
+    expect(onBadgePress).toHaveBeenCalledTimes(1);
+    fireEvent.press(screen.getByTestId('rn-stat-tile'));
+    expect(onTilePress).toHaveBeenCalledTimes(1);
+
+    expect(ResolveNativeStatTileStyle({ Size: 'xs', CoarsePointer: false }).minHeight).toBe(28);
+    expect(ResolveNativeStatTileStyle({ Size: 'xs', CoarsePointer: true }).minHeight).toBe(44);
   });
 });

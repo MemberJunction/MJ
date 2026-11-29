@@ -6,6 +6,11 @@ import { EnsurePrimitiveStylesheet, ResolveDocument, type StructuralDocument } f
 
 export { Surface, type SurfaceProps } from './surface.js';
 export { Row, RovingGroup, type RowProps, type RovingGroupProps } from './row.js';
+export { Icon, type IconProps } from './icon.js';
+export { Badge, type BadgeProps } from './badge.js';
+export { Metric, type MetricProps } from './metric.js';
+export { Card, type CardProps } from './card.js';
+export { StatTile, type StatTileProps } from './stat-tile.js';
 export {
   SurfaceHeader,
   SurfaceBody,
@@ -13,6 +18,9 @@ export {
   RowLeading,
   RowContent,
   RowTrailing,
+  CardHeader,
+  CardBody,
+  CardFooter,
   type PrimitivePartProps,
 } from './parts.js';
 

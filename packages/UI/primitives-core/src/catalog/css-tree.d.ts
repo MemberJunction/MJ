@@ -62,17 +62,31 @@ declare module 'css-tree' {
     value: CssNode;
   }
 
+  export interface CssBlockNode {
+    type: 'Block';
+    children: Iterable<CssNode>;
+  }
+
+  export interface CssRuleNode {
+    type: 'Rule';
+    prelude: CssNode;
+    block: CssBlockNode;
+  }
+
+  export interface CssStyleSheetNode {
+    type: 'StyleSheet';
+    children: Iterable<CssNode>;
+  }
+
   export interface CssAtruleNode {
     type: 'Atrule';
     name: string;
     prelude: CssNode | null;
+    block?: CssBlockNode | null;
   }
 
   export interface CssGenericNode {
     type:
-      | 'StyleSheet'
-      | 'Rule'
-      | 'Block'
       | 'Value'
       | 'SelectorList'
       | 'Selector'
@@ -104,6 +118,9 @@ declare module 'css-tree' {
     | CssMediaFeatureNode
     | CssClassSelectorNode
     | CssDeclarationNode
+    | CssBlockNode
+    | CssRuleNode
+    | CssStyleSheetNode
     | CssAtruleNode
     | CssGenericNode;
 
