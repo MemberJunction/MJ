@@ -53,6 +53,15 @@
             Add Part
           </button>
         }
+        @if (IsCardGridMode && HasActiveCardGridOverrides) {
+          <button
+            class="toolbar-button"
+            (click)="ResetToDefault()"
+            title="Restore base Card Grid layout">
+            <i class="fa-solid fa-rotate-left"></i>
+            Reset Layout
+          </button>
+        }
         @if (showEditButton) {
           <button
             class="toolbar-button"
@@ -81,10 +90,62 @@
     </div>
   }
 
-  <!-- Layout Container -->
-  <div class="layout-container" #layoutContainer>
+  <!-- Golden Layout Container (default layout mode) -->
+  <div class="layout-container" [class.hidden-layout]="IsCardGridMode" #layoutContainer>
     <!-- Golden Layout will render panels here -->
   </div>
+
+  <!-- Card Grid Container (opt-in Card Grid layout mode) -->
+  @if (IsCardGridMode && ResolvedCardGrid) {
+    <div class="card-grid-container"
+         [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
+         [style.gap.px]="ResolvedCardGrid.GapPx">
+      @for (placement of ResolvedCardGrid.Placements; track placement.placementId) {
+        <div class="card-grid-item"
+             [class.card-grid-item--locked]="placement.locked"
+             [attr.data-placement-id]="placement.placementId"
+             [style.grid-column]="'span ' + placement.colSpan"
+             [style.grid-row]="'span ' + placement.rowSpan">
+          @if (config?.settings?.showHeaders !== false) {
+            <div class="card-grid-item__header">
+              <div class="card-grid-item__title">
+                @if (placement.icon) {
+                  <i [class]="placement.icon"></i>
+                }
+                <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}</span>
+              </div>
+              <div class="card-grid-item__meta">
+                @if (placement.locked) {
+                  <span class="card-grid-item__lock" title="Locked placement">
+                    <i class="fa-solid fa-lock"></i>
+                  </span>
+                }
+                @if (IsEditing && !placement.locked) {
+                  <button
+                    type="button"
+                    class="card-grid-action-btn"
+                    title="Edit widget"
+                    (click)="OnConfigureCardGridPlacement(placement.placementId)">
+                    <i class="fa-solid fa-sliders"></i>
+                  </button>
+                  <button
+                    type="button"
+                    class="card-grid-action-btn"
+                    title="Remove widget"
+                    (click)="OnRemoveCardGridPlacement(placement.placementId)">
+                    <i class="fa-solid fa-trash"></i>
+                  </button>
+                }
+              </div>
+            </div>
+          }
+          <div class="card-grid-item__body">
+            <ng-container #cardGridSlot></ng-container>
+          </div>
+        </div>
+      }
+    </div>
+  }
 
   <!-- Empty State: Add part shows in edit mode, and in view mode to a user who can edit -->
   @if (!HasPanels && !isLoading) {
