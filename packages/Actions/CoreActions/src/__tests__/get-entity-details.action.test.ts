@@ -178,8 +178,10 @@ function populatedExplanation(conceptLabel: string): CanonEntityExplanation {
     };
 }
 
+type EntityDetailsTestParamValue = string | number | string[] | null;
+
 function makeParams(
-    entries: Array<{ Name: string; Value: unknown }>,
+    entries: Array<{ Name: string; Value: EntityDetailsTestParamValue }>,
     provider: IMetadataProvider,
 ): RunActionParams {
     const runParams = new RunActionParams();

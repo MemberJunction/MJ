@@ -1393,7 +1393,7 @@ function resolveRequestedGraphScope(
     return { Explicit: true, Names: names };
 }
 
-function conceptStatusPriority(status: unknown): number {
+function conceptStatusPriority(status: MJGraphConceptEntity['Status'] | undefined): number {
     return status === 'Approved' ? 0 : 1;
 }
 

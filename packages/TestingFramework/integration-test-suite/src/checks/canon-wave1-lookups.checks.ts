@@ -40,7 +40,7 @@ interface SqlExecProvider {
     ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
-type CleanupFn = () => Promise<unknown>;
+type CleanupFn = () => Promise<void>;
 
 async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
     const errors: string[] = [];
@@ -300,9 +300,16 @@ async function createThrowawayUser(ctx: IntegrationCheckContext, suffix: string,
     });
 }
 
+type CoreActionTestParamValue =
+    | string
+    | number
+    | boolean
+    | string[]
+    | { EntityName: string; RecordID: string };
+
 async function runCoreAction(
     actionName: string,
-    paramsList: Array<{ Name: string; Value: unknown }>,
+    paramsList: Array<{ Name: string; Value: CoreActionTestParamValue }>,
     user: UserInfo,
     provider: IMetadataProvider,
 ): Promise<ActionResult> {
