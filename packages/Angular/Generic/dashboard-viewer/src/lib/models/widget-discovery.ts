@@ -1,6 +1,6 @@
-import type { IMetadataProvider } from '@memberjunction/core';
+import { Metadata, RunView, type IMetadataProvider } from '@memberjunction/core';
 import { MJComponentEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, OrdinalCompare } from '@memberjunction/global';
 import {
     ComponentProperty,
     ComponentSpec,
@@ -11,6 +11,7 @@ import {
     WidgetSizeClass,
     WidgetSurface,
 } from '@memberjunction/interactive-component-types';
+import { BaseDashboardPart } from '../parts/base-dashboard-part';
 
 /**
  * Storage prefix matching `@memberjunction/react-runtime`'s user state root key
@@ -50,6 +51,8 @@ export interface WidgetDiscoveryMetadata {
     Icon?: string;
     /** Execution/packaging mode (`runtime-spec` vs `compiled-angular` under P13). */
     Kind: 'runtime-spec' | 'compiled-angular';
+    /** Source language for runtime specs (`'jsx'` or `'tsx'`). */
+    Language?: 'jsx' | 'tsx';
     /** Registered `BaseDashboardPart` ClassFactory key when `Kind === 'compiled-angular'`. */
     CompiledWidgetClassName?: string;
     /** Host surfaces supported by this widget. */
@@ -87,6 +90,7 @@ export interface BuildSpecDiscoveryOptions {
     DefaultRowSpan?: number;
     ApprovalStatus?: MJComponentEntity['ApprovalStatus'];
     SettingsSchema?: WidgetSettingsSchema;
+    Language?: 'jsx' | 'tsx';
 }
 
 /**
@@ -98,6 +102,7 @@ export function BuildWidgetDiscoveryFromSpec(
 ): WidgetDiscoveryMetadata {
     const cleanNamespace = spec.namespace?.trim() || null;
     const widgetId = cleanNamespace ? `${cleanNamespace}/${spec.name}` : spec.name;
+    const language: 'jsx' | 'tsx' = options.Language ?? (spec.language === 'tsx' ? 'tsx' : 'jsx');
     return {
         WidgetId: widgetId,
         Name: spec.name,
@@ -107,6 +112,7 @@ export function BuildWidgetDiscoveryFromSpec(
         Description: spec.description,
         Icon: options.Icon ?? 'fa-solid fa-cubes',
         Kind: 'runtime-spec',
+        Language: language,
         SupportedSurfaces: options.SupportedSurfaces ?? ['dashboard', 'home'],
         DefaultSizeClass: options.DefaultSizeClass ?? 'md',
         DefaultColSpan: options.DefaultColSpan ?? 4,
@@ -196,6 +202,203 @@ export function DiscoverCompiledWidgets(baseClass: WidgetBaseClassConstructor): 
     }
 
     return results;
+}
+
+/**
+ * Projected row shape loaded by {@link DiscoverPluggableWidgets} via `RunView` (`ResultType: 'simple'`).
+ */
+interface DiscoverableWidgetComponentRow {
+    ID?: string;
+    Name: string;
+    Namespace?: string | null;
+    Version?: string | null;
+    VersionSequence?: number;
+    Title?: string | null;
+    Description?: string | null;
+    Type?: MJComponentEntity['Type'] | null;
+    Status?: MJComponentEntity['Status'] | null;
+    ApprovalStatus?: MJComponentEntity['ApprovalStatus'] | null;
+    Specification?: string | null;
+}
+
+const DISCOVERABLE_WIDGET_COMPONENT_FIELDS: string[] = [
+    'ID',
+    'Name',
+    'Namespace',
+    'Version',
+    'VersionSequence',
+    'Title',
+    'Description',
+    'Type',
+    'Status',
+    'ApprovalStatus',
+    'Specification',
+];
+
+/**
+ * Options for {@link DiscoverPluggableWidgets}.
+ */
+export interface DiscoverPluggableWidgetsOptions {
+    /** Base class registered in `MJGlobal.Instance.ClassFactory` (defaults to {@link BaseDashboardPart}). */
+    BaseClass?: WidgetBaseClassConstructor;
+}
+
+/**
+ * Discovers all pluggable widgets available for `surface`, combining:
+ * 1. Compiled Angular widgets registered in `MJGlobal.Instance.ClassFactory` under `BaseDashboardPart`
+ *    whose `WidgetDiscoveryMetadata.SupportedSurfaces` includes `surface`.
+ * 2. Runtime `MJ: Components` specs with `Status = 'Published' AND ApprovalStatus = 'Approved' AND Type = 'Widget'`
+ *    loaded via a single batched `RunView` (`ResultType: 'simple'`) and converted via {@link BuildWidgetDiscoveryFromSpec}.
+ *
+ * Returns a deterministically sorted, deduplicated list (latest `VersionSequence` kept for duplicate widget IDs).
+ */
+export async function DiscoverPluggableWidgets(
+    provider?: IMetadataProvider | null,
+    surface: WidgetSurface = 'dashboard',
+    options: DiscoverPluggableWidgetsOptions = {},
+): Promise<WidgetDiscoveryMetadata[]> {
+    const compiled = DiscoverCompiledWidgets(options.BaseClass ?? BaseDashboardPart)
+        .filter(widget => widget.SupportedSurfaces.includes(surface));
+
+    const runtime = await loadPublishedApprovedRuntimeWidgets(provider, surface);
+    return deduplicateAndSortWidgets([...compiled, ...runtime]);
+}
+
+async function loadPublishedApprovedRuntimeWidgets(
+    provider: IMetadataProvider | null | undefined,
+    surface: WidgetSurface,
+): Promise<WidgetDiscoveryMetadata[]> {
+    const md = provider ?? Metadata.Provider;
+    if (!md) {
+        return [];
+    }
+
+    try {
+        const rv = RunView.FromMetadataProvider(md);
+        const result = await rv.RunView<DiscoverableWidgetComponentRow>({
+            EntityName: 'MJ: Components',
+            Fields: DISCOVERABLE_WIDGET_COMPONENT_FIELDS,
+            ExtraFilter: "Status = 'Published' AND ApprovalStatus = 'Approved' AND Type = 'Widget'",
+            OrderBy: 'Name ASC, VersionSequence DESC',
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        }, md.CurrentUser);
+
+        if (!result.Success || !Array.isArray(result.Results)) {
+            return [];
+        }
+
+        const widgets: WidgetDiscoveryMetadata[] = [];
+        for (const row of result.Results) {
+            const metadata = convertComponentRowToDiscovery(row);
+            if (metadata && metadata.SupportedSurfaces.includes(surface)) {
+                widgets.push(metadata);
+            }
+        }
+        return widgets;
+    } catch {
+        return [];
+    }
+}
+
+function convertComponentRowToDiscovery(row: DiscoverableWidgetComponentRow): WidgetDiscoveryMetadata | null {
+    const rowName = row.Name?.trim();
+    if (!rowName) return null;
+
+    const parsedSpec = parseComponentSpecFromRow(row);
+    if (!parsedSpec) return null;
+
+    return BuildWidgetDiscoveryFromSpec(parsedSpec, {
+        ApprovalStatus: row.ApprovalStatus ?? 'Approved',
+        Language: parsedSpec.language === 'tsx' ? 'tsx' : 'jsx',
+    });
+}
+
+function parseComponentSpecFromRow(row: DiscoverableWidgetComponentRow): ComponentSpec | null {
+    const rawSpec = row.Specification?.trim();
+    if (!rawSpec) {
+        return null;
+    }
+    try {
+        const parsed: JsonObject | string | number | boolean | null = JSON.parse(rawSpec);
+        if (!IsJsonObject(parsed)) {
+            return null;
+        }
+        const name = readOptionalString(parsed, 'name') ?? row.Name.trim();
+        if (!name) return null;
+
+        const namespace = readOptionalString(parsed, 'namespace') ?? (row.Namespace?.trim() || undefined);
+        const version = readOptionalString(parsed, 'version') ?? (row.Version?.trim() || undefined);
+        const title = readOptionalString(parsed, 'title') ?? (row.Title?.trim() || name);
+        const description = readOptionalString(parsed, 'description') ?? (row.Description?.trim() || '');
+        const rawLanguage = readOptionalString(parsed, 'language');
+        const language: 'jsx' | 'tsx' | undefined = rawLanguage === 'tsx' ? 'tsx' : (rawLanguage === 'jsx' ? 'jsx' : undefined);
+        const properties = extractSpecProperties(parsed['properties']);
+
+        return {
+            name,
+            namespace,
+            version,
+            title,
+            description,
+            language,
+            location: readOptionalString(parsed, 'location') === 'registry' ? 'registry' : 'embedded',
+            type: readOptionalString(parsed, 'type') ?? 'widget',
+            code: readOptionalString(parsed, 'code') ?? '',
+            functionalRequirements: readOptionalString(parsed, 'functionalRequirements') ?? '',
+            technicalDesign: readOptionalString(parsed, 'technicalDesign') ?? '',
+            exampleUsage: readOptionalString(parsed, 'exampleUsage') ?? '',
+            ...(properties ? { properties } : {}),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function readOptionalString(obj: JsonObject, key: string): string | null {
+    const value = obj[key];
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+}
+
+function extractSpecProperties(rawProps: unknown): ComponentProperty[] | undefined {
+    if (!Array.isArray(rawProps)) return undefined;
+    const props: ComponentProperty[] = [];
+    for (const item of rawProps) {
+        if (!IsJsonObject(item)) continue;
+        const propName = readOptionalString(item, 'name');
+        const propType = readOptionalString(item, 'type');
+        if (!propName || !propType) continue;
+        props.push({
+            name: propName,
+            type: propType,
+            description: readOptionalString(item, 'description') ?? '',
+            required: item['required'] === true,
+            ...(item['defaultValue'] !== undefined ? { defaultValue: item['defaultValue'] } : {}),
+        });
+    }
+    return props;
+}
+
+function deduplicateAndSortWidgets(widgets: readonly WidgetDiscoveryMetadata[]): WidgetDiscoveryMetadata[] {
+    const seen = new Set<string>();
+    const deduped: WidgetDiscoveryMetadata[] = [];
+
+    for (const widget of widgets) {
+        const key = `${widget.Kind}:${widget.WidgetId.trim().toLowerCase()}`;
+        if (!widget.WidgetId.trim() || seen.has(key)) {
+            continue;
+        }
+        seen.add(key);
+        deduped.push(widget);
+    }
+
+    deduped.sort((a, b) =>
+        OrdinalCompare(a.Title.toLowerCase(), b.Title.toLowerCase())
+        || OrdinalCompare(a.WidgetId.toLowerCase(), b.WidgetId.toLowerCase()),
+    );
+    return deduped;
 }
 
 /**

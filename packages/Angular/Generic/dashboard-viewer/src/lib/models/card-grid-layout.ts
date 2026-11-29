@@ -130,10 +130,55 @@ export interface CardGridUserPlacementOverride {
 }
 
 /**
- * Flat collection of per-placement user overrides keyed by `placementId`.
+ * Flat collection of per-placement user overrides keyed by `placementId`, plus optional
+ * user-added unlocked widget placements.
  */
 export interface CardGridUserOverrides {
     placements: Record<string, CardGridUserPlacementOverride>;
+    /** Optional user-added widget placements appended onto the winning base layout (always unlocked). */
+    addedPlacements?: CardGridPlacement[]; // case-violation-ok-legacy-back-compat: matches CardGridUserOverrides.placements JSON schema
+}
+
+/**
+ * Options passed to {@link AddCardGridUserWidget}.
+ */
+export interface AddCardGridUserWidgetOptions {
+    /** Explicit placement identifier; generated deterministically when omitted. */
+    PlacementId?: string;
+    /** Optional display title overriding `widgetMetadata.Title`. */
+    Title?: string;
+    /** Optional Font Awesome icon class overriding `widgetMetadata.Icon`. */
+    Icon?: string;
+    /** Optional column span (clamped to `[1..columns]`). */
+    ColSpan?: number;
+    /** Optional row span (`>= 1`). */
+    RowSpan?: number;
+    /** Optional explicit display order (defaults to appending after existing placements). */
+    Order?: number;
+    /** Optional placement configuration (props, inputMappings, settings). */
+    Config?: CardGridPlacementConfig;
+    /** Optional target surface (defaults to `config?.surface ?? 'dashboard'`). */
+    Surface?: WidgetSurface;
+    /** Optional user role IDs used to resolve the winning base layer for grid bounds and ID checks. */
+    UserRoleIds?: readonly string[];
+}
+
+/**
+ * Result of {@link AddCardGridUserWidget}.
+ */
+export interface AddCardGridUserWidgetResult {
+    Overrides: CardGridUserOverrides;
+    Placement: CardGridPlacement | null;
+    Applied: boolean;
+    Reason?: string;
+}
+
+/**
+ * Result of {@link RemoveCardGridUserWidget}.
+ */
+export interface RemoveCardGridUserWidgetResult {
+    Overrides: CardGridUserOverrides;
+    Removed: boolean;
 }
 
 /**
@@ -248,8 +293,10 @@ export function ResolveLayeredCardGridLayout(
 
     const ignoredLockedOverrides: string[] = [];
     const resolved: ResolvedCardGridPlacement[] = [];
+    const basePlacementIds = new Set<string>();
 
     for (const basePlacement of winningBase.placements ?? []) {
+        basePlacementIds.add(basePlacement.placementId);
         const locked = basePlacement.locked === true;
         const override = overrides?.placements?.[basePlacement.placementId];
         if (locked) {
@@ -267,6 +314,25 @@ export function ResolveLayeredCardGridLayout(
         resolved.push(applyUnlockedOverride(basePlacement, override, columns, defaultSurface));
     }
 
+    const seenAddedIds = new Set<string>();
+    for (const addedPlacement of overrides?.addedPlacements ?? []) {
+        const cleanId = addedPlacement.placementId?.trim();
+        if (!cleanId || basePlacementIds.has(cleanId) || seenAddedIds.has(cleanId)) {
+            continue;
+        }
+        seenAddedIds.add(cleanId);
+        const override = overrides?.placements?.[cleanId];
+        if (override?.hidden === true) {
+            continue;
+        }
+        const unlockedAdded: CardGridPlacement = {
+            ...clonePlacement(addedPlacement),
+            placementId: cleanId,
+            locked: false,
+        };
+        resolved.push(applyUnlockedOverride(unlockedAdded, override, columns, defaultSurface));
+    }
+
     resolved.sort((a, b) => a.order - b.order || OrdinalCompare(a.placementId, b.placementId));
 
     return {
@@ -280,21 +346,30 @@ export function ResolveLayeredCardGridLayout(
 }
 
 /**
- * Restores the Card Grid to its winning base layout and returns unlocked placement IDs
- * whose per-placement state/overrides should be cleaned up. Locked placements remain intact.
+ * Restores the Card Grid to its winning base layout, clearing both per-placement overrides
+ * and `addedPlacements`, and returns unlocked placement IDs (including any user-added placements
+ * when `existingOverrides` is supplied) whose per-placement state should be cleaned up.
+ * Locked base placements remain intact.
  */
 export function ResetCardGridToDefault(
     config: CardGridLayoutConfig | null | undefined,
-    options: Omit<ResolveCardGridLayoutOptions, 'userOverrides'> = {},
+    options: Omit<ResolveCardGridLayoutOptions, 'userOverrides'> & {
+        existingOverrides?: CardGridUserOverrides | null;
+    } = {},
 ): ResetCardGridResult {
     const emptyOverrides: CardGridUserOverrides = { placements: {} };
     const baseLayout = ResolveLayeredCardGridLayout(config, {
-        ...options,
+        userRoleIds: options.userRoleIds,
+        surface: options.surface,
         userOverrides: emptyOverrides,
     });
-    const clearedPlacementIds = baseLayout.Placements
+    const unlockedBaseIds = baseLayout.Placements
         .filter(p => !p.locked)
         .map(p => p.placementId);
+    const addedIds = (options.existingOverrides?.addedPlacements ?? [])
+        .map(p => p.placementId)
+        .filter(id => Boolean(id?.trim()));
+    const clearedPlacementIds = [...new Set([...unlockedBaseIds, ...addedIds])];
 
     return {
         Layout: baseLayout,
@@ -304,7 +379,133 @@ export function ResetCardGridToDefault(
 }
 
 /**
- * Returns updated flat overrides after applying an override patch to an unlocked placement.
+ * Pure, immutable helper that appends a discovered pluggable widget (compiled Angular or runtime
+ * `ComponentSpec`) onto `CardGridUserOverrides.addedPlacements` as an unlocked placement.
+ */
+export function AddCardGridUserWidget(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    widgetMetadata: WidgetDiscoveryMetadata,
+    options: AddCardGridUserWidgetOptions = {},
+): AddCardGridUserWidgetResult {
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    const widgetRef = buildWidgetRefFromMetadata(widgetMetadata);
+    if (!widgetRef) {
+        return {
+            Overrides: clonedCurrent,
+            Placement: null,
+            Applied: false,
+            Reason: `Widget "${widgetMetadata.Title || widgetMetadata.WidgetId}" does not define a valid widget reference.`,
+        };
+    }
+
+    const defaultColumns = normalizePositiveInt(config?.columns, DEFAULT_CARD_GRID_COLUMNS);
+    const defaultSurface: WidgetSurface = options.Surface ?? config?.surface ?? 'dashboard';
+    const winningRole = selectWinningRoleLayout(config?.roleLayouts, options.UserRoleIds);
+    const winningBase: CardGridBaseLayout = winningRole ?? config?.globalLayout ?? { placements: config?.placements ?? [] };
+    const columns = normalizePositiveInt(winningBase.columns, defaultColumns);
+
+    const existingIds = new Set<string>();
+    let maxOrder = 0;
+    for (const p of winningBase.placements ?? []) {
+        existingIds.add(p.placementId);
+        const ovOrder = clonedCurrent.placements[p.placementId]?.order;
+        const effectiveOrder = ovOrder !== undefined && Number.isFinite(ovOrder) ? ovOrder : p.order;
+        if (Number.isFinite(effectiveOrder) && effectiveOrder > maxOrder) {
+            maxOrder = effectiveOrder;
+        }
+    }
+    for (const p of clonedCurrent.addedPlacements ?? []) {
+        existingIds.add(p.placementId);
+        const ovOrder = clonedCurrent.placements[p.placementId]?.order;
+        const effectiveOrder = ovOrder !== undefined && Number.isFinite(ovOrder) ? ovOrder : p.order;
+        if (Number.isFinite(effectiveOrder) && effectiveOrder > maxOrder) {
+            maxOrder = effectiveOrder;
+        }
+    }
+
+    let placementId: string;
+    if (options.PlacementId !== undefined) {
+        const trimmed = options.PlacementId.trim();
+        if (!trimmed) {
+            return {
+                Overrides: clonedCurrent,
+                Placement: null,
+                Applied: false,
+                Reason: 'PlacementId must be a non-empty string.',
+            };
+        }
+        if (existingIds.has(trimmed)) {
+            return {
+                Overrides: clonedCurrent,
+                Placement: null,
+                Applied: false,
+                Reason: `Placement "${trimmed}" already exists in the layout.`,
+            };
+        }
+        placementId = trimmed;
+    } else {
+        placementId = generateUniqueUserPlacementId(widgetMetadata, existingIds);
+    }
+
+    const newPlacement: CardGridPlacement = {
+        placementId,
+        widgetRef,
+        title: options.Title?.trim() || widgetMetadata.Title,
+        icon: options.Icon?.trim() || widgetMetadata.Icon,
+        colSpan: clampSpan(options.ColSpan ?? widgetMetadata.DefaultColSpan, columns, DEFAULT_CARD_GRID_COL_SPAN),
+        rowSpan: Math.max(1, Math.floor(options.RowSpan ?? widgetMetadata.DefaultRowSpan ?? DEFAULT_CARD_GRID_ROW_SPAN)),
+        order: options.Order !== undefined && Number.isFinite(options.Order) ? options.Order : maxOrder + 1,
+        locked: false,
+        surface: options.Surface ?? defaultSurface,
+        ...(options.Config ? { config: clonePlacementConfig(options.Config) } : {}),
+    };
+
+    const nextAdded = [...(clonedCurrent.addedPlacements ?? []), newPlacement];
+    return {
+        Overrides: {
+            placements: clonedCurrent.placements,
+            addedPlacements: nextAdded,
+        },
+        Placement: clonePlacement(newPlacement),
+        Applied: true,
+    };
+}
+
+/**
+ * Pure, immutable helper that removes a user-added placement by `placementId` from
+ * `CardGridUserOverrides.addedPlacements` along with any per-placement override entry for it.
+ */
+export function RemoveCardGridUserWidget(
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    placementId: string,
+): RemoveCardGridUserWidgetResult {
+    const cleanId = placementId.trim();
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    const existingAdded = clonedCurrent.addedPlacements ?? [];
+    if (!cleanId || !existingAdded.some(p => p.placementId === cleanId)) {
+        return {
+            Overrides: clonedCurrent,
+            Removed: false,
+        };
+    }
+
+    const nextAdded = existingAdded.filter(p => p.placementId !== cleanId);
+    const nextPlacements = { ...clonedCurrent.placements };
+    delete nextPlacements[cleanId];
+
+    return {
+        Overrides: {
+            placements: nextPlacements,
+            ...(nextAdded.length > 0 ? { addedPlacements: nextAdded } : {}),
+        },
+        Removed: true,
+    };
+}
+
+/**
+ * Returns updated flat overrides after applying an override patch to an unlocked placement
+ * (including unlocked user-added placements in `addedPlacements`).
  * Rejects/ignores attempts to override a locked or missing placement without mutating input.
  */
 export function ApplyCardGridPlacementOverride(
@@ -313,24 +514,31 @@ export function ApplyCardGridPlacementOverride(
     patch: CardGridUserPlacementOverride,
     userRoleIds?: readonly string[],
 ): { Overrides: CardGridUserOverrides; Applied: boolean; Reason?: string } {
-    const base = ResolveLayeredCardGridLayout(config, { userRoleIds, userOverrides: { placements: {} } });
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    const base = ResolveLayeredCardGridLayout(config, {
+        userRoleIds,
+        userOverrides: {
+            placements: {},
+            ...(clonedCurrent.addedPlacements ? { addedPlacements: clonedCurrent.addedPlacements } : {}),
+        },
+    });
     const target = base.Placements.find(p => p.placementId === patch.placementId);
     if (!target) {
         return {
-            Overrides: { placements: { ...(currentOverrides?.placements ?? {}) } },
+            Overrides: clonedCurrent,
             Applied: false,
             Reason: `Placement "${patch.placementId}" does not exist in the active base layout.`,
         };
     }
     if (target.locked) {
         return {
-            Overrides: { placements: { ...(currentOverrides?.placements ?? {}) } },
+            Overrides: clonedCurrent,
             Applied: false,
             Reason: `Placement "${patch.placementId}" is locked and cannot be overridden.`,
         };
     }
 
-    const existing = currentOverrides?.placements?.[patch.placementId];
+    const existing = clonedCurrent.placements[patch.placementId];
     const merged: CardGridUserPlacementOverride = {
         ...existing,
         ...patch,
@@ -341,9 +549,10 @@ export function ApplyCardGridPlacementOverride(
     return {
         Overrides: {
             placements: {
-                ...(currentOverrides?.placements ?? {}),
+                ...clonedCurrent.placements,
                 [patch.placementId]: merged,
             },
+            ...(clonedCurrent.addedPlacements ? { addedPlacements: clonedCurrent.addedPlacements } : {}),
         },
         Applied: true,
     };
@@ -462,6 +671,78 @@ function mergePlacementConfig(
         ...override,
         ...(mergedProps ? { props: mergedProps } : {}),
     };
+}
+
+function cloneUserOverrides(overrides: CardGridUserOverrides | null | undefined): CardGridUserOverrides {
+    const placements = clonePlacementsMap(overrides?.placements);
+    const addedPlacements = overrides?.addedPlacements?.map(clonePlacement);
+    return addedPlacements && addedPlacements.length > 0
+        ? { placements, addedPlacements }
+        : { placements };
+}
+
+function clonePlacementsMap(
+    placements: Record<string, CardGridUserPlacementOverride> | undefined,
+): Record<string, CardGridUserPlacementOverride> {
+    const copy: Record<string, CardGridUserPlacementOverride> = {};
+    if (!placements) return copy;
+    for (const [key, value] of Object.entries(placements)) {
+        copy[key] = {
+            ...value,
+            ...(value.config ? { config: clonePlacementConfig(value.config) } : {}),
+        };
+    }
+    return copy;
+}
+
+function clonePlacement(placement: CardGridPlacement): CardGridPlacement {
+    return {
+        ...placement,
+        widgetRef: { ...placement.widgetRef },
+        ...(placement.config ? { config: clonePlacementConfig(placement.config) } : {}),
+    };
+}
+
+function clonePlacementConfig(config: CardGridPlacementConfig): CardGridPlacementConfig {
+    return {
+        ...config,
+        ...(config.props ? { props: { ...config.props } } : {}),
+        ...(config.inputMappings ? { inputMappings: config.inputMappings.map(m => ({ ...m })) } : {}),
+    };
+}
+
+function buildWidgetRefFromMetadata(widgetMetadata: WidgetDiscoveryMetadata): CardGridWidgetRef | null {
+    if (widgetMetadata.Kind === 'compiled-angular') {
+        const className = (widgetMetadata.CompiledWidgetClassName ?? widgetMetadata.Name)?.trim();
+        if (!className) return null;
+        return { compiledWidgetClassName: className };
+    }
+    const componentName = widgetMetadata.Name?.trim();
+    if (!componentName) return null;
+    const componentNamespace = widgetMetadata.Namespace?.trim();
+    const componentVersion = widgetMetadata.Version?.trim();
+    return {
+        componentName,
+        ...(componentNamespace ? { componentNamespace } : {}),
+        ...(componentVersion ? { componentVersion } : {}),
+    };
+}
+
+function generateUniqueUserPlacementId(
+    widgetMetadata: WidgetDiscoveryMetadata,
+    existingIds: ReadonlySet<string>,
+): string {
+    const rawKey = (widgetMetadata.WidgetId || widgetMetadata.Name || 'widget').trim().toLowerCase();
+    const slug = rawKey.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'widget';
+    const baseId = `user-widget-${slug}`;
+    if (!existingIds.has(baseId)) {
+        return baseId;
+    }
+    let suffix = 2;
+    while (existingIds.has(`${baseId}-${suffix}`)) {
+        suffix++;
+    }
+    return `${baseId}-${suffix}`;
 }
 
 function clampSpan(value: number | undefined, maxColumns: number, fallback: number): number {
@@ -817,12 +1098,74 @@ export async function LoadCardGridUserOverrides(
     try {
         const parsed: JsonObject | string | number | boolean | null = JSON.parse(raw);
         if (IsJsonObject(parsed) && IsJsonObject(parsed['placements'])) {
-            return extractValidatedOverrides(parsed['placements']);
+            const placements = extractValidatedOverrides(parsed['placements']);
+            const addedPlacements = extractValidatedAddedPlacements(parsed['addedPlacements']);
+            return addedPlacements.length > 0
+                ? { ...placements, addedPlacements }
+                : placements;
         }
         return { placements: {} };
     } catch {
         return { placements: {} };
     }
+}
+
+function extractValidatedAddedPlacements(rawAdded: JsonValue | undefined): CardGridPlacement[] {
+    if (!Array.isArray(rawAdded)) return [];
+    const results: CardGridPlacement[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of rawAdded) {
+        if (!IsJsonObject(entry)) continue;
+        const placementId = typeof entry['placementId'] === 'string' ? entry['placementId'].trim() : '';
+        if (!placementId || seen.has(placementId)) continue;
+        const rawRef = entry['widgetRef'];
+        if (!IsJsonObject(rawRef)) continue;
+
+        const componentName = typeof rawRef['componentName'] === 'string' ? rawRef['componentName'].trim() : '';
+        const compiledWidgetClassName = typeof rawRef['compiledWidgetClassName'] === 'string'
+            ? rawRef['compiledWidgetClassName'].trim()
+            : '';
+        if (!componentName && !compiledWidgetClassName) continue;
+
+        const widgetRef: CardGridWidgetRef = {
+            ...(componentName ? { componentName } : {}),
+            ...(typeof rawRef['componentNamespace'] === 'string' && rawRef['componentNamespace'].trim()
+                ? { componentNamespace: rawRef['componentNamespace'].trim() }
+                : {}),
+            ...(typeof rawRef['componentVersion'] === 'string' && rawRef['componentVersion'].trim()
+                ? { componentVersion: rawRef['componentVersion'].trim() }
+                : {}),
+            ...(compiledWidgetClassName ? { compiledWidgetClassName } : {}),
+        };
+
+        const rawSurface = entry['surface'];
+        const surface = IsWidgetSurface(rawSurface) ? rawSurface : undefined;
+        const colSpan = typeof entry['colSpan'] === 'number' && Number.isFinite(entry['colSpan'])
+            ? entry['colSpan']
+            : DEFAULT_CARD_GRID_COL_SPAN;
+        const rowSpan = typeof entry['rowSpan'] === 'number' && Number.isFinite(entry['rowSpan'])
+            ? entry['rowSpan']
+            : DEFAULT_CARD_GRID_ROW_SPAN;
+        const order = typeof entry['order'] === 'number' && Number.isFinite(entry['order'])
+            ? entry['order']
+            : results.length + 1;
+
+        seen.add(placementId);
+        results.push({
+            placementId,
+            widgetRef,
+            ...(typeof entry['title'] === 'string' && entry['title'].trim() ? { title: entry['title'].trim() } : {}),
+            ...(typeof entry['icon'] === 'string' && entry['icon'].trim() ? { icon: entry['icon'].trim() } : {}),
+            colSpan,
+            rowSpan,
+            order,
+            locked: false,
+            ...(surface ? { surface } : {}),
+            ...(IsJsonObject(entry['config']) ? { config: entry['config'] as CardGridPlacementConfig } : {}),
+        });
+    }
+    return results;
 }
 
 function extractValidatedOverrides(rawPlacements: JsonObject): CardGridUserOverrides {

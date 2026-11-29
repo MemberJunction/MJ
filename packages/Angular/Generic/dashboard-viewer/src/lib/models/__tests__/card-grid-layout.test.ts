@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import {
+    AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
     CardGridLayoutConfig,
+    CardGridUserOverrides,
     CardGridValidationContext,
     ClearCardGridUserOverrides,
     LoadCardGridUserOverrides,
+    RemoveCardGridUserWidget,
     ResetCardGridToDefault,
     ResolveLayeredCardGridLayout,
     ResolvePlacementSizeClass,
@@ -13,7 +16,7 @@ import {
     ValidateCardGridLayout,
 } from '../card-grid-layout';
 import { ResolveDashboardLayoutMode } from '../dashboard-types';
-import { WidgetUserSettingsStore } from '../widget-discovery';
+import { WidgetDiscoveryMetadata, WidgetUserSettingsStore } from '../widget-discovery';
 
 const ROLE_EXEC_UPPER = '11111111-1111-4111-8111-111111111111';
 const ROLE_EXEC_LOWER = '11111111-1111-4111-8111-111111111111'.toLowerCase();
@@ -256,6 +259,143 @@ describe('ResolveLayeredCardGridLayout', () => {
         expect(ResolvePlacementSizeClass({ colSpan: 6, rowSpan: 2 }, 12)).toBe('lg');
         expect(ResolvePlacementSizeClass({ colSpan: 9, rowSpan: 1 }, 12)).toBe('wide');
         expect(ResolvePlacementSizeClass({ colSpan: 4, rowSpan: 3 }, 12)).toBe('tall');
+    });
+
+    it('supports pure immutable AddCardGridUserWidget, ApplyCardGridPlacementOverride, RemoveCardGridUserWidget, and ResetCardGridToDefault for compiled & runtime widgets', async () => {
+        const compiledMeta: WidgetDiscoveryMetadata = {
+            WidgetId: 'TeamVelocityWidget',
+            Name: 'TeamVelocityWidget',
+            Title: 'Team Velocity',
+            Description: 'Compiled Angular widget',
+            Icon: 'fa-solid fa-gauge',
+            Kind: 'compiled-angular',
+            CompiledWidgetClassName: 'TeamVelocityWidget',
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultColSpan: 6,
+            DefaultRowSpan: 2,
+        };
+        const runtimeMeta: WidgetDiscoveryMetadata = {
+            WidgetId: 'crm/PipelinePulse',
+            Name: 'PipelinePulse',
+            Namespace: 'crm',
+            Version: '2.1.0',
+            Title: 'Pipeline Pulse',
+            Description: 'Runtime TSX widget',
+            Icon: 'fa-solid fa-chart-line',
+            Kind: 'runtime-spec',
+            Language: 'tsx',
+            SupportedSurfaces: ['home', 'dashboard'],
+            DefaultColSpan: 4,
+            DefaultRowSpan: 2,
+        };
+
+        const initialOverrides: CardGridUserOverrides = {
+            placements: {
+                'exec-revenue': { placementId: 'exec-revenue', colSpan: 6 },
+            },
+        };
+        const initialSnapshot = JSON.stringify(initialOverrides);
+        const configSnapshot = JSON.stringify(layeredConfig);
+
+        // 1. Add compiled Angular widget and runtime TSX widget immutably
+        const addCompiled = AddCardGridUserWidget(
+            layeredConfig,
+            initialOverrides,
+            compiledMeta,
+            { UserRoleIds: [ROLE_EXEC_LOWER], Surface: 'home' },
+        );
+        expect(addCompiled.Applied).toBe(true);
+        expect(addCompiled.Placement?.locked).toBe(false);
+        expect(addCompiled.Placement?.widgetRef).toEqual({ compiledWidgetClassName: 'TeamVelocityWidget' });
+        expect(addCompiled.Placement?.order).toBe(4);
+        expect(JSON.stringify(initialOverrides)).toBe(initialSnapshot);
+        expect(JSON.stringify(layeredConfig)).toBe(configSnapshot);
+
+        const addRuntime = AddCardGridUserWidget(
+            layeredConfig,
+            addCompiled.Overrides,
+            runtimeMeta,
+            { UserRoleIds: [ROLE_EXEC_LOWER], Surface: 'home' },
+        );
+        expect(addRuntime.Applied).toBe(true);
+        expect(addRuntime.Placement?.widgetRef).toEqual({
+            componentName: 'PipelinePulse',
+            componentNamespace: 'crm',
+            componentVersion: '2.1.0',
+        });
+        expect(addRuntime.Placement?.order).toBe(5);
+
+        // Duplicate explicit ID and base-colliding ID are rejected immutably
+        const dupReject = AddCardGridUserWidget(
+            layeredConfig,
+            addRuntime.Overrides,
+            runtimeMeta,
+            { UserRoleIds: [ROLE_EXEC_LOWER], PlacementId: 'exec-kpi' },
+        );
+        expect(dupReject.Applied).toBe(false);
+
+        // 2. ApplyCardGridPlacementOverride supports resize, reorder, and hide on unlocked user-added placements
+        const runtimeId = addRuntime.Placement!.placementId;
+        const compiledId = addCompiled.Placement!.placementId;
+        const resized = ApplyCardGridPlacementOverride(
+            layeredConfig,
+            addRuntime.Overrides,
+            { placementId: runtimeId, colSpan: 8, order: 0 },
+            [ROLE_EXEC_LOWER],
+        );
+        expect(resized.Applied).toBe(true);
+        expect(resized.Overrides.addedPlacements).toHaveLength(2);
+
+        const hiddenCompiled = ApplyCardGridPlacementOverride(
+            layeredConfig,
+            resized.Overrides,
+            { placementId: compiledId, hidden: true },
+            [ROLE_EXEC_LOWER],
+        );
+        expect(hiddenCompiled.Applied).toBe(true);
+
+        // ResolveLayeredCardGridLayout merges, overrides, filters hidden, and sorts deterministically
+        const resolved = ResolveLayeredCardGridLayout(layeredConfig, {
+            userRoleIds: [ROLE_EXEC_LOWER],
+            userOverrides: hiddenCompiled.Overrides,
+            surface: 'home',
+        });
+        expect(resolved.Placements.map(p => p.placementId)).toEqual([
+            runtimeId,
+            'exec-kpi',
+            'exec-revenue',
+            'exec-pipeline',
+        ]);
+        expect(resolved.Placements[0].colSpan).toBe(8);
+        expect(resolved.Placements[0].hasUserOverride).toBe(true);
+        expect(resolved.Placements.some(p => p.placementId === compiledId)).toBe(false);
+
+        // 3. RemoveCardGridUserWidget immutably removes user-added widget & its override entry
+        const removed = RemoveCardGridUserWidget(hiddenCompiled.Overrides, runtimeId);
+        expect(removed.Removed).toBe(true);
+        expect(removed.Overrides.addedPlacements?.map(p => p.placementId)).toEqual([compiledId]);
+        expect(removed.Overrides.placements[runtimeId]).toBeUndefined();
+        expect(hiddenCompiled.Overrides.addedPlacements).toHaveLength(2);
+
+        const removeMissing = RemoveCardGridUserWidget(removed.Overrides, 'exec-kpi');
+        expect(removeMissing.Removed).toBe(false);
+
+        // 4. Round-trip addedPlacements via UserInfoEngine
+        const store = createMockUserInfoStore();
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-1' } });
+        await SaveCardGridUserOverrides('home', removed.Overrides, provider, store);
+        const reloaded = await LoadCardGridUserOverrides('home', provider, store);
+        expect(reloaded.addedPlacements).toHaveLength(1);
+        expect(reloaded.addedPlacements?.[0].placementId).toBe(compiledId);
+
+        // 5. ResetCardGridToDefault clears addedPlacements and includes them in ClearedPlacementIds
+        const reset = ResetCardGridToDefault(layeredConfig, {
+            userRoleIds: [ROLE_EXEC_LOWER],
+            existingOverrides: reloaded,
+        });
+        expect(reset.EmptyOverrides).toEqual({ placements: {} });
+        expect(reset.ClearedPlacementIds).toContain(compiledId);
+        expect(reset.Layout.Placements.map(p => p.placementId)).toEqual(['exec-kpi', 'exec-revenue', 'exec-pipeline']);
     });
 });
 
