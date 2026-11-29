@@ -3,6 +3,13 @@
         [Title]="ContainerTitle"
         [Icon]="ContainerIcon"
         [Subtitle]="ContainerSubtitle">
+        @if (ActiveSection) {
+            <div meta>
+                <mj-badge class="admin-active-section-badge" Tone="info" Variant="subtle" Size="sm" Pill>
+                    {{ ActiveSection }}
+                </mj-badge>
+            </div>
+        }
     </mj-page-header>
 
     <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
@@ -13,7 +20,9 @@
             (ItemClicked)="OnNavItemClicked($event)">
         </mj-left-nav>
         <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
-            <ng-container #contentHost></ng-container>
+            <mj-surface class="admin-content-surface" Level="base" Padding="none" Radius="none">
+                <ng-container #contentHost></ng-container>
+            </mj-surface>
         </mj-left-nav-content>
     </mj-page-body>
 </mj-page-layout>
