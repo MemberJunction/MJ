@@ -15,7 +15,7 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     DescribeConceptCandidates,
     GetGraphActionBoolean,
@@ -26,6 +26,7 @@ import {
     ParseGraphActionItemList,
     ParseGraphActionStringList,
     ParseGraphRecordRef,
+    ResolveRequestedGraphNames,
     SetGraphActionOutput,
 } from './graph-action-params';
 
@@ -109,10 +110,17 @@ export class GetGraphContextAction extends BaseAction {
             // returns is checked as ContextUser at the hop it is reached.
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, params.Provider);
 
-            const graphName = GetGraphActionString(params, 'GraphName') ?? GetGraphContextAction.DEFAULT_GRAPH_NAME;
-            const graph = GraphEngine.Instance.GetGraph(graphName);
-            if (!graph) {
-                return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${graphName}' was not found or is not active.` };
+            const requestedGraphs = this.resolveRequestedGraphNames(params);
+            if (requestedGraphs.Names.length === 0) {
+                return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' };
+            }
+            const resolvedGraphs: MJGraphEntity[] = [];
+            for (const name of requestedGraphs.Names) {
+                const resolved = GraphEngine.Instance.GetGraph(name);
+                if (!resolved) {
+                    return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` };
+                }
+                resolvedGraphs.push(resolved);
             }
             const question = GetGraphActionString(params, 'Question');
             const rawSeeds = GetGraphActionParam(params, 'Seeds');
@@ -120,7 +128,14 @@ export class GetGraphContextAction extends BaseAction {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'Either Question or Seeds must be provided to Get Graph Context.' };
             }
 
-            if (!(await this.canCallerSeeGraph(graph, params.ContextUser, params.Provider))) {
+            const visibleGraphs: MJGraphEntity[] = [];
+            for (const g of resolvedGraphs) {
+                if (await this.canCallerSeeGraph(g, params.ContextUser, params.Provider)) {
+                    visibleGraphs.push(g);
+                }
+            }
+            if (visibleGraphs.length === 0) {
+                const deniedNames = resolvedGraphs.map((g) => g.Name).join(', ');
                 const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
                 SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
                 SetGraphActionOutput(params, 'PromptText', '');
@@ -137,19 +152,23 @@ export class GetGraphContextAction extends BaseAction {
                     NodeCount: 0,
                     EdgeCount: 0,
                     Candidates: [],
-                    Message: `Caller does not have access to graph '${graph.Name}'.`,
+                    Message: `Caller does not have access to graph '${deniedNames}'.`,
                 };
             }
 
             const options = this.buildTraversalOptions(params);
-            const conceptSearch: FindConceptsOptions = { GraphNames: [graph.Name], IncludeProposed: options.IncludeProposed === true, provider: params.Provider };
-            const resolved = await this.resolveSeeds(graph.ID, question, rawSeeds, conceptSearch, params);
-            const subgraph: GraphSubgraph =
-                resolved.Seeds.length > 0
-                    ? await GraphEngine.Instance.Subgraph(graph.Name, resolved.Seeds, options, params.ContextUser, params.Provider)
-                    : { Nodes: [], Edges: [] };
-            const result = this.buildResult(params, graph.Name, question, subgraph, resolved);
-            await this.logGapAlertBounded(result, graph, question, params.ContextUser, params.Provider);
+            const visibleGraphNames = visibleGraphs.map((g) => g.Name);
+            const conceptSearch: FindConceptsOptions = {
+                GraphNames: visibleGraphNames,
+                IncludeProposed: options.IncludeProposed === true,
+                provider: params.Provider,
+            };
+            const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
+            const resolved = await this.resolveSeeds(visibleGraphIds, question, rawSeeds, conceptSearch, params);
+            const subgraph = await this.expandVisibleGraphs(visibleGraphs, resolved.Seeds, options, params);
+            const primaryLabel = visibleGraphNames.join(', ');
+            const result = this.buildResult(params, primaryLabel, question, subgraph, resolved);
+            await this.logGapAlertBounded(result, visibleGraphs[0], question, params.ContextUser, params.Provider);
             return result;
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
@@ -221,8 +240,61 @@ export class GetGraphContextAction extends BaseAction {
      * traversal admits it. Text that fits several concepts equally well seeds all of them and is
      * reported as ambiguous.
      */
+    private resolveRequestedGraphNames(params: RunActionParams): { Names: string[] } {
+        return { Names: ResolveRequestedGraphNames(params, GetGraphContextAction.DEFAULT_GRAPH_NAME) };
+    }
+
+    private async expandVisibleGraphs(
+        visibleGraphs: readonly MJGraphEntity[],
+        seeds: readonly GraphNodeRef[],
+        options: GraphTraversalOptions,
+        params: RunActionParams,
+    ): Promise<GraphSubgraph> {
+        if (seeds.length === 0) {
+            return { Nodes: [], Edges: [] };
+        }
+        if (visibleGraphs.length === 1) {
+            return GraphEngine.Instance.Subgraph(visibleGraphs[0].Name, [...seeds], options, params.ContextUser, params.Provider);
+        }
+        const conceptById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const unscopedSeeds: GraphNodeRef[] = [];
+        const seedsByGraphId = new UUIDMap<GraphNodeRef[]>();
+        for (const seed of seeds) {
+            const concept =
+                seed.EntityName.trim().toLowerCase() === 'mj: graph concepts' ? conceptById.Get(seed.RecordID) : undefined;
+            if (!concept) {
+                unscopedSeeds.push(seed);
+            } else {
+                const list = seedsByGraphId.Get(concept.GraphID) ?? [];
+                list.push(seed);
+                seedsByGraphId.Set(concept.GraphID, list);
+            }
+        }
+        const subgraphs: GraphSubgraph[] = [];
+        for (const g of visibleGraphs) {
+            const graphSeeds = [...unscopedSeeds, ...(seedsByGraphId.Get(g.ID) ?? [])];
+            if (graphSeeds.length > 0) {
+                subgraphs.push(await GraphEngine.Instance.Subgraph(g.Name, graphSeeds, options, params.ContextUser, params.Provider));
+            }
+        }
+        if (subgraphs.length === 0) {
+            return { Nodes: [], Edges: [] };
+        }
+        if (subgraphs.length === 1) {
+            return subgraphs[0];
+        }
+        const nodeMap = new Map(subgraphs.flatMap((sg) => sg.Nodes.map((n) => [n.Key, n])));
+        const edgeMap = new Map(subgraphs.flatMap((sg) => sg.Edges.map((e) => [e.ID, e])));
+        const messages = subgraphs.map((sg) => sg.Message).filter((m): m is string => Boolean(m));
+        return {
+            Nodes: Array.from(nodeMap.values()),
+            Edges: Array.from(edgeMap.values()),
+            ...(messages.length > 0 ? { Message: messages.join(' ') } : {}),
+        };
+    }
+
     private async resolveSeeds(
-        graphId: string,
+        graphIds: UUIDSet,
         question: string | undefined,
         rawSeeds: unknown,
         conceptSearch: FindConceptsOptions,
@@ -240,7 +312,7 @@ export class GetGraphContextAction extends BaseAction {
         if (question) {
             await this.addTextSeeds(question, GetGraphContextAction.QUESTION_SEEDS, conceptSearch, params, result, pushSeed);
         }
-        const conceptsById = IndexByUUID(GraphEngine.Instance.Concepts.filter((c) => UUIDsEqual(c.GraphID, graphId)));
+        const conceptsById = IndexByUUID(GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)));
         for (const item of ParseGraphActionItemList(rawSeeds)) {
             const record = ParseGraphRecordRef(item);
             if (record) {

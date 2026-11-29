@@ -178,6 +178,41 @@ describe('GetGraphContextAction', () => {
         expect(subgraphSpy).not.toHaveBeenCalled();
     });
 
+    it('fails closed with GRAPH_NOT_FOUND on explicitly blank or whitespace GraphName and empty GraphNames instead of defaulting to MJ Canon', async () => {
+        for (const blankValue of ['', '   ']) {
+            const result = await run([
+                { Name: 'GraphName', Value: blankValue },
+                { Name: 'Question', Value: 'Open AR' },
+            ]);
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('GRAPH_NOT_FOUND');
+            expect(resolveSpy).not.toHaveBeenCalled();
+            expect(subgraphSpy).not.toHaveBeenCalled();
+        }
+
+        for (const emptyMulti of [[], '']) {
+            const result = await run([
+                { Name: 'GraphNames', Value: emptyMulti },
+                { Name: 'Question', Value: 'Open AR' },
+            ]);
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('GRAPH_NOT_FOUND');
+            expect(resolveSpy).not.toHaveBeenCalled();
+            expect(subgraphSpy).not.toHaveBeenCalled();
+        }
+    });
+
+    it('treats null GraphName as unset so implicit default MJ Canon scope applies', async () => {
+        const result = await run([
+            { Name: 'GraphName', Value: null },
+            { Name: 'Question', Value: 'Open AR' },
+        ]);
+        expect(result.Success).toBe(true);
+        expect(result.ResultCode).toBe('SUCCESS');
+        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon'], IncludeProposed: false, provider: undefined });
+        expect(subgraphSpy.mock.calls[0][0]).toBe('MJ Canon');
+    });
+
     it('returns MISSING_PARAMETER when neither Question nor Seeds is provided', async () => {
         const result = await run([]);
         expect(result.Success).toBe(false);

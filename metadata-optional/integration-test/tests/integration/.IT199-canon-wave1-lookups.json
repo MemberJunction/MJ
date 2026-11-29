@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT199 - Canon Wave 1 Graph-Scoped Concept Lookups By Name",
+    "Description": "Real-database deterministic checks for Canon Wave 1 Slice 1.2 (canon-wave1-lookups). L1.1 proves that identically named concepts across Graph A, Graph B, and an inactive graph stay isolated across ExplainConcept, FindConcepts, ResolveConcepts, ResolveGraphEndpoint, ExplainEntity, RenderCanonDocument, and CanonGraphExpansionService and fail closed on unknown/inactive graphs. L1.2 proves Draft/Proposed/unreadable rows never shadow Approved rows, forwards AudienceReaders + owning graph, preserves positional backward compatibility, and expands CanonContext seeds grouped by owning graph. L1.3 verifies Get Graph Context, Find Graph Path, and Get Entity Details thread GraphName/GraphNames and fail closed. Self-cleaning throwaway fixtures.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All Canon Wave 1 Slice 1.2 checks (L1.1-L1.3) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1-lookups"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "C0A10700-F012-4A9E-B199-CA404A0E0199"
+  },
+  "sync": {
+    "lastModified": "2026-11-29T19:34:48.635Z",
+    "checksum": "1897ac8d90ea8b4065077f7db634c26d6509b37bebb867b22417a8b4bf914179"
+  }
+}

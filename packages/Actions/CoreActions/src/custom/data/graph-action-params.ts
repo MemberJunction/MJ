@@ -21,6 +21,41 @@ export function GetGraphActionString(params: RunActionParams, name: string): str
     return text.length > 0 ? text : undefined;
 }
 
+/**
+ * Resolves explicit `GraphName` and/or `GraphNames` parameters into a deduplicated list of graph
+ * names, falling back to `[defaultGraphName]` only when both parameters are absent (`null`/`undefined`).
+ * An explicitly blank `GraphName` (`""`, `"   "`) or empty `GraphNames` (`[]`, `""`) yields `[]`
+ * so callers fail closed instead of silently widening to the default graph.
+ */
+export function ResolveRequestedGraphNames(params: RunActionParams, defaultGraphName: string): string[] {
+    const rawSingle = GetGraphActionParam(params, 'GraphName');
+    const single = rawSingle != null ? String(rawSingle).trim() : undefined;
+    const rawMulti = GetGraphActionParam(params, 'GraphNames');
+    const multi = ParseGraphActionStringList(rawMulti);
+    if (single === undefined && rawMulti == null) {
+        return [defaultGraphName];
+    }
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string): void => {
+        const trimmed = value.trim();
+        const key = trimmed.toLowerCase();
+        if (trimmed && !seen.has(key)) {
+            seen.add(key);
+            names.push(trimmed);
+        }
+    };
+    if (single) {
+        add(single);
+    }
+    if (multi) {
+        for (const entry of multi) {
+            add(entry);
+        }
+    }
+    return names;
+}
+
 /** The parameter as a finite number, else `defaultValue`. */
 export function GetGraphActionNumber(params: RunActionParams, name: string, defaultValue: number): number {
     const value = GetGraphActionParam(params, name);
