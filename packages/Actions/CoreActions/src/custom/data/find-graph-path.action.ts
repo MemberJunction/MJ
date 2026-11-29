@@ -66,21 +66,80 @@ export class FindGraphPathAction extends BaseAction {
                     Message: 'Both From and To are required: each is a concept name or ID, or an object { EntityName, RecordID }.',
                 };
             }
-            const graphName = GetGraphActionString(params, 'GraphName') ?? FindGraphPathAction.DEFAULT_GRAPH_NAME;
-            const result = await CanonGraphEngine.Instance.FindPathBetween(
-                graphName,
-                from,
-                to,
-                this.buildTraversalOptions(params),
-                params.ContextUser,
-                params.Provider,
-            );
-            return this.buildResult(params, graphName, result);
+            const graphNames = this.resolveRequestedGraphNames(params);
+            if (graphNames.length === 0) {
+                return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' };
+            }
+            const traversalOptions = this.buildTraversalOptions(params);
+            if (graphNames.length === 1) {
+                const result = await CanonGraphEngine.Instance.FindPathBetween(
+                    graphNames[0],
+                    from,
+                    to,
+                    traversalOptions,
+                    params.ContextUser,
+                    params.Provider,
+                );
+                return this.buildResult(params, graphNames[0], result);
+            }
+
+            let lastResult: { GraphName: string; Result: GraphPathRequestResult } | null = null;
+            let ambiguous: { GraphName: string; Result: GraphPathRequestResult } | null = null;
+            for (const graphName of graphNames) {
+                const result = await CanonGraphEngine.Instance.FindPathBetween(
+                    graphName,
+                    from,
+                    to,
+                    traversalOptions,
+                    params.ContextUser,
+                    params.Provider,
+                );
+                if (result.Status === 'GraphNotFound') {
+                    return this.buildResult(params, graphName, result);
+                }
+                if (result.Status === 'Found') {
+                    return this.buildResult(params, graphName, result);
+                }
+                if (result.Status === 'AmbiguousEndpoint' && !ambiguous) {
+                    ambiguous = { GraphName: graphName, Result: result };
+                }
+                lastResult = { GraphName: graphName, Result: result };
+            }
+            const selected = ambiguous ?? lastResult!;
+            return this.buildResult(params, selected.GraphName, selected.Result);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`FindGraphPathAction failed: ${msg}`);
             return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: `Find Graph Path failed: ${msg}` };
         }
+    }
+
+    private resolveRequestedGraphNames(params: RunActionParams): string[] {
+        const single = GetGraphActionString(params, 'GraphName');
+        const rawMulti = GetGraphActionParam(params, 'GraphNames');
+        const multi = ParseGraphActionStringList(rawMulti);
+        if (single === undefined && rawMulti === undefined) {
+            return [FindGraphPathAction.DEFAULT_GRAPH_NAME];
+        }
+        const names: string[] = [];
+        const seen = new Set<string>();
+        const add = (value: string): void => {
+            const trimmed = value.trim();
+            const key = trimmed.toLowerCase();
+            if (trimmed && !seen.has(key)) {
+                seen.add(key);
+                names.push(trimmed);
+            }
+        };
+        if (single) {
+            add(single);
+        }
+        if (multi) {
+            for (const entry of multi) {
+                add(entry);
+            }
+        }
+        return names;
     }
 
     private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
