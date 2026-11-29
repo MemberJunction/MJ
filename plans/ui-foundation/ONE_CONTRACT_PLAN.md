@@ -1,19 +1,19 @@
-# One Contract Plan: Lego, ComponentSpec and widgets on every surface
+# One Contract Plan: MJ UI Primitives, ComponentSpec and widgets on every surface
 
 Proposed 2026-11-21 (Amith). Revised 2026-11-24 and 2026-11-27 after review by Matt and Colin on #6818 and addition of the native desktop surface. Status: direction agreed; ready to spin out implementation PRs.
 
 **PR #6818 is the master tracker for this work.** Section 2 links every document, RFC and PR that spins out of it.
 
-This plan extends [UNIFIED_PLAN.md](UNIFIED_PLAN.md) and proposes amendments to the Lego plan ([README.md](README.md)). Section 12 lists each amendment. This PR does not edit those files; Matt and Colin own them.
+This plan extends [UNIFIED_PLAN.md](UNIFIED_PLAN.md) and proposes amendments to the MJ UI Primitives plan ([README.md](README.md)). Section 12 lists each amendment. This PR does not edit those files; Matt and Colin own them.
 
 ## 1. Summary
 
-MJ has two component worlds that do not share parts. Compiled Angular components are typed and build-checked, and render only in Angular hosts. Runtime React components (`ComponentSpec`, built for Skip) change without a build and already render on mobile, but they are untyped JavaScript loaded against React 18.2 from public CDNs. Lego is about to add a third vocabulary that only Angular can use.
+MJ has two component worlds that do not share parts. Compiled Angular components are typed and build-checked, and render only in Angular hosts. Runtime React components (`ComponentSpec`, built for Skip) change without a build and already render on mobile, but they are untyped JavaScript loaded against React 18.2 from public CDNs. MJ UI Primitives is about to add a third vocabulary that only Angular can use.
 
 This plan makes them one UX architecture across every surface MJ targets—Explorer and custom web apps, responsive mobile web, MJ Elements, true native mobile (iOS and Android), and native desktop (Windows, macOS and Linux, including OS alerts and desktop widgets):
 
-1. **One shared core** describes every Lego primitive. It is a small framework-free TypeScript package: prop types, defaults, part and token descriptors, and a pure function per primitive that returns its classes, style variables and aria. Angular, React and React Native all call it, so they cannot drift. `components.json` is generated from it.
-2. **Lego's styling ships as plain CSS** (already Lego decision D1). Any host that can load a stylesheet—web, embedded Element, mobile WebView, sandbox frame, or Electron desktop window—gets the same look.
+1. **One shared core** describes every MJ UI primitive. It is a small framework-free TypeScript package: prop types, defaults, part and token descriptors, and a pure function per primitive that returns its classes, style variables and aria. Angular, React and React Native all call it, so they cannot drift. `components.json` is generated from it.
+2. **MJ UI Primitives styling ships as plain CSS** (already UI Primitives decision D1). Any host that can load a stylesheet—web, embedded Element, mobile WebView, sandbox frame, or Electron desktop window—gets the same look.
 3. **AI-generated components become typed TSX.** A real TypeScript check runs on the server against types generated from the spec and the contract. JSX stays supported with no end date and no conversion. We stop generating new JSX.
 4. **The ComponentSpec runtime moves to current React** and stops depending on other people's UMD files and on public CDNs. MJ builds the script files itself and loads them from a host-configured asset base (MJ's origin on web; local packaged assets on mobile and desktop). This is not a move to ES modules.
 5. **Widgets get a contract.** `componentRole: 'widget'` is already reserved in the spec. A widget can be a runtime TSX spec or a compiled Angular class, and a dashboard, Home board, mobile screen, or desktop widget host shows it through one role contract.
@@ -27,7 +27,7 @@ Every claim the system makes about itself is enforced by a deterministic gate (s
 
 | Who | Why you | The ask |
 |---|---|---|
-| Matt | You own the Lego contract, catalog and names (D11) | Build the shared core and `surface` + `row` four-surface tracer bullet ahead of Wave 1, lead Wave 1 (core + CSS + Angular + web React), and run the Home user-research pass. Review sections 4 to 7, 9 and 12. |
+| Matt | You own the MJ UI Primitives contract, catalog and names (D11) | Build the shared core and `surface` + `row` four-surface tracer bullet ahead of Wave 1, lead Wave 1 (core + CSS + Angular + web React), and run the Home user-research pass. Review sections 4 to 7, 9 and 12. |
 | Colin | You own Home and build the catalog generator | Wire the generator and gates G1 to G7 against the shared core, lead Workstream D (`dashboard-viewer` Card Grid, widget host, spec cache, approval enforcement) and Workstream G's design RFC + Home build. Review desktop + update seams in section 5. |
 | Jordan | You moved Skip's stage-audit fixes into the linter and harness (#6362) | Review Workstream C. The type-check replaces the rule families that produced those false positives. |
 | Caeleb | You built first-class dashboards (#4982) and the run-consent gate (#6786) | Review Workstreams D and G: the widget host, trust at render, and layered dashboard layouts. |
@@ -42,13 +42,13 @@ Work merges to `next` in order. Add a row here for each PR or document as it is 
 |---|---|---|---|
 | This plan | #6818 | Amith | In review |
 | Unified UI plan | [UNIFIED_PLAN.md](UNIFIED_PLAN.md), #6503 | Matt, Colin | Merged; amendments in section 12 |
-| Lego wave 0 prototype | #6673 | Matt | Open |
+| MJ UI Primitives wave 0 prototype | #6673 | Matt | Open |
 | Home and layered dashboards (workstream G) | [HOME_AND_LAYERED_DASHBOARDS_RFC.md](HOME_AND_LAYERED_DASHBOARDS_RFC.md) | Colin; Matt drives user research | Stub; design and research to start |
 | Tracer bullet: shared core with `surface` and `row` on all four surfaces | PR to be opened | Matt, Colin | Not started |
 | Sandboxed component host | #5257 | Open | Open; needed for P10 and P11 on web and desktop |
 | Mobile v1 and its render-mode decision | #6179 | Open | Open; decides how widgets render on mobile |
 | MJ Elements | #5903, #5916 | Matt | Open |
-| Browser Extension (Angular 21 side panel) | #6464 | Open | Open; consumes Angular Lego + conversations |
+| Browser Extension (Angular 21 side panel) | #6464 | Open | Open; consumes Angular UI Primitives + conversations |
 | MJ Desktop (Windows, macOS, Linux) & OS widgets plan | Doc/PR to be opened | TBD | Scoped in section 5 and workstream H |
 
 ## 3. What is wrong today
@@ -56,7 +56,7 @@ Work merges to `next` in order. Add a row here for each PR or document as it is 
 | # | Problem | Evidence on `next` |
 |---|---|---|
 | 1 | Two component worlds with no shared parts. A spec can only compose other specs. An Angular part cannot be drawn on mobile. | `ComponentSpec.dependencies` in `packages/InteractiveComponents/src/component-spec.ts`; mobile maps a Component dashboard part to `unknown` (`packages/MobileApp/src/data/services/explorer.ts`, `kindFromTypeName`) |
-| 2 | Lego's catalog is planned as an output of the Angular primitives, and its behaviour rule names Angular CDK. Nothing but Angular can consume it. | UNIFIED_PLAN phase 3: "`components.json` generated from the primitives themselves"; README §4: "The boring half ... comes from Angular CDK" |
+| 2 | The UI Primitives catalog is planned as an output of the Angular primitives, and its behaviour rule names Angular CDK. Nothing but Angular can consume it. | UNIFIED_PLAN phase 3: "`components.json` generated from the primitives themselves"; README §4: "The boring half ... comes from Angular CDK" |
 | 3 | The spec runtime loads React 18.2 as a script-tag (UMD) build from unpkg. React 19 no longer ships one. All 28 active component libraries load the same way from public CDNs, which also breaks offline and strict-CSP desktop/mobile hosts. | `packages/React/runtime/src/utilities/core-libraries.ts`; `metadata/component-libraries/.component-libraries.json` |
 | 4 | Hand-kept CDN URLs drift, and `MJReactComponent` only snapshots 33 colour tokens into `props.styles`, missing fonts, type scale, radii, shadows and container-scoped surface contrast. | Emotion rows declare 11.11.x and load 11.14.x; `geo-maps` loads floating `^5`; `component-styles.ts:263-312` |
 | 5 | AI-generated components are unchecked JavaScript. The linter approximates a type checker by hand. | 78 rule files, about 20 of them type-shaped, on a 1,492-line `type-inference-engine.ts`. #6362: false positives "flagged correct code, and the fixer then changed working code to satisfy it"; Skip carried the fixes as patches |
@@ -89,7 +89,7 @@ Logic        Engines and Remote Operations. Typed TypeScript, shared by every ho
 Five rules hold it together.
 
 1. **The shared core is the source.** A primitive's inputs, defaults, parts, classes, style variables and aria are computed in one framework-free TypeScript package. Each binding calls it and renders the result. A hand-written JSON contract with checks was the first proposal; review showed checks alone let a binding ignore inputs (section 8).
-2. **Styling is CSS, written once.** Lego D1 puts every primitive's CSS in a named `@layer` with an `.mj-` prefix and encapsulation off. In the wave 0 prototype (#6673), `mj-surface` maps inputs to `.mj-*` classes and runtime `--_mj-*` / instance CSS custom properties computed by the core. A binding never writes parallel stylesheet rules; it applies the classes and style variables the core returns.
+2. **Styling is CSS, written once.** UI Primitives decision D1 puts every primitive's CSS in a named `@layer` with an `.mj-` prefix and encapsulation off. In the wave 0 prototype (#6673), `mj-surface` maps inputs to `.mj-*` classes and runtime `--_mj-*` / instance CSS custom properties computed by the core. A binding never writes parallel stylesheet rules; it applies the classes and style variables the core returns.
 3. **Behaviour is per host; its contract is shared.** Angular keeps CDK for overlay, focus trap, roving focus and announcements. Interactive React bindings use React Aria hooks on the same `.mj-*` markup (with native `<dialog>` reserved for Wave 2+ modal layers once host overlay coordination lands). React Native uses native primitives and modals. All three implement the same named kinds, dismiss rules and events.
 4. **Logic stays in engines and Remote Operations.** Widgets are thin views. Strong typing and data access live in engines and Remote Operations, which lets one widget's data and actions work identically on web, mobile, Electron desktop, and OS widget extensions.
 5. **Layouts are data.** On Card Grid dashboards, placements are stored as metadata and resolved from **one winning base layout** (highest-priority Role, else Global/org default—never merged across roles) with the user's flat per-placement changes applied on top and a Reset to default ([HOME_AND_LAYERED_DASHBOARDS_RFC.md](HOME_AND_LAYERED_DASHBOARDS_RFC.md)). Code-based and Golden Layout dashboards remain for surfaces that need split trees.
@@ -102,7 +102,7 @@ Five rules hold it together.
 | Compiled Angular class | Yes | Yes (renderer is Chromium + Angular 21) | No. Angular does not run in the mobile app | Projected via summary Remote Operations if exposed to OS galleries |
 | Existing JSX spec | Yes, unchanged | Yes, unchanged | As today (local WebView) | Same as TSX |
 
-**Naming.** No new layer number. The UI Layering Guide's L0 to L3 govern data access and navigation and are enforced by name (`runtime`, `widgets`, `surface`, `shell`) across MJ and OpenApp packages. Lego has its own stack: foundation, primitives, compositions, app. This plan widens Lego's foundation to include `tokens.css`, `primitives.css` and the shared core, and adds React and React Native bindings beside Angular.
+**Naming.** No new layer number. The UI Layering Guide's L0 to L3 govern data access and navigation and are enforced by name (`runtime`, `widgets`, `surface`, `shell`) across MJ and OpenApp packages. MJ UI Primitives has its own stack: foundation, primitives, compositions, app. This plan widens that foundation to include `tokens.css`, `primitives.css` and the shared core, and adds React and React Native bindings beside Angular.
 
 ## 5. Every surface on one UX architecture — including Native Desktop
 
@@ -110,10 +110,10 @@ The goal of One Contract is that teams and agents build against **one design sys
 
 | Surface family | How it ships | What it consumes from this plan |
 |---|---|---|
-| **Web apps** | `MJExplorer` (`<mj-explorer-app />`), custom standalone Angular apps (`L1/L2`), and the Browser Extension (#6464) | Angular Lego (`ng-ui-components`), `tokens.css` + `primitives.css`, `dashboard-viewer` Card Grid, and TSX `ComponentSpec`s in #5257's sandbox |
+| **Web apps** | `MJExplorer` (`<mj-explorer-app />`), custom standalone Angular apps (`L1/L2`), and the Browser Extension (#6464) | Angular UI Primitives (`ng-ui-components`), `tokens.css` + `primitives.css`, `dashboard-viewer` Card Grid, and TSX `ComponentSpec`s in #5257's sandbox |
 | **Responsive mobile web & MJ Elements (#5903)** | Explorer / web apps on phones and tablets, plus light-DOM custom elements embedded on external pages | Coarse-pointer `44px` control heights, dialogs collapsing to bottom sheets on phones, `@layer primitives` CSS, and shared catalog metadata |
-| **True native mobile (#6179)** | White-label `<MJMobileApp />` for iOS and Android (Expo / React Native + local WebView) | Generated mobile theme tokens, React Native widget bindings (P5), and locally bundled React 19 + Lego React bindings in `DomComponentHost` |
-| **Native desktop (Windows, macOS, Linux)** | White-label `<mj-desktop-app />` built on **Electron** (Chromium + Angular 21 renderer, Node main process) | **Zero new bindings.** Reuses Angular Lego, web React Lego, `tokens.css` + `primitives.css`, L0–L3 packages, and locally bundled TSX `ComponentSpec`s |
+| **True native mobile (#6179)** | White-label `<MJMobileApp />` for iOS and Android (Expo / React Native + local WebView) | Generated mobile theme tokens, React Native widget bindings (P5), and locally bundled React 19 + UI Primitives React bindings in `DomComponentHost` |
+| **Native desktop (Windows, macOS, Linux)** | White-label `<mj-desktop-app />` built on **Electron** (Chromium + Angular 21 renderer, Node main process) | **Zero new bindings.** Reuses Angular UI Primitives, web React UI Primitives, `tokens.css` + `primitives.css`, L0–L3 packages, and locally bundled TSX `ComponentSpec`s |
 
 *(Note: MJ Forge stays separate outside the MJ repo as a standalone, general-purpose database IDE. MJ Desktop here is the white-label application shell for building desktop apps on top of MemberJunction, mirroring `<mj-explorer-app />` on web and `<MJMobileApp />` on mobile.)*
 
@@ -156,7 +156,7 @@ Packaged desktop and mobile clients go stale quickly if updates require hunting 
      - **Compatible JS/asset updates (`expo-updates`):** Downloaded in the background when `runtimeVersion` matches, surfacing a **one-tap `"New version ready · Tap to update"` banner/pill** in the mobile header / Home / Profile bar (`Updates.reloadAsync()`).
      - **Native binary updates (App Store / Google Play):** Detected via store metadata and `MJAPI`'s client-version handshake when `runtimeVersion` bumps, surfacing a **one-tap `"Update in App Store / Play Store"` deep link** (dismissible when optional; full-screen gate only when below `minSupportedClientVersion`).
 3. **Web — `SwUpdate` on the same adapter:**
-   - `@memberjunction/ng-explorer-service-worker` (`UpdateNotificationService`) plugs Angular `SwUpdate` into the same `UpdateHostAdapter`, so web Explorer can surface the same Lego update pill/toast instead of maintaining a service-worker-only UX.
+   - `@memberjunction/ng-explorer-service-worker` (`UpdateNotificationService`) plugs Angular `SwUpdate` into the same `UpdateHostAdapter`, so web Explorer can surface the same MJ UI Primitives update pill/toast instead of maintaining a service-worker-only UX.
 
 ### 5.4 Five layering rules folded into this plan so Desktop needs zero rework
 
@@ -181,11 +181,11 @@ Packaged desktop and mobile clients go stale quickly if updates require hunting 
 | P9 | On web and desktop, the widget host is the unified Component/Widget part in `dashboard-viewer`, whose new Card Grid layout mode powers Home, layered metadata dashboards, and compact tray/desktop widget boards. Mobile gains a `component` part kind and accepts props and events. | Building Card Grid once in `dashboard-viewer` avoids maintaining a separate Home widget board. |
 | P10 | Trust is decided at approval time. An Approved spec renders with no prompt; an unapproved one renders only for its author. Approval covers resolved child specs transitively. A backfill approves the shipped components first. | Review found no shipped component has an approval recorded, and `ApprovedFingerprint` hashes only the parent spec. Prompting end users causes warning fatigue. |
 | P11 | Specs gain `utilities.ops`, limited to operations declared in the spec's `dataRequirements`. Bridges normalize wire row types uniformly (`ProviderBase.NormalizeSimpleRowTypes`: `RunView` dates = `Date`, `RunQuery` = `string`). On web and Electron desktop, the allowlist is enforced inside #5257's sandboxed frame. | Quick actions today need `GetEntityObject` and `Save`, which bridges cannot safely expose raw. Uniform bridge normalization gives every TSX spec one `.d.ts` contract across web, mobile and desktop. |
-| P12 | The runtime hands the Lego React components (bundling their React Aria hooks) to every spec on a dedicated prop, separate from `props.components`. Skip generates against them. TSX widgets style through Lego CSS variables, with `BuildStylesFromTheme` fixed for non-colour tokens and container scope where `DataGrid`/`SimpleChart` still read `props.styles`. | Routing React Aria inside the host-supplied Lego React package avoids waiting on Workstream C's library build and prevents collisions with `spec.dependencies`. |
+| P12 | The runtime hands the MJ UI Primitives React components (bundling their React Aria hooks) to every spec on a dedicated `props.primitives` prop, separate from `props.components`. Skip generates against them. TSX widgets style through MJ UI Primitives CSS variables, with `BuildStylesFromTheme` fixed for non-colour tokens and container scope where `DataGrid`/`SimpleChart` still read `props.styles`. | Routing React Aria inside the host-supplied UI Primitives React package avoids waiting on Workstream C's library build and prevents collisions with `spec.dependencies`. |
 | P13 | The widget host mounts either implementation of the role: a TSX/JSX spec, or a compiled Angular class resolved through `ClassFactory` (with no `DashboardPartType` row per compiled widget). Compiled Angular widgets run in any Angular host (Explorer web, custom Angular apps, Browser Extension, Electron desktop); TSX specs also run on Native Mobile. | `InteractiveFormsEngine` already does this for form panels. Core Home defaults can stay compiled Angular for instant first paint while rendering alongside TSX widgets on web and desktop. |
 | P14 | Metadata dashboards (Card Grid mode in `dashboard-viewer`) are the default surface for new work, and Home becomes one. Design is in [HOME_AND_LAYERED_DASHBOARDS_RFC.md](HOME_AND_LAYERED_DASHBOARDS_RFC.md). | The value of this plan reaches users through customizable widgets and dashboards across web, mobile and desktop. |
 | P15 | The Wave 0 tracer bullet proves `surface` and `row` across all four runtime targets (Angular, plain React, ComponentSpec, and React Native). Thereafter, Wave 1 PRs gate on core + CSS + Angular + web React + ComponentSpec (`G1`–`G6`), while RN bindings for the ~10 widget primitives land in Workstream F once B's token build is ready. | `row` exercises parts, ARIA and keyboard where `surface` is too simple, proving the core's shape across DOM and non-DOM consumers without blocking Wave 1 PR cadence. |
-| P16 | Primitive contracts remain provisional until the named edge release, then freeze under Lego's additive rule (`G7`). In-repo MJ Explorer conversions proceed freely during the provisional window (updated in the same PR if a contract shifts); external repos adopt at their own risk until freeze. | Keeps Lego adoption moving inside MJ while preserving freedom to fix any contract flaw uncovered by React, ComponentSpec or RN before the freeze. |
+| P16 | Primitive contracts remain provisional until the named edge release, then freeze under MJ UI Primitives' additive rule (`G7`). In-repo MJ Explorer conversions proceed freely during the provisional window (updated in the same PR if a contract shifts); external repos adopt at their own risk until freeze. | Keeps MJ UI Primitives adoption moving inside MJ while preserving freedom to fix any contract flaw uncovered by React, ComponentSpec or RN before the freeze. |
 | P17 | Native desktop apps on MJ use **Electron** (Windows, macOS, Linux), focusing v1 on Chat, Dashboards and Data Explorer with native OS alerts, a tray widget board, and pinned desktop widgets (section 5), reusing the Angular and web React bindings plus local `P7` bundles and `#5257` preload isolation. | Delivers Windows/macOS/Linux parity, 120 Hz rendering, full OpenApp L0–L3 reuse, live desktop widgets, and Playwright `G6` coverage with zero extra primitive bindings. |
 | P18 | Desktop, mobile and web share one **version-awareness and one-click update contract (`UpdateHostAdapter`)**: a titlebar `"Update ready · Restart"` pill via `electron-updater` on desktop, a one-tap header/Home pill via `expo-updates` + App Store / Play Store upgrade prompt on mobile, and `SwUpdate` on web, paired with an optional `MJAPI` `minSupportedClientVersion` check (section 5.3). | Keeps packaged desktop and mobile clients current with a single click/tap and prevents silent client-server version skew. |
 
@@ -253,7 +253,7 @@ Ownership reflects the split agreed with Matt and Colin on #6818. Workstream C's
 - [ ] Gates G1 to G7 in CI, replacing the planned unknown-component check
 - [ ] `axe` in the React test harness, so AI-generated layouts are checked at generation time
 
-### B. Lego (Matt; Colin on WS6b token mechanics)
+### B. MJ UI Primitives (Matt; Colin on WS6b token mechanics)
 
 - [ ] Wave 1 (badge, metric, card, stat tile, icon): shared core, CSS, Angular, web React (bundling React Aria hooks where interactive) and ComponentSpec verification in the same PR (`G1`–`G6`), plus in-repo Explorer conversions (P16)
 - [ ] Wave 0 step 7 (`@layer reset` in `explorer-app`) lands before React renders `.mj-*` classes in Explorer
@@ -263,7 +263,7 @@ Ownership reflects the split agreed with Matt and Colin on #6818. Workstream C's
 
 ### C. ComponentSpec runtime (needs dedicated runtime/bundler owner; Jordan and Madhav for Skip; Colin on `ComponentTypeToValueType` and `BuildStylesFromTheme`)
 
-- [ ] First (pulled forward for the tracer bullet): the runtime hands the host-supplied Lego React package (including React Aria hooks) to specs on a dedicated prop (P12). `DataGrid` (`antd`) and `SimpleChart` (Canvas) stay on their current libraries for now
+- [ ] First (pulled forward for the tracer bullet): the runtime hands the host-supplied UI Primitives React package (including React Aria hooks) to specs on a dedicated `props.primitives` prop (P12). `DataGrid` (`antd`) and `SimpleChart` (Canvas) stay on their current libraries for now
 - [ ] Fix `BuildStylesFromTheme` to bridge non-colour tokens and container-scoped surface contrast for components (`DataGrid`, `SimpleChart`) that still read `props.styles` (Colin)
 - [ ] `ComponentTypeToValueType` accepts real TypeScript type expressions (`'sm' | 'md'`, `Date`, `string | null`), so dashboard input mapping and G11 do not reject TSX specs (Colin)
 - [ ] Spec `language` field; TypeScript preset in the web, desktop, WebView and mobile native compile paths
@@ -333,7 +333,7 @@ Designed in [HOME_AND_LAYERED_DASHBOARDS_RFC.md](HOME_AND_LAYERED_DASHBOARDS_RFC
 
 ## 11. Widget vocabulary
 
-The first widgets need little: card, stat tile, metric, badge, icon, list row, progress ring or sparkline, empty state and button (excluding overlay primitives in Wave 1). Card, stat tile, metric, badge and icon are Lego Wave 1; `surface` and `row` are Wave 0. This ~10-primitive set is what gets web React bindings in Wave 1 and React Native bindings in Workstream F, and powers web dashboards, mobile widgets, and pinned desktop widgets alike.
+The first widgets need little: card, stat tile, metric, badge, icon, list row, progress ring or sparkline, empty state and button (excluding overlay primitives in Wave 1). Card, stat tile, metric, badge and icon are UI Primitives Wave 1; `surface` and `row` are Wave 0. This ~10-primitive set is what gets web React bindings in Wave 1 and React Native bindings in Workstream F, and powers web dashboards, mobile widgets, and pinned desktop widgets alike.
 
 ## 12. Proposed amendments to existing plans
 
@@ -342,11 +342,11 @@ The first widgets need little: card, stat tile, metric, badge, icon, list row, p
 | UNIFIED_PLAN phase 3 | "`tokens.json` and `components.json` generated from the primitives themselves" | Generated from the shared core, which every binding calls. The core lands ahead of Wave 1 |
 | UNIFIED_PLAN phase 2 | Wave 1 lands as Angular primitives with first conversions | Wave 0 tracer bullet (`surface` + `row`) proves all four surfaces; each Wave 1 primitive lands on the shared core with CSS, Angular, web React and ComponentSpec gates (plus in-repo conversions), with RN bindings following the token build in Workstream F |
 | UNIFIED_PLAN WS4 (`mj-update-notification`) & "Later, or study first" | `mj-update-notification` stays single-purpose on `SwUpdate`; Home metadata dashboards and Explorer deconstruction are unscheduled | `UpdateNotificationService` moves behind `UpdateHostAdapter` (P18) so Web (`SwUpdate`) and Electron Desktop (`electron-updater` titlebar pill) share one contract. Home metadata dashboards scheduled as Workstream G; Explorer shell host adapters feed Workstream H |
-| Lego README §4 | "The boring half ... comes from Angular CDK" | True for the Angular binding. React uses React Aria hooks (and native `<dialog>` later); React Native uses native primitives on the same behaviour contract |
-| Lego README §4, "The four layers" | Foundation is tokens, scales and the layer service on CDK | Foundation is tokens, `primitives.css` and the shared core. `MJLayerService` on CDK is part of the Angular binding (scoped via `inject(DOCUMENT)` for multi-window desktop hosts) |
-| Lego README §8 and §10 | "No sandbox tier, on purpose" | Unchanged for Open Apps. `#5257`'s sandboxed frame for runtime `ComponentSpec`s loads the same CSS and Lego React binding on web, mobile WebView and Electron desktop (isolating Electron's preload bridge too) |
+| UI Primitives README §4 | "The boring half ... comes from Angular CDK" | True for the Angular binding. React uses React Aria hooks (and native `<dialog>` later); React Native uses native primitives on the same behaviour contract |
+| UI Primitives README §4, "The four layers" | Foundation is tokens, scales and the layer service on CDK | Foundation is tokens, `primitives.css` and the shared core. `MJLayerService` on CDK is part of the Angular binding (scoped via `inject(DOCUMENT)` for multi-window desktop hosts) |
+| UI Primitives README §8 and §10 | "No sandbox tier, on purpose" | Unchanged for Open Apps. `#5257`'s sandboxed frame for runtime `ComponentSpec`s loads the same CSS and UI Primitives React binding on web, mobile WebView and Electron desktop (isolating Electron's preload bridge too) |
 | #5257 | Precompile on publish in its last phase; web + mobile DOM host | Precompiled output is an optional cache; in-browser compile stays the baseline. Trust rules (D5, D7) are needed by P10; `BridgeDataProvider` normalizes dates via `ProviderBase` and frame host supports packaged `app://` schemes for Electron desktop |
-| #6179 | WebView bundles the runtime with React 18.2; `expo-updates` installed but unwired | Bundle React 19 + Lego CSS/React locally; normalize bridge dates; add the `component` part kind, `WidgetHostProps`, and P18's one-tap `expo-updates` + App Store/Play Store update UX. SwiftUI `WidgetKit` extensions can be shared with macOS Desktop (section 5.2) |
+| #6179 | WebView bundles the runtime with React 18.2; `expo-updates` installed but unwired | Bundle React 19 + UI Primitives CSS/React locally; normalize bridge dates; add the `component` part kind, `WidgetHostProps`, and P18's one-tap `expo-updates` + App Store/Play Store update UX. SwiftUI `WidgetKit` extensions can be shared with macOS Desktop (section 5.2) |
 | #5903 (MJ Elements) | Base layer is "Angular once, the tokens and base component styles" | No change. Published `tokens.css` and `primitives.css` are that base layer |
 
 ## 13. Risks and open questions
@@ -358,9 +358,9 @@ The first widgets need little: card, stat tile, metric, badge, icon, list row, p
 5. **Libraries that do not flatten to one file.** ApexCharts, ag-grid, leaflet and mapbox-gl ship paired CSS, assets or workers.
 6. **Mobile render mode.** #6179 leans to WebView-only in production. If that holds, widgets on mobile use the web React bindings and the RN bindings serve native mobile screens (and prove non-DOM core purity). Decide in #6179.
 7. **React Native visual parity has no automated pixel check.** Structure and tokens run in CI via `@testing-library/react-native` (`G3`); visuals are reviewed on device.
-8. **React Aria in Lego React.** Bundled directly inside the host-supplied Lego React package (P12) so interactive primitives keep exact `.mj-*` markup without waiting on `MJ: Component Libraries`.
+8. **React Aria in UI Primitives React.** Bundled directly inside the host-supplied UI Primitives React package (P12) so interactive primitives keep exact `.mj-*` markup without waiting on `MJ: Component Libraries`.
 9. **Legacy spec gaps for `.d.ts` generation.** `properties[].type` free strings, missing `fieldMetadata`, registry `dependencies`, and property/event name collisions across the 116 shipped specs must be handled cleanly in Workstream C's generator.
-10. **Skip's generation prompts** live outside this repo and must be updated to emit typed TSX against the dedicated Lego primitives prop and `utilities.ops`.
+10. **Skip's generation prompts** live outside this repo and must be updated to emit typed TSX against the dedicated `props.primitives` prop and `utilities.ops`.
 11. **Organization and department scope.** `Global` is deployment-wide today and MJ core has no department concept; multi-tenant org defaults are tracked in [HOME_AND_LAYERED_DASHBOARDS_RFC.md](HOME_AND_LAYERED_DASHBOARDS_RFC.md).
 12. **Many widgets mean many reads.** A Home or desktop widget board with a dozen widgets needs shared engines, summary Remote Operations per app (as Workstream E builds for Tasks and Planning), and cached spec metadata so warm load stays at 500 to 700 ms.
 13. **OS-native widget gallery limits vs. live pinned desktop widgets.** Electron's pinned desktop widget windows (Tier 1) run live interactive MJ widgets on Windows, macOS and Linux, whereas Apple's `WidgetKit` (Tier 2) forbids WebViews/JS and throttles timeline refreshes (~15–60 min). Keeping widget data in typed Remote Operations lets both tiers share one backend contract without over-promising live DOM inside `WidgetKit`.
@@ -368,7 +368,7 @@ The first widgets need little: card, stat tile, metric, badge, icon, list row, p
 
 ## 14. References
 
-- Unified UI plan: [UNIFIED_PLAN.md](UNIFIED_PLAN.md) (#6503). Lego: [README.md](README.md) (#5911), [WAVE_0_SPEC.md](WAVE_0_SPEC.md) (#6674), prototype #6673
+- Unified UI plan: [UNIFIED_PLAN.md](UNIFIED_PLAN.md) (#6503). MJ UI Primitives: [README.md](README.md) (#5911), [WAVE_0_SPEC.md](WAVE_0_SPEC.md) (#6674), prototype #6673
 - Home and layered dashboards RFC: [HOME_AND_LAYERED_DASHBOARDS_RFC.md](HOME_AND_LAYERED_DASHBOARDS_RFC.md)
 - Layering and architecture guides: [`guides/UI_LAYERING_GUIDE.md`](../../guides/UI_LAYERING_GUIDE.md), [`guides/BUILDING_UI_ON_MJ.md`](../../guides/BUILDING_UI_ON_MJ.md)
 - Spec and roles: `packages/InteractiveComponents/src/component-spec.ts`, `packages/InteractiveComponents/src/runtime-types.ts`
