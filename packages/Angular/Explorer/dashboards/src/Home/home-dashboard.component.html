@@ -224,6 +224,153 @@
       </div>
     }
 
+    <!-- Core Home layered Card Grid mode via @memberjunction/ng-dashboard-viewer -->
+    @if (ShowCardGridView && HomeCardGridDashboardEntity) {
+      <mj-page-layout class="home-card-grid-layout">
+        <mj-page-header
+          [Title]="Greeting + ', ' + GreetingName"
+          [Subtitle]="FormattedDate"
+          Icon="fa-solid fa-house">
+          @if (HasCardGridUserOverrides || HomeCardGridUsedFallback || ResolvedHomeCardGrid?.WinningScope === 'role') {
+            <div meta class="home-card-grid-meta">
+              @if (ResolvedHomeCardGrid?.WinningScope === 'role') {
+                <span class="home-card-grid-pill home-card-grid-pill--role">
+                  <i class="fa-solid fa-user-shield" aria-hidden="true"></i> Role layout
+                </span>
+              }
+              @if (HasCardGridUserOverrides) {
+                <span class="home-card-grid-pill home-card-grid-pill--custom">
+                  <i class="fa-solid fa-sliders" aria-hidden="true"></i> Customized
+                </span>
+              }
+              @if (HomeCardGridUsedFallback) {
+                <span class="home-card-grid-pill home-card-grid-pill--fallback">
+                  <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Default fallback
+                </span>
+              }
+            </div>
+          }
+          <div actions class="home-card-grid-actions">
+            <mj-home-dashboard-switcher Look="button" Align="right" Label="Dashboards"
+                [Dashboards]="PinnedDashboards" [CurrentId]="null"
+                (Pick)="OnSwitcherPick($event)" (New)="OpenNewDashboardDialog()" (ManagePins)="ManagePins()">
+            </mj-home-dashboard-switcher>
+            <button type="button" mjButton Variant="secondary" Size="sm" (click)="OpenAddPinPanel()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i> Add Pin
+            </button>
+            <button
+              type="button"
+              mjButton
+              [Variant]="IsCardGridCustomizing ? 'primary' : 'secondary'"
+              Size="sm"
+              class="home-card-grid-customize-btn"
+              (click)="ToggleCardGridCustomize()">
+              <i [class]="IsCardGridCustomizing ? 'fa-solid fa-check' : 'fa-solid fa-sliders'" aria-hidden="true"></i>
+              {{ IsCardGridCustomizing ? 'Done customizing' : 'Customize' }}
+            </button>
+            @if (HasCardGridUserOverrides) {
+              <button
+                type="button"
+                mjButton
+                Variant="outline"
+                Size="sm"
+                class="home-card-grid-reset-btn"
+                (click)="ResetHomeCardGrid()">
+                <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                Reset to default
+              </button>
+            }
+          </div>
+        </mj-page-header>
+        <mj-page-body>
+          @if (IsCardGridCustomizing) {
+            <div class="home-card-grid-customize-bar" role="region" aria-label="Customize Home Card Grid">
+              <div class="customize-bar-header">
+                <span class="customize-bar-title">
+                  <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                  Customize &amp; Reorder Cards
+                </span>
+                <span class="customize-bar-hint">Changes save automatically to your profile.</span>
+              </div>
+              <div class="customize-placement-list">
+                @for (item of CustomizableCardGridPlacements; track item.PlacementId; let first = $first; let last = $last) {
+                  <div class="customize-placement-row"
+                    [class.customize-placement-row--locked]="item.Locked"
+                    [class.customize-placement-row--hidden]="item.Hidden"
+                    [attr.data-placement-id]="item.PlacementId">
+                    <div class="customize-placement-info">
+                      <i [class]="item.Icon" aria-hidden="true"></i>
+                      <span class="customize-placement-title">{{ item.Title }}</span>
+                      @if (item.Locked) {
+                        <span class="customize-locked-badge">
+                          <i class="fa-solid fa-lock" aria-hidden="true"></i> Locked
+                        </span>
+                      }
+                    </div>
+                    <div class="customize-placement-controls">
+                      <div class="customize-size-group" role="group" [attr.aria-label]="'Width for ' + item.Title">
+                        @for (preset of CardGridColSpanPresets; track preset) {
+                          <button
+                            type="button"
+                            class="customize-control-btn"
+                            [class.active]="item.ColSpan === preset"
+                            [disabled]="item.Locked || item.Hidden"
+                            (click)="ResizeCardGridPlacement(item.PlacementId, preset)">
+                            {{ preset === 4 ? '1/3' : (preset === 6 ? '1/2' : 'Full') }}
+                          </button>
+                        }
+                      </div>
+                      <button
+                        type="button"
+                        class="customize-control-btn"
+                        [attr.aria-label]="'Move ' + item.Title + ' up'"
+                        [disabled]="item.Locked || item.Hidden || first"
+                        (click)="MoveCardGridPlacement(item.PlacementId, 'up')">
+                        <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="customize-control-btn"
+                        [attr.aria-label]="'Move ' + item.Title + ' down'"
+                        [disabled]="item.Locked || item.Hidden || last"
+                        (click)="MoveCardGridPlacement(item.PlacementId, 'down')">
+                        <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="customize-control-btn"
+                        [attr.aria-label]="(item.Hidden ? 'Show ' : 'Hide ') + item.Title"
+                        [disabled]="item.Locked"
+                        (click)="ToggleCardGridPlacementHidden(item.PlacementId)">
+                        <i [class]="item.Hidden ? 'fa-solid fa-eye' : 'fa-solid fa-eye-slash'" aria-hidden="true"></i>
+                        {{ item.Hidden ? 'Show' : 'Hide' }}
+                      </button>
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
+          <div class="home-card-grid-viewer-wrap">
+            <mj-dashboard-viewer #homeCardGridViewer
+              [Provider]="Provider"
+              [Dashboard]="HomeCardGridDashboardEntity"
+              [UserRoleIds]="EffectiveUserRoleIds"
+              [UserOverrides]="HomeCardGridOverrides"
+              [WidgetSurface]="'home'"
+              [IsEditing]="IsCardGridCustomizing"
+              [ShowToolbar]="false"
+              [ShowBreadcrumb]="false"
+              [ShowEditButton]="false"
+              (NavigationRequested)="OnHomeCardGridNavigationRequested($event)"
+              (PanelInteraction)="OnHomeCardGridPanelInteraction($event)">
+            </mj-dashboard-viewer>
+          </div>
+        </mj-page-body>
+      </mj-page-layout>
+    }
+
     <!-- Dashboard view: a pinned dashboard at full size in place of the overview, in the shared dashboard editor -->
     @if (ShowDashboardView && CurrentDashboardId) {
       <mj-dashboard-editor #dashboardEditor class="home-dashboard-view"

@@ -1,0 +1,63 @@
+<div class="qa-widget">
+  <div class="qa-section">
+    <div class="qa-section-header">
+      <span class="qa-section-title">Applications</span>
+      <span class="qa-count-pill">{{ Apps.length }}</span>
+    </div>
+
+    @if (Apps.length > 0) {
+      <div class="qa-apps-grid">
+        @for (app of Apps; track app.ID) {
+          <button
+            type="button"
+            class="qa-app-card"
+            [style.--qa-app-color]="app.AccentColor"
+            (click)="OnAppClick(app)">
+            <span class="qa-app-icon" aria-hidden="true">
+              <i [class]="app.Icon"></i>
+            </span>
+            <span class="qa-app-body">
+              <span class="qa-app-name">{{ app.Name }}</span>
+              @if (app.Description) {
+                <span class="qa-app-desc">{{ app.Description }}</span>
+              }
+            </span>
+          </button>
+        }
+      </div>
+    } @else {
+      <div class="qa-empty">
+        <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+        <span>No accessible applications available.</span>
+      </div>
+    }
+  </div>
+
+  @if (Recents.length > 0) {
+    <div class="qa-section qa-recents-section">
+      <div class="qa-section-header">
+        <span class="qa-section-title">Recent</span>
+        <button
+          type="button"
+          class="qa-toggle-btn"
+          (click)="ToggleShowRecents()">
+          {{ EffectiveShowRecents ? 'Hide' : 'Show' }}
+        </button>
+      </div>
+      @if (EffectiveShowRecents) {
+        <div class="qa-recents-list">
+          @for (item of Recents; track item.Id) {
+            <button
+              type="button"
+              class="qa-recent-item"
+              (click)="OnRecentClick(item)">
+              <i [class]="item.Icon" aria-hidden="true"></i>
+              <span class="qa-recent-title">{{ item.Title }}</span>
+              <span class="qa-recent-kind">{{ item.ResourceType }}</span>
+            </button>
+          }
+        </div>
+      }
+    </div>
+  }
+</div>

@@ -1,0 +1,76 @@
+<div class="ps-widget">
+  <div class="ps-summary-bar">
+    <div class="ps-metrics">
+      <span class="ps-metric-pill">{{ TotalPinCount }} pinned</span>
+      <span class="ps-metric-pill">{{ DashboardPinCount }} dashboards</span>
+      @if (GroupCount > 0) {
+        <span class="ps-metric-pill">{{ GroupCount }} groups</span>
+      }
+    </div>
+    <div class="ps-filter-tabs" role="tablist" aria-label="Filter pinned shortcuts">
+      <button
+        type="button"
+        role="tab"
+        class="ps-filter-btn"
+        [class.active]="FilterKind === 'all'"
+        [attr.aria-selected]="FilterKind === 'all'"
+        (click)="SetFilterKind('all')">All</button>
+      <button
+        type="button"
+        role="tab"
+        class="ps-filter-btn"
+        [class.active]="FilterKind === 'dashboards'"
+        [attr.aria-selected]="FilterKind === 'dashboards'"
+        (click)="SetFilterKind('dashboards')">Dashboards</button>
+      <button
+        type="button"
+        role="tab"
+        class="ps-filter-btn"
+        [class.active]="FilterKind === 'other'"
+        [attr.aria-selected]="FilterKind === 'other'"
+        (click)="SetFilterKind('other')">Other</button>
+    </div>
+  </div>
+
+  @if (Shortcuts.length > 0) {
+    <div class="ps-grid">
+      @for (item of Shortcuts; track item.Id) {
+        <button
+          type="button"
+          class="ps-card"
+          (click)="OnShortcutClick(item)">
+          <span class="ps-card-icon" aria-hidden="true">
+            <i [class]="item.Icon"></i>
+          </span>
+          <span class="ps-card-body">
+            <span class="ps-card-name">{{ item.DisplayName }}</span>
+            <span class="ps-card-meta">
+              <span>{{ item.KindLabel }}</span>
+              @if (item.GroupName) {
+                <span>· {{ item.GroupName }}</span>
+              }
+            </span>
+          </span>
+          <i class="fa-solid fa-chevron-right ps-card-chevron" aria-hidden="true"></i>
+        </button>
+      }
+    </div>
+  } @else {
+    <div class="ps-empty">
+      <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+      <div class="ps-empty-copy">
+        <span class="ps-empty-title">No pinned shortcuts match</span>
+        <span class="ps-empty-subtitle">Pin dashboards, views, queries, or app pages for instant access.</span>
+      </div>
+      <button
+        type="button"
+        mjButton
+        Variant="secondary"
+        Size="sm"
+        (click)="RequestAddPin()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+        Add Pin
+      </button>
+    </div>
+  }
+</div>
