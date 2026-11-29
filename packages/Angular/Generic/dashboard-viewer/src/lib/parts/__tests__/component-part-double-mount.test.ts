@@ -7,7 +7,8 @@ import { MJGlobal } from '@memberjunction/global';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import type { WidgetHostProps } from '@memberjunction/interactive-component-types';
-import type { DashboardPanel, PropertyContext, WiredEventMap } from '../../models/dashboard-types';
+import type { DashboardPanel } from '../../models/dashboard-types';
+import type { BaseDashboardPart } from '../base-dashboard-part';
 import { ComponentPartComponent } from '../component-part.component';
 
 class StubCompiledWidget {
@@ -15,8 +16,8 @@ class StubCompiledWidget {
     public PartType: MJDashboardPartTypeEntity | null = null;
     public IsEditing = false;
     public Provider: IMetadataProvider | null = null;
-    public PropertyContext: PropertyContext | null = null;
-    public WiredEvents: WiredEventMap | null = null;
+    public PropertyContext: BaseDashboardPart['PropertyContext'] = null;
+    public WiredEvents: BaseDashboardPart['WiredEvents'] = null;
     public WidgetHostProps: WidgetHostProps | null = null;
     public UserStateScope: string | null = null;
 }
