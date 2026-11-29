@@ -197,7 +197,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT198 - Canon Wave 1 Core Member Adapters, Fingerprinted Staleness, and D20 Stale Policy",
-            "Sequence": 49,
+            "Sequence": 47,
             "Status": "Active"
           },
           "primaryKey": {
@@ -208,7 +208,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT199 - Canon Wave 1 Graph-Scoped Concept Lookups By Name",
-            "Sequence": 49,
+            "Sequence": 48,
             "Status": "Active"
           },
           "primaryKey": {
