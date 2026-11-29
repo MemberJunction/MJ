@@ -16,10 +16,10 @@ import {
     GetGraphActionBoolean,
     GetGraphActionNumber,
     GetGraphActionParam,
-    GetGraphActionString,
     GetGraphActionWeight,
     ParseGraphActionStringList,
     ParseGraphEndpoint,
+    ResolveRequestedGraphNames,
     SetGraphActionOutput,
 } from './graph-action-params';
 
@@ -129,31 +129,7 @@ export class FindGraphPathAction extends BaseAction {
     }
 
     private resolveRequestedGraphNames(params: RunActionParams): string[] {
-        const single = GetGraphActionString(params, 'GraphName');
-        const rawMulti = GetGraphActionParam(params, 'GraphNames');
-        const multi = ParseGraphActionStringList(rawMulti);
-        if (single === undefined && rawMulti === undefined) {
-            return [FindGraphPathAction.DEFAULT_GRAPH_NAME];
-        }
-        const names: string[] = [];
-        const seen = new Set<string>();
-        const add = (value: string): void => {
-            const trimmed = value.trim();
-            const key = trimmed.toLowerCase();
-            if (trimmed && !seen.has(key)) {
-                seen.add(key);
-                names.push(trimmed);
-            }
-        };
-        if (single) {
-            add(single);
-        }
-        if (multi) {
-            for (const entry of multi) {
-                add(entry);
-            }
-        }
-        return names;
+        return ResolveRequestedGraphNames(params, FindGraphPathAction.DEFAULT_GRAPH_NAME);
     }
 
     private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {

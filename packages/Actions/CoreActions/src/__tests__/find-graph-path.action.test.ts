@@ -139,6 +139,45 @@ describe('FindGraphPathAction', () => {
         expect(betweenSpy).not.toHaveBeenCalled();
     });
 
+    it('fails closed with GRAPH_NOT_FOUND on explicitly blank or whitespace GraphName and empty GraphNames instead of defaulting to MJ Canon', async () => {
+        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathBetween');
+
+        for (const blankValue of ['', '   ']) {
+            const result = await run([
+                { Name: 'GraphName', Value: blankValue },
+                { Name: 'From', Value: 'Open AR' },
+                { Name: 'To', Value: 'Accounts Receivable' },
+            ]);
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('GRAPH_NOT_FOUND');
+            expect(betweenSpy).not.toHaveBeenCalled();
+            expect(findPathSpy).not.toHaveBeenCalled();
+        }
+
+        for (const emptyMulti of [[], '']) {
+            const result = await run([
+                { Name: 'GraphNames', Value: emptyMulti },
+                { Name: 'From', Value: 'Open AR' },
+                { Name: 'To', Value: 'Accounts Receivable' },
+            ]);
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('GRAPH_NOT_FOUND');
+            expect(betweenSpy).not.toHaveBeenCalled();
+            expect(findPathSpy).not.toHaveBeenCalled();
+        }
+    });
+
+    it('treats null GraphName as unset so implicit default MJ Canon scope applies', async () => {
+        const result = await run([
+            { Name: 'GraphName', Value: null },
+            { Name: 'From', Value: 'Open AR' },
+            { Name: 'To', Value: 'Accounts Receivable' },
+        ]);
+        expect(result.Success).toBe(true);
+        expect(result.ResultCode).toBe('SUCCESS');
+        expect(findPathSpy.mock.calls[0][0]).toBe('MJ Canon');
+    });
+
     it('forwards params.Provider to FindPathBetween and DescribePathForPrompt', async () => {
         const customProvider = { Entities: [] } as unknown as RunActionParams['Provider'];
         const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathBetween');

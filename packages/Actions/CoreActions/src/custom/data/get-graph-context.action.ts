@@ -26,6 +26,7 @@ import {
     ParseGraphActionItemList,
     ParseGraphActionStringList,
     ParseGraphRecordRef,
+    ResolveRequestedGraphNames,
     SetGraphActionOutput,
 } from './graph-action-params';
 
@@ -240,31 +241,7 @@ export class GetGraphContextAction extends BaseAction {
      * reported as ambiguous.
      */
     private resolveRequestedGraphNames(params: RunActionParams): { Names: string[] } {
-        const single = GetGraphActionString(params, 'GraphName');
-        const rawMulti = GetGraphActionParam(params, 'GraphNames');
-        const multi = ParseGraphActionStringList(rawMulti);
-        if (single === undefined && rawMulti === undefined) {
-            return { Names: [GetGraphContextAction.DEFAULT_GRAPH_NAME] };
-        }
-        const names: string[] = [];
-        const seen = new Set<string>();
-        const add = (value: string): void => {
-            const trimmed = value.trim();
-            const key = trimmed.toLowerCase();
-            if (trimmed && !seen.has(key)) {
-                seen.add(key);
-                names.push(trimmed);
-            }
-        };
-        if (single) {
-            add(single);
-        }
-        if (multi) {
-            for (const entry of multi) {
-                add(entry);
-            }
-        }
-        return { Names: names };
+        return { Names: ResolveRequestedGraphNames(params, GetGraphContextAction.DEFAULT_GRAPH_NAME) };
     }
 
     private async expandVisibleGraphs(
