@@ -962,6 +962,7 @@ export class TestingInstrumentationService {
     try {
       const feedback = await this.metadata.GetEntityObject<MJTestRunFeedbackEntity>('MJ: Test Run Feedbacks');
       feedback.TestRunID = testRunID;
+      feedback.ReviewerUserID = this.metadata.CurrentUser.ID;
       feedback.Rating = rating;
       feedback.IsCorrect = isCorrect;
       feedback.Comments = comments;
@@ -971,6 +972,7 @@ export class TestingInstrumentationService {
         this.refresh(); // Refresh data after submission
         return true;
       }
+      console.error('Error submitting feedback:', feedback.LatestResult?.CompleteMessage);
       return false;
     } catch (error) {
       console.error('Error submitting feedback:', error);
