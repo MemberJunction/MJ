@@ -171,3 +171,40 @@ describe('R__RefreshMetadata.pg-only.sql calls the new routine', () => {
         expect(repeatable).toContain('"spDeleteUnneededEntityFields"');
     });
 });
+
+describe('V202611292330__v6.3.x__Materialize_PG_Metadata_Heal_Functions.pg-only.sql ships materialized heal functions for migrations-only PG DBs', () => {
+    const migration = readFileSync(
+        join(
+            __dirname,
+            '../../../../../../../migrations-pg/v6/V202611292330__v6.3.x__Materialize_PG_Metadata_Heal_Functions.pg-only.sql',
+        ),
+        'utf8',
+    );
+
+    it('uses ${flyway:defaultSchema} instead of hardcoded __mj. identifiers in SQL statements', () => {
+        const nonCommentLines = migration
+            .split(/\r?\n/)
+            .filter((line) => !line.trimStart().startsWith('--'))
+            .join('\n');
+        expect(nonCommentLines).not.toMatch(/\b__mj\./);
+        expect(nonCommentLines).toContain('${flyway:defaultSchema}."spUpdateExistingEntityFieldsFromSchema"');
+    });
+
+    it('ships materialized catalog temp tables, ANALYZE, enable_nestloop=off, and create-once/TRUNCATE for spUpdateExistingEntityFieldsFromSchema', () => {
+        expect(migration).toContain('SET LOCAL enable_nestloop = off;');
+        expect(migration).toContain('CREATE TEMP TABLE IF NOT EXISTS _uef_cols AS SELECT * FROM ${flyway:defaultSchema}."vwSQLColumnsAndEntityFields" WITH NO DATA;');
+        expect(migration).toContain('ANALYZE _uef_cols;');
+        expect(migration).toContain('ANALYZE _uef_fk;');
+        expect(migration).toContain('ANALYZE _uef_pk;');
+        expect(migration).toContain('ANALYZE _uef_uk;');
+        expect(migration).toContain('TRUNCATE _uef_filtered;');
+        expect(migration).not.toContain('DROP TABLE IF EXISTS _uef_');
+    });
+
+    it('ships materialized _ues_tables + ANALYZE for spUpdateExistingEntitiesFromSchema and preserves #6511 generated-column guard', () => {
+        expect(migration).toContain('CREATE TEMP TABLE IF NOT EXISTS _ues_tables AS SELECT * FROM ${flyway:defaultSchema}."vwSQLTablesAndEntities" WITH NO DATA;');
+        expect(migration).toContain('ANALYZE _ues_tables;');
+        expect(migration).toContain('ANALYZE _ues_filtered;');
+        expect(migration).toContain("CASE WHEN COALESCE(bt_a.attgenerated, '') <> '' THEN NULL");
+    });
+});
