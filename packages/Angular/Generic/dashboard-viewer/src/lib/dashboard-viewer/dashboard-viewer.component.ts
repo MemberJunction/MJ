@@ -5,6 +5,9 @@ import {
     EventEmitter,
     OnDestroy,
     ViewChild,
+    ViewChildren,
+    ViewContainerRef,
+    QueryList,
     ElementRef,
     ChangeDetectorRef,
     ApplicationRef,
@@ -21,6 +24,7 @@ import { GetLocalTimeZone, Metadata, PropertyResolutionContext, PropertyValue, R
 import { MJGlobal, UUIDsEqual, EscapeHTML } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DashboardEngine, MJDashboardEntity, MJDashboardPartTypeEntity, MJDashboardCategoryEntity } from '@memberjunction/core-entities';
+import type { WidgetSurface } from '@memberjunction/interactive-component-types';
 import { BreadcrumbNavigateEvent } from '../breadcrumb/dashboard-breadcrumb.component';
 import { ResolvedLayoutConfig } from 'golden-layout';
 import {
@@ -34,11 +38,31 @@ import {
     CreateDefaultDashboardConfig,
     GeneratePanelId,
     ExtractPanelsFromLayout,
-    FindPanelInLayout
+    FindPanelInLayout,
+    ResolveDashboardLayoutMode
 } from '../models/dashboard-types';
+import {
+    ApplyCardGridPlacementOverride,
+    CardGridUserOverrides,
+    CardGridUserPlacementOverride,
+    CardGridWidgetDescriptor,
+    CardGridWidgetRef,
+    ClearCardGridUserOverrides,
+    LoadCardGridUserOverrides,
+    ResetCardGridResult,
+    ResetCardGridToDefault,
+    ResolvedCardGridLayout,
+    ResolvedCardGridPlacement,
+    ResolveLayeredCardGridLayout,
+    ResolvePlacementSizeClass,
+    SaveCardGridUserOverrides,
+    ValidateCardGridLayout
+} from '../models/card-grid-layout';
+import { CleanupPlacementUserState, WidgetUserSettingsStore } from '../models/widget-discovery';
 import { GoldenLayoutWrapperService, StackActionEvent } from '../services/golden-layout-wrapper.service';
 import { InsertPanel, FindPanelPath, DescribePath, type PanelPosition } from '../models/dashboard-layout-editor';
 import { BaseDashboardPart } from '../parts/base-dashboard-part';
+import type { ComponentPartComponent } from '../parts/component-part.component';
 import {
     DashboardPartContext,
     DashboardPartEventArgs,
@@ -249,6 +273,34 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** All categories for breadcrumb path resolution */
     @Input() Categories: MJDashboardCategoryEntity[] = [];
 
+    /** Explicit role IDs used for Card Grid layered layout resolution (falls back to CurrentUser roles). */
+    @Input() UserRoleIds: string[] = [];
+
+    /** Optional explicit Card Grid user overrides (when omitted, hydrated from UserInfoEngine). */
+    @Input()
+    set UserOverrides(value: CardGridUserOverrides | null) {
+        this._explicitUserOverrides = value;
+        if (this.config && this.IsCardGridMode) {
+            void this.initializeCardGridLayout(this._layoutInitGeneration);
+        }
+    }
+    get UserOverrides(): CardGridUserOverrides | null {
+        return this._explicitUserOverrides;
+    }
+    private _explicitUserOverrides: CardGridUserOverrides | null = null;
+
+    /** Target widget host surface when rendering Card Grid placements (defaults to `'dashboard'`). */
+    @Input() WidgetSurface: WidgetSurface = 'dashboard';
+
+    /** Permits author-only preview of unapproved components in Card Grid mode (P10). */
+    @Input() AllowAuthorPreview = false;
+
+    /** Optional `UserInfoEngine` store adapter (primarily for deterministic testing). */
+    @Input() UserSettingsStore: WidgetUserSettingsStore | null = null;
+
+    /** Optional Gate G11 widget resolver invoked when validating Card Grid saves. */
+    @Input() CardGridWidgetResolver: ((widgetRef: CardGridWidgetRef) => CardGridWidgetDescriptor | null | undefined) | null = null;
+
     /**
      * Values for the dashboard's properties, keyed by property name, set once by the host (for
      * example a chapter space's chapter). Each part takes them through its own input mappings. A host
@@ -413,6 +465,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     @ViewChild('layoutContainer', { static: true }) LayoutContainer!: ElementRef<HTMLElement>;
 
+    @ViewChildren('cardGridSlot', { read: ViewContainerRef })
+    public CardGridSlots?: QueryList<ViewContainerRef>;
+
     /** @deprecated Use {@link LayoutContainer}. */
     get layoutContainer(): ElementRef<HTMLElement> {
       return this.LayoutContainer;
@@ -452,11 +507,34 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** The saved configuration (UIConfigDetails) the layout was loaded from or last saved as. */
     private _loadedConfigDetails: string | null = null;
 
+    /** Resolved Card Grid layout when `layoutMode === 'card-grid'`. */
+    public ResolvedCardGrid: ResolvedCardGridLayout | null = null;
+
+    /** True when the active dashboard config uses `'card-grid'` layout mode. */
+    public get IsCardGridMode(): boolean {
+        return ResolveDashboardLayoutMode(this.config) === 'card-grid';
+    }
+
+    /** True when per-user Card Grid placement overrides are active. */
+    public get HasActiveCardGridOverrides(): boolean {
+        return Object.keys(this.activeCardGridOverrides?.placements ?? {}).length > 0;
+    }
+
     /**
      * Helper to check if layout has any panels (for template use).
-     * Panels are stored in componentState within the layout tree.
+     * Panels are stored in componentState within the layout tree or Card Grid placements.
      */
     public get HasPanels(): boolean {
+        if (this.IsCardGridMode) {
+            if (this.ResolvedCardGrid) {
+                return this.ResolvedCardGrid.Placements.length > 0;
+            }
+            return ResolveLayeredCardGridLayout(this.config?.cardGrid, {
+                userRoleIds: this.effectiveRoleIds(),
+                userOverrides: this._explicitUserOverrides,
+                surface: this.WidgetSurface,
+            }).Placements.length > 0;
+        }
         return ExtractPanelsFromLayout(this.config?.layout ?? null).length > 0;
     }
 
@@ -467,6 +545,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     private readonly _destroy$ = new Subject<void>();
     private readonly _panelComponents = new Map<string, { wrapper: HTMLElement; componentRef?: ComponentRef<BaseDashboardPart> }>();
+    private readonly _cardGridComponents = new Map<string, ComponentRef<ComponentPartComponent>>();
+    private activeCardGridOverrides: CardGridUserOverrides = { placements: {} };
     private _glService: GoldenLayoutWrapperService | null = null;
 
     /** Promise that resolves when part types are loaded - used to ensure layout waits for part types */
@@ -604,8 +684,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.config.layout = currentLayout;
         }
 
-        // Destroy component
+        // Destroy component & clean up per-placement user settings
         this.destroyPanelComponent(panelId);
+        void CleanupPlacementUserState(panelId, this._dashboard?.ID, this.ProviderToUse, this.UserSettingsStore);
 
         this.markDirty();
     }
@@ -1041,8 +1122,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         try {
             const parsed = JSON.parse(this._dashboard.UIConfigDetails);
 
-            // Validate it has the expected structure (layout + settings)
-            if (parsed.layout !== undefined && parsed.settings) {
+            // Validate it has the expected structure (layout or card-grid mode + settings)
+            if ((parsed.layout !== undefined || parsed.layoutMode === 'card-grid') && parsed.settings) {
+                if (parsed.layout === undefined) {
+                    parsed.layout = null;
+                }
                 return parsed as DashboardConfig;
             }
 
@@ -1059,7 +1143,16 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     // ========================================
 
     private async initializeLayout(generation = this._layoutInitGeneration, limitSizeWait = true): Promise<void> {
-        if (!this.config || !this.LayoutContainer?.nativeElement) {
+        if (!this.config) {
+            return;
+        }
+
+        if (this.IsCardGridMode) {
+            await this.initializeCardGridLayout(generation);
+            return;
+        }
+
+        if (!this.LayoutContainer?.nativeElement) {
             return;
         }
 
@@ -1293,6 +1386,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.destroyPanelComponent(panelId);
         });
         this._panelComponents.clear();
+        this.destroyCardGridComponents();
 
         // Destroy Golden Layout
         if (this._glService) {
@@ -1301,6 +1395,201 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
 
         this._isReinitializing = false;
+    }
+
+    // ========================================
+    // Card Grid Mode
+    // ========================================
+
+    /**
+     * Applies a per-placement user override in Card Grid mode and persists via `UserInfoEngine`.
+     * Refuses locked placements.
+     */
+    public async ApplyCardGridOverride(patch: CardGridUserPlacementOverride): Promise<boolean> {
+        if (!this.config || !this.IsCardGridMode) return false;
+        const result = ApplyCardGridPlacementOverride(
+            this.config.cardGrid,
+            this.activeCardGridOverrides,
+            patch,
+            this.effectiveRoleIds(),
+        );
+        if (!result.Applied) {
+            if (result.Reason) {
+                this.error.emit({ message: result.Reason });
+            }
+            return false;
+        }
+        this.activeCardGridOverrides = result.Overrides;
+        await SaveCardGridUserOverrides(
+            this._dashboard?.ID,
+            this.activeCardGridOverrides,
+            this.ProviderToUse,
+            this.UserSettingsStore,
+        );
+        await this.initializeCardGridLayout(this._layoutInitGeneration);
+        return true;
+    }
+
+    /**
+     * Restores the winning base Card Grid layout, clears user overrides, and cleans up
+     * unlocked per-placement widget state via `UserInfoEngine` (never `localStorage`).
+     */
+    public async ResetToDefault(): Promise<ResetCardGridResult | null> {
+        if (!this.config || !this.IsCardGridMode) return null;
+        const resetResult = ResetCardGridToDefault(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            surface: this.WidgetSurface,
+        });
+        await ClearCardGridUserOverrides(
+            this._dashboard?.ID,
+            resetResult.ClearedPlacementIds,
+            this.ProviderToUse,
+            this.UserSettingsStore,
+        );
+        this._explicitUserOverrides = null;
+        this.activeCardGridOverrides = resetResult.EmptyOverrides;
+        this.ResolvedCardGrid = resetResult.Layout;
+        this.cdr.detectChanges();
+        this.mountCardGridSlots();
+        this.configChanged.emit({ config: this.config, changeType: 'layout' });
+        return resetResult;
+    }
+
+    /**
+     * Hides/removes an unlocked placement in Card Grid mode and cleans up its per-placement
+     * user state via `UserInfoEngine`.
+     */
+    public async RemoveCardGridPlacement(placementId: string): Promise<boolean> {
+        const applied = await this.ApplyCardGridOverride({ placementId, hidden: true });
+        if (!applied) return false;
+        await CleanupPlacementUserState(
+            placementId,
+            this._dashboard?.ID,
+            this.ProviderToUse,
+            this.UserSettingsStore,
+        );
+        return true;
+    }
+
+    public OnConfigureCardGridPlacement(placementId: string): void {
+        this.onConfigurePart(placementId);
+    }
+
+    public OnRemoveCardGridPlacement(placementId: string): void {
+        const placement = this.ResolvedCardGrid?.Placements.find(p => p.placementId === placementId);
+        this.PanelInteraction.emit({
+            panelId: placementId,
+            interactionType: 'custom',
+            payload: {
+                action: 'remove-part-requested',
+                panelTitle: placement?.title || placement?.widgetRef.componentName || placementId,
+                partTypeName: 'Component',
+            },
+        });
+    }
+
+    private async initializeCardGridLayout(generation: number): Promise<void> {
+        if (!this.config) return;
+        this.cancelDeferredLayoutInit();
+        this.emitLayoutLifecycle('initializing');
+        this.destroyLayout();
+        this.propertyResolver?.ClearEventValues();
+
+        this.activeCardGridOverrides = this._explicitUserOverrides
+            ? this._explicitUserOverrides
+            : await LoadCardGridUserOverrides(
+                this._dashboard?.ID,
+                this.ProviderToUse,
+                this.UserSettingsStore,
+            );
+
+        if (generation !== this._layoutInitGeneration) {
+            return;
+        }
+
+        this.ResolvedCardGrid = ResolveLayeredCardGridLayout(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            userOverrides: this.activeCardGridOverrides,
+            surface: this.WidgetSurface,
+        });
+
+        this.cdr.detectChanges();
+        this.mountCardGridSlots();
+        this.emitLayoutLifecycle('ready');
+        this.LayoutReady.emit();
+        this.resolveLayoutReady(generation);
+    }
+
+    private mountCardGridSlots(): void {
+        this.destroyCardGridComponents();
+        const placements = this.ResolvedCardGrid?.Placements ?? [];
+        const slots = this.CardGridSlots?.toArray() ?? [];
+        const totalColumns = this.ResolvedCardGrid?.Columns ?? 12;
+        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, 'ComponentPanelRenderer');
+        const rendererClass = reg?.SubClass as Type<ComponentPartComponent> | undefined;
+        if (!rendererClass) return;
+
+        placements.forEach((placement, index) => {
+            const slot = slots[index];
+            if (!slot) return;
+            const ref = slot.createComponent(rendererClass, {
+                environmentInjector: this.environmentInjector,
+                injector: this.injector,
+            });
+            const instance = ref.instance;
+            const panel = this.buildPanelForCardGridPlacement(placement);
+            instance.PlacementId = placement.placementId;
+            instance.DashboardId = this._dashboard?.ID ?? null;
+            instance.Surface = placement.surface;
+            instance.SizeClass = ResolvePlacementSizeClass(placement, totalColumns);
+            instance.AllowAuthorPreview = this.AllowAuthorPreview;
+            instance.UserSettingsStore = this.UserSettingsStore;
+            if (this.Provider) {
+                instance.Provider = this.Provider;
+            }
+            instance.IsEditing = this.IsEditing && !placement.locked;
+            this.bindPartToProperties(instance, panel);
+            instance.Panel = panel;
+
+            instance.ConfigureRequested.subscribe(() => this.onConfigurePart(placement.placementId));
+            instance.RemoveRequested.subscribe(() => this.OnRemoveCardGridPlacement(placement.placementId));
+            instance.NavigationRequested.subscribe((evt: DashboardNavRequestEvent) => this.NavigationRequested.emit(evt));
+            instance.PartEvent.subscribe((evt: DashboardPartEventArgs) => this.onPartEvent(placement.placementId, evt));
+
+            ref.changeDetectorRef.detectChanges();
+            this._cardGridComponents.set(placement.placementId, ref);
+        });
+    }
+
+    private buildPanelForCardGridPlacement(placement: ResolvedCardGridPlacement): DashboardPanel {
+        const panelConfig: PanelConfig = {
+            ...(placement.config ?? {}),
+            type: placement.config?.type ?? 'Component',
+            ...(placement.widgetRef.componentName ? { componentName: placement.widgetRef.componentName } : {}),
+            ...(placement.widgetRef.componentNamespace ? { componentNamespace: placement.widgetRef.componentNamespace } : {}),
+            ...(placement.widgetRef.componentVersion ? { componentVersion: placement.widgetRef.componentVersion } : {}),
+            ...(placement.widgetRef.compiledWidgetClassName ? { compiledWidgetClassName: placement.widgetRef.compiledWidgetClassName } : {}),
+        };
+        return {
+            id: placement.placementId,
+            title: placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId,
+            icon: placement.icon,
+            partTypeId: '',
+            config: panelConfig,
+        };
+    }
+
+    private destroyCardGridComponents(): void {
+        this._cardGridComponents.forEach(ref => ref.destroy());
+        this._cardGridComponents.clear();
+    }
+
+    private effectiveRoleIds(): string[] {
+        if (this.UserRoleIds && this.UserRoleIds.length > 0) {
+            return this.UserRoleIds;
+        }
+        const userRoles = this.ProviderToUse?.CurrentUser?.UserRoles ?? [];
+        return userRoles.map(ur => ur.RoleID).filter((id): id is string => Boolean(id));
     }
 
     private subscribeToLayoutEvents(): void {
@@ -1369,8 +1658,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
         }
 
-        // Destroy component
+        // Destroy component & clean up per-placement user settings
         this.destroyPanelComponent(panelId);
+        void CleanupPlacementUserState(panelId, this._dashboard?.ID, this.ProviderToUse, this.UserSettingsStore);
         this.markDirty();
     }
 
@@ -1718,6 +2008,12 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
                 instance.PropertyContext = this.contextFor(panelId);
             }
         });
+        this._cardGridComponents.forEach((ref, placementId) => {
+            const instance = ref.instance;
+            if (this.takesPropertyContext(instance.Panel)) {
+                instance.PropertyContext = this.contextFor(placementId);
+            }
+        });
     }
 
     /**
@@ -1758,14 +2054,27 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         return this.LastSaveError !== null;
     }
 
-    /** The problems a save refuses. Loads the interfaces of the parts with mappings or wires. */
+    /** The problems a save refuses. Loads the interfaces of the parts with mappings or wires, and enforces Gate G11 for Card Grid mode. */
     private async validateBindings(): Promise<string[]> {
-        if (!this.config || !this.hasBindings()) return [];
-        const panels = ExtractPanelsFromLayout(this.config.layout);
-        const wiredPanels = new Set(this.GetWires().map(w => w.Panel));
-        const toLoad = panels.filter(p => GetInputMappings(p.config).length > 0 || wiredPanels.has(p.id));
-        const interfaces = await this.LoadPartInterfaces(toLoad);
-        return ValidateDashboardBindings({ Properties: this.GetDashboardProperties(), Wires: this.GetWires(), Panels: panels, Interfaces: interfaces });
+        if (!this.config) return [];
+        const errors: string[] = [];
+        if (this.IsCardGridMode && this.CardGridWidgetResolver) {
+            const g11 = ValidateCardGridLayout(this.config.cardGrid, {
+                ResolveWidget: this.CardGridWidgetResolver,
+                DashboardProperties: this.GetDashboardProperties(),
+            });
+            if (!g11.Valid) {
+                errors.push(...g11.Errors.map(e => e.Message));
+            }
+        }
+        if (this.hasBindings()) {
+            const panels = ExtractPanelsFromLayout(this.config.layout);
+            const wiredPanels = new Set(this.GetWires().map(w => w.Panel));
+            const toLoad = panels.filter(p => GetInputMappings(p.config).length > 0 || wiredPanels.has(p.id));
+            const interfaces = await this.LoadPartInterfaces(toLoad);
+            errors.push(...ValidateDashboardBindings({ Properties: this.GetDashboardProperties(), Wires: this.GetWires(), Panels: panels, Interfaces: interfaces }));
+        }
+        return errors;
     }
 
     private onConfigurePart(panelId: string): void {
@@ -1826,6 +2135,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             if (entry.componentRef) {
                 entry.componentRef.instance.IsEditing = this.IsEditing;
             }
+        });
+        this._cardGridComponents.forEach((ref, placementId) => {
+            const placement = this.ResolvedCardGrid?.Placements.find(p => p.placementId === placementId);
+            ref.instance.IsEditing = this.IsEditing && !placement?.locked;
         });
 
         // Save current layout before reinitializing (preserves user's arrangement)

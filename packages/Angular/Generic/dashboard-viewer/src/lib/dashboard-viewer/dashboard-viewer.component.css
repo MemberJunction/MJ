@@ -136,6 +136,111 @@
     min-height: 0;
 }
 
+.layout-container.hidden-layout {
+    display: none;
+}
+
+/* ========================================
+   Card Grid Layout Mode
+   ======================================== */
+
+.card-grid-container {
+    flex: 1;
+    display: grid;
+    grid-auto-rows: minmax(140px, auto);
+    align-content: start;
+    overflow: auto;
+    padding: var(--mj-space-4);
+    min-height: 0;
+}
+
+.card-grid-item {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg);
+    box-shadow: var(--mj-shadow-sm);
+    overflow: hidden;
+}
+
+.card-grid-item--locked {
+    border-color: var(--mj-border-strong);
+}
+
+.card-grid-item__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-2);
+    min-height: 40px;
+    padding: var(--mj-space-2) var(--mj-space-3);
+    background: var(--mj-bg-surface-card);
+    border-bottom: 1px solid var(--mj-border-default);
+}
+
+.card-grid-item__title {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.card-grid-item__title i {
+    color: var(--mj-brand-primary);
+}
+
+.card-grid-item__meta {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-1);
+    flex-shrink: 0;
+}
+
+.card-grid-item__lock {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    color: var(--mj-text-muted);
+    font-size: 12px;
+}
+
+.card-grid-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--mj-radius-md);
+    background: transparent;
+    color: var(--mj-text-secondary);
+    cursor: pointer;
+    transition: background-color var(--mj-transition-fast), color var(--mj-transition-fast);
+}
+
+.card-grid-action-btn:hover {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+
+.card-grid-item__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
 /* ========================================
    Dashboard Panel Content (our wrapper)
    ======================================== */
