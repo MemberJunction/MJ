@@ -6,11 +6,13 @@
  */
 
 import {
+  AssertClientInputWritableForUser,
   BaseEntity,
   BaseRemotableOperation,
   CompositeKey,
   EntityFieldTSType,
   EntityInfo,
+  FieldSecurityError,
   IMetadataProvider,
   IRunQueryProvider,
   KeyValuePair,
@@ -23,6 +25,7 @@ import {
   RunViewParams,
   RunViewResult,
   TypeScriptTypeFromSQLType,
+  UserInfo,
 } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import {
@@ -925,6 +928,27 @@ function resolveRunQueryProvider(provider: IMetadataProvider | SandboxHostMetada
   return null;
 }
 
+function assertSaveInputWritableForUser(entityInfo: EntityInfo | undefined, fields: JsonObject, user: UserInfo | null | undefined): void {
+  AssertClientInputWritableForUser(entityInfo, fields, user);
+  const oldValues = fields['OldValues___'];
+  if (!entityInfo || !user || oldValues === undefined || oldValues === null) {
+    return;
+  }
+  if (Array.isArray(oldValues)) {
+    const oldValueKeys: Record<string, JsonValue> = {};
+    for (const item of oldValues) {
+      if (IsJsonObject(item) && typeof item['Key'] === 'string') {
+        oldValueKeys[item['Key']] = null;
+      }
+    }
+    AssertClientInputWritableForUser(entityInfo, oldValueKeys, user);
+    return;
+  }
+  if (IsJsonObject(oldValues)) {
+    AssertClientInputWritableForUser(entityInfo, oldValues, user);
+  }
+}
+
 /**
  * Host-side RPC dispatcher enforcing {@link ComponentAccessPolicy} fail-closed before
  * delegating any request to `RunView`, `RunQuery`, `GetEntityObject`, or `BaseRemotableOperation`.
@@ -1013,7 +1037,9 @@ export class BridgeHostDispatcher {
       const rpcError: SandboxRpcError =
         err instanceof ComponentAccessPolicyError
           ? { Code: err.Code, Message: err.message }
-          : { Code: 'DISPATCH_ERROR', Message: err instanceof Error ? err.message : String(err) };
+          : err instanceof FieldSecurityError
+            ? { Code: 'FIELD_SECURITY_DENIED', Message: err.message }
+            : { Code: 'DISPATCH_ERROR', Message: err instanceof Error ? err.message : String(err) };
       this.transport.Send(
         CreateRpcResponseMessage(this.transport.ChannelId, {
           RequestId: requestId,
@@ -1127,16 +1153,19 @@ export class BridgeHostDispatcher {
       return { Success: false, ErrorMessage: 'No MetadataProvider configured.' };
     }
     const fields = IsJsonObject(params['Fields']) ? params['Fields'] : {};
+    const entityInfo = this.provider.EntityByName(entityName);
+    assertSaveInputWritableForUser(entityInfo, fields, this.provider.CurrentUser);
     const entity = await this.provider.GetEntityObject<BaseEntity>(entityName, this.provider.CurrentUser);
-    if (!isNew) {
-      const entityInfo = this.provider.EntityByName(entityName);
-      if (entityInfo) {
-        const kvps = entityInfo.PrimaryKeys.map((pk) => new KeyValuePair(pk.Name, fields[pk.Name] ?? null));
-        const key = new CompositeKey(kvps);
-        const loaded = await entity.InnerLoad(key);
-        if (!loaded) {
-          return { Success: false, ErrorMessage: `Record not found for "${entityName}".` };
-        }
+    const resolvedEntityInfo = entityInfo ?? entity.EntityInfo;
+    if (!entityInfo && resolvedEntityInfo) {
+      assertSaveInputWritableForUser(resolvedEntityInfo, fields, this.provider.CurrentUser);
+    }
+    if (!isNew && resolvedEntityInfo) {
+      const kvps = resolvedEntityInfo.PrimaryKeys.map((pk) => new KeyValuePair(pk.Name, fields[pk.Name] ?? null));
+      const key = new CompositeKey(kvps);
+      const loaded = await entity.InnerLoad(key);
+      if (!loaded) {
+        return { Success: false, ErrorMessage: `Record not found for "${entityName}".` };
       }
     }
     entity.SetMany(fields);

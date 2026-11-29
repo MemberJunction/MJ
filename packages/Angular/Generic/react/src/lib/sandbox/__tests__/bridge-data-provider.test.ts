@@ -1,5 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
-import { EntityFieldTSType, RunQueryResult, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import {
+  BaseEntity,
+  CompositeKey,
+  EntityFieldTSType,
+  EntityInfo,
+  EntityPermissionType,
+  FieldPermissionAccess,
+  IEntityDataProvider,
+  RunQueryResult,
+  RunViewParams,
+  RunViewResult,
+  UserInfo,
+  UserRoleInfo,
+} from '@memberjunction/core';
 import { ComponentDataRequirements, JsonObject } from '@memberjunction/interactive-component-types';
 import {
   BridgeDataProvider,
@@ -389,6 +402,264 @@ describe('BridgeDataProvider & BridgeHostDispatcher', () => {
 
       frameTransport.Close();
       channel.port1.close();
+    });
+
+    it('enforces field-level security via AssertClientInputWritableForUser, Update-Deny checks, and OldValues___ pin rejection in SaveEntity (CR-1)', async () => {
+      const hrRoleId = 'A0000000-0000-0000-0000-000000000001';
+      const internRoleId = 'A0000000-0000-0000-0000-000000000003';
+      const entityId = 'ent-fls-employees';
+      const rowId = '11111111-0000-0000-0000-000000000001';
+
+      const openPerms = (fieldId: string, roles: string[] = [hrRoleId, internRoleId]) =>
+        roles.map((roleId, idx) => ({
+          ID: `${fieldId}-open-${idx}`,
+          EntityFieldID: fieldId,
+          RoleID: roleId,
+          ReadAccess: FieldPermissionAccess.Allow,
+          UpdateAccess: FieldPermissionAccess.Allow,
+          CreateAccess: FieldPermissionAccess.Allow,
+        }));
+
+      const flsEntityInfo = new EntityInfo({
+        ID: entityId,
+        Name: 'Employees',
+        SchemaName: 'dbo',
+        BaseTable: 'Employee',
+        BaseView: 'vwEmployees',
+        IncludeInAPI: true,
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+        EnableFieldLevelSecurity: true,
+        Permissions: [
+          { EntityID: entityId, RoleID: hrRoleId, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true },
+          { EntityID: entityId, RoleID: internRoleId, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true },
+        ],
+        Fields: [
+          {
+            ID: 'f-id',
+            EntityID: entityId,
+            Sequence: 1,
+            Name: 'ID',
+            Entity: 'Employees',
+            Type: 'uniqueidentifier',
+            IsPrimaryKey: true,
+            AllowsNull: false,
+            AllowUpdateAPI: true,
+          },
+          {
+            ID: 'f-name',
+            EntityID: entityId,
+            Sequence: 2,
+            Name: 'Name',
+            Entity: 'Employees',
+            Type: 'nvarchar',
+            AllowsNull: true,
+            AllowUpdateAPI: true,
+            EntityFieldPermissions: openPerms('f-name'),
+          },
+          {
+            ID: 'f-salary',
+            EntityID: entityId,
+            Sequence: 3,
+            Name: 'Salary',
+            Entity: 'Employees',
+            Type: 'money',
+            AllowsNull: true,
+            AllowUpdateAPI: true,
+            EntityFieldPermissions: openPerms('f-salary', [hrRoleId]),
+          },
+          {
+            ID: 'f-bonus',
+            EntityID: entityId,
+            Sequence: 4,
+            Name: 'Bonus',
+            Entity: 'Employees',
+            Type: 'money',
+            AllowsNull: true,
+            AllowUpdateAPI: true,
+            EntityFieldPermissions: [
+              ...openPerms('f-bonus', [hrRoleId]),
+              {
+                ID: 'f-bonus-intern',
+                EntityFieldID: 'f-bonus',
+                RoleID: internRoleId,
+                ReadAccess: FieldPermissionAccess.Allow,
+                UpdateAccess: FieldPermissionAccess.Deny,
+                CreateAccess: FieldPermissionAccess.Deny,
+              },
+            ],
+          },
+          {
+            ID: 'f-notes',
+            EntityID: entityId,
+            Sequence: 5,
+            Name: 'Notes',
+            Entity: 'Employees',
+            Type: 'nvarchar',
+            AllowsNull: true,
+            AllowUpdateAPI: true,
+            EntityFieldPermissions: openPerms('f-notes'),
+          },
+        ],
+      });
+
+      const internUser = new UserInfo(undefined, {
+        ID: 'user-intern',
+        Name: 'Intern User',
+        Email: 'intern@example.com',
+        IsActive: true,
+        UserRoles: [new UserRoleInfo({ UserID: 'user-intern', RoleID: internRoleId, Role: 'Intern' })],
+      });
+
+      const storedRow: Record<string, string | number> = {
+        ID: rowId,
+        Name: 'Ada Lovelace',
+        Salary: 250000,
+        Bonus: 100,
+        Notes: 'original',
+      };
+
+      const saveSpy = vi.fn(async (entity: BaseEntity) => {
+        const own = entity.GetAll() as Record<string, string | number>;
+        Object.assign(storedRow, own);
+        return { ...storedRow };
+      });
+
+      const dataProvider: IEntityDataProvider = {
+        Config: async () => true,
+        Load: async (_entity: BaseEntity, key: CompositeKey) => {
+          const idVal = String(key.KeyValuePairs[0]?.Value ?? '');
+          return idVal === rowId ? { ...storedRow } : {};
+        },
+        Save: saveSpy,
+        Delete: async () => true,
+        GetRecordChanges: async () => [],
+      };
+
+      class FlsTestEntity extends BaseEntity {
+        public override CheckPermissions(_type: EntityPermissionType, _throwError: boolean): boolean {
+          return true;
+        }
+      }
+
+      const setManySpy = vi.spyOn(FlsTestEntity.prototype, 'SetMany');
+      const metadataProvider: SandboxHostMetadataProvider = {
+        Entities: [flsEntityInfo],
+        CurrentUser: internUser,
+        EntityByName: (name: string) => (name === 'Employees' ? flsEntityInfo : undefined),
+        GetEntityObject: async <T extends BaseEntity>(_entityName: string, contextUserOrKey?: UserInfo | CompositeKey, maybeUser?: UserInfo): Promise<T> => {
+          const entity = new FlsTestEntity(flsEntityInfo, dataProvider);
+          const resolvedUser = contextUserOrKey instanceof UserInfo ? contextUserOrKey : maybeUser;
+          if (resolvedUser) {
+            entity.ContextCurrentUser = resolvedUser;
+          }
+          return entity as T;
+        },
+      };
+      const getEntityObjectSpy = vi.spyOn(metadataProvider, 'GetEntityObject');
+
+      const policy = new ComponentAccessPolicy({
+        mode: 'views',
+        entities: [
+          {
+            name: 'Employees',
+            displayFields: ['ID', 'Name', 'Bonus', 'Notes'],
+            fieldMetadata: [],
+            permissionLevelNeeded: ['read', 'create', 'update'],
+          },
+        ],
+        queries: [],
+        operations: [],
+      });
+
+      const { hostTransport, frameTransport } = createWebViewTransportPair('fls-save-1');
+      const dispatcher = new BridgeHostDispatcher(hostTransport, policy, {
+        Provider: metadataProvider,
+      });
+      const bridge = new BridgeDataProvider(frameTransport, {
+        Entities: [
+          {
+            Name: 'Employees',
+            Fields: [
+              { Name: 'ID', Type: 'uniqueidentifier', TSType: EntityFieldTSType.String },
+              { Name: 'Name', Type: 'nvarchar', TSType: EntityFieldTSType.String },
+              { Name: 'Bonus', Type: 'money', TSType: EntityFieldTSType.Number },
+              { Name: 'Notes', Type: 'nvarchar', TSType: EntityFieldTSType.String },
+            ],
+          },
+        ],
+      });
+
+      // 1. Read-Denied field and unknown field both fail in AssertClientInputWritableForUser BEFORE GetEntityObject/SetMany/Save
+      const readDeniedAttempt = await bridge.SaveEntity('Employees', { ID: rowId, Salary: 999999 }, false);
+      const unknownFieldAttempt = await bridge.SaveEntity('Employees', { ID: rowId, BogusColumn: 999999 }, false);
+      expect(readDeniedAttempt.Success).toBe(false);
+      expect(unknownFieldAttempt.Success).toBe(false);
+      expect(readDeniedAttempt.ErrorMessage).toBe("Field 'Salary' cannot be written on entity 'Employees'.");
+      expect(unknownFieldAttempt.ErrorMessage).toBe("Field 'BogusColumn' cannot be written on entity 'Employees'.");
+      expect(getEntityObjectSpy).not.toHaveBeenCalled();
+      expect(setManySpy).not.toHaveBeenCalled();
+      expect(saveSpy).not.toHaveBeenCalled();
+
+      // 2. Read-Allow + Update-Deny field (Bonus) is rejected by CheckFieldLevelUpdatePermissions on Save
+      const updateDeniedAttempt = await bridge.SaveEntity('Employees', { ID: rowId, Bonus: 50000 }, false);
+      expect(updateDeniedAttempt.Success).toBe(false);
+      expect(updateDeniedAttempt.ErrorMessage).toContain('Bonus');
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(storedRow['Bonus']).toBe(100);
+
+      // 3. OldValues___ pin attempt targeting Update-Deny field (Bonus) and Read-Deny field (Salary) cannot overwrite stored values
+      const oldValuesReadDenyAttempt = await bridge.SaveEntity(
+        'Employees',
+        {
+          ID: rowId,
+          Notes: 'edited',
+          OldValues___: [
+            { Key: 'ID', Value: rowId },
+            { Key: 'Notes', Value: 'original' },
+            { Key: 'Salary', Value: 999999 },
+          ],
+        },
+        false,
+      );
+      expect(oldValuesReadDenyAttempt.Success).toBe(false);
+      expect(oldValuesReadDenyAttempt.ErrorMessage).toBe("Field 'Salary' cannot be written on entity 'Employees'.");
+
+      const oldValuesUpdateDenyPinAttempt = await bridge.SaveEntity(
+        'Employees',
+        {
+          ID: rowId,
+          Notes: 'edited',
+          OldValues___: [
+            { Key: 'ID', Value: rowId },
+            { Key: 'Notes', Value: 'original' },
+            { Key: 'Bonus', Value: 999999 },
+          ],
+        },
+        false,
+      );
+      expect(oldValuesUpdateDenyPinAttempt.Success).toBe(false);
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(storedRow['Bonus']).toBe(100);
+      expect(storedRow['Salary']).toBe(250000);
+      expect(storedRow['Notes']).toBe('original');
+
+      // 4. Permitted field edit succeeds and returned Record never exposes Read-Denied Salary
+      const validSave = await bridge.SaveEntity('Employees', { ID: rowId, Notes: 'updated-notes' }, false);
+      expect(validSave.Success).toBe(true);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(storedRow['Notes']).toBe('updated-notes');
+      expect(storedRow['Bonus']).toBe(100);
+      expect(storedRow['Salary']).toBe(250000);
+      expect(validSave.Record?.['Notes']).toBe('updated-notes');
+      expect('Salary' in (validSave.Record ?? {})).toBe(false);
+
+      setManySpy.mockRestore();
+      bridge.Dispose();
+      dispatcher.Dispose();
+      hostTransport.Close();
+      frameTransport.Close();
     });
   });
 });

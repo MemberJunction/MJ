@@ -17,9 +17,10 @@ Wave S1-Sandbox introduces an opt-in, defense-in-depth opaque-origin execution h
 2. **Versioned Protocol & Pluggable Transports (`SandboxProtocol`)**:
    - Protocol v1 (`SANDBOX_PROTOCOL_VERSION = 1`) defines discriminated envelopes (`init`, `ready`, `rpc-request`, `rpc-response`, `event`, `height`, `error`, `destroy`) validated on both send and receive.
    - Supports `MessagePortSandboxTransport` (Web/Electron `MessageChannel`) and `WebViewSandboxTransport` (JSON-string Mobile WebView bridge).
-3. **Fail-Closed Access Policy (`ComponentAccessPolicy`)**:
+3. **Fail-Closed Access Policy (`ComponentAccessPolicy`) & Field-Level Security**:
    - Default-deny when `ComponentDataRequirements` is missing or empty.
    - Enforces exact entity read/create/update/delete permissions, declared query names/categories, and exact `utilities.ops` `ComponentOperationDataRequirement` allowlist keys (rejecting wildcards and optional rate-limit violations) before invoking any host provider.
+   - Enforces `AssertClientInputWritableForUser` (including `OldValues___` keys) before `SetMany`/`Save` in `BridgeHostDispatcher.handleSaveEntity` alongside `BaseEntity` `Update-Deny` checks.
 4. **P11 Row Date Parity (`BridgeDataProvider` & `BridgeHostDispatcher`)**:
    - `RunView` simple-mode date/datetime fields deserialize into real `Date` instances using entity field metadata (`EntityFieldTSType.Date` / `TypeScriptTypeFromSQLType`), leaving `null`, empty strings, and unparseable values untouched (`ProviderBase.NormalizeSimpleRowTypes` parity).
    - `RunQuery` date/datetime values remain ISO strings across both `MessagePort` and `WebView` transports.
