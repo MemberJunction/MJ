@@ -9,6 +9,8 @@
  */
 import { IsPlatformSQL, type EntityInfo, type PlatformSQL, type RunQueryParams, type RunQueryResult, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { ComputeQueryFingerprintAsync, QueryDefinitionRowsFromEngine } from '../../custom/approvals';
+import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
 
 export const IDS = {
     GraphTypeCanon: '11111111-1111-4111-8111-111111111101',
@@ -448,3 +450,43 @@ export const NODE = {
     Account: (id: string) => ({ EntityID: IDS.Accounts, EntityName: 'Accounts', RecordID: id }),
     Deal: (id: string) => ({ EntityID: IDS.SecretDeals, EntityName: 'SecretDeals', RecordID: id }),
 };
+
+/** Options for constructing a test `MJQueryEntityExtended` stub with a valid approval fingerprint. */
+export interface FakeApprovedQueryOptions {
+    ID: string;
+    Name: string;
+    CategoryPath?: string;
+    Description?: string | null;
+    Status?: MJQueryEntityExtended['Status'];
+    SQL?: string;
+    CanRunFor?: (u: UserInfo) => boolean;
+}
+
+/** Build a mock `MJQueryEntityExtended` carrying a real SHA-256 `ApprovedFingerprint` when approved. */
+export async function MakeFakeApprovedQuery(options: FakeApprovedQueryOptions): Promise<MJQueryEntityExtended> {
+    const status = options.Status ?? 'Approved';
+    const sql = options.SQL ?? `SELECT '${options.Name}' AS QueryName`;
+    const approvedFingerprint = status === 'Approved'
+        ? await ComputeQueryFingerprintAsync(
+              { SQL: sql, UsesTemplate: false, ExternalDataSourceID: null },
+              QueryDefinitionRowsFromEngine(options.ID),
+          )
+        : null;
+    return {
+        ID: options.ID,
+        Name: options.Name,
+        CategoryPath: options.CategoryPath ?? '',
+        Description: options.Description === undefined ? `${options.Name} description` : options.Description,
+        Status: status,
+        SQL: sql,
+        UsesTemplate: false,
+        ExternalDataSourceID: null,
+        ApprovedFingerprint: approvedFingerprint,
+        ApprovedAt: status === 'Approved' ? new Date('2026-01-01T00:00:00.000Z') : null,
+        ApprovedByUserID: null,
+        UserCanRun: (u: UserInfo) => ({
+            canRun: options.CanRunFor ? options.CanRunFor(u) : true,
+            deniedEntities: options.CanRunFor && !options.CanRunFor(u) ? ['Invoices'] : [],
+        }),
+    } as unknown as MJQueryEntityExtended;
+}

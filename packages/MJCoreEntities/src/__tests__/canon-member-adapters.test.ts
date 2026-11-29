@@ -1,0 +1,728 @@
+/**
+ * Unit tests for Wave 1 Slice 1.1:
+ * - BaseCanonMemberAdapter & CanonMemberAdapterRegistry (11 core adapters + override guard)
+ * - Fingerprinted staleness detection across all 4 kinds (Queries, Components, User Views, Dashboards)
+ * - Non-fingerprinted adapters across all 7 remaining F1 entity kinds
+ * - D20 StaleMemberPolicy enforcement in ResolveStaleMemberPolicy, QueryMetadataEdgeProvider, and GraphEngine
+ * - ApprovedSnapshot attachment + FLS/RLS/UserCanRun/access-policy non-widening
+ */
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { EntityAlternateBaseViewInfo, type IMetadataProvider } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import {
+    ComputeComponentFingerprintAsync,
+    ComputeDashboardFingerprintAsync,
+    ComputeQueryFingerprintAsync,
+    ComputeUserViewFingerprintAsync,
+} from '../custom/approvals';
+import type { MJGraphEntity, MJQueryDependencyEntity, MJQueryEntityEntity } from '../generated/entity_subclasses';
+import { QueryEngine } from '../engines/QueryEngine';
+import {
+    ActionCanonMemberAdapter,
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
+    AISkillCanonMemberAdapter,
+    AlternateBaseViewCanonMemberAdapter,
+    BaseCanonMemberAdapter,
+    BaseGraphNodeAccessPolicy,
+    CANON_STATES,
+    CanonMemberAdapterRegistry,
+    ComponentCanonMemberAdapter,
+    CORE_CANON_MEMBER_ADAPTERS,
+    DashboardCanonMemberAdapter,
+    FormatStaleMemberWarning,
+    GraphAccessPolicyRegistry,
+    GraphConceptCanonMemberAdapter,
+    GraphEdgeCanonMemberAdapter,
+    GraphEngine,
+    IsCanonStateAdmitted,
+    LoadCoreCanonMemberAdapters,
+    LoadGraphEdgeProviders,
+    NeutralGraphNodeLabel,
+    QueryCanonMemberAdapter,
+    QueryMetadataEdgeProvider,
+    ResolveStaleMemberPolicy,
+    UserViewCanonMemberAdapter,
+    type CanonMemberEvaluation,
+    type CanonMemberRecord,
+    type GraphNodeAccessDecision,
+    type GraphPolicyNode,
+} from '../graph';
+import {
+    CanonMetadataRows,
+    FakeGraphProvider,
+    IDS,
+    MakeFakeApprovedQuery,
+    MakeUser,
+    NODE,
+    StandardEntitySpecs,
+    StoredEdge,
+    type FakeEntitySpec,
+    type FakeRow,
+} from './graph/graphTestFixtures';
+import { Ctx } from './graph/providers/providerTestContext';
+
+const CUSTOM_OPEN_APP_ENTITY = 'Custom: OpenApp Metrics';
+const ID_USER_VIEW_META = '99999999-9999-4999-8999-999999999901';
+const ID_RECORD_CHANGES_META = '99999999-9999-4999-8999-999999999902';
+const ID_VIEW_AR = '99999999-9999-4999-8999-999999999911';
+const ID_VIEW_HIDDEN = '99999999-9999-4999-8999-999999999912';
+
+class FakeExternalOpenAppAdapter extends BaseCanonMemberAdapter {
+    public get EntityName(): string {
+        return CUSTOM_OPEN_APP_ENTITY;
+    }
+
+    public override async Evaluate(record: CanonMemberRecord): Promise<CanonMemberEvaluation> {
+        const status = typeof (record as Readonly<Record<string, unknown>>)['Status'] === 'string'
+            ? String((record as Readonly<Record<string, unknown>>)['Status'])
+            : '';
+        return {
+            State: status === 'Approved' ? 'Approved' : 'Draft',
+            IsFingerprinted: false,
+            ApprovedAt: null,
+            ApprovedByUserID: null,
+            ApprovedFingerprint: null,
+        };
+    }
+}
+
+class UnauthorizedCoreOverrideAdapter extends BaseCanonMemberAdapter {
+    public get EntityName(): string {
+        return 'MJ: Queries';
+    }
+
+    public override async Evaluate(): Promise<CanonMemberEvaluation> {
+        return { State: 'Approved', IsFingerprinted: false };
+    }
+}
+
+function extendedSpecs(
+    overrides?: Record<string, { ReadRoles?: 'all' | string[]; DeniedReadFieldsByRole?: Record<string, string[]> }>,
+): FakeEntitySpec[] {
+    return [
+        ...StandardEntitySpecs(overrides),
+        {
+            ID: ID_USER_VIEW_META,
+            Name: 'MJ: User Views',
+            NameField: 'Name',
+            Fields: [
+                { ID: 'uv-f-id', Name: 'ID' },
+                { ID: 'uv-f-name', Name: 'Name' },
+                { ID: 'uv-f-status', Name: 'ApprovalStatus' },
+                { ID: 'uv-f-fp', Name: 'ApprovedFingerprint' },
+                { ID: 'uv-f-at', Name: 'ApprovedAt' },
+                { ID: 'uv-f-by', Name: 'ApprovedByUserID' },
+                { ID: 'uv-f-entity', Name: 'EntityID' },
+                { ID: 'uv-f-where', Name: 'WhereClause' },
+                { ID: 'uv-f-cwhere', Name: 'CustomWhereClause' },
+                { ID: 'uv-f-swhere', Name: 'SmartFilterWhereClause' },
+                { ID: 'uv-f-props', Name: 'Properties' },
+                { ID: 'uv-f-ds', Name: 'DisplayState' },
+            ],
+            Rule: overrides?.['MJ: User Views'] ?? { ReadRoles: 'all' },
+        },
+        {
+            ID: ID_RECORD_CHANGES_META,
+            Name: 'MJ: Record Changes',
+            Fields: [
+                { ID: 'rc-f-id', Name: 'ID' },
+                { ID: 'rc-f-eid', Name: 'EntityID' },
+                { ID: 'rc-f-rid', Name: 'RecordID' },
+                { ID: 'rc-f-json', Name: 'FullRecordJSON' },
+                { ID: 'rc-f-status', Name: 'Status' },
+                { ID: 'rc-f-at', Name: 'ChangedAt' },
+            ],
+            Rule: { ReadRoles: 'all' },
+        },
+    ];
+}
+
+const analyst = MakeUser('u-analyst', ['Analyst']);
+const intern = MakeUser('u-intern', ['Intern']);
+const sharedProvider = new FakeGraphProvider();
+
+describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
+    beforeEach(() => {
+        LoadCoreCanonMemberAdapters();
+        LoadGraphEdgeProviders();
+    });
+
+    describe('AC-1.1-1: Registry retention & core override guards', () => {
+        it('retains and registers all 11 F1 entity kinds with expected fingerprinting flags', () => {
+            expect(CORE_CANON_MEMBER_ADAPTERS).toHaveLength(11);
+            expect(CANON_STATES).toEqual(['Draft', 'Proposed', 'Approved', 'Stale', 'Deprecated', 'Rejected']);
+
+            const expectedFingerprinted = new Set([
+                'MJ: Queries',
+                'MJ: Components',
+                'MJ: User Views',
+                'MJ: Dashboards',
+            ]);
+            const registeredCoreNames = CanonMemberAdapterRegistry.Instance.GetCoreEntityNames();
+            expect(registeredCoreNames).toHaveLength(11);
+
+            for (const entry of CORE_CANON_MEMBER_ADAPTERS) {
+                expect(CanonMemberAdapterRegistry.Instance.IsCoreEntityKey(entry.EntityName)).toBe(true);
+                expect(CanonMemberAdapterRegistry.Instance.IsCoreEntityKey(`  ${entry.EntityName.toLowerCase()}  `)).toBe(true);
+                const resolved = CanonMemberAdapterRegistry.Instance.GetAdapter(entry.EntityName);
+                expect(resolved).toBeInstanceOf(entry.AdapterClass);
+                expect(resolved?.IsFingerprinted).toBe(expectedFingerprinted.has(entry.EntityName));
+            }
+            expect(CanonMemberAdapterRegistry.Instance.GetCoreOverrideViolations()).toEqual([]);
+            expect(() => CanonMemberAdapterRegistry.Instance.AssertNoCoreOverrides()).not.toThrow();
+        });
+
+        it('rejects external adapters targeting any built-in core entity key while allowing custom Open App entities', async () => {
+            expect(() => CanonMemberAdapterRegistry.Instance.RegisterExternalAdapter('MJ: Queries', UnauthorizedCoreOverrideAdapter)).toThrow(
+                /cannot override core Canon member adapter/i,
+            );
+            expect(() => CanonMemberAdapterRegistry.Instance.RegisterExternalAdapter('  mj: user views ', UnauthorizedCoreOverrideAdapter)).toThrow(
+                /cannot override core Canon member adapter/i,
+            );
+            expect(() => CanonMemberAdapterRegistry.Instance.RegisterExternalAdapter('', FakeExternalOpenAppAdapter)).toThrow(
+                /entityName is required/i,
+            );
+
+            CanonMemberAdapterRegistry.Instance.RegisterExternalAdapter(CUSTOM_OPEN_APP_ENTITY, FakeExternalOpenAppAdapter);
+            const custom = CanonMemberAdapterRegistry.Instance.GetAdapter(CUSTOM_OPEN_APP_ENTITY);
+            expect(custom).toBeInstanceOf(FakeExternalOpenAppAdapter);
+            expect((await custom!.Evaluate({ Status: 'Approved' })).State).toBe('Approved');
+        });
+
+        it('detects direct ClassFactory priority overrides of core entity keys', () => {
+            const realGetAll = MJGlobal.Instance.ClassFactory.GetAllRegistrations.bind(MJGlobal.Instance.ClassFactory);
+            const spy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetAllRegistrations').mockImplementation((base) => {
+                const regs = realGetAll(base);
+                if (base === BaseCanonMemberAdapter) {
+                    return [
+                        ...regs,
+                        {
+                            BaseClass: BaseCanonMemberAdapter,
+                            SubClass: UnauthorizedCoreOverrideAdapter,
+                            Key: 'MJ: Queries',
+                            Priority: 99,
+                            RootClass: BaseCanonMemberAdapter,
+                        },
+                    ];
+                }
+                return regs;
+            });
+
+            try {
+                const violations = CanonMemberAdapterRegistry.Instance.GetCoreOverrideViolations();
+                expect(violations).toHaveLength(1);
+                expect(violations[0]).toMatchObject({
+                    EntityName: 'MJ: Queries',
+                    CoreClassName: 'QueryCanonMemberAdapter',
+                    RegisteredClassName: 'UnauthorizedCoreOverrideAdapter',
+                    Priority: 99,
+                });
+                expect(() => CanonMemberAdapterRegistry.Instance.AssertNoCoreOverrides()).toThrow(/UnauthorizedCoreOverrideAdapter/);
+            } finally {
+                spy.mockRestore();
+            }
+        });
+    });
+
+    describe('AC-1.1-2: All 4 fingerprinted kinds detect Approved -> Stale -> Approved', () => {
+        it('detects staleness and re-approval/restoration for MJ: Queries', async () => {
+            const adapter = new QueryCanonMemberAdapter();
+            const originalSql = 'SELECT COUNT(*) FROM vwInvoices WHERE Status = \'Open\'';
+            const fp1 = await ComputeQueryFingerprintAsync(
+                { SQL: originalSql, UsesTemplate: false, ExternalDataSourceID: null },
+                { Parameters: [], SQLs: [] },
+            );
+
+            const approvedRow: FakeRow = {
+                ID: IDS.QueryArAging,
+                Name: 'AR Aging',
+                Status: 'Approved',
+                ApprovedFingerprint: fp1,
+                ApprovedAt: '2026-11-01T12:00:00.000Z',
+                SQL: originalSql,
+                UsesTemplate: false,
+                ExternalDataSourceID: null,
+            };
+            const evalApproved = await adapter.Evaluate(approvedRow, { QueryRows: { Parameters: [], SQLs: [] } });
+            expect(evalApproved.State).toBe('Approved');
+            expect(evalApproved.IsFingerprinted).toBe(true);
+            expect(evalApproved.StaleWarning).toBeUndefined();
+
+            // Mutate SQL without re-approving
+            const editedSql = 'SELECT SUM(Total) FROM vwInvoices WHERE Status = \'Open\'';
+            const evalStale = await adapter.Evaluate({ ...approvedRow, SQL: editedSql }, { QueryRows: { Parameters: [], SQLs: [] } });
+            expect(evalStale.State).toBe('Stale');
+            expect(evalStale.StaleWarning).toContain('MJ: Queries');
+            expect(evalStale.StaleWarning).toContain('AR Aging');
+
+            // Restoration returns to Approved
+            const evalRestored = await adapter.Evaluate(approvedRow, { QueryRows: { Parameters: [], SQLs: [] } });
+            expect(evalRestored.State).toBe('Approved');
+
+            // Re-approval with new fingerprint returns to Approved
+            const fp2 = await ComputeQueryFingerprintAsync(
+                { SQL: editedSql, UsesTemplate: false, ExternalDataSourceID: null },
+                { Parameters: [], SQLs: [] },
+            );
+            const evalReapproved = await adapter.Evaluate(
+                { ...approvedRow, SQL: editedSql, ApprovedFingerprint: fp2 },
+                { QueryRows: { Parameters: [], SQLs: [] } },
+            );
+            expect(evalReapproved.State).toBe('Approved');
+        });
+
+        it('detects staleness and re-approval/restoration for MJ: Components', async () => {
+            const adapter = new ComponentCanonMemberAdapter();
+            const specV1 = JSON.stringify({ name: 'RevenueCard', version: '1.0.0', template: '<div>{{revenue}}</div>' });
+            const specV2 = JSON.stringify({ name: 'RevenueCard', version: '1.0.0', template: '<div>{{netRevenue}}</div>' });
+            const fp1 = await ComputeComponentFingerprintAsync({ Specification: specV1, Version: '1.0.0' });
+            const fp2 = await ComputeComponentFingerprintAsync({ Specification: specV2, Version: '1.0.0' });
+
+            const baseRow: FakeRow = {
+                Name: 'RevenueCard',
+                Title: 'Revenue Card',
+                Status: 'Published',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: fp1,
+                ApprovedAt: '2026-11-01T12:00:00.000Z',
+                Specification: specV1,
+                Version: '1.0.0',
+            };
+
+            expect((await adapter.Evaluate(baseRow)).State).toBe('Approved');
+            const stale = await adapter.Evaluate({ ...baseRow, Specification: specV2 });
+            expect(stale.State).toBe('Stale');
+            expect(stale.StaleWarning).toContain('Revenue Card');
+            expect((await adapter.Evaluate({ ...baseRow, Specification: specV2, ApprovedFingerprint: fp2 })).State).toBe('Approved');
+            expect((await adapter.Evaluate({ ...baseRow, Status: 'Deprecated' })).State).toBe('Deprecated');
+            expect((await adapter.Evaluate({ ...baseRow, ApprovalStatus: 'Pending' })).State).toBe('Proposed');
+        });
+
+        it('detects staleness and re-approval/restoration for MJ: User Views (including DisplayState AlternateBaseView edits)', async () => {
+            const adapter = new UserViewCanonMemberAdapter();
+            const displayV1 = JSON.stringify({ AlternateBaseView: 'OpenInvoicesView' });
+            const displayV2 = JSON.stringify({ AlternateBaseView: 'ClosedInvoicesView' });
+            const fp1 = await ComputeUserViewFingerprintAsync({
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                AlternateBaseView: 'OpenInvoicesView',
+            });
+            const fp2 = await ComputeUserViewFingerprintAsync({
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                AlternateBaseView: 'ClosedInvoicesView',
+            });
+
+            const baseRow: FakeRow = {
+                Name: 'Open Invoices',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: fp1,
+                ApprovedAt: '2026-11-01T12:00:00.000Z',
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                DisplayState: displayV1,
+            };
+
+            expect((await adapter.Evaluate(baseRow)).State).toBe('Approved');
+            const stale = await adapter.Evaluate({ ...baseRow, DisplayState: displayV2 });
+            expect(stale.State).toBe('Stale');
+            expect(stale.StaleWarning).toContain('Open Invoices');
+            expect((await adapter.Evaluate({ ...baseRow, DisplayState: displayV2, ApprovedFingerprint: fp2 })).State).toBe('Approved');
+            expect((await adapter.Evaluate(baseRow)).State).toBe('Approved');
+            expect((await adapter.Evaluate({ ...baseRow, ApprovalStatus: 'Rejected' })).State).toBe('Rejected');
+        });
+
+        it('detects staleness and re-approval/restoration for MJ: Dashboards', async () => {
+            const adapter = new DashboardCanonMemberAdapter();
+            const uiV1 = JSON.stringify({ layout: 'grid', widgets: ['kpi-ar'] });
+            const uiV2 = JSON.stringify({ layout: 'grid', widgets: ['kpi-ar', 'kpi-cash'] });
+            const fp1 = await ComputeDashboardFingerprintAsync({
+                Type: 'Config',
+                UIConfigDetails: uiV1,
+                Code: null,
+                DriverClass: null,
+            });
+            const fp2 = await ComputeDashboardFingerprintAsync({
+                Type: 'Config',
+                UIConfigDetails: uiV2,
+                Code: null,
+                DriverClass: null,
+            });
+
+            const baseRow: FakeRow = {
+                Name: 'Finance Overview',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: fp1,
+                ApprovedAt: '2026-11-01T12:00:00.000Z',
+                Type: 'Config',
+                UIConfigDetails: uiV1,
+                Code: null,
+                DriverClass: null,
+            };
+
+            expect((await adapter.Evaluate(baseRow)).State).toBe('Approved');
+            const stale = await adapter.Evaluate({ ...baseRow, UIConfigDetails: uiV2 });
+            expect(stale.State).toBe('Stale');
+            expect(stale.StaleWarning).toContain('Finance Overview');
+            expect((await adapter.Evaluate({ ...baseRow, UIConfigDetails: uiV2, ApprovedFingerprint: fp2 })).State).toBe('Approved');
+            expect((await adapter.Evaluate({ ...baseRow, ApprovalStatus: null })).State).toBe('Draft');
+        });
+
+        it('maps all 7 non-fingerprinted core entities across their lifecycle states', async () => {
+            const actionAdapter = new ActionCanonMemberAdapter();
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', CodeApprovalStatus: 'Pending' })).State).toBe('Approved');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Disabled', Type: 'Generated', CodeApprovalStatus: 'Approved' })).State).toBe('Deprecated');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', CodeApprovalStatus: 'Rejected' })).State).toBe('Rejected');
+
+            const skillAdapter = new AISkillCanonMemberAdapter();
+            expect((await skillAdapter.Evaluate({ Status: 'Active' })).State).toBe('Approved');
+            expect((await skillAdapter.Evaluate({ Status: 'Pending' })).State).toBe('Proposed');
+            expect((await skillAdapter.Evaluate({ Status: 'Deprecated' })).State).toBe('Deprecated');
+
+            const abvAdapter = new AlternateBaseViewCanonMemberAdapter();
+            const abvInfo = new EntityAlternateBaseViewInfo({
+                ID: IDS.InvoicesOpenAbv,
+                EntityID: IDS.Invoices,
+                Name: 'Open Invoices',
+                ViewName: 'vwInvoicesOpen',
+                Status: 'Active',
+                ViewType: 'Semantic',
+                Description: 'Open invoices view',
+                IsDefault: false,
+            });
+            expect((await abvAdapter.Evaluate(abvInfo)).State).toBe('Approved');
+            expect((await abvAdapter.Evaluate({ Status: 'Deprecated' })).State).toBe('Deprecated');
+            expect((await abvAdapter.Evaluate({ Status: 'Disabled' })).State).toBe('Rejected');
+
+            const conceptAdapter = new GraphConceptCanonMemberAdapter();
+            expect((await conceptAdapter.Evaluate({ Status: 'Approved' })).State).toBe('Approved');
+            expect((await conceptAdapter.Evaluate({ Status: 'Provisional' })).State).toBe('Proposed');
+            expect((await conceptAdapter.Evaluate({ Status: 'Draft' })).State).toBe('Draft');
+
+            const edgeAdapter = new GraphEdgeCanonMemberAdapter();
+            expect((await edgeAdapter.Evaluate({ Status: 'Approved' })).State).toBe('Approved');
+            expect((await edgeAdapter.Evaluate({ Status: 'Proposed' })).State).toBe('Proposed');
+            expect((await edgeAdapter.Evaluate({ Status: 'Rejected' })).State).toBe('Rejected');
+
+            const noteAdapter = new AIAgentNoteCanonMemberAdapter();
+            expect((await noteAdapter.Evaluate({ Status: 'Active' })).State).toBe('Approved');
+            expect((await noteAdapter.Evaluate({ Status: 'Provisional' })).State).toBe('Proposed');
+            expect((await noteAdapter.Evaluate({ Status: 'Archived' })).State).toBe('Deprecated');
+            expect((await noteAdapter.Evaluate({ Status: 'Revoked' })).State).toBe('Rejected');
+
+            const exampleAdapter = new AIAgentExampleCanonMemberAdapter();
+            expect((await exampleAdapter.Evaluate({ Status: 'Active' })).State).toBe('Approved');
+            expect((await exampleAdapter.Evaluate({ Status: 'Pending' })).State).toBe('Proposed');
+            expect((await exampleAdapter.Evaluate({ Status: 'Archived' })).State).toBe('Deprecated');
+            expect((await exampleAdapter.Evaluate({ Status: 'Revoked' })).State).toBe('Rejected');
+        });
+    });
+
+    describe('AC-1.1-3: D20 StaleMemberPolicy enforcement & security non-widening', () => {
+        it('enforces D20 graph ceiling and admission semantics', () => {
+            expect(ResolveStaleMemberPolicy(undefined, undefined)).toBe('Hide');
+            expect(ResolveStaleMemberPolicy(null, 'Show With Warning')).toBe('Hide');
+            expect(ResolveStaleMemberPolicy('Hide', 'Show With Warning')).toBe('Hide');
+            expect(ResolveStaleMemberPolicy('Hide', 'Hide')).toBe('Hide');
+            expect(ResolveStaleMemberPolicy('Show With Warning', undefined)).toBe('Show With Warning');
+            expect(ResolveStaleMemberPolicy('Show With Warning', 'Show With Warning')).toBe('Show With Warning');
+            expect(ResolveStaleMemberPolicy('Show With Warning', 'Hide')).toBe('Hide');
+
+            expect(IsCanonStateAdmitted('Approved')).toBe(true);
+            expect(IsCanonStateAdmitted('Proposed', { IncludeProposed: false })).toBe(false);
+            expect(IsCanonStateAdmitted('Proposed', { IncludeProposed: true })).toBe(true);
+            expect(IsCanonStateAdmitted('Stale', { StaleMemberPolicy: 'Hide' })).toBe(false);
+            expect(IsCanonStateAdmitted('Stale', { StaleMemberPolicy: 'Show With Warning' })).toBe(true);
+            expect(IsCanonStateAdmitted('Draft', { IncludeProposed: true, StaleMemberPolicy: 'Show With Warning' })).toBe(false);
+            expect(IsCanonStateAdmitted('Deprecated', { IncludeProposed: true, StaleMemberPolicy: 'Show With Warning' })).toBe(false);
+            expect(IsCanonStateAdmitted('Rejected', { IncludeProposed: true, StaleMemberPolicy: 'Show With Warning' })).toBe(false);
+        });
+
+        it('enforces D20 policy inside QueryMetadataEdgeProvider for Reads and Composes edges', async () => {
+            const approvedQuery = await MakeFakeApprovedQuery({ ID: IDS.QueryBaseInvoices, Name: 'Base Invoices', SQL: 'SELECT 1' });
+            const staleQuery = await MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging', SQL: 'SELECT 1' });
+            staleQuery.SQL = 'SELECT 2'; // edited after approval without re-stamping ApprovedFingerprint
+
+            const queries = [staleQuery, approvedQuery];
+            vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
+            vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id) => queries.find((q) => q.ID === id));
+            vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue([
+                { ID: 'qe-1', QueryID: IDS.QueryArAging, EntityID: IDS.Invoices, AlternateBaseViewID: IDS.InvoicesOpenAbv },
+            ] as unknown as MJQueryEntityEntity[]);
+            vi.spyOn(QueryEngine.Instance, 'QueryDependencies', 'get').mockReturnValue([
+                { ID: 'qd-1', QueryID: IDS.QueryArAging, DependsOnQueryID: IDS.QueryBaseInvoices },
+            ] as unknown as MJQueryDependencyEntity[]);
+
+            const provider = new FakeGraphProvider();
+            const edgeProvider = new QueryMetadataEdgeProvider();
+            const makeCtx = (graphPolicy: 'Hide' | 'Show With Warning', callerPolicy: 'Hide' | 'Show With Warning') => {
+                const baseCtx = Ctx(provider, { Include: ['Reads', 'Composes'] as Array<'Reads' | 'Composes'> });
+                return {
+                    ...baseCtx,
+                    Graph: { ...baseCtx.Graph, StaleMemberPolicy: graphPolicy } as MJGraphEntity,
+                    StaleMemberPolicy: callerPolicy,
+                };
+            };
+
+            // Graph='Hide', caller='Show With Warning' => hidden
+            const hiddenByGraph = await edgeProvider.GetEdges(
+                { Nodes: [{ EntityName: 'MJ: Queries', RecordID: IDS.QueryArAging }], Direction: 'Out', StaleMemberPolicy: 'Show With Warning' },
+                makeCtx('Hide', 'Show With Warning'),
+            );
+            expect(hiddenByGraph).toEqual([]);
+
+            // Graph='Show With Warning', caller='Hide' => hidden
+            const hiddenByCaller = await edgeProvider.GetEdges(
+                { Nodes: [{ EntityName: 'MJ: Queries', RecordID: IDS.QueryArAging }], Direction: 'Out', StaleMemberPolicy: 'Hide' },
+                makeCtx('Show With Warning', 'Hide'),
+            );
+            expect(hiddenByCaller).toEqual([]);
+
+            // Effective='Show With Warning' => emitted
+            const shown = await edgeProvider.GetEdges(
+                { Nodes: [{ EntityName: 'MJ: Queries', RecordID: IDS.QueryArAging }], Direction: 'Out', StaleMemberPolicy: 'Show With Warning' },
+                makeCtx('Show With Warning', 'Show With Warning'),
+            );
+            expect(shown.map((e) => e.TypeName).sort()).toEqual(['Composes', 'Reads']);
+        });
+
+        it('surfaces CanonState, StaleWarning, and FLS-projected ApprovedSnapshot under D20 and restores Approved upon re-approval', async () => {
+            const approvedSql = 'SELECT ID FROM vwInvoices WHERE Balance > 0';
+            const staleSql = 'SELECT ID, Total FROM vwInvoices WHERE Balance > 0';
+            const query = await MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging', SQL: approvedSql });
+            const restrictedQuery = await MakeFakeApprovedQuery({
+                ID: IDS.QueryRestricted,
+                Name: 'Restricted Query',
+                SQL: approvedSql,
+                CanRunFor: () => false,
+            });
+            // Mutate queries into Stale state
+            query.SQL = staleSql;
+            restrictedQuery.SQL = staleSql;
+
+            const queries = [query, restrictedQuery];
+            vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
+            vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id) => queries.find((q) => q.ID === id));
+
+            const uvFp1 = await ComputeUserViewFingerprintAsync({
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                AlternateBaseView: 'Open Invoices',
+            });
+            const uvSnapshotV1 = {
+                ID: ID_VIEW_AR,
+                Name: 'Open AR View',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: uvFp1,
+                EntityID: IDS.Invoices,
+                WhereClause: 'Status = \'Open\'',
+                CustomWhereClause: false,
+                SmartFilterWhereClause: null,
+                Properties: null,
+                DisplayState: JSON.stringify({ AlternateBaseView: 'Open Invoices' }),
+            };
+            const uvStaleRow: FakeRow = {
+                ...uvSnapshotV1,
+                WhereClause: 'Status = \'Edited\'',
+            };
+            const uvHiddenStaleRow: FakeRow = {
+                ...uvSnapshotV1,
+                ID: ID_VIEW_HIDDEN,
+                Name: 'Hidden Stale View',
+                WhereClause: 'Status = \'EditedHidden\'',
+            };
+            const qApprovedSnapshot = {
+                ID: IDS.QueryArAging,
+                Name: 'AR Aging',
+                Status: 'Approved',
+                ApprovedFingerprint: query.ApprovedFingerprint,
+                SQL: approvedSql,
+                UsesTemplate: false,
+                ExternalDataSourceID: null,
+            };
+
+            const baseMeta = CanonMetadataRows();
+            const graphHideId = String(baseMeta['MJ: Graphs'][0]['ID']);
+            const graphWarnId = String(baseMeta['MJ: Graphs'][1]['ID']);
+            const graphHide = { ...baseMeta['MJ: Graphs'][0], StaleMemberPolicy: 'Hide' };
+            const graphWarn = { ...baseMeta['MJ: Graphs'][1], Name: 'Canon Warn', LoadMode: 'Preload', StaleMemberPolicy: 'Show With Warning' };
+
+            const rows: Record<string, FakeRow[]> = {
+                ...baseMeta,
+                'MJ: Graphs': [graphHide, graphWarn],
+                'MJ: User Views': [uvStaleRow, uvHiddenStaleRow],
+                'MJ: Record Changes': [
+                    // Newer stale snapshot MUST be skipped in favor of older approved snapshot
+                    {
+                        ID: 'rc-q-stale',
+                        EntityID: IDS.QueryMeta,
+                        RecordID: IDS.QueryArAging,
+                        Status: 'Complete',
+                        ChangedAt: '2026-11-10T10:00:00.000Z',
+                        FullRecordJSON: JSON.stringify({ ...qApprovedSnapshot, SQL: staleSql }),
+                    },
+                    {
+                        ID: 'rc-q-approved',
+                        EntityID: IDS.QueryMeta,
+                        RecordID: IDS.QueryArAging,
+                        Status: 'Complete',
+                        ChangedAt: '2026-11-01T10:00:00.000Z',
+                        FullRecordJSON: JSON.stringify(qApprovedSnapshot),
+                    },
+                    {
+                        ID: 'rc-uv-approved',
+                        EntityID: ID_USER_VIEW_META,
+                        RecordID: ID_VIEW_AR,
+                        Status: 'Complete',
+                        ChangedAt: '2026-11-01T10:00:00.000Z',
+                        FullRecordJSON: JSON.stringify(uvSnapshotV1),
+                    },
+                ],
+                'MJ: Graph Edges': [
+                    StoredEdge(graphHideId, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryArAging), NODE.Concept(IDS.ConceptOpenAr), 0.9),
+                    StoredEdge(graphWarnId, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryArAging), NODE.Concept(IDS.ConceptOpenAr), 0.9),
+                    StoredEdge(graphWarnId, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(IDS.QueryRestricted), NODE.Concept(IDS.ConceptOpenAr), 0.9),
+                    StoredEdge(
+                        graphWarnId,
+                        IDS.EdgeTypeRelated,
+                        'Related To',
+                        NODE.Concept(IDS.ConceptOpenAr),
+                        { EntityID: ID_USER_VIEW_META, EntityName: 'MJ: User Views', RecordID: ID_VIEW_AR },
+                        0.8,
+                    ),
+                    StoredEdge(
+                        graphWarnId,
+                        IDS.EdgeTypeRelated,
+                        'Related To',
+                        NODE.Concept(IDS.ConceptOpenAr),
+                        { EntityID: ID_USER_VIEW_META, EntityName: 'MJ: User Views', RecordID: ID_VIEW_HIDDEN },
+                        0.8,
+                    ),
+                ],
+            };
+
+            const specs = extendedSpecs({
+                'MJ: User Views': { ReadRoles: 'all', DeniedReadFieldsByRole: { Intern: ['WhereClause'] } },
+            });
+            sharedProvider.Reset(rows, specs);
+            sharedProvider.HiddenFor[analyst.ID] = [`MJ: User Views|${ID_VIEW_HIDDEN}`];
+            await GraphEngine.Instance.Config(true, analyst, sharedProvider as unknown as IMetadataProvider);
+
+            // 1. Graph='Hide' blocks caller='Show With Warning'
+            const hiddenSub = await GraphEngine.Instance.Subgraph(
+                'MJ Canon',
+                [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
+                { Depth: 1, StaleMemberPolicy: 'Show With Warning' },
+                analyst,
+                sharedProvider as unknown as IMetadataProvider,
+            );
+            expect(hiddenSub.Nodes.some((n) => n.RecordID === IDS.QueryArAging)).toBe(false);
+
+            // 2. Graph='Show With Warning' honors caller='Hide'
+            const tightenedSub = await GraphEngine.Instance.Subgraph(
+                'Canon Warn',
+                [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
+                { Depth: 1, StaleMemberPolicy: 'Hide' },
+                analyst,
+                sharedProvider as unknown as IMetadataProvider,
+            );
+            expect(tightenedSub.Nodes.some((n) => n.RecordID === IDS.QueryArAging)).toBe(false);
+            expect(tightenedSub.Nodes.some((n) => n.RecordID === ID_VIEW_AR)).toBe(false);
+
+            // 3. Graph='Show With Warning' serves Stale nodes + warnings + approved snapshot, without widening RLS/UserCanRun
+            const warnedSub = await GraphEngine.Instance.Subgraph(
+                'Canon Warn',
+                [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
+                { Depth: 1 },
+                analyst,
+                sharedProvider as unknown as IMetadataProvider,
+            );
+            const staleQueryNode = warnedSub.Nodes.find((n) => n.RecordID === IDS.QueryArAging);
+            expect(staleQueryNode).toBeDefined();
+            expect(staleQueryNode?.CanonState).toBe('Stale');
+            expect(staleQueryNode?.StaleWarning).toBe(FormatStaleMemberWarning('MJ: Queries', 'AR Aging', new Date('2026-01-01T00:00:00.000Z')));
+            expect(staleQueryNode?.ApprovedSnapshot?.['SQL']).toBe(approvedSql);
+
+            const staleViewNode = warnedSub.Nodes.find((n) => n.RecordID === ID_VIEW_AR);
+            expect(staleViewNode).toBeDefined();
+            expect(staleViewNode?.CanonState).toBe('Stale');
+            expect(staleViewNode?.ApprovedSnapshot?.['WhereClause']).toBe("Status = 'Open'");
+
+            // Restricted query (UserCanRun=false) and RLS-hidden User View remain hidden
+            expect(warnedSub.Nodes.some((n) => n.RecordID === IDS.QueryRestricted)).toBe(false);
+            expect(warnedSub.Nodes.some((n) => n.RecordID === ID_VIEW_HIDDEN)).toBe(false);
+
+            // 4. Multi-principal AudienceReaders FLS projection strips Intern's denied field ('WhereClause') from ApprovedSnapshot
+            const flsSub = await GraphEngine.Instance.Subgraph(
+                'Canon Warn',
+                [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
+                { Depth: 1, AudienceReaders: [intern] },
+                analyst,
+                sharedProvider as unknown as IMetadataProvider,
+            );
+            const flsViewNode = flsSub.Nodes.find((n) => n.RecordID === ID_VIEW_AR);
+            expect(flsViewNode?.CanonState).toBe('Stale');
+            expect(flsViewNode?.ApprovedSnapshot).toBeDefined();
+            expect(flsViewNode?.ApprovedSnapshot?.['WhereClause']).toBeUndefined();
+            expect(flsViewNode?.ApprovedSnapshot?.['Name']).toBe('Open AR View');
+
+            // 5. Access policy Redacted strips ApprovedSnapshot and sets neutral label
+            class RedactingViewPolicy extends BaseGraphNodeAccessPolicy {
+                public async FilterNodes(policyNodes: GraphPolicyNode[]): Promise<Map<string, GraphNodeAccessDecision>> {
+                    return new Map(policyNodes.map((n) => [n.Key, 'Redacted' as const]));
+                }
+            }
+            const realGetNodePolicy = GraphAccessPolicyRegistry.GetNodePolicy.bind(GraphAccessPolicyRegistry);
+            const policySpy = vi
+                .spyOn(GraphAccessPolicyRegistry, 'GetNodePolicy')
+                .mockImplementation((entityName: string) => (entityName === 'MJ: User Views' ? new RedactingViewPolicy() : realGetNodePolicy(entityName)));
+            try {
+                const redactedMap = await GraphEngine.Instance.FilterNodesForUser(
+                    [{ EntityName: 'MJ: User Views', RecordID: ID_VIEW_AR }],
+                    analyst,
+                    undefined,
+                    { Graph: 'Canon Warn', Provider: sharedProvider as unknown as IMetadataProvider },
+                );
+                const redactedViews = Array.from(redactedMap.values());
+                expect(redactedViews).toHaveLength(1);
+                expect(redactedViews[0].Label).toBe(NeutralGraphNodeLabel('MJ: User Views', ID_VIEW_AR));
+                expect(redactedViews[0].ApprovedSnapshot).toBeUndefined();
+            } finally {
+                policySpy.mockRestore();
+            }
+
+            // 6. Re-approving query restores CanonState === 'Approved' even when graph ceiling is 'Hide'
+            query.ApprovedFingerprint = await ComputeQueryFingerprintAsync(
+                { SQL: staleSql, UsesTemplate: false, ExternalDataSourceID: null },
+                { Parameters: [], SQLs: [] },
+            );
+            const reapprovedSub = await GraphEngine.Instance.Subgraph(
+                'MJ Canon',
+                [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
+                { Depth: 1 },
+                analyst,
+                sharedProvider as unknown as IMetadataProvider,
+            );
+            const approvedNode = reapprovedSub.Nodes.find((n) => n.RecordID === IDS.QueryArAging);
+            expect(approvedNode).toBeDefined();
+            expect(approvedNode?.CanonState).toBe('Approved');
+            expect(approvedNode?.StaleWarning).toBeUndefined();
+            expect(approvedNode?.ApprovedSnapshot).toBeUndefined();
+        });
+    });
+});

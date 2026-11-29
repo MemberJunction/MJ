@@ -23,7 +23,7 @@ import {
 import { BaseGraphEdgeProvider, LoadGraphEdgeProviders, type GraphEdgeRequest, type GraphEdgeView, type GraphProviderContext } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
 import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
-import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, NODE, StoredEdge, StandardEntitySpecs, type FakeRow } from './graphTestFixtures';
+import { CanonMetadataRows, FakeGraphProvider, IDS, MakeFakeApprovedQuery, MakeUser, NODE, StoredEdge, StandardEntitySpecs, type FakeRow } from './graphTestFixtures';
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const executive = MakeUser('u-exec', ['Analyst', 'Executive']);
@@ -70,16 +70,8 @@ class PerUserEdgeProvider extends BaseGraphEdgeProvider {
 }
 MJGlobal.Instance.ClassFactory.Register(BaseGraphEdgeProvider, PerUserEdgeProvider, PER_USER_PROVIDER);
 
-function fakeQuery(id: string, name: string, canRun: boolean): MJQueryEntityExtended {
-    return {
-        ID: id,
-        Name: name,
-        Description: `${name} description`,
-        UserCanRun: () => ({ canRun, deniedEntities: canRun ? [] : ['Invoices'] }),
-    } as unknown as MJQueryEntityExtended;
-}
-
 function stubQueries(queries: MJQueryEntityExtended[]): void {
+    vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => queries.find((q) => q.ID.toLowerCase() === id.toLowerCase()));
 }
 
@@ -98,9 +90,14 @@ function providerWith(extra: Record<string, FakeRow[]>, specs = StandardEntitySp
 const canonSeed = [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }];
 
 describe('GraphEngine', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries([fakeQuery(IDS.QueryArAging, 'AR Aging by Customer', true), fakeQuery(IDS.QueryRestricted, 'Restricted Executive Query', false)]);
+        stubQueries(
+            await Promise.all([
+                MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging by Customer', CanRunFor: () => true }),
+                MakeFakeApprovedQuery({ ID: IDS.QueryRestricted, Name: 'Restricted Executive Query', CanRunFor: () => false }),
+            ]),
+        );
     });
 
     describe('loading', () => {

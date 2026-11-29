@@ -1,5 +1,15 @@
-import { RegisterClass, UUIDSet } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { QueryEngine } from '../../engines/QueryEngine';
+import type { MJQueryDependencyEntity, MJQueryEntityEntity } from '../../generated/entity_subclasses';
+import {
+    IsCanonStateAdmitted,
+    ResolveStaleMemberPolicy,
+    type BaseCanonMemberAdapter,
+    type CanonMemberEvaluation,
+    type StaleMemberPolicy,
+} from '../canon-members/BaseCanonMemberAdapter';
+import { CanonMemberAdapterRegistry } from '../canon-members/CanonMemberAdapterRegistry';
+import { LoadCoreCanonMemberAdapters } from '../canon-members/CoreCanonMemberAdapters';
 import {
     BaseGraphEdgeProvider,
     FormatGraphNodeKey,
@@ -17,10 +27,33 @@ export interface QueryMetadataEdgeProviderConfig {
     Include?: Array<'Reads' | 'Composes'>;
 }
 
+interface QueryFrontierSets {
+    QueryIds: UUIDSet;
+    EntityIds: UUIDSet;
+    AbvIds: UUIDSet;
+    WantOut: boolean;
+    WantIn: boolean;
+    IncludeProposed: boolean;
+    StalePolicy: StaleMemberPolicy;
+    QueriesMetaEntityId: string | undefined;
+    EntitiesMetaEntityId: string | undefined;
+    AbvMetaEntityId: string | undefined;
+}
+
+interface QueryEdgeAdmission {
+    Included: boolean;
+    Status: 'Approved' | 'Proposed';
+    IsStale: boolean;
+    StaleWarning?: string;
+}
+
 /**
- * Metadata-scale derived edge provider that projects `Reads` (`MJ: Queries` $\to$ `MJ: Entities` or
- * `MJ: Entity Alternate Base Views`) and `Composes` (`MJ: Queries` $\to$ `MJ: Queries`) edges from
+ * Metadata-scale derived edge provider that projects `Reads` (`MJ: Queries` -> `MJ: Entities` or
+ * `MJ: Entity Alternate Base Views`) and `Composes` (`MJ: Queries` -> `MJ: Queries`) edges from
  * `QueryEngine.Instance` caches with zero additional queries.
+ *
+ * Enforces {@link QueryCanonMemberAdapter} `CanonState` and Decision D20 {@link StaleMemberPolicy}
+ * so unapproved, rejected, expired, or stale queries never leak into Canon traversals.
  */
 @RegisterClass(BaseGraphEdgeProvider, 'QueryMetadataEdgeProvider')
 export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetadataEdgeProviderConfig> {
@@ -28,151 +61,270 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
         request: GraphEdgeRequest,
         ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>,
     ): Promise<GraphEdgeView[]> {
-        const includeList = ctx.Config?.Include ?? ['Reads', 'Composes'];
-        const includeSet = new Set(includeList);
-        const queriesMetaEntity = ctx.Provider.EntityByName('MJ: Queries');
-        const entitiesMetaEntity = ctx.Provider.EntityByName('MJ: Entities');
-        const abvMetaEntity = ctx.Provider.EntityByName('MJ: Entity Alternate Base Views');
-
-        const frontierQueryIds = new UUIDSet();
-        const frontierEntityIds = new UUIDSet();
-        const frontierAbvIds = new UUIDSet();
         if (request.Nodes.length === 0) {
             return [];
         }
+        LoadCoreCanonMemberAdapters();
+        const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter('MJ: Queries');
+        if (!adapter) {
+            return [];
+        }
+
+        const frontier = this.buildFrontierSets(request, ctx);
+        const includeSet = new Set(ctx.Config?.Include ?? ['Reads', 'Composes']);
+        const evalCache = new UUIDMap<CanonMemberEvaluation | null>();
+        const edges: GraphEdgeView[] = [];
+
+        if (includeSet.has('Reads') && MatchesEdgeTypeFilter('Reads', request.EdgeTypes)) {
+            await this.collectReadsEdges(frontier, ctx, adapter, evalCache, edges);
+        }
+        if (includeSet.has('Composes') && MatchesEdgeTypeFilter('Composes', request.EdgeTypes)) {
+            await this.collectComposesEdges(frontier, ctx, adapter, evalCache, edges);
+        }
+        return edges;
+    }
+
+    private buildFrontierSets(
+        request: GraphEdgeRequest,
+        ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>,
+    ): QueryFrontierSets {
+        const queryIds = new UUIDSet();
+        const entityIds = new UUIDSet();
+        const abvIds = new UUIDSet();
         for (const n of request.Nodes) {
             const nameLower = n.EntityName.trim().toLowerCase();
             if (nameLower === 'mj: queries' || nameLower === 'queries') {
-                frontierQueryIds.Add(n.RecordID);
+                queryIds.Add(n.RecordID);
             } else if (nameLower === 'mj: entities' || nameLower === 'entities') {
-                frontierEntityIds.Add(n.RecordID);
+                entityIds.Add(n.RecordID);
             } else if (
                 nameLower === 'mj: entity alternate base views' ||
                 nameLower === 'entity alternate base views'
             ) {
-                frontierAbvIds.Add(n.RecordID);
+                abvIds.Add(n.RecordID);
             }
         }
-
-        const wantOut = request.Direction === 'Out' || request.Direction === 'Both';
-        const wantIn = request.Direction === 'In' || request.Direction === 'Both';
-        const edges: GraphEdgeView[] = [];
-
-        if (includeSet.has('Reads') && MatchesEdgeTypeFilter('Reads', request.EdgeTypes)) {
-            const queryEntities = QueryEngine.Instance.QueryEntities ?? [];
-            for (const qe of queryEntities) {
-                const queryNode: GraphNodeRef = {
-                    EntityName: 'MJ: Queries',
-                    EntityID: queriesMetaEntity?.ID,
-                    RecordID: qe.QueryID,
-                };
-
-                if (qe.AlternateBaseViewID) {
-                    const matchFrontier =
-                        (wantOut && frontierQueryIds.Has(qe.QueryID)) ||
-                        (wantIn && frontierAbvIds.Has(qe.AlternateBaseViewID));
-                    if (!matchFrontier) {
-                        continue;
-                    }
-                    const targetNode: GraphNodeRef = {
-                        EntityName: 'MJ: Entity Alternate Base Views',
-                        EntityID: abvMetaEntity?.ID,
-                        RecordID: qe.AlternateBaseViewID,
-                    };
-                    const sKey = FormatGraphNodeKey(queryNode.EntityID ?? queryNode.EntityName, queryNode.RecordID);
-                    const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-                    edges.push({
-                        ID: `derived:QueryMetadataEdgeProvider:Reads:${sKey}:${tKey}`,
-                        GraphName: ctx.Graph.Name,
-                        TypeName: 'Reads',
-                        InverseTypeName: 'Read By',
-                        Source: queryNode,
-                        Target: targetNode,
-                        IsDirected: true,
-                        Weight: 0.8,
-                        Description: `Query reads alternate base view`,
-                        Attributes: { EntityID: qe.EntityID, AlternateBaseViewID: qe.AlternateBaseViewID },
-                        Origin: 'Derived',
-                        Status: 'Approved',
-                        Confidence: null,
-                    });
-                } else if (qe.EntityID) {
-                    const matchFrontier =
-                        (wantOut && frontierQueryIds.Has(qe.QueryID)) ||
-                        (wantIn && frontierEntityIds.Has(qe.EntityID));
-                    if (!matchFrontier) {
-                        continue;
-                    }
-                    const targetNode: GraphNodeRef = {
-                        EntityName: 'MJ: Entities',
-                        EntityID: entitiesMetaEntity?.ID,
-                        RecordID: qe.EntityID,
-                    };
-                    const sKey = FormatGraphNodeKey(queryNode.EntityID ?? queryNode.EntityName, queryNode.RecordID);
-                    const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-                    edges.push({
-                        ID: `derived:QueryMetadataEdgeProvider:Reads:${sKey}:${tKey}`,
-                        GraphName: ctx.Graph.Name,
-                        TypeName: 'Reads',
-                        InverseTypeName: 'Read By',
-                        Source: queryNode,
-                        Target: targetNode,
-                        IsDirected: true,
-                        Weight: 0.8,
-                        Description: `Query reads entity`,
-                        Attributes: { EntityID: qe.EntityID },
-                        Origin: 'Derived',
-                        Status: 'Approved',
-                        Confidence: null,
-                    });
-                }
-            }
-        }
-
-        if (includeSet.has('Composes') && MatchesEdgeTypeFilter('Composes', request.EdgeTypes)) {
-            const dependencies = QueryEngine.Instance.QueryDependencies ?? [];
-            for (const dep of dependencies) {
-                if (!dep.QueryID || !dep.DependsOnQueryID) {
-                    continue;
-                }
-                const matchFrontier =
-                    (wantOut && frontierQueryIds.Has(dep.QueryID)) ||
-                    (wantIn && frontierQueryIds.Has(dep.DependsOnQueryID));
-                if (!matchFrontier) {
-                    continue;
-                }
-                const sourceNode: GraphNodeRef = {
-                    EntityName: 'MJ: Queries',
-                    EntityID: queriesMetaEntity?.ID,
-                    RecordID: dep.QueryID,
-                };
-                const targetNode: GraphNodeRef = {
-                    EntityName: 'MJ: Queries',
-                    EntityID: queriesMetaEntity?.ID,
-                    RecordID: dep.DependsOnQueryID,
-                };
-                const sKey = FormatGraphNodeKey(sourceNode.EntityID ?? sourceNode.EntityName, sourceNode.RecordID);
-                const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-                edges.push({
-                    ID: `derived:QueryMetadataEdgeProvider:Composes:${sKey}:${tKey}`,
-                    GraphName: ctx.Graph.Name,
-                    TypeName: 'Composes',
-                    InverseTypeName: 'Composed Into',
-                    Source: sourceNode,
-                    Target: targetNode,
-                    IsDirected: true,
-                    Weight: 0.9,
-                    Description: dep.ReferencePath ? `Composes ${dep.ReferencePath}` : 'Composes query',
-                    Attributes: dep.Alias ? { Alias: dep.Alias } : null,
-                    Origin: 'Derived',
-                    Status: 'Approved',
-                    Confidence: null,
-                });
-            }
-        }
-
-        return edges;
+        return {
+            QueryIds: queryIds,
+            EntityIds: entityIds,
+            AbvIds: abvIds,
+            WantOut: request.Direction === 'Out' || request.Direction === 'Both',
+            WantIn: request.Direction === 'In' || request.Direction === 'Both',
+            IncludeProposed: request.IncludeProposed === true,
+            StalePolicy: ResolveStaleMemberPolicy(
+                ctx.Graph?.StaleMemberPolicy,
+                request.StaleMemberPolicy ?? ctx.StaleMemberPolicy,
+            ),
+            QueriesMetaEntityId: ctx.Provider.EntityByName('MJ: Queries')?.ID,
+            EntitiesMetaEntityId: ctx.Provider.EntityByName('MJ: Entities')?.ID,
+            AbvMetaEntityId: ctx.Provider.EntityByName('MJ: Entity Alternate Base Views')?.ID,
+        };
     }
+
+    private async collectReadsEdges(
+        frontier: QueryFrontierSets,
+        ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>,
+        adapter: BaseCanonMemberAdapter,
+        evalCache: UUIDMap<CanonMemberEvaluation | null>,
+        edges: GraphEdgeView[],
+    ): Promise<void> {
+        const queryEntities: MJQueryEntityEntity[] = QueryEngine.Instance.QueryEntities ?? [];
+        for (const qe of queryEntities) {
+            const matches = this.readsEdgeMatchesFrontier(qe, frontier);
+            if (!matches) {
+                continue;
+            }
+            const sourceEval = await this.evaluateQuery(qe.QueryID, adapter, evalCache, ctx);
+            const admission = admitQueryEdgeEndpoints(sourceEval, null, frontier.IncludeProposed, frontier.StalePolicy);
+            if (!admission.Included) {
+                continue;
+            }
+            edges.push(this.buildReadsEdge(qe, frontier, ctx.Graph.Name, admission));
+        }
+    }
+
+    private readsEdgeMatchesFrontier(qe: MJQueryEntityEntity, frontier: QueryFrontierSets): boolean {
+        if (qe.AlternateBaseViewID) {
+            return (
+                (frontier.WantOut && frontier.QueryIds.Has(qe.QueryID)) ||
+                (frontier.WantIn && frontier.AbvIds.Has(qe.AlternateBaseViewID))
+            );
+        }
+        if (qe.EntityID) {
+            return (
+                (frontier.WantOut && frontier.QueryIds.Has(qe.QueryID)) ||
+                (frontier.WantIn && frontier.EntityIds.Has(qe.EntityID))
+            );
+        }
+        return false;
+    }
+
+    private buildReadsEdge(
+        qe: MJQueryEntityEntity,
+        frontier: QueryFrontierSets,
+        graphName: string,
+        admission: QueryEdgeAdmission,
+    ): GraphEdgeView {
+        const queryNode: GraphNodeRef = {
+            EntityName: 'MJ: Queries',
+            EntityID: frontier.QueriesMetaEntityId,
+            RecordID: qe.QueryID,
+        };
+        const isAbv = Boolean(qe.AlternateBaseViewID);
+        const targetNode: GraphNodeRef = isAbv
+            ? {
+                EntityName: 'MJ: Entity Alternate Base Views',
+                EntityID: frontier.AbvMetaEntityId,
+                RecordID: qe.AlternateBaseViewID!,
+            }
+            : {
+                EntityName: 'MJ: Entities',
+                EntityID: frontier.EntitiesMetaEntityId,
+                RecordID: qe.EntityID,
+            };
+        const sKey = FormatGraphNodeKey(queryNode.EntityID ?? queryNode.EntityName, queryNode.RecordID);
+        const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
+        const baseAttributes: Record<string, unknown> = isAbv
+            ? { EntityID: qe.EntityID, AlternateBaseViewID: qe.AlternateBaseViewID }
+            : { EntityID: qe.EntityID };
+        if (admission.IsStale) {
+            baseAttributes['CanonState'] = 'Stale';
+            if (admission.StaleWarning) {
+                baseAttributes['StaleWarning'] = admission.StaleWarning;
+            }
+        }
+        return {
+            ID: `derived:QueryMetadataEdgeProvider:Reads:${sKey}:${tKey}`,
+            GraphName: graphName,
+            TypeName: 'Reads',
+            InverseTypeName: 'Read By',
+            Source: queryNode,
+            Target: targetNode,
+            IsDirected: true,
+            Weight: 0.8,
+            Description: isAbv ? 'Query reads alternate base view' : 'Query reads entity',
+            Attributes: baseAttributes,
+            Origin: 'Derived',
+            Status: admission.Status,
+            Confidence: null,
+        };
+    }
+
+    private async collectComposesEdges(
+        frontier: QueryFrontierSets,
+        ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>,
+        adapter: BaseCanonMemberAdapter,
+        evalCache: UUIDMap<CanonMemberEvaluation | null>,
+        edges: GraphEdgeView[],
+    ): Promise<void> {
+        const dependencies: MJQueryDependencyEntity[] = QueryEngine.Instance.QueryDependencies ?? [];
+        for (const dep of dependencies) {
+            if (!dep.QueryID || !dep.DependsOnQueryID) {
+                continue;
+            }
+            const matchFrontier =
+                (frontier.WantOut && frontier.QueryIds.Has(dep.QueryID)) ||
+                (frontier.WantIn && frontier.QueryIds.Has(dep.DependsOnQueryID));
+            if (!matchFrontier) {
+                continue;
+            }
+            const [sourceEval, targetEval] = await Promise.all([
+                this.evaluateQuery(dep.QueryID, adapter, evalCache, ctx),
+                this.evaluateQuery(dep.DependsOnQueryID, adapter, evalCache, ctx),
+            ]);
+            const admission = admitQueryEdgeEndpoints(sourceEval, targetEval, frontier.IncludeProposed, frontier.StalePolicy);
+            if (!admission.Included) {
+                continue;
+            }
+            edges.push(this.buildComposesEdge(dep, frontier, ctx.Graph.Name, admission));
+        }
+    }
+
+    private buildComposesEdge(
+        dep: MJQueryDependencyEntity,
+        frontier: QueryFrontierSets,
+        graphName: string,
+        admission: QueryEdgeAdmission,
+    ): GraphEdgeView {
+        const sourceNode: GraphNodeRef = {
+            EntityName: 'MJ: Queries',
+            EntityID: frontier.QueriesMetaEntityId,
+            RecordID: dep.QueryID,
+        };
+        const targetNode: GraphNodeRef = {
+            EntityName: 'MJ: Queries',
+            EntityID: frontier.QueriesMetaEntityId,
+            RecordID: dep.DependsOnQueryID,
+        };
+        const sKey = FormatGraphNodeKey(sourceNode.EntityID ?? sourceNode.EntityName, sourceNode.RecordID);
+        const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
+        const attributes: Record<string, unknown> = {};
+        if (dep.Alias) {
+            attributes['Alias'] = dep.Alias;
+        }
+        if (admission.IsStale) {
+            attributes['CanonState'] = 'Stale';
+            if (admission.StaleWarning) {
+                attributes['StaleWarning'] = admission.StaleWarning;
+            }
+        }
+        return {
+            ID: `derived:QueryMetadataEdgeProvider:Composes:${sKey}:${tKey}`,
+            GraphName: graphName,
+            TypeName: 'Composes',
+            InverseTypeName: 'Composed Into',
+            Source: sourceNode,
+            Target: targetNode,
+            IsDirected: true,
+            Weight: 0.9,
+            Description: dep.ReferencePath ? `Composes ${dep.ReferencePath}` : 'Composes query',
+            Attributes: Object.keys(attributes).length > 0 ? attributes : null,
+            Origin: 'Derived',
+            Status: admission.Status,
+            Confidence: null,
+        };
+    }
+
+    private async evaluateQuery(
+        queryId: string,
+        adapter: BaseCanonMemberAdapter,
+        evalCache: UUIDMap<CanonMemberEvaluation | null>,
+        ctx: GraphProviderContext<QueryMetadataEdgeProviderConfig>,
+    ): Promise<CanonMemberEvaluation | null> {
+        if (evalCache.Has(queryId)) {
+            return evalCache.Get(queryId) ?? null;
+        }
+        const query = QueryEngine.Instance.FindQueryByID(queryId);
+        if (!query) {
+            evalCache.Set(queryId, null);
+            return null;
+        }
+        const evaluation = await adapter.Evaluate(query, { Provider: ctx.Provider });
+        evalCache.Set(queryId, evaluation);
+        return evaluation;
+    }
+}
+
+function admitQueryEdgeEndpoints(
+    sourceEval: CanonMemberEvaluation | null,
+    targetEval: CanonMemberEvaluation | null,
+    includeProposed: boolean,
+    stalePolicy: StaleMemberPolicy,
+): QueryEdgeAdmission {
+    if (!sourceEval || !IsCanonStateAdmitted(sourceEval.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+        return { Included: false, Status: 'Approved', IsStale: false };
+    }
+    if (targetEval !== null && !IsCanonStateAdmitted(targetEval.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+        return { Included: false, Status: 'Approved', IsStale: false };
+    }
+    const isProposed = sourceEval.State === 'Proposed' || targetEval?.State === 'Proposed';
+    const isStale = sourceEval.State === 'Stale' || targetEval?.State === 'Stale';
+    return {
+        Included: true,
+        Status: isProposed ? 'Proposed' : 'Approved',
+        IsStale: isStale,
+        StaleWarning: sourceEval.StaleWarning ?? targetEval?.StaleWarning,
+    };
 }
 
 /** Tree-shaking anchor for {@link QueryMetadataEdgeProvider}. */

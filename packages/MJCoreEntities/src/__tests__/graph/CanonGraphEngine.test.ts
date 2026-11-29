@@ -11,7 +11,7 @@ import { GraphEngine } from '../../graph/GraphEngine';
 import { LoadGraphEdgeProviders } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
 import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
-import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, NODE, StandardEntitySpecs, StoredEdge, type FakeRow } from './graphTestFixtures';
+import { CanonMetadataRows, FakeGraphProvider, IDS, MakeFakeApprovedQuery, MakeUser, NODE, StandardEntitySpecs, StoredEdge, type FakeRow } from './graphTestFixtures';
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const provider = new FakeGraphProvider();
@@ -22,17 +22,19 @@ async function setup(extra: Record<string, FakeRow[]> = {}, user: UserInfo = ana
     await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
 }
 
-function stubQueries(): void {
-    const q = (id: string, name: string): MJQueryEntityExtended =>
-        ({ ID: id, Name: name, Description: null, UserCanRun: () => ({ canRun: true, deniedEntities: [] }) }) as unknown as MJQueryEntityExtended;
-    const all = [q(IDS.QueryArAging, 'AR Aging'), q(IDS.QueryBaseInvoices, 'Base Invoices')];
+async function stubQueries(): Promise<void> {
+    const all = await Promise.all([
+        MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging' }),
+        MakeFakeApprovedQuery({ ID: IDS.QueryBaseInvoices, Name: 'Base Invoices' }),
+    ]);
+    vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(all);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => all.find((x) => x.ID === id));
 }
 
 describe('CanonGraphEngine', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries();
+        await stubQueries();
     });
 
     describe('ResolveGraphIDs', () => {

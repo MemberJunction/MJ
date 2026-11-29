@@ -27,6 +27,7 @@ import {
     CanonMetadataRows,
     FakeGraphProvider,
     IDS,
+    MakeFakeApprovedQuery,
     MakeUser,
     NODE,
     StandardEntitySpecs,
@@ -64,28 +65,33 @@ async function setup(
     await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
 }
 
-function stubQueries(): void {
-    const makeQuery = (
-        id: string,
-        name: string,
-        categoryPath: string,
-        status: string,
-        canRunFor: (u: UserInfo) => boolean,
-    ): MJQueryEntityExtended =>
-        ({
-            ID: id,
-            Name: name,
-            CategoryPath: categoryPath,
-            Description: `Governed query ${name}`,
-            Status: status,
-            UserCanRun: (u: UserInfo) => ({ canRun: canRunFor(u), deniedEntities: [] }),
-        }) as unknown as MJQueryEntityExtended;
-
-    const all = [
-        makeQuery(IDS.QueryArAging, 'AR Aging', 'Finance/AR', 'Approved', () => true),
-        makeQuery(IDS.QueryBaseInvoices, 'Base Invoices', 'Finance', 'Approved', () => true),
-        makeQuery(IDS.QueryRestricted, 'Executive Revenue', 'Executive', 'Approved', (u) => u.ID !== 'u-intern'),
-    ];
+async function stubQueries(): Promise<void> {
+    const all = await Promise.all([
+        MakeFakeApprovedQuery({
+            ID: IDS.QueryArAging,
+            Name: 'AR Aging',
+            CategoryPath: 'Finance/AR',
+            Description: 'Governed query AR Aging',
+            Status: 'Approved',
+            CanRunFor: () => true,
+        }),
+        MakeFakeApprovedQuery({
+            ID: IDS.QueryBaseInvoices,
+            Name: 'Base Invoices',
+            CategoryPath: 'Finance',
+            Description: 'Governed query Base Invoices',
+            Status: 'Approved',
+            CanRunFor: () => true,
+        }),
+        MakeFakeApprovedQuery({
+            ID: IDS.QueryRestricted,
+            Name: 'Executive Revenue',
+            CategoryPath: 'Executive',
+            Description: 'Governed query Executive Revenue',
+            Status: 'Approved',
+            CanRunFor: (u) => u.ID !== 'u-intern',
+        }),
+    ]);
     vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(all);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => all.find((x) => x.ID === id));
     vi.spyOn(QueryEngine.Instance, 'QueryEntities', 'get').mockReturnValue([
@@ -99,9 +105,9 @@ function stubQueries(): void {
 }
 
 describe('CanonGraphEngine.RenderCanonDocument', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries();
+        await stubQueries();
     });
 
     it('renders full Canon Markdown with precedence rules, artifact → concept grounding, ABVs, and governed queries', async () => {
