@@ -18,6 +18,11 @@
 // Design tokens (must be first - provides CSS custom properties)
 @import '@memberjunction/ng-shared-generic/dist/lib/tokens';
 @import './styles/md3-theme';
+// MJ UI Primitives tokens & primitive styles bundled from @memberjunction/ui-primitives-core
+// (omitting .css lets Sass inline styles/tokens.css and styles/primitives.css under the @layer cascade
+// without requiring consuming apps like MJExplorer to declare @memberjunction/ui-primitives-core directly)
+@import './styles/ui-primitives/tokens';
+@import './styles/ui-primitives/primitives';
 
 // Global reset
 [hidden] { display: none !important; }
