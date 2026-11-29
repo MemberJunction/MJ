@@ -1924,7 +1924,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             return true;
           } else {
             await this.appManager.SetActiveApp(app.ID);
-            console.warn('handleMissingTabForUrl: nav item not found:', navItemName, 'in app:', appPath);
+            console.warn('handleMissingTabForUrl: nav item not found or restricted:', navItemName, 'in app:', appPath);
+            // Fall back to the app's default permitted nav item so deep-linking to a
+            // role-restricted or removed nav item redirects cleanly instead of leaving a blank workspace.
+            const fallbackNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
+            if (fallbackNavItem) {
+              this.navigationService.OpenNavItem(
+                app.ID,
+                fallbackNavItem,
+                app.GetColor()
+              );
+              return true;
+            }
           }
         }
         return false;
