@@ -1,0 +1,374 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+    CompareAgainstBaseline,
+    ComputePrecisionRecallF1,
+    CreateWave0BaselineSnapshot,
+    EquivalenceResolver,
+    IsSameAsEdgeType,
+    NormalizeConceptSurfaceLabel,
+    ScoreGoldSetExtraction,
+    type CandidateExtractionSet,
+    type GoldSetCorpus,
+} from '../../../evaluation/gold-set/index.js';
+
+function buildMinimalCorpus(documents: GoldSetCorpus['Documents'], globalSameAs: GoldSetCorpus['GlobalSameAsLinks'] = []): GoldSetCorpus {
+    return {
+        CorpusName: 'Unit-Test-Corpus',
+        Version: '1.0.0',
+        Documents: documents,
+        GlobalSameAsLinks: globalSameAs,
+    };
+}
+
+describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => {
+    describe('ComputePrecisionRecallF1', () => {
+        it('returns 1.0 when both gold and predicted sets are empty', () => {
+            const metrics = ComputePrecisionRecallF1(0, 0, 0);
+            expect(metrics).toEqual({
+                TruePositives: 0,
+                FalsePositives: 0,
+                FalseNegatives: 0,
+                GoldCount: 0,
+                PredictedCount: 0,
+                Precision: 1,
+                Recall: 1,
+                F1: 1,
+            });
+        });
+
+        it('returns 0 without dividing by zero when predictions or gold are empty', () => {
+            expect(ComputePrecisionRecallF1(0, 0, 3)).toMatchObject({ Precision: 0, Recall: 0, F1: 0 });
+            expect(ComputePrecisionRecallF1(0, 4, 0)).toMatchObject({ Precision: 0, Recall: 0, F1: 0 });
+        });
+
+        it('computes rounded precision, recall, and F1 for partial overlaps', () => {
+            const metrics = ComputePrecisionRecallF1(3, 1, 2);
+            expect(metrics.Precision).toBe(0.75);
+            expect(metrics.Recall).toBe(0.6);
+            expect(metrics.F1).toBe(0.6667);
+        });
+    });
+
+    describe('EquivalenceResolver', () => {
+        it('normalizes casing, ampersands, hyphens, and extra whitespace', () => {
+            expect(NormalizeConceptSurfaceLabel('  Open-AR  &  Billing ')).toBe('open ar and billing');
+            expect(IsSameAsEdgeType('Same As')).toBe(true);
+            expect(IsSameAsEdgeType('sameas')).toBe(true);
+            expect(IsSameAsEdgeType('BroaderThan')).toBe(false);
+        });
+
+        it('resolves multi-hop and cyclic Same As chains deterministically regardless of input order', () => {
+            const buildOrderA = new EquivalenceResolver();
+            buildOrderA.AddGoldConcept({
+                CanonicalName: 'Membership Grace Period',
+                ConceptType: 'Policy',
+                Synonyms: ['Dues Grace Window'],
+            });
+            buildOrderA.AddSameAsLink('Dues Grace Window', 'Grace Extension');
+            buildOrderA.AddSameAsLink('Grace Extension', 'Late Renewal Window');
+            buildOrderA.AddSameAsLink('Late Renewal Window', 'Dues Grace Window');
+
+            const buildOrderB = new EquivalenceResolver();
+            buildOrderB.AddSameAsLink('Late Renewal Window', 'Dues Grace Window');
+            buildOrderB.AddSameAsLink('Grace Extension', 'Late Renewal Window');
+            buildOrderB.AddSameAsLink('Dues Grace Window', 'Grace Extension');
+            buildOrderB.AddGoldConcept({
+                CanonicalName: 'Membership Grace Period',
+                ConceptType: 'Policy',
+                Synonyms: ['Dues Grace Window'],
+            });
+
+            const idxA = buildOrderA.BuildIndex('doc-a');
+            const idxB = buildOrderB.BuildIndex('doc-a');
+
+            expect(idxA.Resolve('Late Renewal Window').CanonicalKey).toBe('membership grace period');
+            expect(idxB.Resolve('Late Renewal Window').CanonicalKey).toBe('membership grace period');
+            expect(idxA.Collisions).toHaveLength(0);
+        });
+
+        it('emits an EquivalenceCollision warning when transitive Same As merges two distinct gold concepts', () => {
+            const resolver = new EquivalenceResolver();
+            resolver.AddGoldConcept({ CanonicalName: 'Membership Grace Period', ConceptType: 'Policy', Synonyms: [] });
+            resolver.AddGoldConcept({ CanonicalName: 'Board Quorum Requirement', ConceptType: 'Policy', Synonyms: [] });
+            resolver.AddSameAsLink('Membership Grace Period', 'Board Quorum Requirement');
+
+            const index = resolver.BuildIndex('doc-collision');
+            expect(index.Collisions).toHaveLength(1);
+            expect(index.Collisions[0].CollidingGoldConcepts).toEqual([
+                'Board Quorum Requirement',
+                'Membership Grace Period',
+            ]);
+            // Lexicographically smallest normalized gold canonical key wins deterministically
+            expect(index.Resolve('Membership Grace Period').CanonicalKey).toBe('board quorum requirement');
+        });
+    });
+
+    describe('ScoreGoldSetExtraction', () => {
+        const corpus = buildMinimalCorpus(
+            [
+                {
+                    DocumentID: 'doc-1',
+                    Title: 'Doc 1',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-1',
+                    ContentSourceName: 'Source 1',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [
+                        { CanonicalName: 'Membership Governance', ConceptType: 'Domain', Synonyms: ['Member Governance'] },
+                        { CanonicalName: 'Membership Grace Period', ConceptType: 'Policy', Synonyms: ['Dues Grace Window'] },
+                        { CanonicalName: 'Executive Director', ConceptType: 'Role', Synonyms: ['CEO'] },
+                    ],
+                    Edges: [
+                        { SourceName: 'Membership Governance', EdgeTypeName: 'BroaderThan', TargetName: 'Membership Grace Period' },
+                        { SourceName: 'Executive Director', EdgeTypeName: 'Governs', TargetName: 'Membership Grace Period' },
+                    ],
+                },
+            ],
+            [
+                { LeftName: 'Dues Grace Window', RightName: 'Late Renewal Window' },
+                { LeftName: 'Late Renewal Window', RightName: 'Grace Extension Period' },
+            ],
+        );
+
+        it('scores 1.0 when synonyms and transitive Same As chains resolve concepts and edge endpoints', () => {
+            const candidate: CandidateExtractionSet = {
+                ExtractorName: 'SynonymAndSameAsExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Member Governance', ConceptType: 'Domain' },
+                            { Name: 'Grace Extension Period', ConceptType: 'Policy' },
+                            { Name: 'CEO', ConceptType: 'Role' },
+                        ],
+                        Edges: [
+                            { SourceName: 'Member Governance', EdgeTypeName: 'BroaderThan', TargetName: 'Grace Extension Period' },
+                            { SourceName: 'CEO', EdgeTypeName: 'Governs', TargetName: 'Late Renewal Window' },
+                        ],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(corpus, candidate);
+            expect(report.MicroConceptMetrics.Precision).toBe(1);
+            expect(report.MicroConceptMetrics.Recall).toBe(1);
+            expect(report.MicroConceptMetrics.F1).toBe(1);
+            expect(report.MicroEdgeMetrics.Precision).toBe(1);
+            expect(report.MicroEdgeMetrics.Recall).toBe(1);
+            expect(report.MicroEdgeMetrics.F1).toBe(1);
+        });
+
+        it('uses candidate Same As edges to bridge unmatched labels to gold concepts and excludes Same As from scored edges', () => {
+            const candidate: CandidateExtractionSet = {
+                ExtractorName: 'CandidateSameAsBridge',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Membership Governance', ConceptType: 'Domain' },
+                            { Name: 'Custom Alias A', ConceptType: 'Policy' },
+                            { Name: 'Executive Director', ConceptType: 'Role' },
+                        ],
+                        Edges: [
+                            { SourceName: 'Custom Alias A', EdgeTypeName: 'Same As', TargetName: 'Custom Alias B' },
+                            { SourceName: 'Custom Alias B', EdgeTypeName: 'SameAs', TargetName: 'Dues Grace Window' },
+                            { SourceName: 'Membership Governance', EdgeTypeName: 'BroaderThan', TargetName: 'Custom Alias A' },
+                            { SourceName: 'Executive Director', EdgeTypeName: 'Governs', TargetName: 'Custom Alias B' },
+                        ],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(corpus, candidate);
+            expect(report.MicroConceptMetrics.F1).toBe(1);
+            expect(report.MicroEdgeMetrics.F1).toBe(1);
+            expect(report.PerDocument[0].Diagnostics.UnmatchedPredictedEdges).toHaveLength(0);
+        });
+
+        it('penalizes edge directionality mismatches by default and supports undirected option', () => {
+            const candidate: CandidateExtractionSet = {
+                ExtractorName: 'ReversedEdgeExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Membership Governance', ConceptType: 'Domain' },
+                            { Name: 'Membership Grace Period', ConceptType: 'Policy' },
+                            { Name: 'Executive Director', ConceptType: 'Role' },
+                        ],
+                        Edges: [
+                            { SourceName: 'Membership Grace Period', EdgeTypeName: 'BroaderThan', TargetName: 'Membership Governance' },
+                            { SourceName: 'Membership Grace Period', EdgeTypeName: 'Governs', TargetName: 'Executive Director' },
+                        ],
+                    },
+                ],
+            };
+
+            const directedReport = ScoreGoldSetExtraction(corpus, candidate);
+            expect(directedReport.MicroEdgeMetrics.TruePositives).toBe(0);
+            expect(directedReport.MicroEdgeMetrics.FalsePositives).toBe(2);
+            expect(directedReport.MicroEdgeMetrics.FalseNegatives).toBe(2);
+            expect(directedReport.MicroEdgeMetrics.F1).toBe(0);
+
+            const undirectedReport = ScoreGoldSetExtraction(corpus, candidate, { RequireExactEdgeDirection: false });
+            expect(undirectedReport.MicroEdgeMetrics.F1).toBe(1);
+        });
+
+        it('penalizes concept type mismatches and surfaces ConceptTypeMismatches diagnostics', () => {
+            const candidate: CandidateExtractionSet = {
+                ExtractorName: 'WrongTypeExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Membership Governance', ConceptType: 'Domain' },
+                            { Name: 'Membership Grace Period', ConceptType: 'Term' },
+                            { Name: 'Executive Director', ConceptType: 'Role' },
+                        ],
+                        Edges: [],
+                    },
+                ],
+            };
+
+            const strictReport = ScoreGoldSetExtraction(corpus, candidate);
+            expect(strictReport.MicroConceptMetrics.TruePositives).toBe(2);
+            expect(strictReport.MicroConceptMetrics.FalsePositives).toBe(1);
+            expect(strictReport.MicroConceptMetrics.FalseNegatives).toBe(1);
+            expect(strictReport.PerDocument[0].Diagnostics.ConceptTypeMismatches).toEqual([
+                {
+                    CanonicalKey: 'membership grace period',
+                    GoldConceptType: 'Policy',
+                    PredictedConceptType: 'Term',
+                    PredictedRawName: 'Membership Grace Period',
+                },
+            ]);
+
+            const lenientReport = ScoreGoldSetExtraction(corpus, candidate, { MatchTypeOnConcepts: false });
+            expect(lenientReport.MicroConceptMetrics.F1).toBe(1);
+        });
+
+        it('deduplicates duplicate concept and edge extractions and filters collapsed self-loops', () => {
+            const candidate: CandidateExtractionSet = {
+                ExtractorName: 'DuplicateAndSelfLoopExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Membership Governance', ConceptType: 'Domain' },
+                            { Name: 'Member Governance', ConceptType: 'Domain' },
+                            { Name: 'Membership Grace Period', ConceptType: 'Policy' },
+                            { Name: 'Dues Grace Window', ConceptType: 'Policy' },
+                            { Name: 'Executive Director', ConceptType: 'Role' },
+                        ],
+                        Edges: [
+                            { SourceName: 'Membership Governance', EdgeTypeName: 'BroaderThan', TargetName: 'Membership Grace Period' },
+                            { SourceName: 'Member Governance', EdgeTypeName: 'BroaderThan', TargetName: 'Dues Grace Window' },
+                            { SourceName: 'Executive Director', EdgeTypeName: 'Governs', TargetName: 'Membership Grace Period' },
+                            // Collapses to self-loop after synonym resolution
+                            { SourceName: 'Membership Grace Period', EdgeTypeName: 'RelatedTo', TargetName: 'Dues Grace Window' },
+                        ],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(corpus, candidate);
+            expect(report.MicroConceptMetrics.PredictedCount).toBe(3);
+            expect(report.MicroConceptMetrics.F1).toBe(1);
+            expect(report.MicroEdgeMetrics.PredictedCount).toBe(2);
+            expect(report.MicroEdgeMetrics.F1).toBe(1);
+            expect(report.PerDocument[0].Diagnostics.CollapsedSelfLoopEdges).toHaveLength(1);
+        });
+
+        it('handles empty candidate extraction gracefully and differentiates micro vs macro averages', () => {
+            const twoDocCorpus = buildMinimalCorpus([
+                ...corpus.Documents,
+                {
+                    DocumentID: 'doc-2',
+                    Title: 'Doc 2',
+                    Domain: 'Finance & Metrics',
+                    ContentSourceID: 'src-2',
+                    ContentSourceName: 'Source 2',
+                    AuthorityTier: 'ExecutiveSOP',
+                    Chunks: [],
+                    Concepts: [{ CanonicalName: 'ARR', ConceptType: 'Metric', Synonyms: [] }],
+                    Edges: [],
+                },
+            ]);
+
+            const partialCandidate: CandidateExtractionSet = {
+                ExtractorName: 'PartialExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [{ Name: 'Membership Governance', ConceptType: 'Domain' }],
+                        Edges: [],
+                    },
+                    // doc-2 omitted intentionally (empty extraction)
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(twoDocCorpus, partialCandidate);
+            // Micro concept: 1 TP out of 4 gold, 1 predicted -> P=1, R=0.25, F1=0.4
+            expect(report.MicroConceptMetrics.Precision).toBe(1);
+            expect(report.MicroConceptMetrics.Recall).toBe(0.25);
+            expect(report.MicroConceptMetrics.F1).toBe(0.4);
+            // Macro concept: doc-1 (P=1, R=0.3333, F1=0.5) and doc-2 (P=0, R=0, F1=0) -> avg P=0.5, R=0.1667, F1=0.25
+            expect(report.MacroConceptMetrics.Precision).toBe(0.5);
+            expect(report.MacroConceptMetrics.Recall).toBe(0.1667);
+            expect(report.MacroConceptMetrics.F1).toBe(0.25);
+        });
+
+        it('computes BaselineComparisonReport deltas against a saved baseline snapshot', () => {
+            const baseCandidate: CandidateExtractionSet = {
+                ExtractorName: 'BaseExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [{ Name: 'Membership Governance', ConceptType: 'Domain' }],
+                        Edges: [],
+                    },
+                ],
+            };
+            const improvedCandidate: CandidateExtractionSet = {
+                ExtractorName: 'ImprovedExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [
+                            { Name: 'Membership Governance', ConceptType: 'Domain' },
+                            { Name: 'Membership Grace Period', ConceptType: 'Policy' },
+                            { Name: 'Executive Director', ConceptType: 'Role' },
+                        ],
+                        Edges: [
+                            { SourceName: 'Membership Governance', EdgeTypeName: 'BroaderThan', TargetName: 'Membership Grace Period' },
+                        ],
+                    },
+                ],
+            };
+
+            const baselineSnapshot = CreateWave0BaselineSnapshot(ScoreGoldSetExtraction(corpus, baseCandidate));
+            const improvedReport = ScoreGoldSetExtraction(corpus, improvedCandidate);
+            const diff = CompareAgainstBaseline(improvedReport, baselineSnapshot);
+
+            expect(diff.MicroConceptDelta.F1Delta).toBe(0.5);
+            expect(diff.MicroEdgeDelta.F1Delta).toBe(0.6667);
+            expect(diff.ImprovedDocuments).toEqual(['doc-1']);
+            expect(diff.RegressedDocuments).toHaveLength(0);
+        });
+    });
+
+    describe('Type safety & MJ code quality invariants', () => {
+        it('contains zero explicit `any` types and zero BaseEntity .Get()/.Set() calls in gold-set modules', () => {
+            const evalDir = join(__dirname, '..', '..', '..', 'evaluation', 'gold-set');
+            for (const fileName of ['GoldSetTypes.ts', 'EquivalenceResolver.ts', 'GoldSetScorer.ts', 'index.ts']) {
+                const source = readFileSync(join(evalDir, fileName), 'utf8');
+                expect(source).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+                expect(source).not.toMatch(/\.Get\s*\(|\.Set\s*\(/);
+                expect(source).not.toMatch(/as\s+unknown\b/);
+            }
+        });
+    });
+});

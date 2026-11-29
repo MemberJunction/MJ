@@ -1,0 +1,534 @@
+{
+  "SchemaVersion": "canon-gold-set-baseline/v1",
+  "ScorerVersion": "1.0.0",
+  "CorpusName": "Canon-Wave0-GoldSet-15",
+  "CorpusVersion": "1.0.0",
+  "ExtractorName": "Wave0-DeterministicConceptSynthesizer",
+  "DocumentCount": 15,
+  "Options": {
+    "MatchTypeOnConcepts": true,
+    "IncludeSelfLoopsAfterCollapse": false,
+    "RequireExactEdgeDirection": true,
+    "ExcludeSameAsFromScoredEdges": true,
+    "ExcludeProvenanceEdgeTypes": [
+      "sourcedfrom",
+      "mentions"
+    ]
+  },
+  "MicroConceptMetrics": {
+    "TruePositives": 31,
+    "FalsePositives": 13,
+    "FalseNegatives": 29,
+    "GoldCount": 60,
+    "PredictedCount": 44,
+    "Precision": 0.7045,
+    "Recall": 0.5167,
+    "F1": 0.5962
+  },
+  "MacroConceptMetrics": {
+    "DocumentCount": 15,
+    "Precision": 0.7111,
+    "Recall": 0.5167,
+    "F1": 0.5968
+  },
+  "MicroEdgeMetrics": {
+    "TruePositives": 46,
+    "FalsePositives": 18,
+    "FalseNegatives": 22,
+    "GoldCount": 68,
+    "PredictedCount": 64,
+    "Precision": 0.7188,
+    "Recall": 0.6765,
+    "F1": 0.697
+  },
+  "MacroEdgeMetrics": {
+    "DocumentCount": 15,
+    "Precision": 0.7233,
+    "Recall": 0.6789,
+    "F1": 0.694
+  },
+  "DomainBreakdown": [
+    {
+      "Domain": "Cross-Domain Operations",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 6,
+        "FalsePositives": 3,
+        "FalseNegatives": 6,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 8,
+        "FalsePositives": 5,
+        "FalseNegatives": 4,
+        "GoldCount": 12,
+        "PredictedCount": 13,
+        "Precision": 0.6154,
+        "Recall": 0.6667,
+        "F1": 0.64
+      }
+    },
+    {
+      "Domain": "Finance & Metrics",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 6,
+        "FalsePositives": 3,
+        "FalseNegatives": 6,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 10,
+        "FalsePositives": 4,
+        "FalseNegatives": 5,
+        "GoldCount": 15,
+        "PredictedCount": 14,
+        "Precision": 0.7143,
+        "Recall": 0.6667,
+        "F1": 0.6897
+      }
+    },
+    {
+      "Domain": "Governance & Policy",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 5,
+        "FalsePositives": 3,
+        "FalseNegatives": 7,
+        "GoldCount": 12,
+        "PredictedCount": 8,
+        "Precision": 0.625,
+        "Recall": 0.4167,
+        "F1": 0.5
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 11,
+        "FalsePositives": 1,
+        "FalseNegatives": 5,
+        "GoldCount": 16,
+        "PredictedCount": 12,
+        "Precision": 0.9167,
+        "Recall": 0.6875,
+        "F1": 0.7857
+      }
+    },
+    {
+      "Domain": "People & Roles",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 7,
+        "FalsePositives": 2,
+        "FalseNegatives": 5,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.7778,
+        "Recall": 0.5833,
+        "F1": 0.6667
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 8,
+        "FalsePositives": 4,
+        "FalseNegatives": 5,
+        "GoldCount": 13,
+        "PredictedCount": 12,
+        "Precision": 0.6667,
+        "Recall": 0.6154,
+        "F1": 0.64
+      }
+    },
+    {
+      "Domain": "Products & Architecture",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 7,
+        "FalsePositives": 2,
+        "FalseNegatives": 5,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.7778,
+        "Recall": 0.5833,
+        "F1": 0.6667
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 9,
+        "FalsePositives": 4,
+        "FalseNegatives": 3,
+        "GoldCount": 12,
+        "PredictedCount": 13,
+        "Precision": 0.6923,
+        "Recall": 0.75,
+        "F1": 0.72
+      }
+    }
+  ],
+  "PerDocumentSummary": [
+    {
+      "DocumentID": "doc-01-association-bylaws",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 4,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 1,
+        "Recall": 0.8,
+        "F1": 0.8889
+      }
+    },
+    {
+      "DocumentID": "doc-02-expense-reimbursement-sop",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 0,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 2,
+        "Precision": 1,
+        "Recall": 0.5,
+        "F1": 0.6667
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      }
+    },
+    {
+      "DocumentID": "doc-03-data-retention-compliance",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 4,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 4,
+        "FalsePositives": 0,
+        "FalseNegatives": 2,
+        "GoldCount": 6,
+        "PredictedCount": 4,
+        "Precision": 1,
+        "Recall": 0.6667,
+        "F1": 0.8
+      }
+    },
+    {
+      "DocumentID": "doc-04-arr-and-revenue-recognition",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 4,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 5,
+        "PredictedCount": 5,
+        "Precision": 0.8,
+        "Recall": 0.8,
+        "F1": 0.8
+      }
+    },
+    {
+      "DocumentID": "doc-05-accounts-receivable-aging",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 2,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 5,
+        "Precision": 0.6,
+        "Recall": 0.6,
+        "F1": 0.6
+      }
+    },
+    {
+      "DocumentID": "doc-06-procurement-vendor-budget",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      }
+    },
+    {
+      "DocumentID": "doc-07-canon-stewardship-charter",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      }
+    },
+    {
+      "DocumentID": "doc-08-engineering-oncall-roles",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.75,
+        "F1": 0.75
+      }
+    },
+    {
+      "DocumentID": "doc-09-hr-onboarding-access",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 2,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.5,
+        "Recall": 0.5,
+        "F1": 0.5
+      }
+    },
+    {
+      "DocumentID": "doc-10-semantic-graph-substrate",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.75,
+        "F1": 0.75
+      }
+    },
+    {
+      "DocumentID": "doc-11-content-pipeline-stages",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.75,
+        "F1": 0.75
+      }
+    },
+    {
+      "DocumentID": "doc-12-workflow-promotion-canon",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 5,
+        "Precision": 0.6,
+        "Recall": 0.75,
+        "F1": 0.6667
+      }
+    },
+    {
+      "DocumentID": "doc-13-member-renewal-lifecycle",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 5,
+        "Precision": 0.6,
+        "Recall": 0.75,
+        "F1": 0.6667
+      }
+    },
+    {
+      "DocumentID": "doc-14-customer-escalation-sla",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
+        "GoldCount": 3,
+        "PredictedCount": 4,
+        "Precision": 0.5,
+        "Recall": 0.6667,
+        "F1": 0.5714
+      }
+    },
+    {
+      "DocumentID": "doc-15-vendor-security-assessment",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      }
+    }
+  ]
+}
