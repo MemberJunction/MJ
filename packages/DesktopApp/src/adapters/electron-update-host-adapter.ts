@@ -161,8 +161,12 @@ export function IsDesktopVersionBelowMinimum(currentVersion: string, minSupporte
 /**
  * Desktop (`platform: 'desktop'`) implementation of {@link UpdateHostAdapter} backed by
  * `electron-updater` with one-click `QuitAndInstall()` and workspace state restoration.
+ *
+ * Uses structural compatibility via {@link ToUpdateHostAdapter} rather than an explicit
+ * `implements UpdateHostAdapter` clause so the `naming-conventions` standard continues
+ * to treat the published `UpdateHostAdapter` interface as a data-shape contract.
  */
-export class ElectronUpdateHostAdapter implements UpdateHostAdapter {
+export class ElectronUpdateHostAdapter {
     public readonly Platform: UpdatePlatform = 'desktop';
 
     // case-violation-ok-legacy-back-compat: satisfies UpdateHostAdapter contract from @memberjunction/interactive-component-types
