@@ -1,8 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import {
-  SimpleEntityFieldInfo,
-  type ComponentSpec,
-} from '@memberjunction/interactive-component-types';
+import { SimpleEntityFieldInfo, type ComponentSpec } from '@memberjunction/interactive-component-types';
 import { ComponentLinter, TSX_SKIPPED_TYPE_RULES } from '../component-linter';
 import { TypeInferenceEngine } from '../type-inference-engine';
 
@@ -108,12 +105,15 @@ describe('ComponentLinter — TSX Mode & JSX Legacy Parity', () => {
     expect(result.hasErrors).toBe(false);
   });
 
-  it('still catches eval, Function, DOM injection, localStorage, window, and import/export violations in TSX mode', async () => {
+  it('still catches eval, Function, string-arg timers, DOM injection, localStorage, window, and import/export violations in TSX mode', async () => {
     const unsafeCode = `
       import something from 'evil-pkg';
       function OrdersPanel({ styles }: OrdersPanelProps) {
         const a = eval('1 + 1');
         const b = new Function('return 2');
+        setTimeout('alert(1)', 10);
+        setInterval(\`console.log(\${a})\`, 100);
+        window.setTimeout('alert(2)', 20);
         const c = window.location.href;
         localStorage.setItem('k', 'v');
         document.write('bad');
@@ -133,18 +133,41 @@ describe('ComponentLinter — TSX Mode & JSX Legacy Parity', () => {
     expect(result.success).toBe(false);
     expect(result.hasErrors).toBe(true);
 
-    const securityMessages = result.violations
-      .filter((v) => v.rule === 'no-unsafe-eval-or-dom')
-      .map((v) => v.message);
+    const securityMessages = result.violations.filter((v) => v.rule === 'no-unsafe-eval-or-dom').map((v) => v.message);
 
     expect(securityMessages.some((m) => m.includes('eval()'))).toBe(true);
     expect(securityMessages.some((m) => m.includes('new Function()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('setTimeout()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('setInterval()'))).toBe(true);
+    expect(securityMessages.some((m) => m.includes('window.setTimeout()'))).toBe(true);
     expect(securityMessages.some((m) => m.includes('dangerouslySetInnerHTML'))).toBe(true);
     expect(securityMessages.some((m) => m.includes('.innerHTML'))).toBe(true);
     expect(securityMessages.some((m) => m.includes('document.write()'))).toBe(true);
     expect(securityMessages.some((m) => m.includes('localStorage'))).toBe(true);
     expect(result.violations.some((v) => v.rule === 'no-window-access')).toBe(true);
     expect(result.violations.some((v) => v.rule === 'no-import-statements')).toBe(true);
+  });
+
+  it('allows callback-argument setTimeout and setInterval in TSX and JSX mode', async () => {
+    const safeTimerCode = `
+      function OrdersPanel({ styles }: OrdersPanelProps) {
+        useEffect(() => {
+          const timeoutId = setTimeout(() => undefined, 50);
+          const intervalId = setInterval(() => undefined, 100);
+          return () => {
+            clearTimeout(timeoutId);
+            clearInterval(intervalId);
+          };
+        }, []);
+        return <div style={{ color: styles.colors.text }}>OK</div>;
+      }
+    `;
+
+    const spec = makeSpec('tsx', { code: safeTimerCode });
+    const result = await ComponentLinter.LintComponent(safeTimerCode, 'OrdersPanel', spec, true);
+
+    expect(result.violations.filter((v) => v.rule === 'no-unsafe-eval-or-dom')).toEqual([]);
+    expect(result.success).toBe(true);
   });
 
   it('allows erasable top-level interfaces/types in TSX while rejecting extra top-level runtime statements', async () => {

@@ -7,12 +7,30 @@ import { Traverse, NodePath, CreateViolation, TruncateCode } from '../lint-utils
 const UNSAFE_DOM_WRITE_PROPS = new Set(['innerHTML', 'outerHTML']);
 const UNSAFE_STORAGE_GLOBALS = new Set(['localStorage', 'sessionStorage']);
 const UNSAFE_DOCUMENT_METHODS = new Set(['write', 'writeln']);
+const UNSAFE_TIMER_FUNCTIONS = new Set(['setTimeout', 'setInterval']);
+
+function getUnsafeTimerCallName(callee: t.Expression | t.V8IntrinsicIdentifier): string | null {
+  if (t.isIdentifier(callee) && UNSAFE_TIMER_FUNCTIONS.has(callee.name)) {
+    return `${callee.name}()`;
+  }
+  if (
+    t.isMemberExpression(callee) &&
+    t.isIdentifier(callee.object) &&
+    (callee.object.name === 'window' || callee.object.name === 'globalThis') &&
+    t.isIdentifier(callee.property) &&
+    UNSAFE_TIMER_FUNCTIONS.has(callee.property.name)
+  ) {
+    return `${callee.object.name}.${callee.property.name}()`;
+  }
+  return null;
+}
 
 /**
  * Rule: no-unsafe-eval-or-dom
  *
  * Security and policy rule enforcing sandbox hygiene across JSX and TSX interactive components:
- * - Blocks `eval(...)`, `window.eval(...)`, `globalThis.eval(...)`, and `new Function(...)` / `Function(...)`
+ * - Blocks `eval(...)`, `window.eval(...)`, `globalThis.eval(...)`, `new Function(...)` / `Function(...)`,
+ *   and string/template-literal `setTimeout(...)` / `setInterval(...)` calls
  * - Blocks `dangerouslySetInnerHTML`, `.innerHTML = ...`, `.outerHTML = ...`, `document.write(...)`, `document.cookie`
  * - Blocks direct `localStorage` and `sessionStorage` access (components must use `savedUserSettings` / `onSaveUserSettings`)
  *
@@ -21,8 +39,12 @@ const UNSAFE_DOCUMENT_METHODS = new Set(['write', 'writeln']);
  */
 @RegisterClass(BaseLintRule, 'no-unsafe-eval-or-dom')
 export class NoUnsafeEvalOrDomRule extends BaseLintRule {
-  get Name() { return 'no-unsafe-eval-or-dom'; }
-  get AppliesTo(): 'all' | 'child' | 'root' { return 'all'; }
+  get Name() {
+    return 'no-unsafe-eval-or-dom';
+  }
+  get AppliesTo(): 'all' | 'child' | 'root' {
+    return 'all';
+  }
 
   Test(ast: t.File, componentName: string): Violation[] {
     const violations: Violation[] = [];
@@ -57,12 +79,25 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
           return;
         }
 
+        const timerCallName = getUnsafeTimerCallName(callee);
+        if (timerCallName) {
+          const firstArg = path.node.arguments[0];
+          if (firstArg && (t.isStringLiteral(firstArg) || t.isTemplateLiteral(firstArg))) {
+            violations.push(
+              CreateViolation(
+                'no-unsafe-eval-or-dom',
+                'critical',
+                path.node,
+                `Component "${componentName}" must not pass a string or template literal to ${timerCallName}. Dynamic code execution is prohibited.`,
+                TruncateCode(path.toString(), 120),
+              ),
+            );
+            return;
+          }
+        }
+
         if (t.isMemberExpression(callee) && t.isIdentifier(callee.property)) {
-          if (
-            callee.property.name === 'eval' &&
-            t.isIdentifier(callee.object) &&
-            (callee.object.name === 'window' || callee.object.name === 'globalThis')
-          ) {
+          if (callee.property.name === 'eval' && t.isIdentifier(callee.object) && (callee.object.name === 'window' || callee.object.name === 'globalThis')) {
             violations.push(
               CreateViolation(
                 'no-unsafe-eval-or-dom',
@@ -75,11 +110,7 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
             return;
           }
 
-          if (
-            t.isIdentifier(callee.object) &&
-            callee.object.name === 'document' &&
-            UNSAFE_DOCUMENT_METHODS.has(callee.property.name)
-          ) {
+          if (t.isIdentifier(callee.object) && callee.object.name === 'document' && UNSAFE_DOCUMENT_METHODS.has(callee.property.name)) {
             violations.push(
               CreateViolation(
                 'no-unsafe-eval-or-dom',
@@ -124,11 +155,7 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
 
       AssignmentExpression(path: NodePath<t.AssignmentExpression>) {
         const { left } = path.node;
-        if (
-          t.isMemberExpression(left) &&
-          t.isIdentifier(left.property) &&
-          UNSAFE_DOM_WRITE_PROPS.has(left.property.name)
-        ) {
+        if (t.isMemberExpression(left) && t.isIdentifier(left.property) && UNSAFE_DOM_WRITE_PROPS.has(left.property.name)) {
           violations.push(
             CreateViolation(
               'no-unsafe-eval-or-dom',
@@ -143,12 +170,7 @@ export class NoUnsafeEvalOrDomRule extends BaseLintRule {
 
       MemberExpression(path: NodePath<t.MemberExpression>) {
         const { object, property } = path.node;
-        if (
-          t.isIdentifier(object) &&
-          object.name === 'document' &&
-          t.isIdentifier(property) &&
-          property.name === 'cookie'
-        ) {
+        if (t.isIdentifier(object) && object.name === 'document' && t.isIdentifier(property) && property.name === 'cookie') {
           violations.push(
             CreateViolation(
               'no-unsafe-eval-or-dom',
