@@ -397,6 +397,40 @@ describe('ResolveLayeredCardGridLayout', () => {
         expect(reset.ClearedPlacementIds).toContain(compiledId);
         expect(reset.Layout.Placements.map(p => p.placementId)).toEqual(['exec-kpi', 'exec-revenue', 'exec-pipeline']);
     });
+
+    it('slugifies widget IDs with repeated dashes and punctuation in linear time without trailing hyphens', () => {
+        const dashFlood = `${'-'.repeat(5000)}Sales---Pulse___v2${'-'.repeat(5000)}`;
+        const dashedMeta: WidgetDiscoveryMetadata = {
+            WidgetId: dashFlood,
+            Name: 'SalesPulse',
+            Title: 'Sales Pulse',
+            Kind: 'compiled-angular',
+            CompiledWidgetClassName: 'SalesPulseWidget',
+            SupportedSurfaces: ['home'],
+        };
+        const result = AddCardGridUserWidget(
+            layeredConfig,
+            { placements: {} },
+            dashedMeta,
+            { UserRoleIds: [ROLE_EXEC_LOWER], Surface: 'home' },
+        );
+        expect(result.Applied).toBe(true);
+        expect(result.Placement?.placementId).toBe('user-widget-sales-pulse-v2');
+
+        const punctuationOnlyMeta: WidgetDiscoveryMetadata = {
+            ...dashedMeta,
+            WidgetId: '---///---',
+            Name: '---',
+        };
+        const fallbackResult = AddCardGridUserWidget(
+            layeredConfig,
+            result.Overrides,
+            punctuationOnlyMeta,
+            { UserRoleIds: [ROLE_EXEC_LOWER], Surface: 'home' },
+        );
+        expect(fallbackResult.Applied).toBe(true);
+        expect(fallbackResult.Placement?.placementId).toBe('user-widget-widget');
+    });
 });
 
 describe('ValidateCardGridLayout (Gate G11)', () => {

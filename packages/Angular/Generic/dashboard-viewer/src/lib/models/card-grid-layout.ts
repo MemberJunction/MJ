@@ -728,12 +728,34 @@ function buildWidgetRefFromMetadata(widgetMetadata: WidgetDiscoveryMetadata): Ca
     };
 }
 
+function slugifyWidgetKey(rawKey: string): string {
+    const lower = rawKey.trim().toLowerCase();
+    let result = '';
+    let pendingDash = false;
+
+    for (let i = 0; i < lower.length; i++) {
+        const ch = lower[i];
+        const isAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        if (isAlphaNum) {
+            if (pendingDash && result.length > 0) {
+                result += '-';
+            }
+            pendingDash = false;
+            result += ch;
+        } else if (result.length > 0) {
+            pendingDash = true;
+        }
+    }
+
+    return result || 'widget';
+}
+
 function generateUniqueUserPlacementId(
     widgetMetadata: WidgetDiscoveryMetadata,
     existingIds: ReadonlySet<string>,
 ): string {
-    const rawKey = (widgetMetadata.WidgetId || widgetMetadata.Name || 'widget').trim().toLowerCase();
-    const slug = rawKey.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'widget';
+    const rawKey = widgetMetadata.WidgetId || widgetMetadata.Name || 'widget';
+    const slug = slugifyWidgetKey(rawKey);
     const baseId = `user-widget-${slug}`;
     if (!existingIds.has(baseId)) {
         return baseId;
