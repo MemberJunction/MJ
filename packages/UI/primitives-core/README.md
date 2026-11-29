@@ -51,3 +51,33 @@ pnpm --filter @memberjunction/ui-primitives-core run catalog:generate
 pnpm --filter @memberjunction/ui-primitives-core run gates:run
 pnpm --filter @memberjunction/ui-primitives-core run test:e2e
 ```
+
+## Adoption Audit & Mobile Preview Verification
+
+### Workspace Primitives Adoption Audit
+
+`scripts/audit-ui-primitives-adoption.mjs` deterministically walks `<root>/packages` (skipping `node_modules`, `dist`, and `.git`) and reports sorted per-package and total counts for:
+
+- Angular / Web primitive tags: `<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`
+- ComponentSpec dedicated registry references: `props.primitives`
+- Direct package imports: `@memberjunction/ui-primitives-core` (all subpaths and CSS imports)
+
+```bash
+# Human-readable summary against the MJ monorepo
+node scripts/audit-ui-primitives-adoption.mjs
+
+# Deterministic JSON breakdown against MJ or a sibling OpenApp repo
+node scripts/audit-ui-primitives-adoption.mjs --json
+node scripts/audit-ui-primitives-adoption.mjs --root=/path/to/bizapps-tasks --json
+
+# Run unit tests for the adoption auditor
+pnpm run test:scripts
+```
+
+### React Native / Expo Preview Verification
+
+For React Native hosts consuming `@memberjunction/ui-primitives-core/react-native`, run the headless-CI-safe preview verifier in [`packages/MobileApp`](../MobileApp/README.md#headless-preview--primitives-verification):
+
+```bash
+node packages/MobileApp/scripts/verify-mobile-preview.mjs --json
+```

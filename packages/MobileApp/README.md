@@ -265,6 +265,22 @@ package.
 
 ```bash
 npm test              # run the package unit tests
+npm run typecheck     # tsc --noEmit
+```
+
+### Headless Preview & Primitives Verification
+
+`scripts/verify-mobile-preview.mjs` validates the Expo/Metro configuration and `@memberjunction/ui-primitives-core/react-native` wiring cleanly in headless Linux CI (no Xcode or `react-native-web` required), and reports local iOS Simulator (`xcrun simctl`) and Metro (`:8081`) readiness on macOS:
+
+```bash
+# Human-readable checklist
+node packages/MobileApp/scripts/verify-mobile-preview.mjs
+
+# Deterministic JSON summary (exit 0 when Expo config, Metro config, and RN primitive imports pass)
+node packages/MobileApp/scripts/verify-mobile-preview.mjs --json
+
+# Audit @memberjunction/ui-primitives-core adoption across packages/
+node scripts/audit-ui-primitives-adoption.mjs --json
 ```
 
 Test files are owned separately from documentation work — do not edit them here.
