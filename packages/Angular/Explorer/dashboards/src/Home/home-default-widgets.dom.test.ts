@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { CommonModule } from '@angular/common';
 import { CompositeKey, EntityInfo, type RunViewParams } from '@memberjunction/core';
 import { DashboardEngine, UserInfoEngine, type MJUserNotificationEntity } from '@memberjunction/core-entities';
@@ -14,6 +16,15 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { HomeAppPinService, NavigationService, RecentAccessService, type HomeAppPinnedItem, type RecentAccessItem } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent, UseFakeGlobalProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import {
+    MJBadgeComponent,
+    MJCardComponent,
+    MJIconComponent,
+    MJRowComponent,
+    MJRowContentDirective,
+    MJRowLeadingDirective,
+    MJRowTrailingDirective,
+} from '@memberjunction/ui-primitives-core/angular';
 import { BehaviorSubject } from 'rxjs';
 import { LoadHomeDefaultWidgets } from '../core-dashboards.module';
 import {
@@ -24,6 +35,16 @@ import {
 import { HomeNotificationsSummaryWidgetComponent } from './home-notifications-summary-widget.component';
 import { HomePinnedShortcutsWidgetComponent } from './home-pinned-shortcuts-widget.component';
 import { HomeQuickAccessWidgetComponent } from './home-quick-access-widget.component';
+
+const HOME_WIDGET_PRIMITIVE_IMPORTS = [
+    MJCardComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+];
 
 async function settle(): Promise<void> {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -84,7 +105,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
 
         const navService = { SwitchToApp: vi.fn(), OpenDashboard: vi.fn() };
         const fixture = RenderComponentFixture(HomeQuickAccessWidgetComponent, {
-            imports: [CommonModule],
+            imports: [CommonModule, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [HomeQuickAccessWidgetComponent],
             providers: [
                 { provide: ApplicationManager, useValue: { Applications: apps$.asObservable(), GetAllApps: () => apps$.value } },
@@ -110,12 +131,21 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(fixture.nativeElement.textContent).toContain('Accounts & Pipeline');
         expect(fixture.nativeElement.textContent).toContain('Revenue Board');
 
-        const appBtn = Query(fixture, '.qa-app-card') as HTMLButtonElement;
+        const appBtn = Query(fixture, '.qa-app-card') as HTMLElement;
+        expect(appBtn.tagName.toLowerCase()).toBe('mj-card');
+        expect(Query(fixture, 'mj-badge.qa-count-pill')?.textContent?.trim()).toBe('1');
+        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowLeading]')).not.toBeNull();
+        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowContent]')).not.toBeNull();
+        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowTrailing] mj-icon')).not.toBeNull();
         appBtn.click();
         expect(navEvents).toHaveLength(1);
         expect(navEvents[0].request).toMatchObject({ type: 'OpenApplication', applicationId: 'APP-CRM' });
 
-        const recentBtn = Query(fixture, '.qa-recent-item') as HTMLButtonElement;
+        const recentBtn = Query(fixture, '.qa-recent-item') as HTMLElement;
+        expect(recentBtn.tagName.toLowerCase()).toBe('mj-row');
+        expect(recentBtn.querySelector('[mjRowLeading]')).not.toBeNull();
+        expect(recentBtn.querySelector('[mjRowContent]')).not.toBeNull();
+        expect(recentBtn.querySelector('[mjRowTrailing] mj-badge')).not.toBeNull();
         recentBtn.click();
         expect(navEvents).toHaveLength(2);
         expect(navEvents[1].request).toMatchObject({ type: 'OpenDashboard', dashboardId: 'DASH-1' });
@@ -148,7 +178,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         const pins$ = new BehaviorSubject<HomeAppPinnedItem[]>(pins);
 
         const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
-            imports: [CommonModule, MJButtonDirective],
+            imports: [CommonModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [HomePinnedShortcutsWidgetComponent],
             providers: [
                 { provide: HomeAppPinService, useValue: { Pins$: pins$.asObservable(), LoadPins: vi.fn(async () => undefined) } },
@@ -166,7 +196,11 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(fixture.componentInstance.TotalPinCount).toBe(2);
         expect(fixture.componentInstance.DashboardPinCount).toBe(1);
         expect(fixture.componentInstance.GroupCount).toBe(1);
-        expect(QueryAll(fixture, '.ps-card')).toHaveLength(2);
+        expect(QueryAll(fixture, 'mj-card.ps-card')).toHaveLength(2);
+        expect(QueryAll(fixture, 'mj-badge.ps-metric-pill').length).toBeGreaterThanOrEqual(3);
+        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowLeading]')).not.toBeNull();
+        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowContent] mj-badge')).not.toBeNull();
+        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowTrailing] mj-icon')).not.toBeNull();
 
         const filterButtons = QueryAll(fixture, '.ps-filter-btn') as HTMLButtonElement[];
         filterButtons[1].click(); // Dashboards only
@@ -207,7 +241,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
 
         const saveSettingsSpy = vi.fn();
         const fixture = RenderComponentFixture(HomeNotificationsSummaryWidgetComponent, {
-            imports: [CommonModule],
+            imports: [CommonModule, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [HomeNotificationsSummaryWidgetComponent],
             providers: [
                 { provide: NavigationService, useValue: { OpenDashboard: vi.fn(), OpenEntityRecord: vi.fn() } },
@@ -239,6 +273,11 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(fixture.nativeElement.textContent).toContain('See Details for summary.');
         expect(fixture.nativeElement.textContent).not.toContain('###');
         expect(fixture.nativeElement.textContent).not.toContain('**');
+        expect(Query(fixture, 'mj-card.ns-list')).not.toBeNull();
+        expect(Query(fixture, 'mj-badge.ns-unread-pill')).not.toBeNull();
+        expect(Query(fixture, 'mj-row.ns-row [mjRowLeading] mj-icon')).not.toBeNull();
+        expect(Query(fixture, 'mj-row.ns-row [mjRowContent]')).not.toBeNull();
+        expect(Query(fixture, 'mj-row.ns-row [mjRowTrailing] mj-badge')).not.toBeNull();
 
         const tabs = QueryAll(fixture, '.ns-filter-btn') as HTMLButtonElement[];
         tabs[1].click(); // Unread only
@@ -275,7 +314,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         };
 
         const fixture = RenderComponentFixture(DashboardViewerComponent, {
-            imports: [CommonModule, MJEmptyStateComponent, StubLoadingComponent, MJButtonDirective],
+            imports: [CommonModule, MJEmptyStateComponent, StubLoadingComponent, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [
                 DashboardViewerComponent,
                 DashboardBreadcrumbComponent,
@@ -317,5 +356,20 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(Query(fixture, 'mj-home-notifications-summary-widget')).not.toBeNull();
         // Keep unused import check clean
         expect(typeof CompositeKey.FromID).toBe('function');
+    });
+
+    it('enforces semantic --mj-* design tokens across all Home widget and dashboard CSS files (zero raw color literals)', () => {
+        const cssFiles = [
+            'home-dashboard.component.css',
+            'home-pinned-shortcuts-widget.component.css',
+            'home-quick-access-widget.component.css',
+            'home-notifications-summary-widget.component.css',
+        ];
+        for (const file of cssFiles) {
+            const css = readFileSync(join(__dirname, file), 'utf8');
+            expect(css, `${file} must not contain #hex color literals`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+            expect(css, `${file} must not contain rgb()/rgba() color literals`).not.toMatch(/\brgba?\s*\(/i);
+            expect(css, `${file} must not contain hsl()/hsla() color literals`).not.toMatch(/\bhsla?\s*\(/i);
+        }
     });
 });

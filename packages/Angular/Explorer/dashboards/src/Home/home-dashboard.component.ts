@@ -49,7 +49,7 @@ import {
 } from './home-layered-layout';
 import { LoadHomeNotificationsSummaryWidget } from './home-notifications-summary-widget.component';
 import { LoadHomePinnedShortcutsWidget } from './home-pinned-shortcuts-widget.component';
-import { LoadHomeQuickAccessWidget } from './home-quick-access-widget.component';
+import { LoadHomeQuickAccessWidget, IsApplicationAccessibleForUser } from './home-quick-access-widget.component';
 import { MenuAnchor, MenuAnchorOf, NextMenuFocusIndex, PlaceMenu } from './home-menus';
 import {
   BuildPinDashboardNames,
@@ -332,6 +332,24 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public IsDashboardEditing = false;
   /** The pinned Config dashboards, in pin order, for the Dashboards switcher. */
   public PinnedDashboards: HomeSwitcherDashboard[] = [];
+
+  /** Total dashboards accessible to the current user (used by Card Grid KPI strip). */
+  public ActiveDashboardsCount = 0;
+
+  /** Count of accessible applications (excluding Home) shown in Card Grid KPI strip. */
+  public get ConnectedAppsCount(): number {
+    return this.Apps.filter(app => IsApplicationAccessibleForUser(app.ID, this.ProviderToUse)).length;
+  }
+
+  /** Count of pinned shortcuts shown in Card Grid KPI strip. */
+  public get PinnedShortcutsCount(): number {
+    return this.PinnedItems.length;
+  }
+
+  /** Count of unread notifications shown in Card Grid KPI strip. */
+  public get UnreadNotificationsCount(): number {
+    return this.UnreadNotifications.length;
+  }
   /** The names dashboard pins show, by pin id: their dashboards' names from the dashboard cache. */
   private pinDashboardNames = new Map<string, string>();
   /** True once the first load of the dashboard cache has finished, also when it failed. */
@@ -1162,6 +1180,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** Re-reads the switcher's list and the names dashboard pins show, and keeps the open dashboard in step with the cache. */
   private refreshPinnedDashboards(): void {
     const dashboards = this.accessibleDashboards();
+    this.ActiveDashboardsCount = dashboards.length;
     this.PinnedDashboards = BuildPinnedDashboards(this.PinnedItems, dashboards);
     this.pinDashboardNames = BuildPinDashboardNames(this.PinnedItems, dashboards);
     this.syncCurrentDashboard(dashboards);

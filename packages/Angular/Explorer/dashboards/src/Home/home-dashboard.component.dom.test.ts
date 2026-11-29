@@ -49,6 +49,7 @@ import {
   MJPageSearchComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJStatTileComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import type { MJConfirmOptions } from '@memberjunction/ng-ui-components';
 import {
   RenderComponentFixture,
@@ -803,6 +804,9 @@ describe('HomeDashboardComponent (DOM)', () => {
         MJPageHeaderComponent,
         MJPageBodyComponent,
         MJPageSearchComponent,
+        MJSurfaceComponent,
+        MJStatTileComponent,
+        MJBadgeComponent,
         StubLoadingComponent,
         StubEmptyStateComponent,
         ActionPinConfigDialogStub,
@@ -3017,6 +3021,16 @@ describe('HomeDashboardComponent (DOM)', () => {
 
       expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).not.toBeNull();
       expect(Query(fixture, 'mj-dashboard-viewer')).not.toBeNull();
+      const kpiSurface = Query(fixture, 'mj-surface.home-kpi-strip');
+      expect(kpiSurface).not.toBeNull();
+      const statTiles = Array.from(kpiSurface?.querySelectorAll('mj-stat-tile') ?? []);
+      expect(statTiles).toHaveLength(4);
+      expect(statTiles.map(tile => tile.querySelector('.mj-metric-label')?.textContent?.trim())).toEqual([
+        'Pinned Shortcuts',
+        'Connected Apps',
+        'Unread Notifications',
+        'Active Dashboards',
+      ]);
       const items = QueryAll(fixture, '.card-grid-item');
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',

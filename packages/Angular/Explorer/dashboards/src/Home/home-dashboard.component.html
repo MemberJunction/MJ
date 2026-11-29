@@ -234,19 +234,19 @@
           @if (HasCardGridUserOverrides || HomeCardGridUsedFallback || ResolvedHomeCardGrid?.WinningScope === 'role') {
             <div meta class="home-card-grid-meta">
               @if (ResolvedHomeCardGrid?.WinningScope === 'role') {
-                <span class="home-card-grid-pill home-card-grid-pill--role">
+                <mj-badge class="home-card-grid-pill home-card-grid-pill--role" Tone="info" Variant="subtle" Size="xs" Pill>
                   <i class="fa-solid fa-user-shield" aria-hidden="true"></i> Role layout
-                </span>
+                </mj-badge>
               }
               @if (HasCardGridUserOverrides) {
-                <span class="home-card-grid-pill home-card-grid-pill--custom">
+                <mj-badge class="home-card-grid-pill home-card-grid-pill--custom" Tone="info" Variant="subtle" Size="xs" Pill>
                   <i class="fa-solid fa-sliders" aria-hidden="true"></i> Customized
-                </span>
+                </mj-badge>
               }
               @if (HomeCardGridUsedFallback) {
-                <span class="home-card-grid-pill home-card-grid-pill--fallback">
+                <mj-badge class="home-card-grid-pill home-card-grid-pill--fallback" Tone="warning" Variant="subtle" Size="xs" Pill>
                   <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Default fallback
-                </span>
+                </mj-badge>
               }
             </div>
           }
@@ -283,6 +283,71 @@
           </div>
         </mj-page-header>
         <mj-page-body>
+          <mj-surface class="home-kpi-strip" Level="base" Padding="md" Radius="surface" aria-label="Workspace key metrics">
+            <div class="home-kpi-grid">
+              <mj-stat-tile
+                class="home-kpi-tile"
+                Label="Pinned Shortcuts"
+                [Value]="PinnedShortcutsCount"
+                IconName="check"
+                IconTone="info"
+                Tone="neutral"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                [BadgeText]="PinnedDashboards.length > 0 ? PinnedDashboards.length + ' dashboards' : null"
+                BadgeTone="info"
+                BadgeVariant="subtle"
+                [AriaLabel]="'Pinned Shortcuts: ' + PinnedShortcutsCount"
+              />
+              <mj-stat-tile
+                class="home-kpi-tile"
+                Label="Connected Apps"
+                [Value]="ConnectedAppsCount"
+                IconName="activity"
+                IconTone="info"
+                Tone="neutral"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                [BadgeText]="ConnectedAppsCount > 0 ? 'Active' : null"
+                BadgeTone="success"
+                BadgeVariant="subtle"
+                [AriaLabel]="'Connected Apps: ' + ConnectedAppsCount"
+              />
+              <mj-stat-tile
+                class="home-kpi-tile"
+                Label="Unread Notifications"
+                [Value]="UnreadNotificationsCount"
+                [IconName]="UnreadNotificationsCount > 0 ? 'alert-triangle' : 'info'"
+                [IconTone]="UnreadNotificationsCount > 0 ? 'warning' : 'neutral'"
+                Tone="neutral"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                [BadgeText]="UnreadNotificationsCount > 0 ? 'Attention' : 'Caught up'"
+                [BadgeTone]="UnreadNotificationsCount > 0 ? 'warning' : 'success'"
+                BadgeVariant="subtle"
+                [AriaLabel]="'Unread Notifications: ' + UnreadNotificationsCount"
+              />
+              <mj-stat-tile
+                class="home-kpi-tile"
+                Label="Active Dashboards"
+                [Value]="ActiveDashboardsCount"
+                IconName="chart-line"
+                IconTone="info"
+                Tone="neutral"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                [BadgeText]="PinnedDashboards.length > 0 ? PinnedDashboards.length + ' pinned' : null"
+                BadgeTone="neutral"
+                BadgeVariant="subtle"
+                [AriaLabel]="'Active Dashboards: ' + ActiveDashboardsCount"
+              />
+            </div>
+          </mj-surface>
+
           @if (IsCardGridCustomizing) {
             <div class="home-card-grid-customize-bar" role="region" aria-label="Customize Home Card Grid">
               <div class="customize-bar-header">
