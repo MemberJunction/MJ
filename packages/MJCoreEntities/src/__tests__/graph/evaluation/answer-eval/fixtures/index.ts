@@ -15,11 +15,19 @@ export * from './governance-compliance.fixtures';
 export * from './platform-operations.fixtures';
 export * from './world-seed-graphs';
 
-/** Authoritative Wave 0 multi-graph answer evaluation corpus (24 questions across 3 graphs). */
+/** Synthetic offline Wave 0 multi-graph answer evaluation fixture corpus (24 questions across 3 graphs). */
 export const CANON_WAVE0_ANSWER_EVAL_CORPUS: AnswerEvalCorpus = {
     SchemaVersion: ANSWER_EVAL_SCHEMA_VERSION,
     CorpusName: 'Canon-Wave0-AnswerEval-24',
     Version: '1.0.0',
+    Provenance: {
+        DraftedByModel: 'claude-opus-4-6 (deterministic fixture responses; zero live LLM invocations)',
+        SponsorSpotCheckStatus: 'Pending',
+        CorpusKind: 'synthetic-fixture-unit-test',
+        Notes:
+            'Deterministic CI tier fixture set verifying rubric scoring, ambiguity handling, and Canon-ON vs Canon-OFF lift mechanics offline. ' +
+            'Real end-to-end live-model answer lift is measured by the opt-in LiveModelWeeklyAnswerDriver tier.',
+    },
     Graphs: [
         FINANCE_CANON_EVAL_SET,
         GOVERNANCE_COMPLIANCE_EVAL_SET,

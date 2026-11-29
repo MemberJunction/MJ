@@ -6,18 +6,23 @@ import { PEOPLE_ROLES_FIXTURES } from './people-roles.fixtures.js';
 import { PRODUCTS_ARCHITECTURE_FIXTURES } from './products-architecture.fixtures.js';
 
 /**
- * Hand-labeled 15-document multi-domain gold-set corpus for Canon extraction evaluation (MJ 6997 / Slice 0.5).
+ * Synthetic 15-document multi-domain unit-test fixture set for deterministic scorer and
+ * rule-based synthesizer regression tests (MJ 6997 / Slice 0.5).
  *
- * Covers 5 organizational domains (3 documents each):
- * - Governance & Policy
- * - Finance & Metrics
- * - People & Roles
- * - Products & Architecture
- * - Cross-Domain Operations
+ * NOTE: These 3-chunk synthetic fixtures test the scorer and rule-based synthesizer directly
+ * (skipping Segment and Tag); they are NOT an end-to-end extraction baseline. End-to-end
+ * Wave 0 extraction baselines live in `RealDocsGoldCorpus.ts` and run real repo documents
+ * through `SegmentStage`, `TagStage`, and `GraphStage`.
  */
 export const CANON_GOLD_SET_CORPUS: GoldSetCorpus = {
     CorpusName: 'Canon-Wave0-GoldSet-15',
     Version: '1.0.0',
+    Provenance: {
+        DraftedByModel: 'claude-opus-4-6 (synthetic fixture authoring)',
+        SponsorSpotCheckStatus: 'Pending',
+        CorpusKind: 'synthetic-fixture-unit-test',
+        Notes: 'Synthetic 3-chunk fixtures measuring the rule-based synthesizer on synthetic fixtures (unit test only, not an end-to-end extraction baseline).',
+    },
     Documents: [
         ...GOVERNANCE_POLICY_FIXTURES,
         ...FINANCE_METRICS_FIXTURES,

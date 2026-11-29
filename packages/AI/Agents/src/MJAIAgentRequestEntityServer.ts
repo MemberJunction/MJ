@@ -241,7 +241,8 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             this.OriginatingAgentRunID == null &&
             this.ResumingAgentRunID == null &&
             this.OriginatingTaskID == null &&
-            this.AgentID != null
+            this.AgentID != null &&
+            !this.isWakeSuppressedRequest()
         ) {
             const md = this.ProviderToUse as unknown as IMetadataProvider;
             if (wasRequested && isNowResponded) {
@@ -266,6 +267,20 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
 
         return true;
+    }
+
+    /**
+     * Returns true when the request explicitly opts out of agent wake-on-resolution
+     * (e.g., pending-note review requests whose settlement must never wake or re-run an agent).
+     */
+    private isWakeSuppressedRequest(): boolean {
+        if (!this.Comments) return false;
+        try {
+            const parsed = JSON.parse(this.Comments) as { noWakeOnResolution?: boolean };
+            return parsed?.noWakeOnResolution === true;
+        } catch {
+            return this.Comments.includes('"noWakeOnResolution":true');
+        }
     }
 
     /**

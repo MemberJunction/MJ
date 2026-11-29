@@ -114,6 +114,40 @@ describe('AIEngine Note Scope Isolation', () => {
             expect(filter(makeMetadata('has-company', { companyId: 'company-A' }))).toBe(false);
         });
 
+        it('rejects scoped notes when any two caller dimensions are omitted (only one provided)', () => {
+            const agentOnly = engine.invokeComposeNoteFilters('agent-1', undefined, undefined);
+            expect(agentOnly(makeMetadata('a-only', { agentId: 'agent-1' }))).toBe(true);
+            expect(agentOnly(makeMetadata('a-user', { agentId: 'agent-1', userId: 'user-1' }))).toBe(false);
+            expect(agentOnly(makeMetadata('a-company', { agentId: 'agent-1', companyId: 'company-A' }))).toBe(false);
+
+            const userOnly = engine.invokeComposeNoteFilters(undefined, 'user-1', undefined);
+            expect(userOnly(makeMetadata('u-only', { userId: 'user-1' }))).toBe(true);
+            expect(userOnly(makeMetadata('u-agent', { agentId: 'agent-1', userId: 'user-1' }))).toBe(false);
+            expect(userOnly(makeMetadata('u-company', { userId: 'user-1', companyId: 'company-A' }))).toBe(false);
+
+            const companyOnly = engine.invokeComposeNoteFilters(undefined, undefined, 'company-A');
+            expect(companyOnly(makeMetadata('c-only', { companyId: 'company-A' }))).toBe(true);
+            expect(companyOnly(makeMetadata('c-agent', { agentId: 'agent-1', companyId: 'company-A' }))).toBe(false);
+            expect(companyOnly(makeMetadata('c-user', { userId: 'user-1', companyId: 'company-A' }))).toBe(false);
+        });
+
+        it('treats empty-string and null caller dimensions identically to omitted (never wildcarding)', () => {
+            const emptyFilter = engine.invokeComposeNoteFilters('', '', '');
+            expect(emptyFilter(makeMetadata('all-null'))).toBe(true);
+            expect(emptyFilter(makeMetadata('has-agent', { agentId: 'agent-1' }))).toBe(false);
+            expect(emptyFilter(makeMetadata('has-user', { userId: 'user-1' }))).toBe(false);
+            expect(emptyFilter(makeMetadata('has-company', { companyId: 'company-A' }))).toBe(false);
+
+            const nullFilter = engine.invokeComposeNoteFilters(
+                null as unknown as string | undefined,
+                null as unknown as string | undefined,
+                'company-A'
+            );
+            expect(nullFilter(makeMetadata('c-only', { companyId: 'company-A' }))).toBe(true);
+            expect(nullFilter(makeMetadata('c-user', { userId: 'user-1', companyId: 'company-A' }))).toBe(false);
+            expect(nullFilter(makeMetadata('c-agent', { agentId: 'agent-1', companyId: 'company-A' }))).toBe(false);
+        });
+
         it('allows matching UUIDs case-insensitively and inherited org notes from ancestor agents', () => {
             engine.mockInheritanceChain = [{ ID: 'PARENT-AGENT' }, { ID: 'child-agent' }];
             const filter = engine.invokeComposeNoteFilters('CHILD-AGENT', 'USER-1', 'COMPANY-A');

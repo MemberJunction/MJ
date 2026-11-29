@@ -43,8 +43,11 @@ export class DeterministicConceptSynthesizer extends BaseConceptSynthesizer {
 
     /**
      * Deterministic synthesis of a concept and its outbound/inbound graph edges from a seed cluster.
+     * Requires only the cluster/overlay inputs and does not touch `ContextUser` or `Provider`.
      */
-    public SynthesizeDeterministically(request: SynthesizeConceptRequest): SynthesizeConceptResult {
+    public SynthesizeDeterministically(
+        request: Pick<SynthesizeConceptRequest, 'GraphID' | 'OverlayConfig' | 'SeedCluster' | 'AuthorityTiers' | 'Signal' | 'ReportProgress'>,
+    ): SynthesizeConceptResult {
         const { SeedCluster: cluster, OverlayConfig } = request;
 
         // Chunks are already sorted highest authority first, but guarantee deterministic ordering

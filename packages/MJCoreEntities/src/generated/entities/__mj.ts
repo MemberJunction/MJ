@@ -4772,7 +4772,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: ProposalID
-    * * Display Name: Proposal
+    * * Display Name: Proposal ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
     */
@@ -4811,22 +4811,22 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
     * * SQL Data Type: nvarchar(30)
     * * Value List Type: List
     * * Possible Values 
-    *   * Canonical
+    *   * Approved Canon
     *   * Provisional User
     *   * Untrusted External
     *   * Verified Active
     * * Description: Trust tier snapshot recorded when the source was attached to the proposal.
     */
-    get TrustTierAtSnapshot(): 'Canonical' | 'Provisional User' | 'Untrusted External' | 'Verified Active' {
+    get TrustTierAtSnapshot(): 'Approved Canon' | 'Provisional User' | 'Untrusted External' | 'Verified Active' {
         return this.Get('TrustTierAtSnapshot');
     }
-    set TrustTierAtSnapshot(value: 'Canonical' | 'Provisional User' | 'Untrusted External' | 'Verified Active') {
+    set TrustTierAtSnapshot(value: 'Approved Canon' | 'Provisional User' | 'Untrusted External' | 'Verified Active') {
         this.Set('TrustTierAtSnapshot', value);
     }
 
     /**
     * * Field Name: SourceNoteID
-    * * Display Name: Source Note
+    * * Display Name: Source Note ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)
     */
@@ -4839,7 +4839,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceAgentRunID
-    * * Display Name: Source Agent Run
+    * * Display Name: Source Agent Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
     */
@@ -4852,7 +4852,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceConversationDetailID
-    * * Display Name: Source Conversation Detail
+    * * Display Name: Source Conversation Detail ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
     */
@@ -4865,7 +4865,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceGraphConceptID
-    * * Display Name: Source Graph Concept
+    * * Display Name: Source Graph Concept ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
     */
@@ -4878,7 +4878,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceGraphEdgeID
-    * * Display Name: Source Graph Edge
+    * * Display Name: Source Graph Edge ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Edges (vwGraphEdges.ID)
     */
@@ -4891,7 +4891,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceEntityID
-    * * Display Name: Source Entity
+    * * Display Name: Source Entity ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
     */
@@ -4946,7 +4946,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceNote
-    * * Display Name: Source Note Text
+    * * Display Name: Source Note
     * * SQL Data Type: nvarchar(20)
     */
     get SourceNote(): string | null {
@@ -4955,7 +4955,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceAgentRun
-    * * Display Name: Source Agent Run Text
+    * * Display Name: Source Agent Run
     * * SQL Data Type: nvarchar(255)
     */
     get SourceAgentRun(): string | null {
@@ -4964,7 +4964,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceConversationDetail
-    * * Display Name: Source Conversation Detail Text
+    * * Display Name: Source Conversation Detail
     * * SQL Data Type: nvarchar(100)
     */
     get SourceConversationDetail(): string | null {
@@ -4973,7 +4973,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceGraphConcept
-    * * Display Name: Source Graph Concept Text
+    * * Display Name: Source Graph Concept
     * * SQL Data Type: nvarchar(255)
     */
     get SourceGraphConcept(): string | null {
@@ -4982,7 +4982,7 @@ export class MJAIAgentLearningCycleProposalSourceEntity extends BaseEntity<MJAIA
 
     /**
     * * Field Name: SourceEntity
-    * * Display Name: Source Entity Text
+    * * Display Name: Source Entity
     * * SQL Data Type: nvarchar(255)
     */
     get SourceEntity(): string | null {
@@ -5036,20 +5036,20 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: LearningCycleID
-    * * Display Name: Learning Cycle
+    * * Display Name: Learning Cycle ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycles (vwAIAgentLearningCycles.ID)
     */
-    get LearningCycleID(): string {
+    get LearningCycleID(): string | null {
         return this.Get('LearningCycleID');
     }
-    set LearningCycleID(value: string) {
+    set LearningCycleID(value: string | null) {
         this.Set('LearningCycleID', value);
     }
 
     /**
     * * Field Name: TargetAgentID
-    * * Display Name: Target Agent
+    * * Display Name: Target Agent ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
     */
@@ -5062,7 +5062,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: CompanyID
-    * * Display Name: Company
+    * * Display Name: Company ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)
     */
@@ -5075,7 +5075,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: UserID
-    * * Display Name: User
+    * * Display Name: User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
     */
@@ -5088,7 +5088,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: PrimaryScopeEntityID
-    * * Display Name: Primary Scope Entity
+    * * Display Name: Primary Scope Entity ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
     */
@@ -5131,22 +5131,26 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     * * SQL Data Type: nvarchar(40)
     * * Value List Type: List
     * * Possible Values 
+    *   * Add Synonym
     *   * Create Canon Concept
     *   * Create Graph Edge
     *   * Create Note
+    *   * Deprecate Concept
     *   * Draft Skill
     *   * Evolve Workflow
     *   * Promote To Canon
     *   * Promote Workflow
     *   * Prompt Revision
     *   * Resolve Graph Contradiction
+    *   * Revise Concept
     *   * Supersede Notes
+    *   * Update Concept Profile
     * * Description: Kind of change proposed (Create Note, Supersede Notes, Promote To Canon, Draft Skill, Create Graph Edge, Create Canon Concept, Promote Workflow, Evolve Workflow, Resolve Graph Contradiction, Prompt Revision).
     */
-    get ProposalType(): 'Create Canon Concept' | 'Create Graph Edge' | 'Create Note' | 'Draft Skill' | 'Evolve Workflow' | 'Promote To Canon' | 'Promote Workflow' | 'Prompt Revision' | 'Resolve Graph Contradiction' | 'Supersede Notes' {
+    get ProposalType(): 'Add Synonym' | 'Create Canon Concept' | 'Create Graph Edge' | 'Create Note' | 'Deprecate Concept' | 'Draft Skill' | 'Evolve Workflow' | 'Promote To Canon' | 'Promote Workflow' | 'Prompt Revision' | 'Resolve Graph Contradiction' | 'Revise Concept' | 'Supersede Notes' | 'Update Concept Profile' {
         return this.Get('ProposalType');
     }
-    set ProposalType(value: 'Create Canon Concept' | 'Create Graph Edge' | 'Create Note' | 'Draft Skill' | 'Evolve Workflow' | 'Promote To Canon' | 'Promote Workflow' | 'Prompt Revision' | 'Resolve Graph Contradiction' | 'Supersede Notes') {
+    set ProposalType(value: 'Add Synonym' | 'Create Canon Concept' | 'Create Graph Edge' | 'Create Note' | 'Deprecate Concept' | 'Draft Skill' | 'Evolve Workflow' | 'Promote To Canon' | 'Promote Workflow' | 'Prompt Revision' | 'Resolve Graph Contradiction' | 'Revise Concept' | 'Supersede Notes' | 'Update Concept Profile') {
         this.Set('ProposalType', value);
     }
 
@@ -5157,21 +5161,26 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     * * Value List Type: List
     * * Possible Values 
     *   * Contradiction Resolution
+    *   * Contradiction Sweep
     *   * Cross User Pattern
+    *   * DBAutoDoc
     *   * Distant Note Pair
+    *   * Document Extraction
     *   * Failed Run Cluster
     *   * Graph Bridge Walk
     *   * Graph Overlay Conflict
     *   * Harness Refiner Probe
+    *   * Resolution By Meaning
     *   * Successful Trajectory
     *   * Taxonomy Import
+    *   * Usage Retrospective
     *   * Workflow Telemetry
     * * Description: Sampler or generator pipeline stage that discovered this candidate proposal.
     */
-    get SamplerStrategy(): 'Contradiction Resolution' | 'Cross User Pattern' | 'Distant Note Pair' | 'Failed Run Cluster' | 'Graph Bridge Walk' | 'Graph Overlay Conflict' | 'Harness Refiner Probe' | 'Successful Trajectory' | 'Taxonomy Import' | 'Workflow Telemetry' {
+    get SamplerStrategy(): 'Contradiction Resolution' | 'Contradiction Sweep' | 'Cross User Pattern' | 'DBAutoDoc' | 'Distant Note Pair' | 'Document Extraction' | 'Failed Run Cluster' | 'Graph Bridge Walk' | 'Graph Overlay Conflict' | 'Harness Refiner Probe' | 'Resolution By Meaning' | 'Successful Trajectory' | 'Taxonomy Import' | 'Usage Retrospective' | 'Workflow Telemetry' {
         return this.Get('SamplerStrategy');
     }
-    set SamplerStrategy(value: 'Contradiction Resolution' | 'Cross User Pattern' | 'Distant Note Pair' | 'Failed Run Cluster' | 'Graph Bridge Walk' | 'Graph Overlay Conflict' | 'Harness Refiner Probe' | 'Successful Trajectory' | 'Taxonomy Import' | 'Workflow Telemetry') {
+    set SamplerStrategy(value: 'Contradiction Resolution' | 'Contradiction Sweep' | 'Cross User Pattern' | 'DBAutoDoc' | 'Distant Note Pair' | 'Document Extraction' | 'Failed Run Cluster' | 'Graph Bridge Walk' | 'Graph Overlay Conflict' | 'Harness Refiner Probe' | 'Resolution By Meaning' | 'Successful Trajectory' | 'Taxonomy Import' | 'Usage Retrospective' | 'Workflow Telemetry') {
         this.Set('SamplerStrategy', value);
     }
 
@@ -5244,19 +5253,19 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
     * * Field Name: SourceTrustCeiling
     * * Display Name: Source Trust Ceiling
     * * SQL Data Type: nvarchar(30)
-    * * Default Value: Provisional User
+    * * Default Value: Untrusted External
     * * Value List Type: List
     * * Possible Values 
-    *   * Canonical
+    *   * Approved Canon
     *   * Provisional User
     *   * Untrusted External
     *   * Verified Active
     * * Description: Monotonic minimum trust tier across all attached proposal sources.
     */
-    get SourceTrustCeiling(): 'Canonical' | 'Provisional User' | 'Untrusted External' | 'Verified Active' {
+    get SourceTrustCeiling(): 'Approved Canon' | 'Provisional User' | 'Untrusted External' | 'Verified Active' {
         return this.Get('SourceTrustCeiling');
     }
-    set SourceTrustCeiling(value: 'Canonical' | 'Provisional User' | 'Untrusted External' | 'Verified Active') {
+    set SourceTrustCeiling(value: 'Approved Canon' | 'Provisional User' | 'Untrusted External' | 'Verified Active') {
         this.Set('SourceTrustCeiling', value);
     }
 
@@ -5553,7 +5562,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: SupersedesProposalID
-    * * Display Name: Supersedes Proposal
+    * * Display Name: Supersedes Proposal ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
     */
@@ -5669,7 +5678,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: ProposingModelID
-    * * Display Name: Proposing Model
+    * * Display Name: Proposing Model ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)
     */
@@ -5682,7 +5691,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AIReviewerModelID
-    * * Display Name: AI Reviewer Model
+    * * Display Name: AI Reviewer Model ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)
     */
@@ -5790,7 +5799,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: ApprovalRequestID
-    * * Display Name: Approval Request
+    * * Display Name: Approval Request ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
     */
@@ -5803,7 +5812,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedNoteID
-    * * Display Name: Applied Note
+    * * Display Name: Applied Note ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)
     */
@@ -5816,7 +5825,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedSkillID
-    * * Display Name: Applied Skill
+    * * Display Name: Applied Skill ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Skills (vwAISkills.ID)
     */
@@ -5829,7 +5838,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedGraphConceptID
-    * * Display Name: Applied Graph Concept
+    * * Display Name: Applied Graph Concept ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
     */
@@ -5842,7 +5851,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedGraphEdgeID
-    * * Display Name: Applied Graph Edge
+    * * Display Name: Applied Graph Edge ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Edges (vwGraphEdges.ID)
     */
@@ -5855,7 +5864,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedEntityID
-    * * Display Name: Applied Entity
+    * * Display Name: Applied Entity ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
     */
@@ -5914,7 +5923,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: LearningCycle
-    * * Display Name: Learning Cycle Name
+    * * Display Name: Learning Cycle
     * * SQL Data Type: nvarchar(30)
     */
     get LearningCycle(): string | null {
@@ -5923,7 +5932,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: TargetAgent
-    * * Display Name: Target Agent Name
+    * * Display Name: Target Agent
     * * SQL Data Type: nvarchar(255)
     */
     get TargetAgent(): string | null {
@@ -5932,7 +5941,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: Company
-    * * Display Name: Company Name
+    * * Display Name: Company
     * * SQL Data Type: nvarchar(50)
     */
     get Company(): string | null {
@@ -5941,7 +5950,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: User
-    * * Display Name: User Name
+    * * Display Name: User
     * * SQL Data Type: nvarchar(100)
     */
     get User(): string | null {
@@ -5950,7 +5959,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: PrimaryScopeEntity
-    * * Display Name: Primary Scope Entity Name
+    * * Display Name: Primary Scope Entity
     * * SQL Data Type: nvarchar(255)
     */
     get PrimaryScopeEntity(): string | null {
@@ -5968,7 +5977,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: ProposingModel
-    * * Display Name: Proposing Model Name
+    * * Display Name: Proposing Model
     * * SQL Data Type: nvarchar(50)
     */
     get ProposingModel(): string | null {
@@ -5977,7 +5986,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AIReviewerModel
-    * * Display Name: AI Reviewer Model Name
+    * * Display Name: AI Reviewer Model
     * * SQL Data Type: nvarchar(50)
     */
     get AIReviewerModel(): string | null {
@@ -5986,7 +5995,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedNote
-    * * Display Name: Applied Note Name
+    * * Display Name: Applied Note
     * * SQL Data Type: nvarchar(20)
     */
     get AppliedNote(): string | null {
@@ -5995,7 +6004,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedSkill
-    * * Display Name: Applied Skill Name
+    * * Display Name: Applied Skill
     * * SQL Data Type: nvarchar(255)
     */
     get AppliedSkill(): string | null {
@@ -6004,7 +6013,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedGraphConcept
-    * * Display Name: Applied Graph Concept Name
+    * * Display Name: Applied Graph Concept
     * * SQL Data Type: nvarchar(255)
     */
     get AppliedGraphConcept(): string | null {
@@ -6013,7 +6022,7 @@ export class MJAIAgentLearningCycleProposalEntity extends BaseEntity<MJAIAgentLe
 
     /**
     * * Field Name: AppliedEntity
-    * * Display Name: Applied Entity Name
+    * * Display Name: Applied Entity
     * * SQL Data Type: nvarchar(255)
     */
     get AppliedEntity(): string | null {
@@ -6181,7 +6190,7 @@ export class MJAIAgentLearningCycleEntity extends BaseEntity<MJAIAgentLearningCy
 
     /**
     * * Field Name: CompanyID
-    * * Display Name: Company
+    * * Display Name: Company ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)
     */
@@ -6194,7 +6203,7 @@ export class MJAIAgentLearningCycleEntity extends BaseEntity<MJAIAgentLearningCy
 
     /**
     * * Field Name: ExecutedByAgentRunID
-    * * Display Name: Executed By Agent Run
+    * * Display Name: Executed By Agent Run ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
     */
@@ -6249,7 +6258,7 @@ export class MJAIAgentLearningCycleEntity extends BaseEntity<MJAIAgentLearningCy
 
     /**
     * * Field Name: TotalCostUSD
-    * * Display Name: Total Cost (USD)
+    * * Display Name: Total Cost USD
     * * SQL Data Type: decimal(10, 4)
     * * Description: Total LLM and execution cost in USD incurred by this learning cycle.
     */
@@ -6271,7 +6280,7 @@ export class MJAIAgentLearningCycleEntity extends BaseEntity<MJAIAgentLearningCy
 
     /**
     * * Field Name: Company
-    * * Display Name: Company Name
+    * * Display Name: Company
     * * SQL Data Type: nvarchar(50)
     */
     get Company(): string | null {
@@ -6280,7 +6289,7 @@ export class MJAIAgentLearningCycleEntity extends BaseEntity<MJAIAgentLearningCy
 
     /**
     * * Field Name: ExecutedByAgentRun
-    * * Display Name: Executed By Agent Run Name
+    * * Display Name: Executed By Agent Run
     * * SQL Data Type: nvarchar(255)
     */
     get ExecutedByAgentRun(): string | null {
@@ -6639,7 +6648,7 @@ export class MJAIAgentNoteSourceEntity extends BaseEntity<MJAIAgentNoteSourceEnt
 
     /**
     * * Field Name: NoteID
-    * * Display Name: Note
+    * * Display Name: Note ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)
     */
@@ -6652,7 +6661,7 @@ export class MJAIAgentNoteSourceEntity extends BaseEntity<MJAIAgentNoteSourceEnt
 
     /**
     * * Field Name: SourceNoteID
-    * * Display Name: Source Note
+    * * Display Name: Source Note ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Notes (vwAIAgentNotes.ID)
     */
@@ -6720,7 +6729,7 @@ export class MJAIAgentNoteSourceEntity extends BaseEntity<MJAIAgentNoteSourceEnt
 
     /**
     * * Field Name: Note
-    * * Display Name: Note Text
+    * * Display Name: Note
     * * SQL Data Type: nvarchar(20)
     */
     get Note(): string | null {
@@ -6729,7 +6738,7 @@ export class MJAIAgentNoteSourceEntity extends BaseEntity<MJAIAgentNoteSourceEnt
 
     /**
     * * Field Name: SourceNote
-    * * Display Name: Source Note Text
+    * * Display Name: Source Note
     * * SQL Data Type: nvarchar(20)
     */
     get SourceNote(): string | null {
@@ -7385,7 +7394,7 @@ export class MJAIAgentNoteEntity extends BaseEntity<MJAIAgentNoteEntityType> {
 
     /**
     * * Field Name: CanonApprovedByUserID
-    * * Display Name: Canon Approved By User
+    * * Display Name: Canon Approved By User ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
     */
@@ -7411,7 +7420,7 @@ export class MJAIAgentNoteEntity extends BaseEntity<MJAIAgentNoteEntityType> {
 
     /**
     * * Field Name: OriginProposalID
-    * * Display Name: Origin Proposal
+    * * Display Name: Origin Proposal ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
     */
@@ -7514,7 +7523,7 @@ export class MJAIAgentNoteEntity extends BaseEntity<MJAIAgentNoteEntityType> {
 
     /**
     * * Field Name: CanonApprovedByUser
-    * * Display Name: Canon Approved By User Name
+    * * Display Name: Canon Approved By User
     * * SQL Data Type: nvarchar(100)
     */
     get CanonApprovedByUser(): string | null {
@@ -18822,7 +18831,7 @@ if this limit is exceeded.
 
     /**
     * * Field Name: AllowInFlightMemorySearch
-    * * Display Name: Allow In-Flight Memory Search
+    * * Display Name: Allow In Flight Memory Search
     * * SQL Data Type: bit
     * * Default Value: 0
     * * Description: When 1, permits the agent to invoke in-flight memory search tools during a run; off by default.
@@ -36339,6 +36348,18 @@ export interface MJActionEntity_IRuntimeActionLimits {
 
     /** Max bridge calls per single execution. Default: 100. Prevents runaway loops. */
     maxBridgeCalls?: number;
+
+    /**
+     * Whether outbound `fetch()` is permitted inside the sandbox. Default: `false` (fail-closed).
+     * When `true`, `allowedNetworkHosts` must specify a non-empty hostname allowlist.
+     */
+    networkAccess?: boolean;
+
+    /**
+     * Explicit destination host allowlist (exact hostnames or `*.domain` wildcards) enforced
+     * when `networkAccess` is `true`. Required whenever `networkAccess` is enabled.
+     */
+    allowedNetworkHosts?: string[];
 }
 
 /**
@@ -85138,7 +85159,7 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
 
     /**
     * * Field Name: AuthorityTierID
-    * * Display Name: Authority Tier
+    * * Display Name: Authority Tier ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graph Authority Tiers (vwGraphAuthorityTiers.ID)
     * * Description: Optional foreign key to GraphAuthorityTier overriding the source authority tier for this specific edge.
@@ -85188,7 +85209,7 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
 
     /**
     * * Field Name: AuthorityTier
-    * * Display Name: Authority Tier Name
+    * * Display Name: Authority Tier
     * * SQL Data Type: nvarchar(100)
     */
     get AuthorityTier(): string | null {
@@ -85717,7 +85738,7 @@ export class MJGraphEntity extends BaseEntity<MJGraphEntityType> {
 
     /**
     * * Field Name: PublishNonHumanApprovals
-    * * Display Name: Publish Non-Human Approvals
+    * * Display Name: Publish Non Human Approvals
     * * SQL Data Type: bit
     * * Default Value: 0
     * * Description: When 1, permits concepts approved by policy or AI reviewer to publish to readers who cannot see underlying sources; off by default.
@@ -118847,7 +118868,7 @@ export class MJSearchScopeGraphEntity extends BaseEntity<MJSearchScopeGraphEntit
 
     /**
     * * Field Name: SearchScopeID
-    * * Display Name: Search Scope
+    * * Display Name: Search Scope ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Search Scopes (vwSearchScopes.ID)
     */
@@ -118860,7 +118881,7 @@ export class MJSearchScopeGraphEntity extends BaseEntity<MJSearchScopeGraphEntit
 
     /**
     * * Field Name: GraphID
-    * * Display Name: Graph
+    * * Display Name: Graph ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
     */
@@ -118920,7 +118941,7 @@ export class MJSearchScopeGraphEntity extends BaseEntity<MJSearchScopeGraphEntit
 
     /**
     * * Field Name: SearchScope
-    * * Display Name: Search Scope Name
+    * * Display Name: Search Scope
     * * SQL Data Type: nvarchar(200)
     */
     get SearchScope(): string | null {
@@ -118929,7 +118950,7 @@ export class MJSearchScopeGraphEntity extends BaseEntity<MJSearchScopeGraphEntit
 
     /**
     * * Field Name: Graph
-    * * Display Name: Graph Name
+    * * Display Name: Graph
     * * SQL Data Type: nvarchar(255)
     */
     get Graph(): string | null {

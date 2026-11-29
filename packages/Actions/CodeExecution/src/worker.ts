@@ -229,7 +229,8 @@ async function executeInIsolate(
                         }
                         const response = await ExecuteSandboxFetch(url, parsedInit, {
                             TimeoutMs: timeoutMs,
-                            AllowedNetworkHosts: params.allowedNetworkHosts
+                            AllowedNetworkHosts: params.allowedNetworkHosts,
+                            RequireAllowlist: true
                         });
                         return JSON.stringify({
                             ok: response.Ok,

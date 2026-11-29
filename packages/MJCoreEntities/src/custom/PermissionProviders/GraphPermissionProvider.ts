@@ -1,15 +1,33 @@
 import {
     GranteeType,
     IMetadataProvider,
+    IRunViewProvider,
+    LogError,
     Metadata,
     NormalizedPermission,
     PermissionAction,
     PermissionCheckResult,
     PermissionProviderBase,
+    RunView,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, MJGlobal, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphPermissionEntity } from '../../generated/entity_subclasses';
+
+/**
+ * Canonical mapping from `MJ: Graph Permissions.PermissionLevel` to normalized
+ * {@link PermissionAction} values. Exported so graph-level enforcement callers
+ * (e.g., Wave 3 RLS and service guards) check the exact same action tokens.
+ */
+export const GRAPH_PERMISSION_LEVEL_ACTIONS: Readonly<
+    Record<MJGraphPermissionEntity['PermissionLevel'], readonly PermissionAction[]>
+> = {
+    None: [],
+    Read: ['Read'],
+    Use: ['Read', 'Execute'],
+    Approve: ['Read', 'Execute', 'Admin'],
+};
 
 interface GraphPermissionRow {
     ID: string;
@@ -22,17 +40,26 @@ interface GraphPermissionRow {
     PermissionLevel: MJGraphPermissionEntity['PermissionLevel'];
 }
 
+interface EvaluatedUserGraphPermissions {
+    actions: PermissionAction[];
+    deniedByRow: GraphPermissionRow | null;
+}
+
+function isRunViewProvider(provider: IMetadataProvider | undefined): provider is IMetadataProvider & IRunViewProvider {
+    return provider != null && 'RunView' in provider && typeof provider.RunView === 'function';
+}
+
 /**
  * Wraps `MJ: Graph Permissions` behind the unified {@link PermissionProviderBase} contract.
  *
  * `GraphPermission` rows grant either a `User` (via `UserID`) or a `Role` (via `RoleID`),
  * enforced by `CK_GraphPermission_Principal`, with hierarchical `PermissionLevel` values:
- * - `'None'`    -> `[]` (no access)
+ * - `'None'`    -> `[]` (no access; a user-direct `'None'` row acts as an explicit deny that beats any role grant, matching `SearchScopePermissionResolver`)
  * - `'Read'`    -> `['Read']`
  * - `'Use'`     -> `['Read', 'Execute']`
  * - `'Approve'` -> `['Read', 'Execute', 'Admin']`
  *
- * User+Role grants for the same user are OR-aggregated across matching rows.
+ * When no user-direct `'None'` row applies, User+Role grants for the same user are OR-aggregated across matching rows.
  * `resourceType` is `'Graphs'`; `resourceId` is the `MJ: Graphs` ID.
  */
 @RegisterClass(PermissionProviderBase, 'MJGraphPermissionProvider')
@@ -42,7 +69,7 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         'User- or role-level permissions on semantic graphs (MJ: Graph Permissions). Hierarchical levels: None, Read (Read), Use (Read, Execute), and Approve (Read, Execute, Admin). Closed by default for new graphs until granted; MJ Canon ships with Read for the UI role.';
     readonly SupportedGranteeTypes: GranteeType[] = ['User', 'Role'];
     readonly SupportedActions: PermissionAction[] = ['Read', 'Execute', 'Admin'];
-    readonly SupportsDeny = false;
+    readonly SupportsDeny = true;
 
     public override GetResourceTypes(): string[] {
         return ['Graphs'];
@@ -53,8 +80,17 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         _resourceType: string,
         resourceId: string | null,
         action: PermissionAction,
-        _provider?: IMetadataProvider
+        provider?: IMetadataProvider
     ): Promise<PermissionCheckResult> {
+        const userDenyReason = this.validateActiveUser(user);
+        if (userDenyReason) {
+            return {
+                Allowed: false,
+                DomainName: this.DomainName,
+                Reason: userDenyReason,
+            };
+        }
+
         if (!resourceId) {
             return {
                 Allowed: false,
@@ -63,8 +99,27 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             };
         }
 
-        const rows = await this.fetchPermissionsForGraph(resourceId);
-        const actions = this.actionsForUser(user, rows);
+        const rows = await this.fetchPermissionsForGraph(resourceId, provider, user);
+        const { actions, deniedByRow } = this.evaluateUserRows(user, rows);
+        if (deniedByRow) {
+            return {
+                Allowed: false,
+                DomainName: this.DomainName,
+                Reason: `User has an explicit 'None' deny on graph '${resourceId}'`,
+                MatchedPermission: this.buildNormalizedPermission({
+                    resourceType: 'Graphs',
+                    resourceId,
+                    resourceName: deniedByRow.Graph ?? undefined,
+                    granteeType: 'User',
+                    granteeId: user.ID,
+                    granteeName: user.Name,
+                    actions: [...this.SupportedActions],
+                    effect: 'Deny',
+                    sourceRecordId: deniedByRow.ID,
+                }),
+            };
+        }
+
         const allowed = actions.includes(action);
         return {
             Allowed: allowed,
@@ -79,20 +134,24 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         user: UserInfo,
         _resourceType: string,
         resourceId: string,
-        _provider?: IMetadataProvider
+        provider?: IMetadataProvider
     ): Promise<NormalizedPermission[]> {
-        const rows = await this.fetchPermissionsForGraph(resourceId);
-        const actions = this.actionsForUser(user, rows);
-        if (actions.length === 0) {
+        if (this.validateActiveUser(user)) {
             return [];
         }
 
-        const nameMap = await this.bulkLookupNames('MJ: Graphs', [resourceId]);
+        const rows = await this.fetchPermissionsForGraph(resourceId, provider, user);
+        const { actions, deniedByRow } = this.evaluateUserRows(user, rows);
+        if (deniedByRow || actions.length === 0) {
+            return [];
+        }
+
+        const resourceName = rows.find((row) => row.Graph)?.Graph ?? undefined;
         return [
             this.buildNormalizedPermission({
                 resourceType: 'Graphs',
                 resourceId,
-                resourceName: nameMap.get(resourceId) ?? rows[0]?.Graph ?? undefined,
+                resourceName,
                 granteeType: 'User',
                 granteeId: user.ID,
                 granteeName: user.Name,
@@ -104,21 +163,22 @@ export class GraphPermissionProvider extends PermissionProviderBase {
     public async GetUserResources(
         user: UserInfo,
         resourceType?: string,
-        _provider?: IMetadataProvider
+        provider?: IMetadataProvider
     ): Promise<NormalizedPermission[]> {
+        if (this.validateActiveUser(user)) {
+            return [];
+        }
         if (resourceType && resourceType !== 'Graphs') {
             return [];
         }
 
-        const rows = await this.fetchUserGraphRows(user);
-        const byGraph = this.groupRowsByGraph(rows);
+        const rows = await this.fetchUserGraphRows(user, provider);
+        const byGraph = this.groupRowsByGraph(user, rows);
         if (byGraph.Size === 0) {
             return [];
         }
 
-        const graphIds = Array.from(byGraph.Values()).map((bucket) => bucket.graphId);
-        const nameMap = await this.bulkLookupNames('MJ: Graphs', graphIds);
-        return this.buildUserResourceResults(user, byGraph, nameMap);
+        return this.buildUserResourceResults(user, byGraph);
     }
 
     public async GetResourcePermissions(
@@ -130,28 +190,82 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             return [];
         }
 
-        const rows = await this.fetchPermissionsForGraph(resourceId);
+        const rows = await this.fetchPermissionsForGraph(resourceId, provider);
         if (rows.length === 0) {
             return [];
         }
 
         const md = provider ?? Metadata.Provider;
-        const nameMap = await this.bulkLookupNames('MJ: Graphs', [resourceId]);
-        const resourceName = nameMap.get(resourceId) ?? rows[0]?.Graph ?? undefined;
+        const resourceName = rows.find((row) => row.Graph)?.Graph ?? undefined;
         return this.mapResourceRows(rows, resourceId, resourceName, md);
     }
 
-    private async fetchPermissionsForGraph(graphId: string): Promise<GraphPermissionRow[]> {
+    private validateActiveUser(user: UserInfo | null | undefined): string | null {
+        if (!user || !user.ID) {
+            return 'A valid active user is required to check graph permissions';
+        }
+        if (user.IsActive === false) {
+            return `User '${user.Name ?? user.ID}' is inactive and denied graph access`;
+        }
+        return null;
+    }
+
+    private async resolveSystemUser(provider?: IMetadataProvider): Promise<UserInfo | null> {
+        try {
+            const source = MJGlobal.Instance.ClassFactory.CreateInstance<WellKnownUserSource>(WellKnownUserSource);
+            return (await source?.GetSystemUser(provider)) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    private async runGraphPermissionView(
+        extraFilter: string,
+        fields: string[],
+        methodName: string,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo
+    ): Promise<GraphPermissionRow[]> {
+        const rv = isRunViewProvider(provider) ? new RunView(provider) : new RunView();
+        // Resolve the server-side System user when available so checking permissions for a restricted
+        // principal does not fail with "does not have read permissions on MJ: Graph Permissions".
+        const systemUser = await this.resolveSystemUser(provider);
+        const runViewUser = systemUser ?? provider?.CurrentUser ?? contextUser;
+        const result = await rv.RunView<GraphPermissionRow>(
+            {
+                EntityName: 'MJ: Graph Permissions',
+                ExtraFilter: extraFilter,
+                Fields: fields,
+                ResultType: 'simple',
+            },
+            runViewUser
+        );
+        if (!result.Success) {
+            LogError(`${this.constructor.name}.${methodName}: ${result.ErrorMessage}`);
+            return [];
+        }
+        return result.Results ?? [];
+    }
+
+    private async fetchPermissionsForGraph(
+        graphId: string,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo
+    ): Promise<GraphPermissionRow[]> {
         const escapedGraphId = EscapeSQLString(graphId);
-        return this.fetchRows<GraphPermissionRow>(
-            'MJ: Graph Permissions',
+        return this.runGraphPermissionView(
             `GraphID='${escapedGraphId}'`,
             ['ID', 'GraphID', 'RoleID', 'UserID', 'Role', 'User', 'Graph', 'PermissionLevel'],
-            'fetchPermissionsForGraph'
+            'fetchPermissionsForGraph',
+            provider,
+            contextUser
         );
     }
 
-    private async fetchUserGraphRows(user: UserInfo): Promise<GraphPermissionRow[]> {
+    private async fetchUserGraphRows(
+        user: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<GraphPermissionRow[]> {
         const escapedUserId = EscapeSQLString(user.ID);
         const userFilter = `UserID='${escapedUserId}'`;
         const userRoleIds = (user.UserRoles ?? [])
@@ -163,17 +277,30 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 : null;
         const combinedFilter = roleFilter ? `(${userFilter}) OR (${roleFilter})` : userFilter;
 
-        return this.fetchRows<GraphPermissionRow>(
-            'MJ: Graph Permissions',
+        return this.runGraphPermissionView(
             combinedFilter,
             ['ID', 'GraphID', 'RoleID', 'UserID', 'Graph', 'PermissionLevel'],
-            'GetUserResources'
+            'GetUserResources',
+            provider,
+            user
         );
     }
 
+    private isUserDirectDeny(user: UserInfo, row: GraphPermissionRow): boolean {
+        return row.PermissionLevel === 'None' && row.UserID != null && UUIDsEqual(row.UserID, user.ID);
+    }
+
     private groupRowsByGraph(
+        user: UserInfo,
         rows: readonly GraphPermissionRow[]
     ): UUIDMap<{ graphId: string; actions: Set<PermissionAction>; sourceIds: string[]; graphName?: string }> {
+        const deniedGraphs = new UUIDSet();
+        for (const row of rows) {
+            if (this.isUserDirectDeny(user, row)) {
+                deniedGraphs.Add(row.GraphID);
+            }
+        }
+
         const byGraph = new UUIDMap<{
             graphId: string;
             actions: Set<PermissionAction>;
@@ -181,6 +308,9 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             graphName?: string;
         }>();
         for (const row of rows) {
+            if (deniedGraphs.Has(row.GraphID)) {
+                continue;
+            }
             const actions = this.actionsForLevel(row.PermissionLevel);
             if (actions.length === 0) {
                 continue;
@@ -191,6 +321,9 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 sourceIds: [],
                 graphName: row.Graph ?? undefined,
             };
+            if (!existing.graphName && row.Graph) {
+                existing.graphName = row.Graph;
+            }
             for (const a of actions) {
                 existing.actions.add(a);
             }
@@ -202,8 +335,7 @@ export class GraphPermissionProvider extends PermissionProviderBase {
 
     private buildUserResourceResults(
         user: UserInfo,
-        byGraph: UUIDMap<{ graphId: string; actions: Set<PermissionAction>; sourceIds: string[]; graphName?: string }>,
-        nameMap: Map<string, string>
+        byGraph: UUIDMap<{ graphId: string; actions: Set<PermissionAction>; sourceIds: string[]; graphName?: string }>
     ): NormalizedPermission[] {
         const results: NormalizedPermission[] = [];
         for (const [, bucket] of byGraph) {
@@ -214,7 +346,7 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 this.buildNormalizedPermission({
                     resourceType: 'Graphs',
                     resourceId: bucket.graphId,
-                    resourceName: nameMap.get(bucket.graphId) ?? bucket.graphName,
+                    resourceName: bucket.graphName,
                     granteeType: 'User',
                     granteeId: user.ID,
                     granteeName: user.Name,
@@ -235,11 +367,30 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         const rolesById = md?.Roles ? IndexByUUID(md.Roles, (r) => r.ID) : null;
         const results: NormalizedPermission[] = [];
         for (const row of rows) {
+            const isUser = row.UserID != null;
+            if (row.PermissionLevel === 'None') {
+                if (isUser) {
+                    results.push(
+                        this.buildNormalizedPermission({
+                            resourceType: 'Graphs',
+                            resourceId,
+                            resourceName,
+                            granteeType: 'User',
+                            granteeId: row.UserID,
+                            granteeName: row.User ?? undefined,
+                            actions: [...this.SupportedActions],
+                            effect: 'Deny',
+                            sourceRecordId: row.ID,
+                        })
+                    );
+                }
+                continue;
+            }
+
             const actions = this.actionsForLevel(row.PermissionLevel);
             if (actions.length === 0) {
                 continue;
             }
-            const isUser = row.UserID != null;
             const roleName =
                 !isUser && row.RoleID && rolesById
                     ? rolesById.Get(row.RoleID)?.Name
@@ -260,7 +411,13 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         return results;
     }
 
-    private actionsForUser(user: UserInfo, rows: readonly GraphPermissionRow[]): PermissionAction[] {
+    private evaluateUserRows(user: UserInfo, rows: readonly GraphPermissionRow[]): EvaluatedUserGraphPermissions {
+        for (const row of rows) {
+            if (this.isUserDirectDeny(user, row)) {
+                return { actions: [], deniedByRow: row };
+            }
+        }
+
         const roleIds = new UUIDSet(
             (user.UserRoles ?? [])
                 .map((ur) => ur.RoleID)
@@ -278,20 +435,14 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 set.add(action);
             }
         }
-        return Array.from(set);
+        return { actions: Array.from(set), deniedByRow: null };
     }
 
     private actionsForLevel(level: MJGraphPermissionEntity['PermissionLevel'] | null | undefined): PermissionAction[] {
-        switch (level) {
-            case 'Approve':
-                return ['Read', 'Execute', 'Admin'];
-            case 'Use':
-                return ['Read', 'Execute'];
-            case 'Read':
-                return ['Read'];
-            case 'None':
-            default:
-                return [];
+        if (!level) {
+            return [];
         }
+        const mapped = GRAPH_PERMISSION_LEVEL_ACTIONS[level];
+        return mapped ? [...mapped] : [];
     }
 }

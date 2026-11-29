@@ -3713,7 +3713,7 @@ export class CreateMJAIAgentLearningCycleProposalInput {
     ID?: string;
 
     @Field({ nullable: true })
-    LearningCycleID?: string;
+    LearningCycleID: string | null;
 
     @Field({ nullable: true })
     TargetAgentID: string | null;
@@ -3906,7 +3906,7 @@ export class UpdateMJAIAgentLearningCycleProposalInput {
     ID: string;
 
     @Field({ nullable: true })
-    LearningCycleID?: string;
+    LearningCycleID?: string | null;
 
     @Field({ nullable: true })
     TargetAgentID?: string | null;

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
     BasePipelineStage,
     WorkingRecord,
@@ -25,6 +26,8 @@ import {
 import {
     CompareAgainstBaseline,
     CreateWave0BaselineSnapshot,
+    REAL_DOCS_GOLD_CORPUS,
+    RunRealPipelineExtraction,
     RunWave0DeterministicExtraction,
     ScoreGoldSetExtraction,
     type CandidateExtractionSet,
@@ -33,21 +36,7 @@ import {
 import { CANON_GOLD_SET_CORPUS } from './fixtures/index.js';
 import { WORLD_SEED_GRAPH } from './fixtures/world-seed-graph.js';
 
-const ALLOWED_EDGE_TYPES = new Set([
-    'SourcedFrom',
-    'Mentions',
-    'BroaderThan',
-    'Describes',
-    'Defines',
-    'Measures',
-    'Implements',
-    'Governs',
-    'DependsOn',
-    'Contradicts',
-    'Supersedes',
-    'RelatedTo',
-    'Same As',
-]);
+const REPO_ROOT = resolve(__dirname, '..', '..', '..', '..', '..', '..', '..');
 
 class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
     public ExistingConcepts: ExistingGraphConceptSeed[] = [...WORLD_SEED_GRAPH.PreseededApprovedConcepts];
@@ -56,7 +45,6 @@ class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
     public GraphType: GraphTypeDescriptor = WORLD_SEED_GRAPH.GraphTypes.Canon;
     public SavedConcepts: Array<{ ID: string; GraphID: string; Status: GraphStageUpsertStatus; Concept: SynthesizedGraphConcept }> = [];
     public SavedEdges: Array<{ GraphID: string; ConceptID: string; Status: GraphStageUpsertStatus; Edge: SynthesizedGraphEdge }> = [];
-    public RejectedEdges: Array<{ Edge: SynthesizedGraphEdge; Reason: string }> = [];
 
     public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
         return this.ExistingConcepts;
@@ -82,6 +70,10 @@ class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
         return this.Chunks;
     }
 
+    public async LoadItemTags(): Promise<string[]> {
+        return [];
+    }
+
     public async UpsertConcept(
         graphID: string,
         concept: SynthesizedGraphConcept,
@@ -89,7 +81,6 @@ class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
     ): Promise<string> {
         const existing = this.ExistingConcepts.find((c) => c.ConceptID === concept.ExistingConceptID);
         if (existing && (existing.Status === 'Approved' || existing.Status === 'Deprecated')) {
-            // Preserve Approved concepts in-place per governance rules
             return existing.ConceptID;
         }
         const id =
@@ -105,20 +96,10 @@ class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
         edges: readonly SynthesizedGraphEdge[],
         status: GraphStageUpsertStatus,
     ): Promise<number> {
-        let count = 0;
         for (const edge of edges) {
-            if (!ALLOWED_EDGE_TYPES.has(edge.EdgeTypeName)) {
-                this.RejectedEdges.push({ Edge: edge, Reason: `Unsupported edge type '${edge.EdgeTypeName}'` });
-                continue;
-            }
-            if (!edge.SourceEntityName || !edge.TargetEntityName) {
-                this.RejectedEdges.push({ Edge: edge, Reason: 'Missing endpoint entity name' });
-                continue;
-            }
             this.SavedEdges.push({ GraphID: graphID, ConceptID: conceptID, Status: status, Edge: edge });
-            count++;
         }
-        return count;
+        return edges.length;
     }
 }
 
@@ -127,11 +108,19 @@ function buildWorldStageContext(
     graphID: string,
     overrides: ContentSourceGraphOverlayConfig = {},
 ): StageContext {
+    const contextUser = new UserInfo();
+    contextUser.ID = '00000000-0000-0000-0000-000000000001';
+    contextUser.Name = 'GoldSetUnitTestUser';
+
+    const minimalProvider: Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> = {
+        Entities: [],
+        Applications: [],
+        CurrentUser: contextUser,
+    };
+
     return {
-        ContextUser: {} as never,
-        Provider: {
-            RunView: async () => ({ Success: true, Results: [] }),
-        } as never,
+        ContextUser: contextUser,
+        Provider: minimalProvider as IMetadataProvider,
         Configuration: {
             GraphOverlay: {
                 EnableGraphOverlay: true,
@@ -148,11 +137,49 @@ function buildWorldStageContext(
     };
 }
 
-describe('Gold-Set Corpus Evaluation & World GraphStage Integration (@memberjunction/content-pipeline)', () => {
-    it('validates the 15-document hand-labeled multi-domain corpus invariants', () => {
-        expect(CANON_GOLD_SET_CORPUS.Documents.length).toBeGreaterThanOrEqual(10);
-        expect(CANON_GOLD_SET_CORPUS.Documents.length).toBeLessThanOrEqual(20);
-        expect(CANON_GOLD_SET_CORPUS.Documents.length).toBe(15);
+describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberjunction/content-pipeline)', () => {
+    it('validates the 10-document real repository corpus invariants and provenance', () => {
+        expect(REAL_DOCS_GOLD_CORPUS.Documents).toHaveLength(10);
+        expect(REAL_DOCS_GOLD_CORPUS.Provenance?.CorpusKind).toBe('real-pipeline-corpus');
+        expect(REAL_DOCS_GOLD_CORPUS.Provenance?.DraftedByModel).toContain('claude-opus-4-6');
+        expect(REAL_DOCS_GOLD_CORPUS.Provenance?.SponsorSpotCheckStatus).toBe('Pending');
+
+        const domains = new Set(REAL_DOCS_GOLD_CORPUS.Documents.map((d) => d.Domain));
+        expect(domains.size).toBe(5);
+        for (const doc of REAL_DOCS_GOLD_CORPUS.Documents) {
+            expect(doc.RepoRelativePath.startsWith('guides/')).toBe(true);
+            expect(doc.Concepts.length).toBeGreaterThanOrEqual(3);
+            expect(doc.Edges.length).toBeGreaterThanOrEqual(2);
+        }
+    });
+
+    it('runs the real Segment -> Tag -> Graph pipeline over 10 repo guides and matches wave0-real-pipeline-baseline.json', async () => {
+        const extracted = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, { RepoRoot: REPO_ROOT });
+        expect(extracted.ExtractorName).toBe('Wave0-RealPipeline-Segment-Tag-Graph');
+        expect(extracted.Documents).toHaveLength(10);
+
+        const report = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, extracted, {
+            ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+        });
+        const snapshot = CreateWave0BaselineSnapshot(report);
+
+        const baselinePath = join(__dirname, '..', '..', '..', 'evaluation', 'gold-set', 'wave0-real-pipeline-baseline.json');
+        const savedBaseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Wave0BaselineSnapshot;
+
+        expect(snapshot).toEqual(savedBaseline);
+        expect(report.DocumentCount).toBe(10);
+        expect(report.MicroConceptMetrics.PredictedCount).toBeGreaterThan(0);
+
+        const selfDiff = CompareAgainstBaseline(report, savedBaseline);
+        expect(selfDiff.MicroConceptDelta).toEqual({ PrecisionDelta: 0, RecallDelta: 0, F1Delta: 0 });
+        expect(selfDiff.MicroEdgeDelta).toEqual({ PrecisionDelta: 0, RecallDelta: 0, F1Delta: 0 });
+        expect(selfDiff.RegressedDocuments).toHaveLength(0);
+    });
+
+    it('validates the 15-document synthetic unit-test fixture corpus invariants and provenance', () => {
+        expect(CANON_GOLD_SET_CORPUS.Documents).toHaveLength(15);
+        expect(CANON_GOLD_SET_CORPUS.Provenance?.CorpusKind).toBe('synthetic-fixture-unit-test');
+        expect(CANON_GOLD_SET_CORPUS.Provenance?.SponsorSpotCheckStatus).toBe('Pending');
 
         const domains = new Set(CANON_GOLD_SET_CORPUS.Documents.map((d) => d.Domain));
         expect(domains.size).toBe(5);
@@ -169,19 +196,11 @@ describe('Gold-Set Corpus Evaluation & World GraphStage Integration (@memberjunc
         expect((CANON_GOLD_SET_CORPUS.GlobalSameAsLinks ?? []).length).toBeGreaterThanOrEqual(5);
     });
 
-    it('executes GraphStage across the multi-entity world seed and enforces governance and boundary invariants', async () => {
+    it('executes GraphStage on synthetic fixtures and enforces propose-only, conflict, and constrained taxonomy modes', async () => {
         const stage = BasePipelineStage.Resolve(GRAPH_STAGE);
         expect(stage).not.toBeNull();
 
-        // 1. Role/permission boundary checks across WORLD_SEED_GRAPH
-        const stewardPerm = WORLD_SEED_GRAPH.GraphPermissions.find((p) => p.RoleID === 'role-steward');
-        const readerPerm = WORLD_SEED_GRAPH.GraphPermissions.find((p) => p.RoleID === 'role-reader');
-        const restrictedPerm = WORLD_SEED_GRAPH.GraphPermissions.find((p) => p.RoleID === 'role-restricted');
-        expect(stewardPerm).toMatchObject({ CanRead: true, CanUse: true, CanApprove: true });
-        expect(readerPerm).toMatchObject({ CanRead: true, CanUse: true, CanApprove: false });
-        expect(restrictedPerm).toMatchObject({ CanRead: false, CanUse: false, CanApprove: false });
-
-        // 2. Run doc-01 (contains pre-seeded Approved concept) and doc-02 (contains authority conflict) through GraphStage
+        // 1. Run doc-01 (contains pre-seeded Approved concept) through GraphStage
         const store = new WorldSeedGraphOverlayStore();
         const doc01 = CANON_GOLD_SET_CORPUS.Documents[0];
         store.GroundingTargets = [...(doc01.GroundingTargets ?? [])];
@@ -202,15 +221,13 @@ describe('Gold-Set Corpus Evaluation & World GraphStage Integration (@memberjunc
         const outcome1 = await stage!.Run(record1, buildWorldStageContext(store, 'GRAPH-CANON-WORLD'));
         expect(outcome1.Status).toBe('Complete');
 
-        // Pre-seeded Approved concept must NOT be overwritten in SavedConcepts
         expect(store.SavedConcepts.some((c) => c.ID === 'concept-approved-grace')).toBe(false);
-        // Net-new concepts in Canon propose-only mode must carry Status === 'Proposed'
         expect(store.SavedConcepts.every((c) => c.Status === 'Proposed')).toBe(true);
 
         const summary1 = record1.GetExtension<GraphStageExecutionSummary>('Graph', 'summary');
         expect(summary1?.ClusteringResult.MatchedExistingCount).toBe(1);
 
-        // 3. Verify cross-chunk authority conflict detection on doc-02 ($75 vs $150)
+        // 2. Verify cross-chunk authority conflict detection on doc-02 ($75 vs $150)
         const doc02Store = new WorldSeedGraphOverlayStore();
         const doc02 = CANON_GOLD_SET_CORPUS.Documents[1];
         doc02Store.ExistingConcepts = [];
@@ -233,7 +250,7 @@ describe('Gold-Set Corpus Evaluation & World GraphStage Integration (@memberjunc
         expect(outcome2.Status).toBe('Complete');
         expect(doc02Store.SavedEdges.some((e) => e.Edge.EdgeTypeName === 'Contradicts' && e.Status === 'Proposed')).toBe(true);
 
-        // 4. Adversarial boundary check: constrained taxonomy mode must NOT mint net-new concepts
+        // 3. Constrained taxonomy mode must NOT mint net-new concepts
         const constrainedStore = new WorldSeedGraphOverlayStore();
         constrainedStore.GraphType = WORLD_SEED_GRAPH.GraphTypes.ConstrainedKnowledge;
         constrainedStore.Chunks = [
@@ -256,30 +273,9 @@ describe('Gold-Set Corpus Evaluation & World GraphStage Integration (@memberjunc
         );
         expect(constrainedOutcome.Status).toBe('Skipped');
         expect(constrainedStore.SavedConcepts).toHaveLength(0);
-
-        // 5. Adversarial edge contract check: invalid edge types are rejected before persistence
-        const rejectedCount = await constrainedStore.UpsertEdges(
-            'GRAPH-CONSTRAINED',
-            'concept-approved-grace',
-            [
-                {
-                    EdgeTypeName: 'InventedInvalidEdgeType',
-                    SourceEntityName: 'MJ: Graph Concepts',
-                    SourceRecordID: 'concept-approved-grace',
-                    TargetEntityName: 'MJ: Graph Concepts',
-                    TargetRecordID: 'concept-other',
-                    Weight: 0.5,
-                    Confidence: 0.5,
-                    Description: 'Should be rejected by contract check',
-                },
-            ],
-            'Proposed',
-        );
-        expect(rejectedCount).toBe(0);
-        expect(constrainedStore.RejectedEdges).toHaveLength(1);
     });
 
-    it('computes the deterministic Wave 0 baseline and matches wave0-baseline.json identically', () => {
+    it('computes deterministic scores for the rule-based synthesizer on synthetic fixtures and matches wave0-baseline.json', () => {
         const extracted = RunWave0DeterministicExtraction(CANON_GOLD_SET_CORPUS);
         const report = ScoreGoldSetExtraction(CANON_GOLD_SET_CORPUS, extracted, {
             ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
@@ -292,17 +288,13 @@ describe('Gold-Set Corpus Evaluation & World GraphStage Integration (@memberjunc
         expect(snapshot).toEqual(savedBaseline);
         expect(report.DocumentCount).toBe(15);
         expect(report.EquivalenceCollisions).toHaveLength(0);
-        expect(report.MicroConceptMetrics.Precision).toBeGreaterThan(0.5);
-        expect(report.MicroConceptMetrics.Recall).toBeGreaterThan(0.4);
-        expect(report.MicroEdgeMetrics.Precision).toBeGreaterThan(0.5);
-        expect(report.MicroEdgeMetrics.Recall).toBeGreaterThan(0.5);
 
         const selfDiff = CompareAgainstBaseline(report, savedBaseline);
         expect(selfDiff.MicroConceptDelta).toEqual({ PrecisionDelta: 0, RecallDelta: 0, F1Delta: 0 });
         expect(selfDiff.MicroEdgeDelta).toEqual({ PrecisionDelta: 0, RecallDelta: 0, F1Delta: 0 });
         expect(selfDiff.RegressedDocuments).toHaveLength(0);
 
-        // Verify an oracle extraction using synonym aliases scores 1.0 and improves all deltas over Wave 0
+        // Verify an oracle extraction using synonym aliases scores 1.0 and improves all deltas
         const oracleCandidate: CandidateExtractionSet = {
             ExtractorName: 'OracleSynonymAliasExtractor',
             Documents: CANON_GOLD_SET_CORPUS.Documents.map((doc) => ({

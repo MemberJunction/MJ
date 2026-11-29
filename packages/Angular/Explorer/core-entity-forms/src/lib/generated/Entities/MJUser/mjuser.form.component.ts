@@ -160,9 +160,9 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationSuppressionsRevokedByUserID', sectionName: 'Communication Suppressions (Revoked By User ID)', isExpanded: false },
             { sectionKey: 'mJCommunicationSuppressionsCreatedByUserID', sectionName: 'Communication Suppressions (Created By User ID)', isExpanded: false },
             { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
-            { sectionKey: 'mJAIAgentNotesCanonApprovedByUserID', sectionName: 'AI Agent Notes (Canon Approved By User)', isExpanded: false },
-            { sectionKey: 'mJAISkillsCanonApprovedByUserID', sectionName: 'AI Skills (Canon Approved By User ID)', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
+            { sectionKey: 'mJAIAgentNotesCanonApprovedByUserID', sectionName: 'AI Agent Notes (Canon Approved By User ID)', isExpanded: false },
+            { sectionKey: 'mJAISkillsCanonApprovedByUserID', sectionName: 'AI Skills (Canon Approved By User ID)', isExpanded: false },
             { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false }
         ]);
     }

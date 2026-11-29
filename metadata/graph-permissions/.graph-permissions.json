@@ -7,11 +7,7 @@
       "PermissionLevel": "Read"
     },
     "primaryKey": {
-      "ID": "ABDE453D-DA37-4FE8-ADE8-73BA3A0DF1D5"
-    },
-    "sync": {
-      "lastModified": "2026-11-28T19:31:19.878Z",
-      "checksum": "e7ab42409a1cf3904c3e964436d022df5dcbf92676481aa1592ce2d4fd1d0e34"
+      "ID": "abde453d-da37-4fe8-ade8-73ba3a0df1d5"
     }
   }
 ]

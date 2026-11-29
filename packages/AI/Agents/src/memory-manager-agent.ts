@@ -12,11 +12,15 @@ import {
 } from '@memberjunction/core-entities';
 import {
     BuildScopedContradictionCandidatePairs,
+    DetermineExtractedNotePersistence,
     FindScopedConsolidationClusters,
     GetLastMaintenanceRunTime,
     HasCachedScopeContentDuplicate,
+    HasTaintedConversationContent,
+    IsSourceRunTainted,
     LoadExpiredPendingNotes,
     ReconcileConversationDetailRatings,
+    RevokeSameScopeMergeTargets,
     RoutePendingNotes,
     WithExtractionWriteLock,
 } from './memory-manager-hardening';
@@ -442,9 +446,11 @@ interface SourceRunScope {
     PrimaryScopeEntityID: string | null;
     PrimaryScopeRecordID: string | null;
     SecondaryScopes: string | null;
+    FinalPayload: string | null;
+    Data: string | null;
 }
 
-const SOURCE_RUN_SCOPE_FIELDS = ['AgentID', 'CompanyID', 'UserID', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'SecondaryScopes'] as const;
+const SOURCE_RUN_SCOPE_FIELDS = ['AgentID', 'CompanyID', 'UserID', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'SecondaryScopes', 'FinalPayload', 'Data'] as const;
 
 interface MessageWithRating {
     id: string;
@@ -1967,9 +1973,19 @@ export class MemoryManagerAgent extends BaseAgent {
 
     /**
      * Create note records from extracted data.
-     * Inherits scope from source agent run and applies scopeLevel to determine scope specificity.
+     * Scope (`UserID`, `CompanyID`) is taken strictly from the authoritative source agent run
+     * or conversation owner — never from model-emitted `extracted.userId` / `extracted.companyId`.
+     * Merge revocations are permitted only when the target note shares the exact `(AgentID, UserID, CompanyID)` scope.
+     * In-flight write guards (§2.4) hold tainted extractions and global `Constraint` notes in `Pending`.
      */
-    private async createNoteRecords(extractedNotes: ExtractedNote[], contextUser: UserInfo): Promise<number> {
+    private async createNoteRecords(
+        extractedNotes: ExtractedNote[],
+        contextUser: UserInfo,
+        options?: {
+            conversationOwners?: ReadonlyMap<string, string | null>;
+            taintedConversationIds?: ReadonlySet<string>;
+        }
+    ): Promise<number> {
         // Step 7: Create Note Records
         const step7 = await this.createRunStep('Decision', 'Create Note Records', {
             noteCount: extractedNotes.length
@@ -1980,7 +1996,7 @@ export class MemoryManagerAgent extends BaseAgent {
         let failed = 0;
         const md = this.ProviderToUse;
 
-        // Cache source agent runs (scope fields only) to avoid repeated lookups
+        // Cache source agent runs (scope + taint fields) to avoid repeated lookups
         const runCache = new Map<string, SourceRunScope | null>();
 
         // Get the "AI" note type ID for AI-generated notes
@@ -2012,13 +2028,13 @@ export class MemoryManagerAgent extends BaseAgent {
                     const sourceRun = extracted.sourceAgentRunId
                         ? await this.loadSourceRunScope(extracted.sourceAgentRunId, runCache, contextUser)
                         : null;
-                    let agentId: string | null = MemoryManagerAgent.isValidUUID(extracted.agentId) ? extracted.agentId! : null;
-                    if (!agentId && sourceRun?.AgentID) {
-                        agentId = sourceRun.AgentID;
-                    }
-                    const companyId: string | null = sourceRun?.CompanyID || extracted.companyId || null;
+                    const normalizedConvId = extracted.sourceConversationId ? NormalizeUUID(extracted.sourceConversationId) : null;
+                    const conversationOwnerUserId = normalizedConvId ? (options?.conversationOwners?.get(normalizedConvId) ?? null) : null;
+                    // Authoritative scope comes ONLY from sourceRun / conversation owner — never model output.
+                    const agentId: string | null = sourceRun?.AgentID ?? (MemoryManagerAgent.isValidUUID(extracted.agentId) ? extracted.agentId! : null);
+                    const companyId: string | null = sourceRun?.CompanyID ?? null;
                     const scopeLevel = extracted.scopeLevel || 'user';
-                    const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID || extracted.userId || null) : null;
+                    const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID ?? conversationOwnerUserId ?? null) : null;
                     const normalizedContent = (extracted.content || '').trim().toLowerCase();
                     const dedupeKey = `${agentId ? NormalizeUUID(agentId) : ''}|${userId ? NormalizeUUID(userId) : ''}|${companyId ? NormalizeUUID(companyId) : ''}|${normalizedContent}`;
 
@@ -2027,31 +2043,30 @@ export class MemoryManagerAgent extends BaseAgent {
                     }
                     seenBatchKeys.add(dedupeKey);
 
+                    const candidateScope = { AgentID: agentId, UserID: userId, CompanyID: companyId };
                     if (extracted.mergeWithExistingIds?.length) {
-                        for (const mergeTargetId of extracted.mergeWithExistingIds) {
-                            const normalizedTarget = NormalizeUUID(mergeTargetId);
-                            if (revokedTargetIds.has(normalizedTarget)) continue;
-                            const existingNote = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-                            if (await existingNote.Load(mergeTargetId)) {
-                                const tier = existingNote.ProtectionTier || 'Standard';
-                                if (tier === 'Immutable' || tier === 'Protected') {
-                                    existingNote.Comments = `${existingNote.Comments || ''} [Merge-target conflict: extraction LLM flagged this ${tier} note for merge from conversation ${extracted.sourceConversationId || 'unknown'} but tier prevents auto-revocation]`.trim();
-                                    if (!await existingNote.Save()) {
-                                        LogError(`Memory Manager: Failed to annotate ${tier} merge target ${existingNote.ID}`);
-                                    }
-                                    continue;
-                                }
-                                existingNote.Status = 'Revoked';
-                                existingNote.Comments = `Superseded: contradiction detected, replaced by new note from conversation ${extracted.sourceConversationId || 'unknown'}`;
-                                if (await existingNote.Save()) {
-                                    merged++;
-                                    revokedTargetIds.add(normalizedTarget);
-                                } else {
-                                    failed++;
-                                }
-                            }
-                        }
+                        const mergeOutcome = await RevokeSameScopeMergeTargets({
+                            mergeWithExistingIds: extracted.mergeWithExistingIds,
+                            candidateScope,
+                            sourceConversationId: extracted.sourceConversationId,
+                            revokedTargetIds,
+                            md,
+                            contextUser,
+                        });
+                        merged += mergeOutcome.Merged;
+                        failed += mergeOutcome.Failed;
                     }
+
+                    const isTainted =
+                        IsSourceRunTainted(sourceRun) ||
+                        Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
+                    const persistence = DetermineExtractedNotePersistence({
+                        type: extracted.type,
+                        scopeLevel,
+                        userId,
+                        companyId,
+                        isTainted,
+                    });
 
                     const note = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
                     note.AgentID = agentId;
@@ -2060,7 +2075,9 @@ export class MemoryManagerAgent extends BaseAgent {
                     note.Type = extracted.type;
                     note.Note = extracted.content;
                     note.IsAutoGenerated = true;
-                    note.Status = 'Active';
+                    note.Status = persistence.Status;
+                    if (persistence.ExpiresAt) note.ExpiresAt = persistence.ExpiresAt;
+                    if (persistence.ReasonComment) note.Comments = persistence.ReasonComment;
                     note.AccessCount = 1;
                     note.ConsolidationCount = 0;
                     note.ProtectionTier = extracted.protectionTierHint || 'Standard';
@@ -4388,7 +4405,21 @@ export class MemoryManagerAgent extends BaseAgent {
                     }
                 }
 
-                notesCreated = await this.createNoteRecords([...extractedNotes, ...correctiveNotes], params.contextUser!);
+                const conversationOwners = new Map<string, string | null>();
+                const taintedConversationIds = new Set<string>();
+                for (const conv of conversations) {
+                    const normalizedConvId = NormalizeUUID(conv.conversationId);
+                    conversationOwners.set(normalizedConvId, conv.userId || null);
+                    if (HasTaintedConversationContent(conv.messages)) {
+                        taintedConversationIds.add(normalizedConvId);
+                    }
+                }
+
+                notesCreated = await this.createNoteRecords(
+                    [...extractedNotes, ...correctiveNotes],
+                    params.contextUser!,
+                    { conversationOwners, taintedConversationIds }
+                );
                 examplesCreated = await this.createExampleRecords(extractedExamples, params.contextUser!);
 
                 if (this._verbose) LogStatus(`Memory Manager: Created ${notesCreated} notes and ${examplesCreated} examples`);

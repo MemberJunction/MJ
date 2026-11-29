@@ -11,6 +11,7 @@ import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import {
     ANSWER_EVAL_SCHEMA_VERSION,
     type AnswerCandidate,
+    type AnswerEvalCorpus,
     type AnswerEvalQuestion,
     type AnswerEvalScorerOptions,
     type AnswerEvalTier,
@@ -260,6 +261,7 @@ export function ScoreQuestionPair(
 export function BuildAnswerEvalRunReport(params: {
     readonly CorpusName: string;
     readonly CorpusVersion: string;
+    readonly Provenance?: AnswerEvalCorpus['Provenance'];
     readonly DriverName: string;
     readonly Tier: AnswerEvalTier;
     readonly EvaluatedAtIso: string;
@@ -315,6 +317,7 @@ export function BuildAnswerEvalRunReport(params: {
         ScorerVersion: ANSWER_EVAL_SCORER_VERSION,
         CorpusName: params.CorpusName,
         CorpusVersion: params.CorpusVersion,
+        ...(params.Provenance ? { Provenance: params.Provenance } : {}),
         DriverName: params.DriverName,
         Tier: params.Tier,
         EvaluatedAtIso: params.EvaluatedAtIso,
@@ -343,6 +346,7 @@ export function CreateWave0AnswerBaselineSnapshot(report: AnswerEvalRunReport): 
         ScorerVersion: report.ScorerVersion,
         CorpusName: report.CorpusName,
         CorpusVersion: report.CorpusVersion,
+        ...(report.Provenance ? { Provenance: report.Provenance } : {}),
         DriverName: report.DriverName,
         Tier: report.Tier,
         Options: report.Options,

@@ -16,15 +16,11 @@ export class MJAIAgentLearningCycleProposalFormComponent extends BaseFormCompone
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'proposalIdentificationAndScope', sectionName: 'Proposal Identification and Scope', isExpanded: true },
-            { sectionKey: 'verificationAndTesting', sectionName: 'Verification and Testing', isExpanded: true },
-            { sectionKey: 'promotionAndReview', sectionName: 'Promotion and Review', isExpanded: true },
-            { sectionKey: 'materializationAndApplication', sectionName: 'Materialization and Application', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
             { sectionKey: 'mJAIAgentNotes', sectionName: 'AI Agent Notes', isExpanded: false },
-            { sectionKey: 'mJAISkills', sectionName: 'AI Skills', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalSources', sectionName: 'AI Agent Learning Cycle Proposal Sources', isExpanded: false },
-            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false }
+            { sectionKey: 'mJAISkills', sectionName: 'AI Skills', isExpanded: false }
         ]);
     }
 }

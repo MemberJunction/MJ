@@ -7,11 +7,7 @@
       "AuthorizationID": null
     },
     "primaryKey": {
-      "ID": "F2E5EE87-3E3D-457C-A2EB-C9A6F1159FAE"
-    },
-    "sync": {
-      "lastModified": "2026-11-28T20:40:22.208Z",
-      "checksum": "74c67752b2fa7f64b463c720948aa0eca46eeb7b3790afe5ec2a205d60c332bc"
+      "ID": "f2e5ee87-3e3d-457c-a2eb-c9a6f1159fae"
     }
   },
   {
@@ -22,11 +18,7 @@
       "AuthorizationID": null
     },
     "primaryKey": {
-      "ID": "92ECF642-462D-4795-B38E-73645C92F77E"
-    },
-    "sync": {
-      "lastModified": "2026-11-28T20:40:22.222Z",
-      "checksum": "b22b530533a746543df07031e447b6423142b58919deafff89abc519d310018b"
+      "ID": "92ecf642-462d-4795-b38e-73645c92f77e"
     }
   }
 ]

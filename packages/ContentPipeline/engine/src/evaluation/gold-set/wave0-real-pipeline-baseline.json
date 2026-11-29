@@ -1,0 +1,420 @@
+{
+  "SchemaVersion": "canon-gold-set-baseline/v1",
+  "ScorerVersion": "1.1.0",
+  "CorpusName": "Canon-Wave0-RealDocs-10",
+  "CorpusVersion": "1.0.0",
+  "Provenance": {
+    "DraftedByModel": "claude-opus-4-6 (distinct from Wave 0 deterministic Segment/Tag/Graph extractor)",
+    "SponsorSpotCheckStatus": "Pending",
+    "CorpusKind": "real-pipeline-corpus",
+    "Notes": "10 real MJ repository guides under guides/*.md across 5 domains (2 docs/domain). Spot-check sample of 3 documents (real-doc-01, real-doc-04, real-doc-07) included in PR #7002 READY FOR REVIEW post."
+  },
+  "ExtractorName": "Wave0-RealPipeline-Segment-Tag-Graph",
+  "DocumentCount": 10,
+  "Options": {
+    "MatchTypeOnConcepts": true,
+    "IncludeSelfLoopsAfterCollapse": false,
+    "RequireExactEdgeDirection": true,
+    "ExcludeSameAsFromScoredEdges": true,
+    "ExcludeProvenanceEdgeTypes": [
+      "sourcedfrom",
+      "mentions"
+    ]
+  },
+  "MicroConceptMetrics": {
+    "TruePositives": 3,
+    "FalsePositives": 119,
+    "FalseNegatives": 30,
+    "GoldCount": 33,
+    "PredictedCount": 122,
+    "Precision": 0.0246,
+    "Recall": 0.0909,
+    "F1": 0.0387
+  },
+  "MacroConceptMetrics": {
+    "DocumentCount": 10,
+    "Precision": 0.1,
+    "Recall": 0.0833,
+    "F1": 0.0905
+  },
+  "MicroEdgeMetrics": {
+    "TruePositives": 0,
+    "FalsePositives": 49,
+    "FalseNegatives": 23,
+    "GoldCount": 23,
+    "PredictedCount": 49,
+    "Precision": 0,
+    "Recall": 0,
+    "F1": 0
+  },
+  "MacroEdgeMetrics": {
+    "DocumentCount": 10,
+    "Precision": 0,
+    "Recall": 0,
+    "F1": 0
+  },
+  "DomainBreakdown": [
+    {
+      "Domain": "Cross-Domain Operations",
+      "DocumentCount": 2,
+      "MicroConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 42,
+        "FalseNegatives": 6,
+        "GoldCount": 6,
+        "PredictedCount": 42,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 20,
+        "FalseNegatives": 5,
+        "GoldCount": 5,
+        "PredictedCount": 20,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "Domain": "Finance & Metrics",
+      "DocumentCount": 2,
+      "MicroConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 6,
+        "FalseNegatives": 5,
+        "GoldCount": 6,
+        "PredictedCount": 7,
+        "Precision": 0.1429,
+        "Recall": 0.1667,
+        "F1": 0.1538
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 4,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "Domain": "Governance & Policy",
+      "DocumentCount": 2,
+      "MicroConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 8,
+        "FalseNegatives": 6,
+        "GoldCount": 7,
+        "PredictedCount": 9,
+        "Precision": 0.1111,
+        "Recall": 0.1429,
+        "F1": 0.125
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 9,
+        "FalseNegatives": 5,
+        "GoldCount": 5,
+        "PredictedCount": 9,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "Domain": "People & Roles",
+      "DocumentCount": 2,
+      "MicroConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 24,
+        "FalseNegatives": 7,
+        "GoldCount": 7,
+        "PredictedCount": 24,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 8,
+        "FalseNegatives": 4,
+        "GoldCount": 4,
+        "PredictedCount": 8,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "Domain": "Products & Architecture",
+      "DocumentCount": 2,
+      "MicroConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 39,
+        "FalseNegatives": 6,
+        "GoldCount": 7,
+        "PredictedCount": 40,
+        "Precision": 0.025,
+        "Recall": 0.1429,
+        "F1": 0.0426
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 8,
+        "FalseNegatives": 5,
+        "GoldCount": 5,
+        "PredictedCount": 8,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    }
+  ],
+  "PerDocumentSummary": [
+    {
+      "DocumentID": "real-doc-01-agent-permissions",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-02-base-entity-server-patterns",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 6,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 6,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 5,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 5,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-03-ai-usage-cost-analytics",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 0,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 0,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-04-alternate-base-views",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 2,
+        "GoldCount": 3,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.3333,
+        "F1": 0.3333
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-05-agent-administrator",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 22,
+        "FalseNegatives": 4,
+        "GoldCount": 4,
+        "PredictedCount": 22,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 5,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 5,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-06-agent-end-user",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 2,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 3,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-07-canon-semantic-graphs",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-08-content-pipeline",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 37,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 37,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-09-agent-memory",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 15,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 15,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 4,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 4,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    },
+    {
+      "DocumentID": "real-doc-10-agent-skills-plan-mode",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 27,
+        "FalseNegatives": 3,
+        "GoldCount": 3,
+        "PredictedCount": 27,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 16,
+        "FalseNegatives": 2,
+        "GoldCount": 2,
+        "PredictedCount": 16,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      }
+    }
+  ]
+}

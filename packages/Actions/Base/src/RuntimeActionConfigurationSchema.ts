@@ -77,9 +77,20 @@ const RuntimeActionLimitsSchema = z
         // allowed") so we use .nonnegative() rather than .positive().
         maxBridgeCalls: z.number().int().nonnegative().optional(),
         // Fail closed: outbound fetch() is blocked unless explicitly enabled.
-        networkAccess: z.boolean().optional()
+        networkAccess: z.boolean().optional(),
+        // Explicit destination host allowlist required whenever networkAccess is true.
+        allowedNetworkHosts: z.array(z.string().trim().min(1)).optional()
     })
-    .strict();
+    .strict()
+    .superRefine((limits, ctx) => {
+        if (limits.networkAccess === true && (!limits.allowedNetworkHosts || limits.allowedNetworkHosts.length === 0)) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['allowedNetworkHosts'],
+                message: 'allowedNetworkHosts must contain at least one host when networkAccess is true'
+            });
+        }
+    });
 
 const RuntimeActionSandboxOptionsSchema = z
     .object({

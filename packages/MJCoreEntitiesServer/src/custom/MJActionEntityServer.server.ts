@@ -1,6 +1,6 @@
 import { BaseEntity, DatabaseProviderBase, EntityInfo, EntitySaveOptions, IEntityDataProvider, LogError, Metadata, RunView, IMetadataProvider } from "@memberjunction/core";
 import { MJActionEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
-import { MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { AIEngine } from "@memberjunction/aiengine";
 
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
@@ -141,11 +141,13 @@ export class MJActionEntityServer extends MJActionEntityExtended {
      * Enforces server-side code approval stamping and invalidation for both `'Generated'` and
      * `'Runtime'` actions:
      * 1. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
-     *    `Code` or `UserPrompt` forces `CodeApprovalStatus = 'Pending'` and clears
-     *    `CodeApprovedByUserID` / `CodeApprovedAt`, taking precedence even if the caller also set
-     *    `CodeApprovalStatus = 'Approved'` in the same Save().
+     *    `Code`, `UserPrompt`, `Type`, or `RuntimeActionConfiguration` forces
+     *    `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` / `CodeApprovedAt`,
+     *    taking precedence even if the caller also set `CodeApprovalStatus = 'Approved'` in the
+     *    same Save().
      * 2. A transition to `CodeApprovalStatus = 'Approved'` on an existing saved action without a
-     *    `Code`/`UserPrompt` edit stamps `CodeApprovedByUserID = ContextCurrentUser.ID` and
+     *    code/prompt/config edit refuses self-approval by the user who last modified the action's
+     *    code/configuration, and stamps `CodeApprovedByUserID = ContextCurrentUser.ID` and
      *    `CodeApprovedAt = new Date()` server-side (ignoring any client-supplied stamp values and
      *    requiring an authenticated `ContextCurrentUser`).
      * 3. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
@@ -159,18 +161,25 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         const codeField = this.GetFieldByName('Code');
         const userPromptField = this.GetFieldByName('UserPrompt');
         const typeField = this.GetFieldByName('Type');
+        const runtimeConfigField = this.GetFieldByName('RuntimeActionConfiguration');
         const statusField = this.GetFieldByName('CodeApprovalStatus');
         const stored = this.IsSaved ? await this.readStoredCodeApproval() : null;
 
         // Newly created Generated/Runtime actions (even with CodeLocked=true or pre-populated
-        // Code) or actions transitioning into a code-bearing Type must enter as 'Pending'
-        // rather than being self-approved in the same Save().
-        const codeOrPromptEdited =
+        // Code), actions transitioning into a code-bearing Type, or edits to Code, UserPrompt,
+        // or RuntimeActionConfiguration (e.g. toggling limits.networkAccess or permission scopes)
+        // must enter as 'Pending' rather than being approved in the same Save().
+        const codeOrConfigEdited =
             newCodeGenerated ||
             !this.IsSaved ||
-            Boolean(codeField?.Dirty || userPromptField?.Dirty || typeField?.Dirty);
+            Boolean(
+                codeField?.Dirty ||
+                userPromptField?.Dirty ||
+                typeField?.Dirty ||
+                runtimeConfigField?.Dirty
+            );
 
-        if (codeOrPromptEdited) {
+        if (codeOrConfigEdited) {
             this.CodeApprovalStatus = 'Pending';
             this.CodeApprovedByUserID = null;
             this.CodeApprovedAt = null;
@@ -186,6 +195,12 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             if (!this.ContextCurrentUser?.ID) {
                 throw new Error('Approving action code requires a ContextCurrentUser to record CodeApprovedByUserID.');
             }
+            const lastCodeAuthorId = await this.readLastCodeAuthorUserId();
+            if (lastCodeAuthorId && UUIDsEqual(lastCodeAuthorId, this.ContextCurrentUser.ID)) {
+                throw new Error(
+                    'Self-approval is not permitted: the user who last modified this action\'s code or configuration cannot approve it.'
+                );
+            }
             this.CodeApprovedByUserID = this.ContextCurrentUser.ID;
             this.CodeApprovedAt = new Date();
             return;
@@ -199,6 +214,48 @@ export class MJActionEntityServer extends MJActionEntityExtended {
 
         this.CodeApprovedByUserID = stored?.CodeApprovedByUserID ?? null;
         this.CodeApprovedAt = stored?.CodeApprovedAt ? new Date(stored.CodeApprovedAt) : null;
+    }
+
+    /**
+     * Reads the UserID of the most recent `MJ: Record Changes` entry for this action so the
+     * author who last modified code or runtime configuration cannot self-approve in a second save.
+     */
+    private async readLastCodeAuthorUserId(): Promise<string | null> {
+        if (!this.ID) {
+            return null;
+        }
+        const safeRawId = EscapeSQLString(this.ID);
+        const concatId =
+            this.PrimaryKey && typeof this.PrimaryKey.ToConcatenatedString === 'function'
+                ? this.PrimaryKey.ToConcatenatedString()
+                : `ID|${this.ID}`;
+        const safeConcatId = EscapeSQLString(concatId);
+        // MJ: Record Changes stores RecordID in CompositeKey concatenated form ('ID|<guid>'),
+        // while some legacy rows and unit-test mocks use the bare GUID. Match both.
+        const recordFilter =
+            safeConcatId === safeRawId
+                ? `RecordID='${safeRawId}'`
+                : `RecordID IN ('${safeConcatId}','${safeRawId}')`;
+        const entityFilter = this.EntityInfo?.ID
+            ? `EntityID='${EscapeSQLString(this.EntityInfo.ID)}' AND ${recordFilter}`
+            : recordFilter;
+        const result = await this.RunViewProviderToUse.RunView<{ UserID: string | null }>(
+            {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: entityFilter,
+                OrderBy: 'ChangedAt DESC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                Fields: ['UserID'],
+                ResultType: 'simple',
+                BypassCache: true
+            },
+            this.ContextCurrentUser
+        );
+        if (!result.Success || !result.Results || result.Results.length === 0) {
+            return null;
+        }
+        return result.Results[0].UserID ?? null;
     }
 
     /** Reads the authoritative pre-save approval columns directly from the provider, bypassing cache. */

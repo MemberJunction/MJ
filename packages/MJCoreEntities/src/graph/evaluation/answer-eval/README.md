@@ -58,9 +58,11 @@ Every fixed evaluation set (`PerGraphAnswerEvalSet`), execution report (`AnswerE
 - `AddUserCorrectionCase(evalSet, correction)` is a pure transformation that validates inputs, deduplicates on normalized `QuestionText`, assigns a deterministic canonical `QuestionID`, records `UserCorrectionAuditMetadata`, and deterministically scaffolds `FixtureResponses` (`CanonOn` from `CanonicalAnswer`, `CanonOff` from `PriorWrongAgentAnswer`) so newly added regression cases run immediately in CI without missing-fixture failures.
 - `AddUserCorrectionCaseToFile(filePath, correction, fileStore)` persists updates via an injectable `EvalSetFileStore`.
 
-## Wave 0 Per-Graph Baseline (`Canon-Wave0-AnswerEval-24`)
+## Wave 0 Synthetic Fixture Baseline (`Canon-Wave0-AnswerEval-24`)
 
-Generated strictly with `DeterministicFixtureAnswerDriver` (zero live LLM API calls) across **24 questions** spanning **3 graphs** (8 questions per graph: 6 unambiguous domain/precedence questions, 1 `ambiguous-clarify` question, and 1 `no-match-abstain` question) and recorded in [`plans/canon-wave0-answer-eval-baseline.json`](../../../../../../plans/canon-wave0-answer-eval-baseline.json) and [`wave0-baseline.json`](./wave0-baseline.json):
+> **Provenance & Scope Notice**: The Wave 0 snapshot below is produced by `DeterministicFixtureAnswerDriver` over **synthetic, hand-authored deterministic fixtures** (`CorpusKind: "synthetic-fixture-unit-test"`, `DraftedByModel: "claude-opus-4-6"`, `SponsorSpotCheckStatus: "Pending"`, zero live LLM API calls). It verifies rubric scoring, ambiguity handling, and Canon-ON vs Canon-OFF lift mechanics in CI; it is **not** a live-model answer quality baseline. Live-model answer lift is measured via the opt-in `LiveModelWeeklyAnswerDriver` tier once enabled.
+
+Evaluated across **24 questions** spanning **3 graphs** (8 questions per graph: 6 unambiguous domain/precedence questions, 1 `ambiguous-clarify` question, and 1 `no-match-abstain` question) and recorded in [`plans/canon-wave0-answer-eval-baseline.json`](../../../../../../plans/canon-wave0-answer-eval-baseline.json) and [`wave0-baseline.json`](./wave0-baseline.json):
 
 | Graph | Domain | Qs | Canon-ON Acc | Canon-OFF Acc | Lift (Acc) | Canon-ON Pass | Canon-OFF Pass | W / L / T |
 |---|---|---|---|---|---|---|---|---|

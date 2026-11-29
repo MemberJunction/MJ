@@ -793,6 +793,14 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Maximum element count passed to `Array.prototype.splice(...items)` in a single spread call.
+     * V8 enforces an argument-stack cap (~65k–125k args depending on frame size); capping spread
+     * splices at 30,000 avoids `RangeError: Maximum call stack size exceeded` on large collections
+     * while keeping normal in-place swaps atomic.
+     */
+    private static readonly MAX_SPREAD_SPLICE_LENGTH = 30_000;
+
+    /**
      * Re-synchronizes each cached agent's `.Notes` array from `this._agentNotes` in memory after an
      * immediate or remote `_agentNotes` mutation without triggering a full-table reload.
      */
@@ -810,7 +818,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         for (const agent of this._agents) {
             if (!agent.Notes) continue;
             const nextNotes = notesByAgent.get(NormalizeUUID(agent.ID)) ?? [];
-            if (nextNotes.length <= 30000) {
+            if (nextNotes.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
                 agent.Notes.splice(0, agent.Notes.length, ...nextNotes);
             } else {
                 agent.Notes.length = 0;
@@ -1082,7 +1090,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         // them atomically with respect to any reader; the fallback path is for buckets large
         // enough to exceed the argument limit on a spread call.
         const replaceContents = <TChild>(target: TChild[], next: TChild[]): void => {
-            if (next.length <= 30000) {
+            if (next.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
                 target.splice(0, target.length, ...next);
                 return;
             }

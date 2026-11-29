@@ -8,18 +8,6 @@ import {
     RuntimeActionResultCode
 } from './types';
 
-interface RuntimeActionLimitFields {
-    maxMemoryMB?: number;
-    maxBridgeCalls?: number;
-    networkAccess?: boolean;
-}
-
-interface ActionWithRuntimeConfigObject {
-    RuntimeActionConfigurationObject?: {
-        limits?: RuntimeActionLimitFields;
-    } | null;
-}
-
 const DEFAULT_TIMEOUT_SECONDS = 30; // Default per-action wall-clock timeout matching CodeExecutionService baseline
 const DEFAULT_MEMORY_LIMIT_MB = 128; // Default per-isolate V8 heap limit matching CodeExecutionService baseline
 
@@ -127,11 +115,23 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
 
         // Read optional limits from explicit execution params first, then fall back to the
         // action entity's parsed RuntimeActionConfigurationObject.limits before applying defaults.
-        const actionLimits = (action as ActionWithRuntimeConfigObject).RuntimeActionConfigurationObject?.limits;
+        const actionLimits = action.RuntimeActionConfigurationObject?.limits;
         const timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
         const memoryLimitMB = params.maxMemoryMB ?? actionLimits?.maxMemoryMB ?? DEFAULT_MEMORY_LIMIT_MB;
         const maxBridgeCalls = params.maxBridgeCalls ?? actionLimits?.maxBridgeCalls;
         const networkAccess = params.networkAccess ?? actionLimits?.networkAccess ?? false;
+        const rawAllowedHosts = params.allowedNetworkHosts ?? actionLimits?.allowedNetworkHosts;
+        const allowedNetworkHosts = (rawAllowedHosts ?? [])
+            .map((h) => h.trim())
+            .filter((h) => h.length > 0);
+
+        if (networkAccess && allowedNetworkHosts.length === 0) {
+            return this.failResult(
+                params.params,
+                RuntimeActionResultCode.SECURITY_ERROR,
+                `Action '${action.Name}' enables networkAccess without a non-empty allowedNetworkHosts allowlist.`
+            );
+        }
 
         const input = this.buildInput(params.params);
 
@@ -150,6 +150,7 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
                 timeoutSeconds,
                 memoryLimitMB,
                 networkAccess,
+                allowedNetworkHosts: networkAccess ? allowedNetworkHosts : undefined,
                 bridgeHandlers: params.bridgeHandlers,
                 maxBridgeCalls,
                 abortSignal: params.abortSignal

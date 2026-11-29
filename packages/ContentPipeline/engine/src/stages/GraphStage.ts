@@ -461,13 +461,18 @@ export class GraphStage extends BasePipelineStage {
                     const decorator = (child.Get('Decorator') as string | null) ?? itemDecorator;
                     const cols = child.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
                     const seq = typeof cols?.Sequence === 'number' ? cols.Sequence : idx;
+                    const segTitleFromCols = typeof cols?.SegmentTitle === 'string' && cols.SegmentTitle.trim().length > 0
+                        ? cols.SegmentTitle.trim()
+                        : null;
+                    const segTitleFromExt = child.GetExtension<string>('Pipeline', 'segmentTitle');
+                    const segmentTitle = segTitleFromCols ?? (typeof segTitleFromExt === 'string' && segTitleFromExt.trim().length > 0 ? segTitleFromExt.trim() : null);
                     return {
                         ChunkID: child.Identity.RecordID ?? child.Identity.EphemeralID,
                         ContentItemID: itemID,
                         ContentSourceID: contentSourceID,
                         ContentItemTitle: itemTitle,
                         Text: text,
-                        HeadingPath: decorator,
+                        HeadingPath: segmentTitle ?? decorator,
                         Sequence: seq,
                         Tags: tags,
                         ...tierFields,
@@ -509,7 +514,7 @@ export class GraphStage extends BasePipelineStage {
                     ContentSourceID: contentSourceID,
                     ContentItemTitle: itemTitle,
                     Text: row.Text,
-                    HeadingPath: itemDecorator,
+                    HeadingPath: (row.SegmentTitle && row.SegmentTitle.trim().length > 0 ? row.SegmentTitle.trim() : null) ?? itemDecorator,
                     Sequence: typeof row.Sequence === 'number' ? row.Sequence : idx,
                     Tags: tags,
                     ...tierFields,

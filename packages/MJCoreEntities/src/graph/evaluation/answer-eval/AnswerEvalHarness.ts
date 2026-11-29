@@ -117,6 +117,7 @@ export class AnswerEvalHarness {
         return BuildAnswerEvalRunReport({
             CorpusName: corpus.CorpusName,
             CorpusVersion: corpus.Version,
+            Provenance: corpus.Provenance,
             DriverName: this.driver.Name,
             Tier: this.driver.Tier,
             EvaluatedAtIso: options.EvaluatedAtIso ?? new Date().toISOString(),

@@ -1,6 +1,10 @@
 /**
  * Unit tests verifying Wave 0.1 Canon Full-Run Schema CodeGen outputs, Zod schemas,
  * strongly-typed JSONType contracts, and entity metadata declarations.
+ *
+ * Database-level constraint, unique-index, backfill-parity, and round-trip proofs live in the
+ * deterministic integration test suite (`packages/TestingFramework/integration-test-suite`),
+ * which runs against both SQL Server and PostgreSQL in CI.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -105,12 +109,44 @@ describe('Wave 0.1 Canon Full-Run Schema CodeGen & Metadata', () => {
       'Draft Skill',
       'Create Graph Edge',
       'Create Canon Concept',
+      'Revise Concept',
+      'Deprecate Concept',
+      'Add Synonym',
+      'Update Concept Profile',
       'Promote Workflow',
       'Evolve Workflow',
       'Resolve Graph Contradiction',
       'Prompt Revision',
     ] as const)('accepts AIAgentLearningCycleProposal ProposalType %s', (proposalType) => {
       expect(MJAIAgentLearningCycleProposalSchema.shape.ProposalType.safeParse(proposalType).success).toBe(true);
+    });
+
+    it.each([
+      'Contradiction Resolution',
+      'Failed Run Cluster',
+      'Distant Note Pair',
+      'Graph Bridge Walk',
+      'Successful Trajectory',
+      'Cross User Pattern',
+      'Workflow Telemetry',
+      'Graph Overlay Conflict',
+      'Harness Refiner Probe',
+      'Taxonomy Import',
+      'Document Extraction',
+      'DBAutoDoc',
+      'Usage Retrospective',
+      'Resolution By Meaning',
+      'Contradiction Sweep',
+    ] as const)('accepts AIAgentLearningCycleProposal SamplerStrategy %s', (strategy) => {
+      expect(MJAIAgentLearningCycleProposalSchema.shape.SamplerStrategy.safeParse(strategy).success).toBe(true);
+    });
+
+    it('allows nullable LearningCycleID on AIAgentLearningCycleProposal and uses Approved Canon trust tier (D12, D27)', () => {
+      expect(MJAIAgentLearningCycleProposalSchema.shape.LearningCycleID.safeParse(null).success).toBe(true);
+      expect(MJAIAgentLearningCycleProposalSchema.shape.SourceTrustCeiling.safeParse('Approved Canon').success).toBe(true);
+      expect(MJAIAgentLearningCycleProposalSchema.shape.SourceTrustCeiling.safeParse('Canonical').success).toBe(false);
+      expect(MJAIAgentLearningCycleProposalSourceSchema.shape.TrustTierAtSnapshot.safeParse('Approved Canon').success).toBe(true);
+      expect(MJAIAgentLearningCycleProposalSourceSchema.shape.TrustTierAtSnapshot.safeParse('Canonical').success).toBe(false);
     });
 
     it.each([

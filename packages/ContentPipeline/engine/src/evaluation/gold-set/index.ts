@@ -7,3 +7,5 @@
 export * from './GoldSetTypes.js';
 export * from './EquivalenceResolver.js';
 export * from './GoldSetScorer.js';
+export * from './RealPipelineExtractionRunner.js';
+export * from './RealDocsGoldCorpus.js';

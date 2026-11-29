@@ -18,10 +18,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycles&Name=CycleType"
-          },
-          "sync": {
-            "lastModified": "2026-11-28T23:17:39.241Z",
-            "checksum": "7eed61d7e6b053a30e312c82208b59beeffaa35465e6bbaf1ce6e42980f9884d"
           }
         },
         {
@@ -31,10 +27,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycles&Name=Agent"
-          },
-          "sync": {
-            "lastModified": "2026-11-28T23:17:39.245Z",
-            "checksum": "687c5d5cddb289a19771ed8721c6d226abed403abe2d7bf8d0bc884685394fbc"
           }
         }
       ]
@@ -60,10 +52,6 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals&Name=Title"
-          },
-          "sync": {
-            "lastModified": "2026-11-28T23:17:39.253Z",
-            "checksum": "7eed61d7e6b053a30e312c82208b59beeffaa35465e6bbaf1ce6e42980f9884d"
           }
         }
       ]

@@ -30,10 +30,14 @@ const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
  * Every other business column — including any newly added schema column — is governed by default.
  */
 export const CONCEPT_UNGOVERNED_EXCLUSIONS = ['Status'] as const;
+const CONCEPT_UNGOVERNED_EXCLUSIONS_LOWER: ReadonlySet<string> = new Set(
+    CONCEPT_UNGOVERNED_EXCLUSIONS.map((name) => name.toLowerCase()),
+);
 
 /**
  * Returns `true` when `fieldName` is a governed business column on `MJ: Graph Concepts`.
- * Only `Status` and `__mj*` system audit columns are exempt; every other column is governed.
+ * Only columns in {@link CONCEPT_UNGOVERNED_EXCLUSIONS} and `__mj*` system audit columns are exempt;
+ * every other column is governed.
  */
 export function IsGovernedConceptFieldName(fieldName: string): boolean {
     const trimmed = fieldName.trim();
@@ -41,7 +45,7 @@ export function IsGovernedConceptFieldName(fieldName: string): boolean {
         return false;
     }
     const lower = trimmed.toLowerCase();
-    return lower !== 'status' && !lower.startsWith('__mj');
+    return !CONCEPT_UNGOVERNED_EXCLUSIONS_LOWER.has(lower) && !lower.startsWith('__mj');
 }
 
 /**
@@ -129,9 +133,12 @@ function isEditableUnapprovedStatus(status: unknown): status is 'Draft' | 'Propo
  * authorize:
  * - binding `'Status'` or `'ID'` via a `'Use'` transaction variable (applied after `ValidateAsync` runs);
  * - creating a concept whose `Status` does not start `Draft` or `Proposed` (null/undefined uses the
- *   database column default `'Draft'`, so those stay ungated; `'Approved'` and `'Deprecated'` require it);
- * - changing `Status` into or out of `'Approved'` or `'Deprecated'` (only `Draft <-> Proposed` stays ungated);
- * - editing any governed field on a concept whose status is `'Approved'` or `'Deprecated'`.
+ *   database column default `'Draft'`, so those stay ungated; `'Provisional'`, `'Approved'`, and
+ *   `'Deprecated'` require it);
+ * - changing `Status` into or out of `'Provisional'`, `'Approved'`, or `'Deprecated'` (only
+ *   `Draft <-> Proposed` stays ungated);
+ * - editing any governed field on a concept whose status is `'Provisional'`, `'Approved'`, or
+ *   `'Deprecated'`.
  *
  * Fails closed when `IsSaved` is `true` and `PreviousStatus` is unknown.
  */

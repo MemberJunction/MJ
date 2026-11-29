@@ -27,4 +27,5 @@ export * from './VectorRouting.js';
 export * from './ContentUploadIngestor.js';
 export * from './GraphEvidenceRetractor.js';
 export * from './ArtifactGraphIndexer.js';
+export * from './evaluation/gold-set/index.js';
 

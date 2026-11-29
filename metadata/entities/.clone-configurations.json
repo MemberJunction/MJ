@@ -689,7 +689,7 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Context Items"
     },
     "sync": {
-      "lastModified": "2026-11-28T18:00:11.112Z",
+      "lastModified": "2026-11-29T01:56:14.621Z",
       "checksum": "e31451006b4c204136182c6bf5fb37aca5526e995c615e7ad8ec4aa027f18115"
     }
   },
@@ -711,7 +711,7 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals"
     },
     "sync": {
-      "lastModified": "2026-11-28T18:00:11.153Z",
+      "lastModified": "2026-11-29T01:56:14.634Z",
       "checksum": "4d1b2d2a8d559264838c2b412f3a60455d1d2484ff63f6da38515109dd266096"
     }
   },
@@ -733,7 +733,7 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposal Sources"
     },
     "sync": {
-      "lastModified": "2026-11-28T18:00:11.188Z",
+      "lastModified": "2026-11-29T01:56:14.643Z",
       "checksum": "7dec24963e1808a4834191a56036b311519ff29abb740920ab2d52b8b70d0d42"
     }
   },
@@ -755,7 +755,7 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Note Sources"
     },
     "sync": {
-      "lastModified": "2026-11-28T18:00:11.211Z",
+      "lastModified": "2026-11-29T01:56:14.653Z",
       "checksum": "1d07d32387afb4541c9affde74c882b3c4cad9436374e9ecefea54f412aec4de"
     }
   },

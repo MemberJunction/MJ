@@ -3,6 +3,7 @@ import { BaseAction } from '@memberjunction/actions';
 import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    CanUserReadEntity,
     GraphEngine,
     IsGraphConceptStatusVisible,
     type ConceptMatch,
@@ -41,8 +42,8 @@ export interface GetGraphContextActionResult extends ActionResultSimple {
     PromptText?: string;
     NodeCount?: number;
     EdgeCount?: number;
-    /** How the question and concept seeds resolved: `Matched`, `Ambiguous` or `NoMatch`. */
-    Resolution?: 'Matched' | 'Ambiguous' | 'NoMatch';
+    /** How the question and concept seeds resolved: `Matched`, `Ambiguous`, `NoMatch`, or `NoAccess`. */
+    Resolution?: 'Matched' | 'Ambiguous' | 'NoMatch' | 'NoAccess';
     /** The concepts the question (or a concept seed) fits about equally well, when ambiguous. */
     Candidates?: ConceptMatch[];
 }
@@ -55,10 +56,13 @@ interface ResolvedSeeds {
 
 type GapAlertResolution = 'NO_MATCH' | 'AMBIGUOUS_CONCEPT';
 
+/**
+ * Permission-safe candidate reference stored in `MJ: Audit Logs`.
+ * Intentionally carries ONLY `RecordID` and `Score` — never concept names or descriptions —
+ * so readers of audit logs cannot read graph text outside the graph's access rules.
+ */
 interface GraphGapAlertCandidate {
-    Name: string;
     RecordID: string;
-    Description: string | null;
     Score: number;
 }
 
@@ -80,6 +84,7 @@ interface GraphGapAlertDetails {
  * - `AMBIGUOUS_CONCEPT`: the text fits several concepts about equally well. The context covers all of
  *   them and `Candidates` lists them, so the agent can ask which one is meant instead of guessing.
  * - `NO_MATCH`: nothing the caller may see matched. This is an answer, not an error.
+ * - `ACCESS_DENIED`: the caller does not have permission to read the requested graph; never logged as a gap.
  */
 @RegisterClass(BaseAction, 'Get Graph Context')
 export class GetGraphContextAction extends BaseAction {
@@ -90,7 +95,9 @@ export class GetGraphContextAction extends BaseAction {
     private static readonly MAX_NODES_CAP = 200;
     private static readonly QUESTION_SEEDS = 5;
     private static readonly SEED_TEXT_MATCHES = 3;
-    private static readonly MAX_AUDIT_DESCRIPTION_LENGTH = 1000; // Caps summary length in AuditLog.Description while full question lives in Details JSON
+    private static readonly MAX_AUDIT_DESCRIPTION_LENGTH = 1000; // Caps summary length in AuditLog.Description
+    private static readonly MAX_AUDIT_QUESTION_LENGTH = 500; // Caps stored caller question text written as System user so untrusted input cannot bloat AuditLog.Details
+    private static readonly GAP_ALERT_WRITE_TIMEOUT_MS = 2000; // Bounds inline wait for gap-alert audit writes so slow inserts never stall action responses
 
     protected async InternalRunAction(params: RunActionParams): Promise<GetGraphContextActionResult> {
         try {
@@ -113,6 +120,27 @@ export class GetGraphContextAction extends BaseAction {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'Either Question or Seeds must be provided to Get Graph Context.' };
             }
 
+            if (!(await this.canCallerSeeGraph(graph, params.ContextUser, params.Provider))) {
+                const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
+                SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
+                SetGraphActionOutput(params, 'PromptText', '');
+                SetGraphActionOutput(params, 'NodeCount', 0);
+                SetGraphActionOutput(params, 'EdgeCount', 0);
+                SetGraphActionOutput(params, 'Resolution', 'NoAccess');
+                SetGraphActionOutput(params, 'Candidates', []);
+                return {
+                    Success: true,
+                    ResultCode: 'ACCESS_DENIED',
+                    Resolution: 'NoAccess',
+                    Subgraph: emptySubgraph,
+                    PromptText: '',
+                    NodeCount: 0,
+                    EdgeCount: 0,
+                    Candidates: [],
+                    Message: `Caller does not have access to graph '${graph.Name}'.`,
+                };
+            }
+
             const options = this.buildTraversalOptions(params);
             const conceptSearch: FindConceptsOptions = { GraphNames: [graph.Name], IncludeProposed: options.IncludeProposed === true, provider: params.Provider };
             const resolved = await this.resolveSeeds(graph.ID, question, rawSeeds, conceptSearch, params);
@@ -121,7 +149,7 @@ export class GetGraphContextAction extends BaseAction {
                     ? await GraphEngine.Instance.Subgraph(graph.Name, resolved.Seeds, options, params.ContextUser, params.Provider)
                     : { Nodes: [], Edges: [] };
             const result = this.buildResult(params, graph.Name, question, subgraph, resolved);
-            await this.logGapAlertIfNeeded(result, graph, question, params.ContextUser, params.Provider);
+            await this.logGapAlertBounded(result, graph, question, params.ContextUser, params.Provider);
             return result;
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
@@ -252,6 +280,76 @@ export class GetGraphContextAction extends BaseAction {
     }
 
     /**
+     * Checks whether `contextUser` has permission to read the requested graph row so a permission
+     * denial resolves to `NoAccess` / `ACCESS_DENIED` rather than being miscounted as a `NO_MATCH` gap.
+     */
+    private async canCallerSeeGraph(
+        graph: MJGraphEntity,
+        contextUser: UserInfo,
+        actionProvider: IMetadataProvider | undefined,
+    ): Promise<boolean> {
+        const provider = actionProvider ?? Metadata.Provider;
+        const graphsEntity = provider?.EntityByName?.('MJ: Graphs');
+        if (!graphsEntity) {
+            return true;
+        }
+        if (!CanUserReadEntity(graphsEntity, contextUser)) {
+            return false;
+        }
+        if (typeof GraphEngine.Instance.FilterNodesForUser === 'function' && 'RunViews' in provider && typeof provider.RunViews === 'function') {
+            const visible = await GraphEngine.Instance.FilterNodesForUser(
+                [{ EntityName: 'MJ: Graphs', RecordID: graph.ID }],
+                contextUser,
+                undefined,
+                { Provider: provider },
+            );
+            return visible.size > 0;
+        }
+        return true;
+    }
+
+    /**
+     * Runs {@link logGapAlertIfNeeded} with a bounded inline wait so a slow audit-log insert
+     * cannot stall the action response while normal/fast inserts still complete deterministically.
+     */
+    private async logGapAlertBounded(
+        result: GetGraphContextActionResult,
+        graph: MJGraphEntity,
+        question: string | undefined,
+        contextUser: UserInfo,
+        actionProvider: IMetadataProvider | undefined,
+    ): Promise<void> {
+        if (result.ResultCode !== 'NO_MATCH' && result.ResultCode !== 'AMBIGUOUS_CONCEPT') {
+            return;
+        }
+        const writePromise = this.logGapAlertIfNeeded(result, graph, question, contextUser, actionProvider).catch((error) => {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogWarning(`GetGraphContextAction gap alert failed: ${msg}`);
+        });
+
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+                LogWarning(
+                    `GetGraphContextAction gap alert exceeded ${GetGraphContextAction.GAP_ALERT_WRITE_TIMEOUT_MS}ms; detaching audit write so response is not delayed.`,
+                );
+                resolve();
+            }, GetGraphContextAction.GAP_ALERT_WRITE_TIMEOUT_MS);
+            if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+                timer.unref();
+            }
+        });
+
+        try {
+            await Promise.race([writePromise, timeoutPromise]);
+        } finally {
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+        }
+    }
+
+    /**
      * Emits a fault-isolated `MJ: Audit Logs` gap alert when `Get Graph Context` returns `NO_MATCH`
      * or `AMBIGUOUS_CONCEPT`. Failures in metadata lookup or persistence log a warning and never
      * fail or alter the action result.
@@ -291,14 +389,15 @@ export class GetGraphContextAction extends BaseAction {
             }
 
             const candidates = result.Candidates ?? [];
+            const cappedQuestion = this.capAuditQuestion(question);
             auditLog.NewRecord();
             auditLog.UserID = contextUser.ID;
             auditLog.AuditLogTypeID = auditType.ID;
             auditLog.Status = 'Success';
             auditLog.EntityID = provider.EntityByName('MJ: Graphs')?.ID ?? null;
             auditLog.RecordID = graph.ID;
-            auditLog.Description = this.buildGapAlertDescription(gapResolution, graph.Name, question, candidates.length);
-            auditLog.Details = JSON.stringify(this.buildGapAlertDetails(graph.Name, question, gapResolution, candidates, contextUser.ID));
+            auditLog.Description = this.buildGapAlertDescription(gapResolution, graph.Name, cappedQuestion, candidates.length);
+            auditLog.Details = JSON.stringify(this.buildGapAlertDetails(graph.Name, cappedQuestion, gapResolution, candidates, contextUser.ID));
 
             const saved = await auditLog.Save();
             if (!saved) {
@@ -312,18 +411,27 @@ export class GetGraphContextAction extends BaseAction {
         }
     }
 
+    private capAuditQuestion(question: string | undefined): string | null {
+        if (!question) {
+            return null;
+        }
+        return question.length > GetGraphContextAction.MAX_AUDIT_QUESTION_LENGTH
+            ? question.slice(0, GetGraphContextAction.MAX_AUDIT_QUESTION_LENGTH)
+            : question;
+    }
+
     private buildGapAlertDetails(
         graphName: string,
-        question: string | undefined,
+        question: string | null,
         resolution: GapAlertResolution,
         candidates: readonly ConceptMatch[],
         userId: string,
     ): GraphGapAlertDetails {
         return {
             graphName,
-            question: question ?? null,
+            question,
             resolution,
-            candidates: DescribeConceptCandidates(candidates),
+            candidates: candidates.map((c) => ({ RecordID: c.Node.RecordID, Score: c.Score })),
             userId,
         };
     }
@@ -331,7 +439,7 @@ export class GetGraphContextAction extends BaseAction {
     private buildGapAlertDescription(
         resolution: GapAlertResolution,
         graphName: string,
-        question: string | undefined,
+        question: string | null,
         candidateCount: number,
     ): string {
         const subject = question ? `question "${question}"` : 'explicit seeds';

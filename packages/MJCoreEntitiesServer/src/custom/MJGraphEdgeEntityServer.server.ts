@@ -264,20 +264,21 @@ export interface GraphEdgeApprovalVerdict {
 /**
  * True when saving these values is an approval decision that `Graph: Approve Edges` must authorize:
  * - creating an edge that does not start out `Proposed` or `Rejected`, whatever its `Origin`. A null `Status` counts:
- *   `spCreateGraphEdge` stores the column default, `Approved`;
- * - changing `Status` to `Approved` or `Rejected`, or away from `Approved` or `Rejected` (a review decision, or undoing one);
- * - changing what an `Approved` edge connects (`IdentityChanged`) or says (`ContentChanged`).
+ *   `spCreateGraphEdge` stores the column default, `Approved` (and `Provisional` is also governed);
+ * - changing `Status` to `Approved`, `Provisional`, or `Rejected`, or away from `Approved`, `Provisional`, or `Rejected` (a review decision, or undoing one);
+ * - changing what an `Approved` or `Provisional` edge connects (`IdentityChanged`) or says (`ContentChanged`).
  */
 export function GraphEdgeSaveNeedsApproval(input: GraphEdgeApprovalInput): boolean {
     if (!input.IsSaved) {
         return input.NextStatus !== 'Proposed' && input.NextStatus !== 'Rejected';
     }
     const statusChanged = input.PreviousStatus !== input.NextStatus;
-    const reviewed = input.PreviousStatus === 'Approved' || input.PreviousStatus === 'Rejected';
-    if (statusChanged && (input.NextStatus === 'Approved' || input.NextStatus === 'Rejected' || reviewed)) {
+    const isGovernedStatus = (status: MJGraphEdgeEntity['Status'] | null | undefined): boolean =>
+        status === 'Approved' || status === 'Provisional' || status === 'Rejected';
+    if (statusChanged && (isGovernedStatus(input.NextStatus) || isGovernedStatus(input.PreviousStatus))) {
         return true;
     }
-    return input.NextStatus === 'Approved' && (input.IdentityChanged || input.ContentChanged);
+    return (input.NextStatus === 'Approved' || input.NextStatus === 'Provisional') && (input.IdentityChanged || input.ContentChanged);
 }
 
 /**
@@ -352,14 +353,15 @@ export function GraphEdgeDeleteRefusal(
     authorizations: AuthorizationInfo[] | undefined,
     pipelineRetraction?: { InScope: boolean; Origin: MJGraphEdgeEntity['Origin'] | null | undefined },
 ): string | null {
-    if (storedStatus !== 'Approved') {
+    if (storedStatus !== 'Approved' && storedStatus !== 'Provisional') {
         return null;
     }
     if (pipelineRetraction?.InScope && pipelineRetraction.Origin === 'Inferred') {
         return null;
     }
     const denial = ApproveEdgesDenialReason(user, authorizations);
-    return denial ? `Deleting an approved graph edge is a review decision and ${denial}.` : null;
+    const label = storedStatus === 'Provisional' ? 'provisional' : 'approved';
+    return denial ? `Deleting a${storedStatus === 'Provisional' ? '' : 'n'} ${label} graph edge is a review decision and ${denial}.` : null;
 }
 
 /** `Attributes` keys the server writes when an edge is approved or rejected; a caller never sets them. */
@@ -698,7 +700,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
 
     private previousStatus(): MJGraphEdgeEntity['Status'] | null {
         const oldValue: unknown = this.GetFieldByName('Status')?.OldValue;
-        return oldValue === 'Approved' || oldValue === 'Proposed' || oldValue === 'Rejected' ? oldValue : null;
+        return oldValue === 'Approved' || oldValue === 'Provisional' || oldValue === 'Proposed' || oldValue === 'Rejected' ? oldValue : null;
     }
 
     private stampReview(userId: string): void {

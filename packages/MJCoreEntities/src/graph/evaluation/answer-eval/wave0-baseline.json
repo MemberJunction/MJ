@@ -3,6 +3,12 @@
   "ScorerVersion": "1.0.0",
   "CorpusName": "Canon-Wave0-AnswerEval-24",
   "CorpusVersion": "1.0.0",
+  "Provenance": {
+    "DraftedByModel": "claude-opus-4-6 (deterministic fixture responses; zero live LLM invocations)",
+    "SponsorSpotCheckStatus": "Pending",
+    "CorpusKind": "synthetic-fixture-unit-test",
+    "Notes": "Deterministic CI tier fixture set verifying rubric scoring, ambiguity handling, and Canon-ON vs Canon-OFF lift mechanics offline. Real end-to-end live-model answer lift is measured by the opt-in LiveModelWeeklyAnswerDriver tier."
+  },
   "DriverName": "Wave0-DeterministicFixtureDriver",
   "Tier": "deterministic-fixture",
   "Options": {

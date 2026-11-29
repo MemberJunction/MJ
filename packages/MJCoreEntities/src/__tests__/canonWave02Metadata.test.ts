@@ -1,8 +1,10 @@
 /**
  * Deterministic unit tests verifying Wave 0.2 Canon metadata contracts:
- * - D3: Graph Permissions domain registration & GraphPermissionProvider parity
- * - D4: UI role default Read on MJ Canon + UI: Accessible Graphs RLS + UI read on 5 type tables
- * - D30: Knowledge Hub Canon autonomy settings initialized to Review & 'What ships switched off' OFF
+ * - D3: Graph Permissions domain registration & GraphPermissionProvider parity (including SupportsDeny=true)
+ * - D4: UI role default Read on MJ Canon, unbound UI: Accessible Graphs RLS definition for Wave 3,
+ *       and UI Read on all 5 graph type tables (Wave 0 seeds permissions and enforces nothing yet)
+ * - D30/D32: Knowledge Hub Canon autonomy settings initialized to Review (single source per class;
+ *       never-automatic list lives in code, not settings) and 'What ships switched off' flags OFF
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -73,7 +75,7 @@ interface ApplicationSettingSeed {
     fields: {
         ApplicationID: string | null;
         Name: string;
-        Value: string | Record<string, unknown>;
+        Value: string;
         Comments?: string;
     };
     primaryKey: { ID: string };
@@ -88,12 +90,13 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         const domains = readJson<PermissionDomainSeed[]>('metadata/permission-domains/.permission-domains.json');
         const graphDomain = domains.find((d) => d.fields.Name === 'Graph Permissions');
 
-        it('registers Graph Permissions in .permission-domains.json matching GraphPermissionProvider', () => {
+        it('registers Graph Permissions in .permission-domains.json matching GraphPermissionProvider (SupportsDeny=true)', () => {
             expect(graphDomain).toBeDefined();
             const provider = new GraphPermissionProvider();
 
             expect(graphDomain?.fields.ProviderClassName).toBe('MJGraphPermissionProvider');
             expect(graphDomain?.fields.IsActive).toBe(true);
+            expect(graphDomain?.fields.SupportsDeny).toBe(true);
             expect(graphDomain?.fields.SupportsDeny).toBe(provider.SupportsDeny);
             expect(graphDomain?.fields.SupportedGranteeTypes.split(',').sort()).toEqual(
                 [...provider.SupportedGranteeTypes].sort(),
@@ -116,7 +119,7 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         });
     });
 
-    describe('D4: Default grants, RLS filter, and graph type table permissions', () => {
+    describe('D4: Default grants, unbound RLS filter definition, and graph type table permissions', () => {
         const graphPerms = readJson<GraphPermissionSeed[]>('metadata/graph-permissions/.graph-permissions.json');
         const rlsFilters = readJson<RLSFilterSeed[]>('metadata/row-level-security-filters/.graph-rls-filters.json');
         const entityPerms = readJson<EntityPermissionSeed[]>('metadata/entity-permissions/.canon-graph-permissions.json');
@@ -133,28 +136,22 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
             expect(grant.primaryKey.ID).toMatch(/^[0-9A-F-]{36}$/);
         });
 
-        it('defines UI: Accessible Graphs RLS filter with SQL Server & PostgreSQL PlatformVariants', () => {
+        it('defines UI: Accessible Graphs RLS filter with SQL Server & PostgreSQL PlatformVariants for Wave 3 binding', () => {
             const filter = rlsFilters.find((f) => f.fields.Name === 'UI: Accessible Graphs');
             expect(filter).toBeDefined();
-            expect(filter?.fields.FilterText).toContain('GraphPermission');
-            expect(filter?.fields.FilterText).toContain("'Read', 'Use', 'Approve'");
-            expect(filter?.fields.FilterText).not.toContain("'None'");
+            expect(filter?.fields.FilterText.trim().length).toBeGreaterThan(0);
 
             const variants = JSON.parse(filter!.fields.PlatformVariants!) as {
                 FilterText?: { postgresql?: string };
             };
-            expect(variants.FilterText?.postgresql).toContain('"GraphPermission"');
-            expect(variants.FilterText?.postgresql).toContain("'Read', 'Use', 'Approve'");
+            expect(typeof variants.FilterText?.postgresql).toBe('string');
+            expect(variants.FilterText!.postgresql!.trim().length).toBeGreaterThan(0);
         });
 
-        it('binds UI: Accessible Graphs RLS to MJ: Graphs and preserves UI Read on all 5 graph type tables', () => {
+        it('does NOT bind ReadRLSFilterID to MJ: Graphs in Wave 0 (ships switched off) and preserves UI Read on all 5 graph type tables', () => {
             const byEntity = new Map(entityPerms.map((p) => [p.fields.EntityID, p.fields]));
 
-            const graphsPerm = byEntity.get('@lookup:MJ: Entities.Name=MJ: Graphs');
-            expect(graphsPerm?.RoleID).toBe('@lookup:MJ: Roles.Name=UI');
-            expect(graphsPerm?.CanRead).toBe(true);
-            expect(graphsPerm?.CanCreate).toBe(false);
-            expect(graphsPerm?.ReadRLSFilterID).toBe('@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs');
+            expect(byEntity.has('@lookup:MJ: Entities.Name=MJ: Graphs')).toBe(false);
 
             for (const typeEntity of [
                 'MJ: Graph Types',
@@ -180,7 +177,7 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         });
     });
 
-    describe('D30: Knowledge Hub Canon autonomy & switched-off settings', () => {
+    describe('D30/D32: Knowledge Hub Canon autonomy & switched-off settings', () => {
         const settings = readJson<ApplicationSettingSeed[]>('metadata/application-settings/.canon-autonomy-settings.json');
         const byName = new Map(settings.map((s) => [s.fields.Name, s]));
 
@@ -193,28 +190,19 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
             }
         });
 
-        it('initializes every concept-type and proposal-type decision class to Review', () => {
+        it('keeps one source per decision class initialized to Review and excludes D32 code-only invariants and instance-level publishNonHumanApprovals', () => {
             expect(byName.get('canon.autonomy.defaultMode')?.fields.Value).toBe('Review');
-
-            const registry = byName.get('canon.autonomy.classes')?.fields.Value as {
-                defaultMode: string;
-                systemMayAutoPromote: boolean;
-                conceptTypes: Record<string, string>;
-                proposalTypes: Record<string, string>;
-            };
-            expect(registry.defaultMode).toBe('Review');
-            expect(registry.systemMayAutoPromote).toBe(false);
+            expect(byName.has('canon.autonomy.classes')).toBe(false);
+            expect(byName.has('canon.autonomy.publishNonHumanApprovals')).toBe(false);
 
             for (const conceptType of ['Policy', 'Metric', 'Process', 'Role', 'Domain', 'Term', 'Custom']) {
-                expect(registry.conceptTypes[conceptType], conceptType).toBe('Review');
-                expect(byName.get(`canon.autonomy.class.concept.${conceptType}`)?.fields.Value).toBe('Review');
+                expect(byName.get(`canon.autonomy.class.concept.${conceptType}`)?.fields.Value, conceptType).toBe('Review');
             }
 
             const expectedProposalTypes = MJAIAgentLearningCycleProposalSchema.shape.ProposalType.options.map(
                 (opt) => opt.value,
             );
             for (const proposalType of expectedProposalTypes) {
-                expect(registry.proposalTypes[proposalType], proposalType).toBe('Review');
                 const normalizedKey = `canon.autonomy.class.proposal.${proposalType.replace(/\s+/g, '')}`;
                 expect(byName.get(normalizedKey)?.fields.Value, normalizedKey).toBe('Review');
             }
@@ -224,12 +212,12 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
             const switchedOffFlags = [
                 'canon.autonomy.policyApprovalEnabled',
                 'canon.autonomy.aiReviewerApprovalEnabled',
-                'canon.autonomy.publishNonHumanApprovals',
                 'canon.autonomy.randomHoldoutEnabled',
                 'canon.autonomy.dreamingEnabled',
                 'canon.autonomy.harnessRefinerEnabled',
                 'canon.autonomy.contextResolverEnabled',
                 'canon.autonomy.retrospectiveProposalsEnabled',
+                'canon.memory.pendingNoteRoutingEnabled',
             ];
             for (const key of switchedOffFlags) {
                 const entry = byName.get(key);

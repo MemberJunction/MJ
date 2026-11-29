@@ -16,10 +16,7 @@ export class MJGraphFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'graphDetails', sectionName: 'Graph Details', isExpanded: true },
-            { sectionKey: 'executionSettings', sectionName: 'Execution Settings', isExpanded: true },
-            { sectionKey: 'governanceAndPolicies', sectionName: 'Governance and Policies', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJGraphConcepts', sectionName: 'Graph Concepts', isExpanded: false },
             { sectionKey: 'mJGraphEdges', sectionName: 'Graph Edges', isExpanded: false },
             { sectionKey: 'mJGraphEdgeProviders', sectionName: 'Graph Edge Providers', isExpanded: false },

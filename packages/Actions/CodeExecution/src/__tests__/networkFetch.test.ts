@@ -173,5 +173,81 @@ describe('Sandbox Network Fetch Guard (SSRF & Host Allowlist/Denylist)', () => {
             expect(secondHeaders.get('authorization')).toBeNull();
             expect(secondHeaders.get('accept')).toBe('application/json');
         });
+
+        it('rejects requests when RequireAllowlist is true and AllowedNetworkHosts is missing or empty', async () => {
+            const fetchSpy = vi.fn<typeof globalThis.fetch>();
+            await expect(
+                ExecuteSandboxFetch('https://api.example.com/resource', undefined, {
+                    TimeoutMs: 5000,
+                    RequireAllowlist: true,
+                    AllowedNetworkHosts: [],
+                    FetchImpl: fetchSpy,
+                    AssertPublicUrlImpl: allowPublicDns
+                })
+            ).rejects.toThrow(/non-empty allowedNetworkHosts/);
+            expect(fetchSpy).not.toHaveBeenCalled();
+        });
+
+        it('rejects response bodies exceeding MaxResponseBytes', async () => {
+            const fetchSpy = vi.fn<typeof globalThis.fetch>(async () =>
+                new Response('x'.repeat(2048), {
+                    status: 200,
+                    statusText: 'OK',
+                    headers: { 'content-type': 'text/plain' }
+                })
+            );
+
+            await expect(
+                ExecuteSandboxFetch('https://api.example.com/huge', undefined, {
+                    TimeoutMs: 5000,
+                    MaxResponseBytes: 512,
+                    FetchImpl: fetchSpy,
+                    AssertPublicUrlImpl: allowPublicDns
+                })
+            ).rejects.toThrow(/exceeds maximum allowed size/);
+        });
+
+        it('downgrades POST/PUT to GET and drops body + content headers on cross-origin 301-303 redirects', async () => {
+            const fetchSpy = vi
+                .fn<typeof globalThis.fetch>()
+                .mockResolvedValueOnce(
+                    new Response(null, {
+                        status: 302,
+                        headers: { location: 'https://other.example.net/landing' }
+                    })
+                )
+                .mockResolvedValueOnce(
+                    new Response('ok', {
+                        status: 200,
+                        statusText: 'OK'
+                    })
+                );
+
+            const res = await ExecuteSandboxFetch(
+                'https://api.example.com/submit',
+                {
+                    method: 'POST',
+                    headers: {
+                        Authorization: 'Bearer top-secret',
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ secret: 'value' })
+                },
+                {
+                    TimeoutMs: 5000,
+                    FetchImpl: fetchSpy,
+                    AssertPublicUrlImpl: allowPublicDns
+                }
+            );
+
+            expect(res.Ok).toBe(true);
+            expect(fetchSpy).toHaveBeenCalledTimes(2);
+            const secondCallInit = fetchSpy.mock.calls[1][1] as RequestInit;
+            expect(secondCallInit.method).toBe('GET');
+            expect(secondCallInit.body).toBeUndefined();
+            const secondHeaders = new Headers(secondCallInit.headers);
+            expect(secondHeaders.get('authorization')).toBeNull();
+            expect(secondHeaders.get('content-type')).toBeNull();
+        });
     });
 });

@@ -39,6 +39,8 @@ const storedStateRef: {
     } | null;
 } = { current: null };
 
+const lastAuthorRef: { current: string | null } = { current: null };
+
 vi.mock('@memberjunction/actions-base', () => {
     class MockActionEntityExtended {
         public ID = 'act-1';
@@ -54,7 +56,7 @@ vi.mock('@memberjunction/actions-base', () => {
         public CodeApprovedAt: Date | null = null;
         public CodeApprovedByUserID: string | null = null;
         public ContextCurrentUser: UserInfo | null = null;
-        public EntityInfo = { Name: 'MJ: Actions' };
+        public EntityInfo = { ID: 'ent-actions', Name: 'MJ: Actions' };
         public PrimaryKey = { ToWhereClause: () => `ID='act-1'` };
         public ProviderToUse = {
             BeginTransaction: vi.fn().mockResolvedValue(true),
@@ -62,15 +64,24 @@ vi.mock('@memberjunction/actions-base', () => {
             RollbackTransaction: vi.fn().mockResolvedValue(true),
         };
         public RunViewProviderToUse = {
-            RunView: vi.fn().mockImplementation(async () => ({
-                Success: true,
-                Results: storedStateRef.current ? [storedStateRef.current] : [],
-            })),
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: lastAuthorRef.current ? [{ UserID: lastAuthorRef.current }] : [],
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: storedStateRef.current ? [storedStateRef.current] : [],
+                };
+            }),
         };
 
         protected fields = new Map<string, MockFieldState>([
             ['Code', { Name: 'Code', Dirty: false }],
             ['UserPrompt', { Name: 'UserPrompt', Dirty: false }],
+            ['RuntimeActionConfiguration', { Name: 'RuntimeActionConfiguration', Dirty: false }],
             ['CodeApprovalStatus', { Name: 'CodeApprovalStatus', Dirty: false, OldValue: 'Pending' }],
         ]);
 
@@ -120,6 +131,7 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
 
     beforeEach(() => {
         storedStateRef.current = null;
+        lastAuthorRef.current = null;
         action = new MJActionEntityServer({} as never, null) as ActionTestHarness;
         action.Type = 'Generated';
         action.CodeLocked = true;
@@ -294,5 +306,40 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
         expect(action.CodeApprovalStatus).toBe('Pending');
         expect(action.CodeApprovedByUserID).toBeNull();
         expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('resets CodeApprovalStatus to Pending when RuntimeActionConfiguration changes on an Approved Runtime action', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+        action.SetFieldState('RuntimeActionConfiguration', true);
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('refuses self-approval when ContextCurrentUser matches the user who last modified the action', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        lastAuthorRef.current = 'approver-user-1';
+        action.Type = 'Runtime';
+        action.CodeApprovalStatus = 'Approved';
+
+        await expect(action.Save()).rejects.toThrow(/Self-approval is not permitted/);
+
+        // A different reviewer can approve cleanly
+        action.ContextCurrentUser = makeUser('reviewer-user-2');
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Approved');
+        expect(action.CodeApprovedByUserID).toBe('reviewer-user-2');
     });
 });

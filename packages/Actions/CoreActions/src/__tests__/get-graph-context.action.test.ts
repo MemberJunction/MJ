@@ -89,6 +89,9 @@ describe('GetGraphContextAction', () => {
         resolveSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConcepts').mockResolvedValue(matched(concept));
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
+        vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
+            new Map([['mj: graphs:g-canon', { Key: 'mj: graphs:g-canon', EntityName: 'MJ: Graphs', RecordID: 'g-canon', Label: 'MJ Canon', Icon: null, Description: null }]]),
+        );
         subgraphSpy = vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue(subgraph);
         vi.spyOn(GraphEngine.Instance, 'DescribeForPrompt').mockReturnValue('### Semantic Graph Context');
     });
@@ -368,7 +371,11 @@ describe('GetGraphContextAction', () => {
                 new AuditLogTypeInfo({ ID: noMatchTypeId, Name: GRAPH_CONTEXT_NO_MATCH_AUDIT_TYPE, Description: 'No match gap alert' }),
                 new AuditLogTypeInfo({ ID: ambiguousTypeId, Name: GRAPH_CONTEXT_AMBIGUOUS_AUDIT_TYPE, Description: 'Ambiguous concept gap alert' }),
             ];
-            const graphsEntity = new EntityInfo({ ID: graphsEntityId, Name: 'MJ: Graphs' });
+            const graphsEntity = new EntityInfo({
+                ID: graphsEntityId,
+                Name: 'MJ: Graphs',
+                Permissions: [{ EntityID: graphsEntityId, RoleID: 'r-1', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            });
 
             const provider = new TestAuditMetadataProvider(auditTypes, graphsEntity, async (_entityName, writer) => {
                 if (options?.getEntityError) {
@@ -501,11 +508,42 @@ describe('GetGraphContextAction', () => {
                 question: 'open',
                 resolution: 'AMBIGUOUS_CONCEPT',
                 candidates: [
-                    { Name: 'Open AR', RecordID: 'c-open-ar', Description: 'Unpaid invoices', Score: 0.9 },
-                    { Name: 'Open Orders', RecordID: 'c-open-orders', Description: null, Score: 0.9 },
+                    { RecordID: 'c-open-ar', Score: 0.9 },
+                    { RecordID: 'c-open-orders', Score: 0.9 },
                 ],
                 userId: caller.ID,
             });
+            // Finding #22: audit log must never copy concept names or descriptions outside graph access rules
+            expect(row.Details).not.toContain('Open AR');
+            expect(row.Details).not.toContain('Unpaid invoices');
+            expect(row.Details).not.toContain('Open Orders');
+        });
+
+        it('caps long caller-supplied question text stored in AuditLog.Details', async () => {
+            resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
+            const { provider, savedRows } = createAuditProvider();
+            const longQuestion = 'Q'.repeat(1200);
+
+            const result = await runWithProvider([{ Name: 'Question', Value: longQuestion }], provider);
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('NO_MATCH');
+            expect(savedRows).toHaveLength(1);
+            const details = JSON.parse(savedRows[0].Details ?? '{}') as ParsedGapAlertDetails;
+            expect(details.question?.length).toBe(500);
+        });
+
+        it('returns ACCESS_DENIED / NoAccess and emits zero gap alerts when caller cannot see the graph', async () => {
+            vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(new Map());
+            const { provider, savedRows, getEntitySpy } = createAuditProvider();
+            const result = await runWithProvider([{ Name: 'Question', Value: 'secret graph question' }], provider);
+
+            expect(result.Success).toBe(true);
+            expect(result.ResultCode).toBe('ACCESS_DENIED');
+            expect(result.Resolution).toBe('NoAccess');
+            expect(result.NodeCount).toBe(0);
+            expect(getEntitySpy).not.toHaveBeenCalled();
+            expect(savedRows).toHaveLength(0);
         });
 
         it('emits nothing to MJ: Audit Logs when the question resolves to a normal match', async () => {

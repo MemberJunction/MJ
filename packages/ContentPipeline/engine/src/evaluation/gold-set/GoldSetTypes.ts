@@ -77,10 +77,23 @@ export interface GoldDocumentFixture {
     readonly Notes?: string;
 }
 
-/** Multi-domain hand-labeled gold-set corpus. */
+/** Provenance metadata recording how gold-set labels were produced and whether the sponsor has spot-checked them. */
+export interface GoldSetProvenance {
+    /** Model or human labeler that drafted the gold labels (must be distinct from the extractor under test per Precondition 5). */
+    readonly DraftedByModel: string;
+    /** Sponsor spot-check sign-off status per Precondition 5. */
+    readonly SponsorSpotCheckStatus: 'Pending' | 'Completed';
+    /** Whether this corpus tests real repository/demo documents through the real pipeline or synthetic unit fixtures. */
+    readonly CorpusKind: 'real-pipeline-corpus' | 'synthetic-fixture-unit-test';
+    /** Optional provenance notes (e.g., source document paths or spot-check sample IDs). */
+    readonly Notes?: string;
+}
+
+/** Multi-domain gold-set corpus. */
 export interface GoldSetCorpus {
     readonly CorpusName: string;
     readonly Version: string;
+    readonly Provenance?: GoldSetProvenance;
     readonly Documents: readonly GoldDocumentFixture[];
     readonly GlobalSameAsLinks?: readonly GoldSameAsLink[];
 }
@@ -232,6 +245,7 @@ export interface GoldSetScoreReport {
     readonly ScorerVersion: string;
     readonly CorpusName: string;
     readonly CorpusVersion: string;
+    readonly Provenance?: GoldSetProvenance;
     readonly ExtractorName: string;
     readonly DocumentCount: number;
     readonly Options: ResolvedGoldSetScorerOptions;
@@ -258,6 +272,7 @@ export interface Wave0BaselineSnapshot {
     readonly ScorerVersion: string;
     readonly CorpusName: string;
     readonly CorpusVersion: string;
+    readonly Provenance?: GoldSetProvenance;
     readonly ExtractorName: string;
     readonly DocumentCount: number;
     readonly Options: ResolvedGoldSetScorerOptions;

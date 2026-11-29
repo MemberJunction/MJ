@@ -21,7 +21,7 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'runtimeLimitsExecutionSettings', sectionName: 'Runtime Limits & Execution Settings', isExpanded: true },
             { sectionKey: 'attachmentStorage', sectionName: 'Attachment Storage', isExpanded: true },
             { sectionKey: 'contextCompression', sectionName: 'Context Compression', isExpanded: true },
-            { sectionKey: 'contextMemoryManagement', sectionName: 'Context & Memory Management', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentActions', sectionName: 'AIAgent Actions', isExpanded: false },
             { sectionKey: 'mJAIAgentArtifactTypes', sectionName: 'AI Agent Artifact Types', isExpanded: false },

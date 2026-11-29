@@ -44,7 +44,9 @@ describe('RuntimeActionConfigurationSchema', () => {
         },
         limits: {
             maxMemoryMB: 256,
-            maxBridgeCalls: 50
+            maxBridgeCalls: 50,
+            networkAccess: true,
+            allowedNetworkHosts: ['api.example.com']
         },
         sandbox: {
             additionalLibraries: [{ name: 'papaparse' }, { name: 'cheerio', version: '^1.0.0' }],
@@ -153,6 +155,20 @@ describe('RuntimeActionConfigurationSchema', () => {
             expect(result.success).toBe(false);
         });
 
+        it('rejects limits.networkAccess=true when allowedNetworkHosts is missing or empty', () => {
+            const missingHosts = RuntimeActionConfigurationSchema.safeParse({
+                ...minimalInstance,
+                limits: { networkAccess: true }
+            });
+            expect(missingHosts.success).toBe(false);
+
+            const emptyHosts = RuntimeActionConfigurationSchema.safeParse({
+                ...minimalInstance,
+                limits: { networkAccess: true, allowedNetworkHosts: [] }
+            });
+            expect(emptyHosts.success).toBe(false);
+        });
+
         it('rejects permissions missing allowedActions', () => {
             const result = RuntimeActionConfigurationSchema.safeParse({
                 permissions: { allowedAgents: [], allowedEntities: [] }
@@ -252,10 +268,10 @@ describe('RuntimeActionConfigurationSchema', () => {
             expect(result.success).toBe(false);
         });
 
-        it('accepts optional limits.networkAccess boolean flag', () => {
+        it('accepts optional limits.networkAccess boolean flag when paired with allowedNetworkHosts', () => {
             const allowed = RuntimeActionConfigurationSchema.safeParse({
                 ...minimalInstance,
-                limits: { networkAccess: true, maxMemoryMB: 256 }
+                limits: { networkAccess: true, allowedNetworkHosts: ['api.example.com'], maxMemoryMB: 256 }
             });
             const denied = RuntimeActionConfigurationSchema.safeParse({
                 ...minimalInstance,

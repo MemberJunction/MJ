@@ -2,9 +2,14 @@
  * @fileoverview Deterministic Gold-Set Extraction Scorer & Wave 0 Baseline Runner (MJ 6997 / Slice 0.5).
  *
  * Computes post-synonym and transitive `Same As` resolved precision, recall, and F1 separately
- * for concepts (canonical identity + type) and directed edges (resolved source, edge type, resolved target),
- * along with per-document diagnostic diffs, domain breakdowns, baseline snapshot generation, and
- * candidate-vs-baseline comparison helpers.
+ * for concepts (canonical identity + type) and edges (resolved source, edge type, resolved target,
+ * treating undirected edge types such as `RelatedTo` symmetrically), along with per-document
+ * diagnostic diffs, domain breakdowns, baseline snapshot generation, and candidate-vs-baseline
+ * comparison helpers.
+ *
+ * Gold concepts and gold edges are resolved and counted strictly from gold labels BEFORE any
+ * candidate synonyms or candidate `Same As` links are evaluated, preventing a candidate from
+ * collapsing distinct gold concepts into one class to inflate its score.
  *
  * @module @memberjunction/content-pipeline
  */
@@ -19,7 +24,9 @@ import { DeterministicConceptSynthesizer } from '../../ManagedPromptConceptSynth
 import {
     EquivalenceResolver,
     IsSameAsEdgeType,
+    NormalizeConceptSurfaceLabel,
     NormalizeEdgeTypeLabel,
+    type BuiltEquivalenceIndex,
 } from './EquivalenceResolver.js';
 import type {
     BaselineComparisonReport,
@@ -34,6 +41,7 @@ import type {
     GoldConcept,
     GoldDocumentFixture,
     GoldEdge,
+    GoldSameAsLink,
     GoldSetCorpus,
     GoldSetDomain,
     GoldSetScoreReport,
@@ -46,10 +54,20 @@ import type {
 } from './GoldSetTypes.js';
 
 /** Semantic version of the deterministic gold-set scorer algorithm. */
-export const GOLD_SET_SCORER_VERSION = '1.0.0';
+export const GOLD_SET_SCORER_VERSION = '1.1.0';
 
 /** Precision rounding factor (4 decimal places = 10_000) for deterministic floating-point stability across runtimes. */
 const METRIC_ROUNDING_SCALE = 10_000;
+
+/**
+ * Edge types declared undirected (`IsDirected = false`) in `metadata/graph-edge-types/.graph-edge-types.json`.
+ * Scored symmetrically regardless of `RequireExactEdgeDirection` so reversed undirected edges are not double-penalized.
+ */
+const UNDIRECTED_NORMALIZED_EDGE_TYPES: ReadonlySet<string> = new Set([
+    NormalizeEdgeTypeLabel('RelatedTo'),
+    NormalizeEdgeTypeLabel('SharesConceptWith'),
+    NormalizeEdgeTypeLabel('Same As'),
+]);
 
 /** Default concept type descriptors matching seeded `MJ: Graph Concept Types` ranks for deterministic extraction. */
 const DEFAULT_CONCEPT_TYPE_DESCRIPTORS: readonly GraphConceptTypeDescriptor[] = [
@@ -136,8 +154,9 @@ export function ResolveGoldSetScorerOptions(
 }
 
 /**
- * Evaluates a candidate extraction run against a hand-labeled {@link GoldSetCorpus},
- * resolving synonyms and transitive `Same As` equivalence classes prior to set comparison.
+ * Evaluates a candidate extraction run against a {@link GoldSetCorpus},
+ * resolving gold synonyms and transitive `Same As` equivalence classes from gold labels alone
+ * prior to scoring candidate predictions.
  */
 export function ScoreGoldSetExtraction(
     corpus: GoldSetCorpus,
@@ -176,6 +195,7 @@ export function ScoreGoldSetExtraction(
         ScorerVersion: GOLD_SET_SCORER_VERSION,
         CorpusName: corpus.CorpusName,
         CorpusVersion: corpus.Version,
+        ...(corpus.Provenance ? { Provenance: corpus.Provenance } : {}),
         ExtractorName: candidate.ExtractorName,
         DocumentCount: perDocument.length,
         Options: resolvedOptions,
@@ -196,6 +216,7 @@ export function CreateWave0BaselineSnapshot(report: GoldSetScoreReport): Wave0Ba
         ScorerVersion: report.ScorerVersion,
         CorpusName: report.CorpusName,
         CorpusVersion: report.CorpusVersion,
+        ...(report.Provenance ? { Provenance: report.Provenance } : {}),
         ExtractorName: report.ExtractorName,
         DocumentCount: report.DocumentCount,
         Options: report.Options,
@@ -257,9 +278,12 @@ export function CompareAgainstBaseline(
 }
 
 /**
- * Runs MJ's Wave 0 deterministic Canon extraction pipeline (`ClusterContentIntoConceptSeeds` +
- * `DeterministicConceptSynthesizer`) offline across every document in a {@link GoldSetCorpus}
- * to produce a reproducible candidate extraction set for baseline scoring.
+ * Runs MJ's rule-based deterministic concept synthesizer (`ClusterContentIntoConceptSeeds` +
+ * `DeterministicConceptSynthesizer`) over pre-chunked document fixtures.
+ *
+ * NOTE: This helper operates on pre-supplied `fixture.Chunks` directly (skipping `Segment` and `Tag`)
+ * and is intended for deterministic synthesizer unit tests; for end-to-end extraction baselines over
+ * raw documents, run the real `Segment`, `Tag`, and `Graph` stages.
  */
 export function RunWave0DeterministicExtraction(corpus: GoldSetCorpus): CandidateExtractionSet {
     const synthesizer = new DeterministicConceptSynthesizer();
@@ -330,8 +354,6 @@ function extractSingleFixtureDeterministically(
             },
             SeedCluster: cluster,
             AuthorityTiers: DEFAULT_AUTHORITY_TIER_DESCRIPTORS,
-            ContextUser: {} as never,
-            Provider: {} as never,
             Signal: new AbortController().signal,
             ReportProgress: () => {},
         });
@@ -351,7 +373,7 @@ function extractSingleFixtureDeterministically(
                 SourceName: resolveSynthesizedRecordName(edge.SourceRecordID, targetNameByID, existingNameByID),
                 EdgeTypeName: edge.EdgeTypeName,
                 TargetName: resolveSynthesizedRecordName(edge.TargetRecordID, targetNameByID, existingNameByID),
-                Status: edge.EdgeTypeName === 'Contradicts' ? 'Proposed' : 'Proposed',
+                Status: 'Proposed',
                 Origin: edge.Origin ?? 'Inferred',
             });
         }
@@ -376,44 +398,139 @@ function resolveSynthesizedRecordName(
     return targetNameByID.get(recordID) ?? existingNameByID.get(recordID) ?? recordID;
 }
 
-function scoreSingleDocument(
-    goldDoc: GoldDocumentFixture,
-    candDoc: CandidateDocumentExtraction | undefined,
-    corpusGlobalSameAs: readonly { LeftName: string; RightName: string }[],
-    candidateGlobalSameAs: readonly { LeftName: string; RightName: string }[],
-    options: ResolvedGoldSetScorerOptions,
-): DocumentScoreReport {
-    const resolver = new EquivalenceResolver();
+interface CandidateResolutionContext {
+    readonly ResolveLabel: (rawLabel: string) => string;
+    readonly Collisions: readonly EquivalenceCollision[];
+}
 
+function buildGoldEquivalenceIndex(
+    goldDoc: GoldDocumentFixture,
+    corpusGlobalSameAs: readonly GoldSameAsLink[],
+): BuiltEquivalenceIndex {
+    const goldResolver = new EquivalenceResolver();
     for (const goldConcept of goldDoc.Concepts) {
-        resolver.AddGoldConcept(goldConcept);
+        goldResolver.AddGoldConcept(goldConcept);
     }
     for (const link of corpusGlobalSameAs) {
-        resolver.AddSameAsLink(link.LeftName, link.RightName);
+        goldResolver.AddSameAsLink(link.LeftName, link.RightName);
     }
     for (const link of goldDoc.SameAsLinks ?? []) {
-        resolver.AddSameAsLink(link.LeftName, link.RightName);
+        goldResolver.AddSameAsLink(link.LeftName, link.RightName);
     }
+    return goldResolver.BuildIndex(goldDoc.DocumentID);
+}
+
+/**
+ * Evaluates candidate synonyms and candidate `Same As` links WITHOUT mutating the gold index.
+ *
+ * If a candidate component bridges two or more distinct gold canonical keys, an
+ * {@link EquivalenceCollision} is emitted and the colliding members are NOT collapsed onto
+ * a gold concept (preventing a candidate from scoring 1.0 by asserting `Same As` across every gold concept).
+ */
+function buildCandidateResolutionContext(
+    goldIndex: BuiltEquivalenceIndex,
+    goldDoc: GoldDocumentFixture,
+    candDoc: CandidateDocumentExtraction | undefined,
+    candidateGlobalSameAs: readonly GoldSameAsLink[],
+): CandidateResolutionContext {
+    const candidateResolver = new EquivalenceResolver();
     for (const link of candidateGlobalSameAs) {
-        resolver.AddSameAsLink(link.LeftName, link.RightName);
+        candidateResolver.AddSameAsLink(link.LeftName, link.RightName);
     }
     for (const link of candDoc?.SameAsLinks ?? []) {
-        resolver.AddSameAsLink(link.LeftName, link.RightName);
+        candidateResolver.AddSameAsLink(link.LeftName, link.RightName);
     }
     for (const extConcept of candDoc?.Concepts ?? []) {
-        resolver.AddExtractedConcept(extConcept);
+        candidateResolver.AddExtractedConcept(extConcept);
     }
     for (const extEdge of candDoc?.Edges ?? []) {
-        resolver.AddEdgeIfSameAs(extEdge);
+        candidateResolver.AddEdgeIfSameAs(extEdge);
     }
 
-    const index = resolver.BuildIndex(goldDoc.DocumentID);
+    const candidateIndex = candidateResolver.BuildIndex(goldDoc.DocumentID);
+    const goldLabelByKey = new Map<string, string>();
+    for (const cls of goldIndex.Classes) {
+        if (cls.GoldCanonicalKeys.length > 0) {
+            goldLabelByKey.set(cls.CanonicalKey, cls.CanonicalLabel);
+        }
+    }
 
-    // 1. Score Concepts
+    const collisions: EquivalenceCollision[] = [...goldIndex.Collisions];
+    const memberToCanonicalKey = new Map<string, string>();
+
+    for (const candClass of candidateIndex.Classes) {
+        const touchedGoldKeys = new Set<string>();
+        for (const member of candClass.Members) {
+            const goldResolved = goldIndex.Resolve(member);
+            if (goldResolved.IsGoldKnown) {
+                touchedGoldKeys.add(goldResolved.CanonicalKey);
+            }
+        }
+
+        if (touchedGoldKeys.size > 1) {
+            const sortedGoldKeys = Array.from(touchedGoldKeys).sort((a, b) => a.localeCompare(b));
+            const collidingLabels = sortedGoldKeys.map((k) => goldLabelByKey.get(k) ?? k);
+            collisions.push({
+                DocumentID: goldDoc.DocumentID,
+                ComponentCanonicalKey: sortedGoldKeys[0],
+                CollidingGoldConcepts: collidingLabels,
+                MemberLabels: candClass.Members,
+                Message:
+                    `Candidate equivalence collision in document '${goldDoc.DocumentID}': ` +
+                    `candidate Same As / synonyms illegally bridged distinct gold concepts [${collidingLabels.join(', ')}]`,
+            });
+            // Refuse to map any colliding candidate member to a gold key
+            const collisionKey = `__collision__::${candClass.CanonicalKey}`;
+            for (const member of candClass.Members) {
+                memberToCanonicalKey.set(member, collisionKey);
+            }
+        } else if (touchedGoldKeys.size === 1) {
+            const singleGoldKey = Array.from(touchedGoldKeys)[0];
+            for (const member of candClass.Members) {
+                memberToCanonicalKey.set(member, singleGoldKey);
+            }
+        } else {
+            for (const member of candClass.Members) {
+                memberToCanonicalKey.set(member, candClass.CanonicalKey);
+            }
+        }
+    }
+
+    collisions.sort((a, b) => a.ComponentCanonicalKey.localeCompare(b.ComponentCanonicalKey));
+
+    return {
+        Collisions: collisions,
+        ResolveLabel: (rawLabel: string): string => {
+            const normalized = NormalizeConceptSurfaceLabel(rawLabel);
+            const fromCandidate = memberToCanonicalKey.get(normalized);
+            if (fromCandidate !== undefined) {
+                return fromCandidate;
+            }
+            return goldIndex.Resolve(rawLabel).CanonicalKey;
+        },
+    };
+}
+
+interface ConceptScoringResult {
+    readonly Metrics: PrecisionRecallF1;
+    readonly MatchedConceptKeys: readonly string[];
+    readonly MissedGoldConcepts: readonly GoldConcept[];
+    readonly UnmatchedPredictedConcepts: readonly ExtractedConcept[];
+    readonly TypeMismatches: readonly ConceptTypeMismatch[];
+}
+
+function scoreDocumentConcepts(
+    goldDoc: GoldDocumentFixture,
+    candDoc: CandidateDocumentExtraction | undefined,
+    goldIndex: BuiltEquivalenceIndex,
+    candidateResolution: CandidateResolutionContext,
+    options: ResolvedGoldSetScorerOptions,
+): ConceptScoringResult {
+    // 1. Resolve & count gold concepts strictly from goldIndex BEFORE candidate predictions
     const goldConceptMap = new Map<string, GoldConcept>();
     const goldTypesByCanonicalKey = new Map<string, Set<string>>();
     for (const gold of goldDoc.Concepts) {
-        const resolved = index.Resolve(gold.CanonicalName);
+        const resolved = goldIndex.Resolve(gold.CanonicalName);
         const key = buildConceptKey(resolved.CanonicalKey, gold.ConceptType, options.MatchTypeOnConcepts);
         if (!goldConceptMap.has(key)) {
             goldConceptMap.set(key, gold);
@@ -426,20 +543,33 @@ function scoreSingleDocument(
         typeSet.add(gold.ConceptType);
     }
 
+    // 2. If candidate produced any equivalence collision bridging distinct gold concepts, fail the document
+    if (candidateResolution.Collisions.length > 0) {
+        const allPredicted = [...(candDoc?.Concepts ?? [])];
+        const allGold = Array.from(goldConceptMap.values());
+        return {
+            Metrics: ComputePrecisionRecallF1(0, allPredicted.length, allGold.length),
+            MatchedConceptKeys: [],
+            MissedGoldConcepts: allGold,
+            UnmatchedPredictedConcepts: allPredicted,
+            TypeMismatches: [],
+        };
+    }
+
     const predictedConceptMap = new Map<string, ExtractedConcept>();
     const typeMismatches: ConceptTypeMismatch[] = [];
     for (const ext of candDoc?.Concepts ?? []) {
-        const resolved = index.Resolve(ext.Name);
-        const key = buildConceptKey(resolved.CanonicalKey, ext.ConceptType, options.MatchTypeOnConcepts);
+        const resolvedKey = candidateResolution.ResolveLabel(ext.Name);
+        const key = buildConceptKey(resolvedKey, ext.ConceptType, options.MatchTypeOnConcepts);
         if (!predictedConceptMap.has(key)) {
             predictedConceptMap.set(key, ext);
         }
         if (options.MatchTypeOnConcepts) {
-            const expectedTypes = goldTypesByCanonicalKey.get(resolved.CanonicalKey);
+            const expectedTypes = goldTypesByCanonicalKey.get(resolvedKey);
             if (expectedTypes && !expectedTypes.has(ext.ConceptType)) {
                 const firstExpected = Array.from(expectedTypes).sort()[0];
                 typeMismatches.push({
-                    CanonicalKey: resolved.CanonicalKey,
+                    CanonicalKey: resolvedKey,
                     GoldConceptType: firstExpected as GoldConcept['ConceptType'],
                     PredictedConceptType: ext.ConceptType,
                     PredictedRawName: ext.Name,
@@ -464,13 +594,34 @@ function scoreSingleDocument(
         }
     }
 
-    const conceptMetrics = ComputePrecisionRecallF1(
-        matchedConceptKeys.length,
-        unmatchedPredictedConcepts.length,
-        missedGoldConcepts.length,
-    );
+    return {
+        Metrics: ComputePrecisionRecallF1(
+            matchedConceptKeys.length,
+            unmatchedPredictedConcepts.length,
+            missedGoldConcepts.length,
+        ),
+        MatchedConceptKeys: matchedConceptKeys.sort(),
+        MissedGoldConcepts: missedGoldConcepts,
+        UnmatchedPredictedConcepts: unmatchedPredictedConcepts,
+        TypeMismatches: typeMismatches,
+    };
+}
 
-    // 2. Score Edges
+interface EdgeScoringResult {
+    readonly Metrics: PrecisionRecallF1;
+    readonly MatchedEdgeKeys: readonly string[];
+    readonly MissedGoldEdges: readonly GoldEdge[];
+    readonly UnmatchedPredictedEdges: readonly ExtractedEdge[];
+    readonly CollapsedSelfLoopEdges: readonly ExtractedEdge[];
+}
+
+function scoreDocumentEdges(
+    goldDoc: GoldDocumentFixture,
+    candDoc: CandidateDocumentExtraction | undefined,
+    goldIndex: BuiltEquivalenceIndex,
+    candidateResolution: CandidateResolutionContext,
+    options: ResolvedGoldSetScorerOptions,
+): EdgeScoringResult {
     const excludedEdgeTypes = new Set(options.ExcludeProvenanceEdgeTypes);
     const goldEdgeMap = new Map<string, GoldEdge>();
     for (const goldEdge of goldDoc.Edges) {
@@ -478,14 +629,28 @@ function scoreSingleDocument(
             continue;
         }
         const key = buildEdgeKey(
-            index.Resolve(goldEdge.SourceName).CanonicalKey,
+            goldIndex.Resolve(goldEdge.SourceName).CanonicalKey,
             goldEdge.EdgeTypeName,
-            index.Resolve(goldEdge.TargetName).CanonicalKey,
+            goldIndex.Resolve(goldEdge.TargetName).CanonicalKey,
             options.RequireExactEdgeDirection,
         );
         if (!goldEdgeMap.has(key)) {
             goldEdgeMap.set(key, goldEdge);
         }
+    }
+
+    if (candidateResolution.Collisions.length > 0) {
+        const keptPredicted = (candDoc?.Edges ?? []).filter(
+            (e) => !shouldSkipEdge(e.EdgeTypeName, options, excludedEdgeTypes),
+        );
+        const allGoldEdges = Array.from(goldEdgeMap.values());
+        return {
+            Metrics: ComputePrecisionRecallF1(0, keptPredicted.length, allGoldEdges.length),
+            MatchedEdgeKeys: [],
+            MissedGoldEdges: allGoldEdges,
+            UnmatchedPredictedEdges: keptPredicted,
+            CollapsedSelfLoopEdges: [],
+        };
     }
 
     const predictedEdgeMap = new Map<string, ExtractedEdge>();
@@ -494,8 +659,8 @@ function scoreSingleDocument(
         if (shouldSkipEdge(extEdge.EdgeTypeName, options, excludedEdgeTypes)) {
             continue;
         }
-        const sourceKey = index.Resolve(extEdge.SourceName).CanonicalKey;
-        const targetKey = index.Resolve(extEdge.TargetName).CanonicalKey;
+        const sourceKey = candidateResolution.ResolveLabel(extEdge.SourceName);
+        const targetKey = candidateResolution.ResolveLabel(extEdge.TargetName);
         const edgeKey = buildEdgeKey(
             sourceKey,
             extEdge.EdgeTypeName,
@@ -533,29 +698,53 @@ function scoreSingleDocument(
         }
     }
 
-    const edgeMetrics = ComputePrecisionRecallF1(
-        matchedEdgeKeys.length,
-        unmatchedPredictedEdges.length,
-        missedGoldEdges.length,
+    return {
+        Metrics: ComputePrecisionRecallF1(
+            matchedEdgeKeys.length,
+            unmatchedPredictedEdges.length,
+            missedGoldEdges.length,
+        ),
+        MatchedEdgeKeys: matchedEdgeKeys.sort(),
+        MissedGoldEdges: missedGoldEdges,
+        UnmatchedPredictedEdges: unmatchedPredictedEdges,
+        CollapsedSelfLoopEdges: collapsedSelfLoopEdges,
+    };
+}
+
+function scoreSingleDocument(
+    goldDoc: GoldDocumentFixture,
+    candDoc: CandidateDocumentExtraction | undefined,
+    corpusGlobalSameAs: readonly GoldSameAsLink[],
+    candidateGlobalSameAs: readonly GoldSameAsLink[],
+    options: ResolvedGoldSetScorerOptions,
+): DocumentScoreReport {
+    const goldIndex = buildGoldEquivalenceIndex(goldDoc, corpusGlobalSameAs);
+    const candidateResolution = buildCandidateResolutionContext(
+        goldIndex,
+        goldDoc,
+        candDoc,
+        candidateGlobalSameAs,
     );
+    const conceptResult = scoreDocumentConcepts(goldDoc, candDoc, goldIndex, candidateResolution, options);
+    const edgeResult = scoreDocumentEdges(goldDoc, candDoc, goldIndex, candidateResolution, options);
 
     return {
         DocumentID: goldDoc.DocumentID,
         Title: goldDoc.Title,
         Domain: goldDoc.Domain,
-        ConceptMetrics: conceptMetrics,
-        EdgeMetrics: edgeMetrics,
-        EquivalenceClasses: index.Classes,
+        ConceptMetrics: conceptResult.Metrics,
+        EdgeMetrics: edgeResult.Metrics,
+        EquivalenceClasses: goldIndex.Classes,
         Diagnostics: {
-            MatchedConceptKeys: matchedConceptKeys.sort(),
-            UnmatchedPredictedConcepts: unmatchedPredictedConcepts,
-            MissedGoldConcepts: missedGoldConcepts,
-            ConceptTypeMismatches: typeMismatches,
-            MatchedEdgeKeys: matchedEdgeKeys.sort(),
-            UnmatchedPredictedEdges: unmatchedPredictedEdges,
-            MissedGoldEdges: missedGoldEdges,
-            CollapsedSelfLoopEdges: collapsedSelfLoopEdges,
-            EquivalenceCollisions: index.Collisions,
+            MatchedConceptKeys: conceptResult.MatchedConceptKeys,
+            UnmatchedPredictedConcepts: conceptResult.UnmatchedPredictedConcepts,
+            MissedGoldConcepts: conceptResult.MissedGoldConcepts,
+            ConceptTypeMismatches: conceptResult.TypeMismatches,
+            MatchedEdgeKeys: edgeResult.MatchedEdgeKeys,
+            UnmatchedPredictedEdges: edgeResult.UnmatchedPredictedEdges,
+            MissedGoldEdges: edgeResult.MissedGoldEdges,
+            CollapsedSelfLoopEdges: edgeResult.CollapsedSelfLoopEdges,
+            EquivalenceCollisions: candidateResolution.Collisions,
         },
     };
 }
@@ -571,7 +760,7 @@ function buildEdgeKey(
     requireExactDirection: boolean,
 ): string {
     const predKey = NormalizeEdgeTypeLabel(edgeTypeName);
-    if (requireExactDirection) {
+    if (requireExactDirection && !UNDIRECTED_NORMALIZED_EDGE_TYPES.has(predKey)) {
         return `${sourceKey}::${predKey}::${targetKey}`;
     }
     const [left, right] = [sourceKey, targetKey].sort((a, b) => a.localeCompare(b));

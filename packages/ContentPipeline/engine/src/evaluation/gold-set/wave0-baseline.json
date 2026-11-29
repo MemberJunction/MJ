@@ -1,8 +1,14 @@
 {
   "SchemaVersion": "canon-gold-set-baseline/v1",
-  "ScorerVersion": "1.0.0",
+  "ScorerVersion": "1.1.0",
   "CorpusName": "Canon-Wave0-GoldSet-15",
   "CorpusVersion": "1.0.0",
+  "Provenance": {
+    "DraftedByModel": "claude-opus-4-6 (synthetic fixture authoring)",
+    "SponsorSpotCheckStatus": "Pending",
+    "CorpusKind": "synthetic-fixture-unit-test",
+    "Notes": "Synthetic 3-chunk fixtures measuring the rule-based synthesizer on synthetic fixtures (unit test only, not an end-to-end extraction baseline)."
+  },
   "ExtractorName": "Wave0-DeterministicConceptSynthesizer",
   "DocumentCount": 15,
   "Options": {

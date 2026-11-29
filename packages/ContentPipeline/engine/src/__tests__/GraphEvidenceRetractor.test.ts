@@ -82,7 +82,7 @@ function world() {
 type World = ReturnType<typeof world>;
 
 function inValues(filter: string, field: string): string[] {
-    const m = new RegExp(`\\[${field}\\] IN \\(([^)]*)\\)`).exec(filter);
+    const m = new RegExp(`(?:LOWER\\()?\\[${field}\\]\\)? IN \\(([^)]*)\\)`).exec(filter);
     return m ? Array.from(m[1].matchAll(/'([^']*)'/g)).map((x) => x[1]) : [];
 }
 
@@ -267,7 +267,7 @@ describe('GraphEvidenceRetractor', () => {
         expect(orphanEdgeQueries).toHaveLength(1);
     });
 
-    it('preserves remaining edges when an orphaned concept fails pre-validation (CheckDeleteRefusal, CheckPermissions, or Deprecated tombstone)', async () => {
+    it('preserves remaining edges when an orphaned concept fails governance pre-validation (CheckDeleteRefusal or Deprecated tombstone)', async () => {
         const w = world();
         w.concepts.push(
             {
@@ -278,15 +278,6 @@ describe('GraphEvidenceRetractor', () => {
                 Status: 'Approved',
                 ParentID: null,
                 CheckDeleteRefusal: () => 'Curated guard refused deletion',
-            },
-            {
-                ID: 'k-noperm',
-                GraphID: KNOWLEDGE_GRAPH,
-                Name: 'No Delete permission',
-                Origin: 'Inferred',
-                Status: 'Approved',
-                ParentID: null,
-                CheckPermissions: () => false,
             },
             {
                 ID: 'k-deprecated',
@@ -300,8 +291,6 @@ describe('GraphEvidenceRetractor', () => {
         w.edges.push(
             edge('e-kref-c1', 'SourcedFrom', [CONCEPTS, 'k-refused'], [CHUNKS, 'c1']),
             edge('e-i1-kref', 'Mentions', [ITEMS, 'i1'], [CONCEPTS, 'k-refused']),
-            edge('e-knoperm-c1', 'SourcedFrom', [CONCEPTS, 'k-noperm'], [CHUNKS, 'c1']),
-            edge('e-i1-knoperm', 'Mentions', [ITEMS, 'i1'], [CONCEPTS, 'k-noperm']),
             edge('e-kdep-c1', 'SourcedFrom', [CONCEPTS, 'k-deprecated'], [CHUNKS, 'c1']),
             edge('e-i1-kdep', 'Mentions', [ITEMS, 'i1'], [CONCEPTS, 'k-deprecated']),
         );
@@ -309,11 +298,51 @@ describe('GraphEvidenceRetractor', () => {
         await new GraphEvidenceRetractor(makeProvider(w), user).RetractChunks(['c1']);
 
         expect(w.deletedConcepts).not.toContain('k-refused');
-        expect(w.deletedConcepts).not.toContain('k-noperm');
         expect(w.deletedConcepts).not.toContain('k-deprecated');
         // Their remaining Mentions edges must be preserved because pre-validation failed before edge removal
-        expect(w.edges.map((e) => e.ID)).toEqual(expect.arrayContaining(['e-i1-kref', 'e-i1-knoperm', 'e-i1-kdep']));
-        expect(w.deletedEdges.map((d) => d.ID)).not.toEqual(expect.arrayContaining(['e-i1-kref', 'e-i1-knoperm', 'e-i1-kdep']));
+        expect(w.edges.map((e) => e.ID)).toEqual(expect.arrayContaining(['e-i1-kref', 'e-i1-kdep']));
+        expect(w.deletedEdges.map((d) => d.ID)).not.toEqual(expect.arrayContaining(['e-i1-kref', 'e-i1-kdep']));
+    });
+
+    it('throws and rolls back the transaction when the caller lacks Delete permission on an orphaned concept', async () => {
+        const w = world();
+        w.concepts.push({
+            ID: 'k-noperm',
+            GraphID: KNOWLEDGE_GRAPH,
+            Name: 'No Delete permission',
+            Origin: 'Inferred',
+            Status: 'Approved',
+            ParentID: null,
+            CheckPermissions: () => false,
+        });
+        w.edges.push(
+            edge('e-knoperm-c1', 'SourcedFrom', [CONCEPTS, 'k-noperm'], [CHUNKS, 'c1']),
+            edge('e-i1-knoperm', 'Mentions', [ITEMS, 'i1'], [CONCEPTS, 'k-noperm']),
+        );
+
+        let committed = 0;
+        let rolledBack = 0;
+        const baseProvider = makeProvider(w);
+        const transactionalProvider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => ({
+                IsNested: false,
+                Commit: async () => {
+                    committed++;
+                },
+                Rollback: async () => {
+                    rolledBack++;
+                },
+            }),
+        });
+
+        await expect(new GraphEvidenceRetractor(transactionalProvider, user).RetractChunks(['c1'])).rejects.toThrow(
+            /lacks Delete permission on concept 'No Delete permission' \(k-noperm\)/,
+        );
+        expect(committed).toBe(0);
+        expect(rolledBack).toBe(1);
+        expect(w.deletedConcepts).not.toContain('k-noperm');
+        expect(w.edges.map((e) => e.ID)).toContain('e-i1-knoperm');
     });
 
     it('throws and rolls back the entity transaction on unauthorized concept deletion rejection', async () => {

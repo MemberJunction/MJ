@@ -31,6 +31,7 @@ import {
     EntityPermissionType,
     IMetadataProvider,
     LogError,
+    LogWarning,
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
@@ -86,6 +87,9 @@ export class GraphEvidenceRetractor {
             return { EdgesRemoved: 0, ConceptsRemoved: 0 };
         }
         const txProvider = isTransactionCapableProvider(this.provider) ? this.provider : undefined;
+        if (!txProvider) {
+            LogWarning('GraphEvidenceRetractor: provider does not support entity transactions; retracting graph evidence non-atomically.');
+        }
         return RunInEntityTransaction(txProvider, async () => {
             const edges = await this.loadEdgesTouching(entityID, recordIDs, true);
             const affectedConcepts = this.conceptEndpoints(edges, conceptEntityID);
@@ -117,13 +121,13 @@ export class GraphEvidenceRetractor {
         });
     }
 
-    /** Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits them to `Inferred`. */
+    /** Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits to non-`Proposed` `Inferred` `SourcedFrom`/`Mentions` evidence edges. */
     private async loadEdgesTouching(entityID: string, recordIDs: readonly string[], inferredOnly: boolean): Promise<MJGraphEdgeEntity[]> {
         const entity = `'${EscapeSQLString(entityID)}'`;
         const ids = inList(recordIDs);
         const filter =
-            `(([SourceEntityID] = ${entity} AND [SourceRecordID] IN (${ids})) OR ([TargetEntityID] = ${entity} AND [TargetRecordID] IN (${ids})))` +
-            (inferredOnly ? ` AND [Origin] = 'Inferred'` : '');
+            `(([SourceEntityID] = ${entity} AND LOWER([SourceRecordID]) IN (${ids})) OR ([TargetEntityID] = ${entity} AND LOWER([TargetRecordID]) IN (${ids})))` +
+            (inferredOnly ? ` AND [Origin] = 'Inferred' AND [EdgeType] IN ('SourcedFrom', 'Mentions') AND [Status] <> 'Proposed'` : '');
         const result = await RunView.FromMetadataProvider(this.provider).RunView<MJGraphEdgeEntity>(
             { EntityName: EDGES_ENTITY, ExtraFilter: filter, ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true },
             this.contextUser,
@@ -185,7 +189,7 @@ export class GraphEvidenceRetractor {
                 {
                     EntityName: EDGES_ENTITY,
                     Fields: ['ID', 'SourceRecordID'],
-                    ExtraFilter: `[SourceEntityID] = '${EscapeSQLString(conceptEntityID)}' AND [EdgeType] = '${SOURCED_FROM}' AND [SourceRecordID] IN (${list})`,
+                    ExtraFilter: `[SourceEntityID] = '${EscapeSQLString(conceptEntityID)}' AND [EdgeType] = '${SOURCED_FROM}' AND LOWER([SourceRecordID]) IN (${list})`,
                     ResultType: 'simple',
                     IgnoreMaxRows: true,
                     BypassCache: true,
@@ -306,8 +310,7 @@ export class GraphEvidenceRetractor {
             }
         }
         if (typeof probe.CheckPermissions === 'function' && !probe.CheckPermissions(EntityPermissionType.Delete, false)) {
-            LogError(`GraphEvidenceRetractor: caller lacks Delete permission on concept '${concept.Name}' (${concept.ID}).`);
-            return false;
+            throw new Error(`GraphEvidenceRetractor: caller lacks Delete permission on concept '${concept.Name}' (${concept.ID}).`);
         }
         return true;
     }

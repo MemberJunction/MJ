@@ -301,5 +301,6 @@ export * from './checks/gemini-decisions.checks';
 export * from './checks/archive-paging.checks';
 export * from './checks/agent-instances-and-inheritance.checks';
 export * from './checks/agent-extensions-and-config-cascade.checks';
+export * from './checks/canon-wave0.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

@@ -15,10 +15,7 @@ export class MJAIAgentContextItemFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'executionContext', sectionName: 'Execution Context', isExpanded: true },
-            { sectionKey: 'telemetryAndScoring', sectionName: 'Telemetry and Scoring', isExpanded: true },
-            { sectionKey: 'itemReferences', sectionName: 'Item References', isExpanded: true },
-            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true }
         ]);
     }
 }

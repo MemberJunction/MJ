@@ -96,24 +96,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="CanonApprovedByUserID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="OriginProposalID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -178,14 +160,6 @@
             [ShowLabel]="true"
             FieldName="AuthorType"
             Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="IsCanonical"
-            Type="checkbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -283,6 +257,33 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="IsCanonical"
+            Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="CanonApprovedByUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -290,6 +291,15 @@
             Type="datepicker"
             [EditMode]="EditMode"
             [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OriginProposalID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -351,25 +361,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- AI Agent Context Items Section -->
+    <!-- AI Agent Learning Cycle Proposals Section -->
     <mj-collapsible-panel
-        SectionKey="mJAIAgentContextItems"
-        SectionName="AI Agent Context Items"
-        Icon="fa fa-project-diagram"
+        SectionKey="mJAIAgentLearningCycleProposals"
+        SectionName="AI Agent Learning Cycle Proposals"
+        Icon="fa fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJAIAgentContextItems')"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentLearningCycleProposals')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Context Items','AgentNoteID')"
-                [NewRecordValues]="NewRecordValues('MJ: AI Agent Context Items','AgentNoteID')"
-                [AllowLoad]="IsSectionExpanded('mJAIAgentContextItems')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Learning Cycle Proposals','AppliedNoteID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Learning Cycle Proposals','AppliedNoteID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentLearningCycleProposals')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJAIAgentContextItems', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentLearningCycleProposals', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -380,7 +390,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentLearningCycleProposalSources"
         SectionName="AI Agent Learning Cycle Proposal Sources"
-        Icon="fa fa-project-diagram"
+        Icon="fa fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -401,11 +411,11 @@
         }
     </mj-collapsible-panel>
 
-    <!-- AI Agent Note Sources (Note) Section -->
+    <!-- AI Agent Note Sources (Note ID) Section -->
     <mj-collapsible-panel
         SectionKey="mJAIAgentNoteSourcesNoteID"
-        SectionName="AI Agent Note Sources (Note)"
-        Icon="fa fa-project-diagram"
+        SectionName="AI Agent Note Sources (Note ID)"
+        Icon="fa fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -426,11 +436,11 @@
         }
     </mj-collapsible-panel>
 
-    <!-- AI Agent Note Sources (Source Note) Section -->
+    <!-- AI Agent Note Sources (Source Note ID) Section -->
     <mj-collapsible-panel
         SectionKey="mJAIAgentNoteSourcesSourceNoteID"
-        SectionName="AI Agent Note Sources (Source Note)"
-        Icon="fa fa-project-diagram"
+        SectionName="AI Agent Note Sources (Source Note ID)"
+        Icon="fa fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -451,25 +461,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- AI Agent Learning Cycle Proposals Section -->
+    <!-- AI Agent Context Items Section -->
     <mj-collapsible-panel
-        SectionKey="mJAIAgentLearningCycleProposals"
-        SectionName="AI Agent Learning Cycle Proposals"
-        Icon="fa fa-brain"
+        SectionKey="mJAIAgentContextItems"
+        SectionName="AI Agent Context Items"
+        Icon="fa fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJAIAgentLearningCycleProposals')"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentContextItems')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Learning Cycle Proposals','AppliedNoteID')"
-                [NewRecordValues]="NewRecordValues('MJ: AI Agent Learning Cycle Proposals','AppliedNoteID')"
-                [AllowLoad]="IsSectionExpanded('mJAIAgentLearningCycleProposals')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Context Items','AgentNoteID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Context Items','AgentNoteID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentContextItems')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJAIAgentLearningCycleProposals', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentContextItems', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

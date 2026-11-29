@@ -358,6 +358,71 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             expect(diff.ImprovedDocuments).toEqual(['doc-1']);
             expect(diff.RegressedDocuments).toHaveLength(0);
         });
+
+        it('rejects a candidate asserting Same As across distinct gold concepts (prevents 1.0 collapse exploit)', () => {
+            const adversarialCandidate: CandidateExtractionSet = {
+                ExtractorName: 'AdversarialSameAsAllExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-1',
+                        Concepts: [{ Name: 'Membership Governance', ConceptType: 'Domain' }],
+                        Edges: [
+                            { SourceName: 'Membership Governance', EdgeTypeName: 'Same As', TargetName: 'Membership Grace Period' },
+                            { SourceName: 'Membership Grace Period', EdgeTypeName: 'Same As', TargetName: 'Executive Director' },
+                        ],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(corpus, adversarialCandidate);
+            expect(report.EquivalenceCollisions.length).toBeGreaterThanOrEqual(1);
+            expect(report.MicroConceptMetrics.GoldCount).toBe(3); // Gold count is fixed before candidate merging
+            expect(report.MicroConceptMetrics.TruePositives).toBe(0);
+            expect(report.MicroConceptMetrics.F1).toBe(0);
+            expect(report.MicroEdgeMetrics.F1).toBe(0);
+        });
+
+        it('scores undirected edge types (RelatedTo) symmetrically even when RequireExactEdgeDirection is true', () => {
+            const relatedCorpus = buildMinimalCorpus([
+                {
+                    DocumentID: 'doc-undirected',
+                    Title: 'Undirected Edge Doc',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-1',
+                    ContentSourceName: 'Source 1',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [
+                        { CanonicalName: 'Concept Alpha', ConceptType: 'Policy', Synonyms: [] },
+                        { CanonicalName: 'Concept Beta', ConceptType: 'Policy', Synonyms: [] },
+                    ],
+                    Edges: [
+                        { SourceName: 'Concept Alpha', EdgeTypeName: 'RelatedTo', TargetName: 'Concept Beta' },
+                    ],
+                },
+            ]);
+            const reversedCandidate: CandidateExtractionSet = {
+                ExtractorName: 'ReversedRelatedToExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-undirected',
+                        Concepts: [
+                            { Name: 'Concept Alpha', ConceptType: 'Policy' },
+                            { Name: 'Concept Beta', ConceptType: 'Policy' },
+                        ],
+                        Edges: [
+                            { SourceName: 'Concept Beta', EdgeTypeName: 'RelatedTo', TargetName: 'Concept Alpha' },
+                        ],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(relatedCorpus, reversedCandidate, { RequireExactEdgeDirection: true });
+            expect(report.MicroEdgeMetrics.TruePositives).toBe(1);
+            expect(report.MicroEdgeMetrics.FalsePositives).toBe(0);
+            expect(report.MicroEdgeMetrics.FalseNegatives).toBe(0);
+            expect(report.MicroEdgeMetrics.F1).toBe(1);
+        });
     });
 
     describe('Type safety & MJ code quality invariants', () => {

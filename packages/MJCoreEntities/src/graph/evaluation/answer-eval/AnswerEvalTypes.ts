@@ -92,11 +92,24 @@ export interface PerGraphAnswerEvalSet {
     readonly Questions: readonly AnswerEvalQuestion[];
 }
 
+/** Provenance metadata distinguishing offline synthetic fixtures from live-model / sponsor-checked corpora. */
+export interface AnswerEvalProvenance {
+    /** Model or human labeler that drafted the questions and deterministic fixture responses. */
+    readonly DraftedByModel: string;
+    /** Sponsor spot-check sign-off status per Precondition 5. */
+    readonly SponsorSpotCheckStatus: 'Pending' | 'Completed';
+    /** Whether the corpus uses hand-authored synthetic deterministic fixtures or live-model evaluations. */
+    readonly CorpusKind: 'synthetic-fixture-unit-test' | 'live-model-evaluation';
+    /** Optional provenance notes. */
+    readonly Notes?: string;
+}
+
 /** Multi-graph corpus combining per-graph evaluation sets. */
 export interface AnswerEvalCorpus {
     readonly SchemaVersion: typeof ANSWER_EVAL_SCHEMA_VERSION;
     readonly CorpusName: string;
     readonly Version: string;
+    readonly Provenance?: AnswerEvalProvenance;
     readonly Graphs: readonly PerGraphAnswerEvalSet[];
 }
 
@@ -225,6 +238,7 @@ export interface AnswerEvalRunReport {
     readonly ScorerVersion: string;
     readonly CorpusName: string;
     readonly CorpusVersion: string;
+    readonly Provenance?: AnswerEvalProvenance;
     readonly DriverName: string;
     readonly Tier: AnswerEvalTier;
     readonly EvaluatedAtIso: string;
@@ -252,6 +266,7 @@ export interface Wave0AnswerEvalBaselineSnapshot {
     readonly ScorerVersion: string;
     readonly CorpusName: string;
     readonly CorpusVersion: string;
+    readonly Provenance?: AnswerEvalProvenance;
     readonly DriverName: string;
     readonly Tier: AnswerEvalTier;
     readonly Options: ResolvedAnswerEvalScorerOptions;
