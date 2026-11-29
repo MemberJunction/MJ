@@ -3,10 +3,10 @@
  * (`P7 Host Asset Base Resolver`, `G10 SRI Integrity Verification`, `React 19 Runtime Config`,
  * and `ComponentMetadataEngine.FindComponent` Version/Approval Filtering).
  *
- * Covers 26 realistic domain records spanning:
+ * Covers 27 realistic domain records spanning:
  * - 3 Organizations (Companies)
  * - 3 Roles + 3 EntityPermission grants on `MJ: Components`
- * - 4 Users (Reviewer, App Author, Viewer, Restricted NoAccess) + 3 UserRole assignments
+ * - 4 Users (Reviewer, App Author, Viewer, Restricted NoAccess) + 4 UserRole assignments
  * - 2 ComponentRegistries (Internal Enterprise Registry, Partner Curated Registry)
  * - 4 ComponentLibraries (ApexCharts, ag-grid, leaflet, mapbox-gl)
  * - 4 Component versions across Approved (v1.0.0, v2.0.0), Pending (v3.0.0-rc.1), and Rejected (v4.0.0-alpha)
@@ -139,6 +139,28 @@ export const S1_LIBS_WORLD = {
             CDNUrl: '/assets/mj-libs/ag-grid/31.0.1/dist/ag-grid-community.min.js',
             CDNCssUrl: '/assets/mj-libs/ag-grid/31.0.1/styles/ag-grid.css',
             Description: 'Pinned AG Grid bundle for S1L world integration checks.',
+        },
+        {
+            ID: '55000002-7101-4001-8001-000000000003',
+            Name: 'S1L_Leaflet',
+            DisplayName: 'Leaflet (S1L Seed)',
+            Version: '1.9.4',
+            GlobalVariable: 'L',
+            Category: 'UI',
+            CDNUrl: '/assets/mj-libs/leaflet/1.9.4/dist/leaflet.js',
+            CDNCssUrl: '/assets/mj-libs/leaflet/1.9.4/dist/leaflet.css',
+            Description: 'Pinned Leaflet bundle for S1L world integration checks.',
+        },
+        {
+            ID: '55000002-7101-4001-8001-000000000004',
+            Name: 'S1L_MapboxGL',
+            DisplayName: 'Mapbox GL JS (S1L Seed)',
+            Version: '3.0.1',
+            GlobalVariable: 'mapboxgl',
+            Category: 'UI',
+            CDNUrl: '/assets/mj-libs/mapbox-gl/3.0.1/dist/mapbox-gl.js',
+            CDNCssUrl: '/assets/mj-libs/mapbox-gl/3.0.1/dist/mapbox-gl.css',
+            Description: 'Pinned Mapbox GL bundle for S1L world integration checks.',
         },
     ],
     components: [

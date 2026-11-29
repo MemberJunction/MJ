@@ -252,7 +252,7 @@ export async function runS1LibsComponentResolutionCheck(dbOverride = null) {
                             col(p, m)
                         );
                     const orderClause = params.OrderBy
-                        ? ` ORDER BY ${params.OrderBy.replace(/\bVersionSequence\b/g, col(p, 'VersionSequence'))}`
+                        ? ` ORDER BY ${params.OrderBy.replace(/\bVersionSequence\b/g, () => col(p, 'VersionSequence'))}`
                         : '';
                     const limitClause = params.MaxRows && p === 'postgresql' ? ` LIMIT ${params.MaxRows}` : '';
                     const topClause = params.MaxRows && p === 'sqlserver' ? `TOP (${params.MaxRows}) ` : '';
@@ -276,121 +276,112 @@ export async function runS1LibsComponentResolutionCheck(dbOverride = null) {
             },
         };
 
-        const origFromProvider = RunView.FromMetadataProvider;
-        RunView.FromMetadataProvider = (provider) => ({
-            RunView: (params, ctxUser) => provider.RunView(params, ctxUser),
+        const makeUserInfo = (seedUser) =>
+            new UserInfo(null, {
+                ID: seedUser.ID,
+                Name: seedUser.Name,
+                Email: seedUser.Email,
+                IsActive: true,
+                Type: 'User',
+                UserRoles: seedUser.RoleID ? [{ RoleID: seedUser.RoleID, Role: '' }] : [],
+            });
+
+        const viewer = makeUserInfo(S1_LIBS_WORLD.users[2]);
+        const restricted = makeUserInfo(S1_LIBS_WORLD.users[3]);
+
+        // 4. Functional Check: FindComponent with Approved + orderByLatestVersion skips Pending v3 and Rejected v4
+        const latestApproved = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
+            namespace: 'dashboards/finance',
+            approvalStatus: 'Approved',
+            orderByLatestVersion: true,
+            provider: liveProvider,
+            contextUser: viewer,
         });
+        assert.ok(latestApproved, 'Latest approved component must be found');
+        assert.equal(latestApproved.Version, '2.0.0', 'Must resolve highest VersionSequence Approved version (v2.0.0)');
+        assert.equal(latestApproved.ApprovalStatus, 'Approved');
+        recordAssertion('find-component-latest-approved-version-sequence');
 
-        try {
-            const makeUserInfo = (seedUser) =>
-                new UserInfo(null, {
-                    ID: seedUser.ID,
-                    Name: seedUser.Name,
-                    Email: seedUser.Email,
-                    IsActive: true,
-                    Type: 'User',
-                    UserRoles: seedUser.RoleID ? [{ RoleID: seedUser.RoleID, Role: '' }] : [],
-                });
+        // 5. Functional Check: FindComponent exact version match
+        const exactV1 = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
+            namespace: 'dashboards/finance',
+            version: '1.0.0',
+            approvalStatus: 'Approved',
+            provider: liveProvider,
+            contextUser: viewer,
+        });
+        assert.ok(exactV1, 'Exact version 1.0.0 must be resolved');
+        assert.equal(exactV1.Version, '1.0.0');
+        recordAssertion('find-component-exact-version');
 
-            const viewer = makeUserInfo(S1_LIBS_WORLD.users[2]);
-            const restricted = makeUserInfo(S1_LIBS_WORLD.users[3]);
+        // 6. Functional Check: Pending / Rejected filtering & registry disambiguation
+        const rejectedV4 = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
+            namespace: 'dashboards/finance',
+            registry: 'S1L Partner Sandbox Registry',
+            approvalStatus: 'Rejected',
+            provider: liveProvider,
+            contextUser: viewer,
+        });
+        assert.ok(rejectedV4, 'Rejected component in partner registry must resolve when explicitly queried');
+        assert.equal(rejectedV4.Version, '4.0.0-alpha');
+        recordAssertion('find-component-registry-and-status-disambiguation');
 
-            // 4. Functional Check: FindComponent with Approved + orderByLatestVersion skips Pending v3 and Rejected v4
-            const latestApproved = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
-                namespace: 'dashboards/finance',
-                approvalStatus: 'Approved',
-                orderByLatestVersion: true,
-                provider: liveProvider,
-                contextUser: viewer,
-            });
-            assert.ok(latestApproved, 'Latest approved component must be found');
-            assert.equal(latestApproved.Version, '2.0.0', 'Must resolve highest VersionSequence Approved version (v2.0.0)');
-            assert.equal(latestApproved.ApprovalStatus, 'Approved');
-            recordAssertion('find-component-latest-approved-version-sequence');
+        // 7. Adversarial Check: Restricted user with CanRead=false fails closed
+        const deniedResult = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
+            namespace: 'dashboards/finance',
+            approvalStatus: 'Approved',
+            provider: liveProvider,
+            contextUser: restricted,
+        });
+        assert.equal(deniedResult, undefined, 'Restricted user without MJ: Components read access must fail closed');
+        recordAssertion('adversarial-rls-restricted-user-denied');
 
-            // 5. Functional Check: FindComponent exact version match
-            const exactV1 = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
-                namespace: 'dashboards/finance',
-                version: '1.0.0',
-                approvalStatus: 'Approved',
-                provider: liveProvider,
-                contextUser: viewer,
-            });
-            assert.ok(exactV1, 'Exact version 1.0.0 must be resolved');
-            assert.equal(exactV1.Version, '1.0.0');
-            recordAssertion('find-component-exact-version');
+        // 8. Cross-Stack Check: React 19 Host Asset Resolution (P7) + Gate G10 SRI Verification
+        const reactPayload = 'window.React = { version: "19.1.0" };';
+        const reactDomPayload = 'window.ReactDOM = { createRoot: function() {} };';
+        const babelPayload = 'window.Babel = { transform: function() {} };';
 
-            // 6. Functional Check: Pending / Rejected filtering & registry disambiguation
-            const rejectedV4 = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
-                namespace: 'dashboards/finance',
-                registry: 'S1L Partner Sandbox Registry',
-                approvalStatus: 'Rejected',
-                provider: liveProvider,
-                contextUser: viewer,
-            });
-            assert.ok(rejectedV4, 'Rejected component in partner registry must resolve when explicitly queried');
-            assert.equal(rejectedV4.Version, '4.0.0-alpha');
-            recordAssertion('find-component-registry-and-status-disambiguation');
-
-            // 7. Adversarial Check: Restricted user with CanRead=false fails closed
-            const deniedResult = await ComponentMetadataEngine.Instance.FindComponent('S1L Treasury Liquidity Matrix', {
-                namespace: 'dashboards/finance',
-                approvalStatus: 'Approved',
-                provider: liveProvider,
-                contextUser: restricted,
-            });
-            assert.equal(deniedResult, undefined, 'Restricted user without MJ: Components read access must fail closed');
-            recordAssertion('adversarial-rls-restricted-user-denied');
-
-            // 8. Cross-Stack Check: React 19 Host Asset Resolution (P7) + Gate G10 SRI Verification
-            const reactPayload = 'window.React = { version: "19.1.0" };';
-            const reactDomPayload = 'window.ReactDOM = { createRoot: function() {} };';
-            const babelPayload = 'window.Babel = { transform: function() {} };';
-
-            const hostLibs = GetCoreRuntimeLibrariesForHost({
-                reactVersion: '19',
-                assetBaseUrl: 'app://mj-libs',
-                integrityByLibraryId: {
-                    react: await ComputeSriDigest(reactPayload, 'sha384'),
-                    'react-dom': await ComputeSriDigest(reactDomPayload, 'sha384'),
-                    'babel-standalone': await ComputeSriDigest(babelPayload, 'sha384'),
-                },
-            });
-            assert.equal(hostLibs.length, 3);
-            for (const lib of hostLibs) {
-                assert.equal(IsPublicCdnUrl(lib.cdnUrl), false, `Host asset URL must not reference public CDN: ${lib.cdnUrl}`);
-                assert.equal(lib.cdnUrl.startsWith('app://mj-libs/'), true);
-                assert.deepEqual(lib.fallbackCdnUrls, []);
-            }
-            const reactIntegrityCheck = await VerifyLibraryAssetIntegrity(reactPayload, hostLibs[0].integrity);
-            assert.equal(reactIntegrityCheck.verified, true);
-            const tamperedCheck = await VerifyLibraryAssetIntegrity(`${reactPayload}/*tampered*/`, hostLibs[0].integrity);
-            assert.equal(tamperedCheck.verified, false);
-            recordAssertion('cross-stack-react19-host-asset-and-g10-sri');
-
-            // 9. Cross-Stack Check: Multi-asset manifest resolution for the resolved component's libraries
-            const parsedSpec = JSON.parse(latestApproved.Specification);
-            for (const libName of parsedSpec.libraries) {
-                const multiSpec = GetMultiAssetLibrarySpec(libName);
-                assert.ok(multiSpec, `Multi-asset descriptor must exist for ${libName}`);
-                ValidatePinnedLibraryVersion(multiSpec.version, multiSpec.name);
-                const sriMap = {};
-                for (const asset of [...multiSpec.scripts, ...multiSpec.styles, ...multiSpec.workers, ...multiSpec.assets]) {
-                    sriMap[asset.relativePath] = await ComputeSriDigest(`payload:${asset.relativePath}`, 'sha384');
-                }
-                const manifest = BuildLibraryAssetManifest(multiSpec, sriMap);
-                const resolved = ResolveLibraryManifest(manifest, {
-                    assetBaseUrl: 'https://assets.vanguard-fin.example.internal/mj-libs',
-                });
-                assert.ok(resolved.allAssets.length >= 2);
-                for (const asset of resolved.allAssets) {
-                    assert.equal(IsPublicCdnUrl(asset.url), false);
-                }
-            }
-            recordAssertion('cross-stack-multi-asset-manifest-resolution');
-        } finally {
-            RunView.FromMetadataProvider = origFromProvider;
+        const hostLibs = GetCoreRuntimeLibrariesForHost({
+            reactVersion: '19',
+            assetBaseUrl: 'app://mj-libs',
+            integrityByLibraryId: {
+                react: await ComputeSriDigest(reactPayload, 'sha384'),
+                'react-dom': await ComputeSriDigest(reactDomPayload, 'sha384'),
+                'babel-standalone': await ComputeSriDigest(babelPayload, 'sha384'),
+            },
+        });
+        assert.equal(hostLibs.length, 3);
+        for (const lib of hostLibs) {
+            assert.equal(IsPublicCdnUrl(lib.cdnUrl), false, `Host asset URL must not reference public CDN: ${lib.cdnUrl}`);
+            assert.equal(lib.cdnUrl.startsWith('app://mj-libs/'), true);
+            assert.deepEqual(lib.fallbackCdnUrls, []);
         }
+        const reactIntegrityCheck = await VerifyLibraryAssetIntegrity(reactPayload, hostLibs[0].integrity);
+        assert.equal(reactIntegrityCheck.verified, true);
+        const tamperedCheck = await VerifyLibraryAssetIntegrity(`${reactPayload}/*tampered*/`, hostLibs[0].integrity);
+        assert.equal(tamperedCheck.verified, false);
+        recordAssertion('cross-stack-react19-host-asset-and-g10-sri');
+
+        // 9. Cross-Stack Check: Multi-asset manifest resolution for the resolved component's libraries
+        const parsedSpec = JSON.parse(latestApproved.Specification);
+        for (const libName of parsedSpec.libraries) {
+            const multiSpec = GetMultiAssetLibrarySpec(libName);
+            assert.ok(multiSpec, `Multi-asset descriptor must exist for ${libName}`);
+            ValidatePinnedLibraryVersion(multiSpec.version, multiSpec.name);
+            const sriMap = {};
+            for (const asset of [...multiSpec.scripts, ...multiSpec.styles, ...multiSpec.workers, ...multiSpec.assets]) {
+                sriMap[asset.relativePath] = await ComputeSriDigest(`payload:${asset.relativePath}`, 'sha384');
+            }
+            const manifest = BuildLibraryAssetManifest(multiSpec, sriMap);
+            const resolved = ResolveLibraryManifest(manifest, {
+                assetBaseUrl: 'https://assets.vanguard-fin.example.internal/mj-libs',
+            });
+            assert.ok(resolved.allAssets.length >= 2);
+            for (const asset of resolved.allAssets) {
+                assert.equal(IsPublicCdnUrl(asset.url), false);
+            }
+        }
+        recordAssertion('cross-stack-multi-asset-manifest-resolution');
 
         return {
             check: 's1-libs-component-resolution',
