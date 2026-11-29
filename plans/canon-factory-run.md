@@ -95,7 +95,7 @@ Each of these merges with its setting off, so a host behaves as before until som
 
 ## Decision sheet
 
-**Ruled 2026-11-28.** The sponsor accepted D1 to D24 as written and reversed D25 on `cadam11`'s suggestion. D26 to D40 record what the sponsor then agreed in discussion the same day. D41 to D43 were ruled on 2026-11-29, after the first review of wave 0. D44 to D48 were ruled the same day, from a comparison with five other semantic-layer products (NVIDIA Auto Ontology, Palantir Foundry Ontology, Snowflake Semantic Views, Databricks Genie, Microsoft Fabric IQ). The sheet replaces the decisions the December 3 review was going to make.
+**Ruled 2026-11-28.** The sponsor accepted D1 to D24 as written and reversed D25 on `cadam11`'s suggestion. D26 to D40 record what the sponsor then agreed in discussion the same day. D41 to D43 were ruled on 2026-11-29, after the first review of wave 0. D44 to D48 were ruled the same day, from a comparison with five other semantic-layer products (NVIDIA Auto Ontology, Palantir Foundry Ontology, Snowflake Semantic Views, Databricks Genie, Microsoft Fabric IQ). D49 to D51 were ruled the same day, when the sponsor released wave 1. The sheet replaces the decisions the December 3 review was going to make.
 
 | # | Question | Ruling | Schema |
 |---|---|---|---|
@@ -147,6 +147,9 @@ Each of these merges with its setting off, so a host behaves as before until som
 | D46 | Are the policies that govern an action shown before the action runs? | Shown, not enforced. In the hook that runs before an action, an approved Policy concept with a `Governs` edge to that action is placed in the agent's context through the context resolver, so visibility applies. Off as shipped. Nothing is blocked or sent for approval because of a policy: a prose policy cannot be checked deterministically, and enforcement would need its own ruling. | Endpoint row |
 | D47 | Do synonyms belong in the prompt? | Measure before deciding. Retrieval and resolution always use synonyms. Whether they are written into the prompt text is a setting on the context resolver, left as today's behaviour until the scorecard reports answer accuracy and token count for both modes; the sponsor then picks the default. | One setting |
 | D48 | Apache Ossie (the semantic model format formerly called Open Semantic Interchange), and the rest of the ontology comparison. | Import only, in this run, as slice 8.4: an Ossie model becomes proposals through the ledger, dry run by default, pinned to spec 0.1.1. Slice 8.1 builds its importer as a general interface so Ossie is a second implementation of it. After the run, each with its own issue: export to Ossie ([MJ 7034](https://github.com/MemberJunction/MJ/issues/7034)), starting from a host's existing assets ([MJ 7035](https://github.com/MemberJunction/MJ/issues/7035)), Canon over MCP ([MJ 7036](https://github.com/MemberJunction/MJ/issues/7036)), and replaying a staged batch before approving ([MJ 7037](https://github.com/MemberJunction/MJ/issues/7037)). | None |
+| D49 | How is the gold set read, given that its labels are few and a model drafted them? | Recall on the labelled concepts and edges is the headline number. Precision is not read off the gold set, because a real concept the labels leave out would count as wrong. Precision is measured by judging a sample of what the extractor produced (is this a concept or relationship the document states?), by a model that is not the extractor, with a share checked by a person. Claude checks all ten documents' labels against their guides and the sponsor approves the corrections; the builder applies that approved list and nothing else. The domain and authority tags on the gold documents are not scored. | None |
+| D50 | What are the targets for the eight Canon measures, and which hold the merge? | Set on 2026-11-29; the table under "What we measure" carries them. Five hold the final merge: no visibility leak, no reversal of a policy approval, response time at the D38 size, extraction recall, and answer accuracy. Three are reported only: the share of answers that cite a Canon item, a reviewer's minutes per decision, and agreement between the AI reviewer and people. The sponsor may change a target or waive a gate; the run may not. | None |
+| D51 | How large is the answer evaluation set, and on what content? (Amends D35.) | At least 30 questions per graph, on at least two graphs that have content. The second graph is a test graph, built through the content pipeline from a directory of demonstration documents taken from a public source (encyclopedia articles on animals, for example). The documents are test material only: MJ does not ship them. They are not seeded, not in any published package, and each file records its source, the date it was taken and its licence. A model already knows public articles, so the directory also holds a small set of invented documents for a fictional organization that uses them (its policies, procedures and decisions, with at least one contradiction between them), and the scores are reported in two groups: questions answerable from general knowledge, and questions answerable only from the documents. A score counts against the D50 target only at this size. | None |
 
 ## Waves
 
@@ -198,6 +201,7 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 | 4.1 | U4: the `Graph` lane and `MJ: Search Scope Graphs`; `ExplainScope` reports graphs. | A scope with no graph rows reaches no graph. |
 | 4.2 | The ledger write path and its materializer: every proposer writes through it; the graph row links back to its proposal; settling a request never wakes or re-runs an agent. The request D43 raises when an approved Canon concept loses its last source. | A proposal from each proposer appears in the ledger and as a linked row; rejecting it leaves the graph row rejected. |
 | 4.3 | U5: `CanonContextResolver`, the five existing routes behind a flag, precedence, one budget, citations per D11, context items per D13. The answerability result of D44. The synonyms setting of D47. | With the flag on, the deterministic integration tier passes; a fixed fixture's prompt contains each concept once; a shown concept writes an exposure row and a cited one a `Cited` row. A question with one known and one unknown term names the unknown one and writes one gap alert; a term matching only a hidden concept is reported as unknown. |
+| 4.4 | The answer evaluation set at full size, per D51: the demonstration documents directory, the test graph built from it through the content pipeline, and at least 30 questions for each of `MJ Canon` and the test graph, answered on the agent path through the context resolver. | Both graphs' scores are recorded with Canon on and off, split into the two question groups of D51, with every answer's text stored. A model that is not the answering model drafts the questions and expected answers, and a sample is committed as a file for the sponsor's check. Nothing from the directory is seeded or published. |
 
 ### Wave 5: promotion and evidence
 
@@ -214,7 +218,7 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 
 | Slice | What | Done when |
 |---|---|---|
-| 6.1 | Resolution by meaning ([MJ 6996](https://github.com/MemberJunction/MJ/issues/6996)), replacing the word-overlap match, per D14, D15 and D37. The coverage score of D44. | Gold-set recall improves on the wave 0 baseline with no loss of precision; a candidate matching a rejected concept writes nothing. |
+| 6.1 | Resolution by meaning ([MJ 6996](https://github.com/MemberJunction/MJ/issues/6996)), replacing the word-overlap match, per D14, D15 and D37. The coverage score of D44. | Gold-set recall improves on the wave 0 baseline and is reported against the D50 target; judged precision (D49) is measured before and after the change and does not fall; a candidate matching a rejected concept writes nothing. |
 | 6.2 | Concept profiles, per D23. | Every fact in a profile links to a source chunk the reviewer can open. |
 | 6.3 | [MJ 6213](https://github.com/MemberJunction/MJ/pull/6213) phases 2 to 4: learning cycles, dreaming, the harness refiner, verification routing, drafted skills, memory search during a run, agent hooks, and the governing policies shown before an action (D46). Off as shipped. | Its own success measures hold on fixtures; a dreaming cycle stops at its cost cap; nothing from an untrusted outside source rises above `Provisional`; with the D46 setting on, an action governed by an approved Policy concept has that policy in its context before it runs, and a policy the user cannot see is not shown. |
 | 6.4 | Learning from usage: query runs and Skip's approved queries as sources of proposed `Measures` edges. | A query run often against a concept's entity produces one proposal, not one per run. |
@@ -223,9 +227,9 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 
 | Slice | What | Done when |
 |---|---|---|
-| 7.1 | U6: the Canon scorecard as a scheduled job, with stale approvals, unused members, rejected proposals per proposer, open contradictions, gap alerts, extraction quality and the answer evaluation scores. The workflow health job. The synonyms comparison of D47. | The first report is produced on a database built from the branch, and it gives answer accuracy and token count with synonyms in the prompt and without. |
+| 7.1 | U6: the Canon scorecard as a scheduled job, with stale approvals, unused members, rejected proposals per proposer, open contradictions, gap alerts, extraction quality and the answer evaluation scores. The workflow health job. The synonyms comparison of D47. | The first report is produced on a database built from the branch, and it gives answer accuracy and token count with synonyms in the prompt and without. It reports each D50 measure against its target, at the D51 size for answer accuracy. |
 | 7.2 | Retrospective proposals, per D36. | Each of the three cases in D36 produces one proposal with a brief, on fixtures. |
-| 7.3 | The load test, per D38. No size limit is added anywhere. | At the test size a two-hop context request and a path search finish within the times recorded as the baseline, and no process holds a whole graph it was not asked for. |
+| 7.3 | The load test, per D38. No size limit is added anywhere. | At the test size a two-hop context request and a path search finish within the times recorded as the baseline and within the D50 targets, and no process holds a whole graph it was not asked for. |
 
 ### Wave 8: remaining backlog
 
@@ -241,6 +245,7 @@ Slices in a wave are independent of each other. A wave starts when the one befor
 0. MJ 7002 is the pull request that merges. It stays a draft until this point.
 1. Replace the run's migrations with one migration stamped after everything on `next`; run CodeGen once; convert it to PostgreSQL once; add the changeset (`minor`, since the run ships a migration and metadata).
 2. Run the full integration tier from empty databases.
+2a. Record the eight Canon measures. The five D50 merge gates are met, or the sponsor waives one in writing on MJ 7002.
 3. Claude reviews the whole pull request against the decision sheet, slice by slice, and reports what was built, what differs from the sheet, and what is switched off.
 4. The sponsor approves and merges.
 5. The master plan is updated, the issues the run built are closed, the measurements are recorded, and the sponsor presents the result to the team.
@@ -278,18 +283,18 @@ These are written into the frozen plans for waves 3 to 5. The factory may add te
 | Findings by the team after the merge, by severity | What the whole arrangement missed |
 | Whether `next` stayed green after the final merge | The result that matters |
 
-**About Canon**, which is what "world class" has to mean. The sponsor sets a target for each before the final merge; the run records the number:
+**About Canon**, which is what "world class" has to mean. The sponsor set the targets on 2026-11-29 (D50); the run records the number:
 
-| Measure | From |
-|---|---|
-| Answer accuracy with Canon on, against Canon off | The answer evaluation set (D35) |
-| Extraction precision and recall, wave 0 against wave 6 | The gold set |
-| Share of answers that cite a Canon item | Context items |
-| A reviewer's minutes per decision, by impact level | The review queue |
-| Agreement between the AI reviewer and people, per class | The ledger |
-| Reversals of policy approvals | The ledger (zero while every class is in Review) |
-| Visibility leaks | The frozen tests: none |
-| Response time at the D38 size | The load test |
+| Measure | From | Target | Holds the merge |
+|---|---|---|---|
+| Answer accuracy with Canon on, against Canon off | The answer evaluation set (D35, D51) | Canon on at least 0.85; Canon on wins at least 80% of questions and loses at most 10%; at least 30 questions per graph, on two graphs with content | Yes |
+| Extraction recall, and judged precision (D49), wave 0 against wave 6 | The gold set; a judged sample | Concept recall at least 0.70 and edge recall at least 0.50; judged precision at least 0.80 | Recall: yes. Precision: reported |
+| Share of answers that cite a Canon item | Context items | At least 90% of answers cite an approved item when one was supplied; none cites an item that is not approved as if it were Canon | Reported |
+| A reviewer's minutes per decision, by impact level | The review queue | A median under 1 minute at low impact and under 5 minutes at high impact, over the first 30 days after the merge | Reported |
+| Agreement between the AI reviewer and people, per class | The ledger | Reported. The system may suggest switching a class only above 95% agreement over at least 50 decisions; D41's guards still apply and only a person switches | Reported |
+| Reversals of policy approvals | The ledger | Zero | Yes |
+| Visibility leaks | The frozen tests | Zero | Yes |
+| Response time at the D38 size | The load test | A context request under 1 second at the 95th percentile once the graph is loaded; the first load of a graph under 30 seconds | Yes |
 
 ## Risks
 
@@ -323,3 +328,4 @@ These are written into the frozen plans for waves 3 to 5. The factory may add te
 | 2026-11-28 | The run is built on this plan's own pull request, MJ 7002, not a separate branch: one pull request, one thread, CI on every push. Added the review protocol: the builder acts only on direction from `AN-BC` on MJ 7002, signals when a wave is ready, and waits for Claude's review. The graph size in D38 is a load-test size, not a limit. |
 | 2026-11-29 | After the first review of wave 0 the sponsor ruled D41 (classes of decision per graph, a fleet view, decisions feeding the reviewer), D42 (approval mode, approver and time on concepts and edges) and D43 (an approved Canon concept that loses its last source is kept and sent to a person; the delete is not blocked). Corrected the credit for D25 to `cadam11`. `cmbrock-BC` is a developer who will help test, not a Canon owner. |
 | 2026-11-29 | The sponsor ruled D44 to D48 from a comparison with five other semantic-layer products: an answerability result on the context resolver, path search kept off entities that are not Active, governing policies shown before an action, a measured choice on synonyms in the prompt, and Apache Ossie import as slice 8.4. Slices 2.4, 4.3, 6.1, 6.3, 7.1 and 8.1 amended. Five ideas moved to issues for after the run (MJ 7034 to 7038). Nothing in waves 0 to 1 or 3 changed. |
+| 2026-11-29 | The sponsor released wave 1 after five reviews of wave 0 and ruled D49 (gold-set recall is the headline, precision is judged on a sample, the labels are corrected from a list he approves), D50 (targets for the eight Canon measures, five of which hold the merge) and D51 (at least 30 questions per graph on two graphs with content; the second graph is a test graph built from demonstration documents that MJ does not ship). Slice 4.4 added; slices 6.1, 7.1 and 7.3 and the final merge amended. Nothing in wave 1 changed. |
