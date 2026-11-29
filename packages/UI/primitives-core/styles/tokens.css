@@ -7,9 +7,25 @@
     /* Typography */
     --mj-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
     --mj-font-family-display: var(--mj-font-family);
+    --mj-font-medium: 500;
     --mj-font-semibold: 600;
+    --mj-font-bold: 700;
+    --mj-text-xs: 12px;
+    --mj-text-sm: 14px;
+    --mj-text-base: 16px;
+    --mj-text-lg: 18px;
+    --mj-text-xl: 20px;
+    --mj-text-2xl: 24px;
+    --mj-text-3xl: 30px;
     --mj-leading-tight: 1.25;
     --mj-leading-normal: 1.5;
+
+    /* Icon scale */
+    --mj-icon-size-xs: 12px;
+    --mj-icon-size-sm: 16px;
+    --mj-icon-size-md: 20px;
+    --mj-icon-size-lg: 24px;
+    --mj-icon-size-xl: 32px;
 
     /* Spacing scale */
     --mj-space-0: 0px;
@@ -33,7 +49,7 @@
     --mj-radius-overlay: var(--mj-radius-lg);
     --mj-radius-pill: var(--mj-radius-full);
 
-    /* Control heights (xs/sm/md/lg desktop; xs/sm/md rise to 44px on coarse pointers) */
+    /* Control heights (xs=28px reserved for Electron desktop titlebars & compact widgets; xs/sm/md rise to 44px on coarse pointers) */
     --mj-control-height-xs: 28px;
     --mj-control-height-sm: 32px;
     --mj-control-height-md: 40px;
@@ -90,6 +106,10 @@
     --mj-status-info-bg: oklch(0.96 0.03 245);
     --mj-status-info-text: oklch(0.43 0.14 245);
     --mj-status-info-border: oklch(0.75 0.11 245);
+
+    --mj-tone-neutral-bg: var(--mj-bg-surface-sunken);
+    --mj-tone-neutral-text: var(--mj-text-secondary);
+    --mj-tone-neutral-border: var(--mj-border-default);
 
     --mj-tone-success-bg: var(--mj-status-success-bg);
     --mj-tone-success-text: var(--mj-status-success-text);
