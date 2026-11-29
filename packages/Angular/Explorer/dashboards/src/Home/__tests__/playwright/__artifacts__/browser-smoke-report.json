@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "sf-browser-smoke/v1",
+  "pillar": "browserSmoke",
+  "passed": true,
+  "exitCode": 0,
+  "realComponentMounted": true,
+  "rawMarkdownLeaks": false,
+  "brokenImagesCount": 0,
+  "pageErrors": [],
+  "pageErrorsCount": 0,
+  "consoleErrors": [],
+  "consoleErrorsCount": 0,
+  "httpErrors": [],
+  "accessibilityViolations": [],
+  "verifiedElements": [
+    "mj-home-dashboard",
+    "mj-page-layout",
+    "mj-dashboard-viewer",
+    "mj-home-quick-access-widget",
+    "mj-home-pinned-shortcuts-widget",
+    "mj-home-notifications-summary-widget",
+    ".home-card-grid-customize-btn",
+    ".home-card-grid-reset-btn"
+  ],
+  "assertions": {
+    "defaultCardCount": 3,
+    "winningScope": "role",
+    "rolePillRendered": true,
+    "appAccessFiltered": true,
+    "iconFontLoaded": true,
+    "mjTokensResolved": true,
+    "customizedGridColumn": "span 4",
+    "resetRestoredGridColumn": "span 6",
+    "wcag21aaViolations": 0
+  },
+  "screenshots": [
+    {
+      "viewport": "desktop-default",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-default.png",
+      "bytes": 133978,
+      "sha256": "41bebfd45d07c796f1910c3ba8a748935a7dea5f265ec17b1ffc11cb1367756b"
+    },
+    {
+      "viewport": "desktop-customized",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-customized.png",
+      "bytes": 168391,
+      "sha256": "ad09c6cf902b7302c1e5c75ad83e23c1e0d11a4caa1fa721f20ef2de8ffebeb6"
+    },
+    {
+      "viewport": "desktop-reset",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-reset.png",
+      "bytes": 134457,
+      "sha256": "04689be0c58b1766b28d582ed1546b63809b92c73f7905efc76d0875f7bc92be"
+    },
+    {
+      "viewport": "mobile",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/home-card-grid-mobile.png",
+      "bytes": 98911,
+      "sha256": "42dbfe6626d5151fb34d9a893c3d25319475328b6b6df6f330fcb6390067a4cd"
+    }
+  ],
+  "durationMs": 4482
+}

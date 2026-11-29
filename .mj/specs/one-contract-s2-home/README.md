@@ -48,8 +48,13 @@ Wave S2 Core Home delivers the layered Card Grid dashboard experience on `HomeDa
 pnpm --filter @memberjunction/ng-dashboards build
 pnpm --filter @memberjunction/ng-dashboards test:types
 pnpm --filter @memberjunction/ng-dashboards test
+node packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/verify-home-card-grid.mjs
 npm run check:guards
 npm run check:ui
 npm run check:naming
 npm run check:changeset
 ```
+
+### 3.1 Browser Smoke & WCAG 2.1 AA Verification
+
+`src/Home/__tests__/playwright/verify-home-card-grid.mjs` boots the compiled `CoreDashboardsModule` and `HomeDashboardComponent` in headless Chromium (`@playwright/test` + `@axe-core/playwright`) with FontAwesome 6.7.2 and compiled `--mj-*` design tokens, verifying default Role layout rendering, Markdown stripping, application access filtering, live Customize resize (`colSpan = 4`) persistence via `UserInfoEngine`, Reset to default cleanup, mobile responsiveness, zero console/page/HTTP errors, and zero WCAG 2.1 AA violations across all states (`__artifacts__/home-card-grid-*.png`).
