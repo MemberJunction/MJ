@@ -3,9 +3,11 @@
 **Read this before building or customizing Semantic Graphs (`MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`), configuring Content Pipeline Graph Overlays (`GraphStage`), or working with Executable Canon workflow promotion and health telemetry.**
 
 - **Packages**:
-  - [`@memberjunction/core-entities`](../packages/MJCoreEntities/package.json) — Generated entity classes for `MJ: Graph Types`, `MJ: Graph Concept Types`, `MJ: Graph Authority Tiers`, `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`, `MJ: Graph Edge Providers`, `MJ: Graph Edges`, and `MJ: Content Sources` (`GraphID`, `Configuration.GraphOverlay`)
+  - [`@memberjunction/core-entities`](../packages/MJCoreEntities/package.json) — Generated entity classes for `MJ: Graph Types`, `MJ: Graph Concept Types`, `MJ: Graph Authority Tiers`, `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`, `MJ: Graph Edge Providers`, `MJ: Graph Edges`, and `MJ: Content Sources` (`GraphID`, `Configuration.GraphOverlay`), plus `GraphEngine`, `CanonGraphEngine`, `RenderCanonDocumentMarkdown`, `GraphAccessPolicyRegistry`, `ContentItemProvenancePolicy`, `ContentChunkProvenancePolicy`, `GraphConceptProvenancePolicy`, `LoadProvenanceAccessPolicies`, and `GraphFindPathOperation`
+  - [`@memberjunction/core-entities-server`](../packages/MJCoreEntitiesServer/package.json) — Server entity gates (`MJGraphConceptEntityServer`, `MJGraphEdgeEntityServer`) and `GraphFindPathServerOperation`
+  - [`@memberjunction/core-actions`](../packages/Actions/CoreActions/package.json) — `GetGraphContextAction` (`Get Graph Context`), `FindGraphPathAction` (`Find Graph Path`), `ProposeCanonDomainsAction` (`Propose Canon Domains`), and `RunRecordProcessAction` (`Run Record Process`)
   - [`@memberjunction/content-pipeline-base`](../packages/ContentPipeline/base/README.md) — `ContentSourceGraphOverlayConfig`, `ResolveGraphOverlayConfig`, `GraphTypeDescriptor`, `GraphConceptTypeDescriptor`, `GraphAuthorityTierDescriptor`, `ClusterContentIntoConceptSeeds`, `BaseConceptSynthesizer`, `GetAuthorityTierRank`
-  - [`@memberjunction/content-pipeline`](../packages/ContentPipeline/engine/README.md) — `GraphStage` (`@RegisterClass(BasePipelineStage, 'Graph')`), `EntityGraphOverlayStore`, and `DeterministicConceptSynthesizer`
+  - [`@memberjunction/content-pipeline`](../packages/ContentPipeline/engine/README.md) — `GraphStage` (`@RegisterClass(BasePipelineStage, 'Graph')`), `EntityGraphOverlayStore`, `GraphEvidenceRetractor`, `ArtifactGraphIndexer`, and `DeterministicConceptSynthesizer`
   - [`@memberjunction/ai-core-plus`](../packages/AI/CorePlus/README.md) — Deterministic `TaskGraph` DAG fingerprinting, Weisfeiler-Lehman similarity, clustering, promotion discovery (`dag-similarity.ts`), and saved-workflow health telemetry (`workflow-telemetry.ts`)
 - **Companion Guides**:
   - **[Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md)** — **Canon Layer 1**: Governed SQL cohort views (`MJ: Entity Alternate Base Views`) that define canonical entity slices (e.g., *Active Subscribers*)
@@ -234,6 +236,8 @@ for (const report of healthReports) {
 ## 6. Automated Test Coverage
 
 - **Unit Tests**:
+  - [`packages/MJCoreEntities/src/__tests__/graph/canon-guide-symbols.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/canon-guide-symbols.test.ts) — Verifies that every method, class, operation, and ambiguity code named in this guide exists in the shipped TypeScript codebase and that all required feature sections are present.
+  - [`packages/MJCoreEntities/src/__tests__/graph/CanonGraphEngine.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/CanonGraphEngine.test.ts), [`CanonDocumentRenderer.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/CanonDocumentRenderer.test.ts), [`GraphAccessPolicy.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/GraphAccessPolicy.test.ts), [`GraphEdgeTypeRegistry.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/GraphEdgeTypeRegistry.test.ts) — Unit coverage for `FindPathBetween`, `ClassifyConceptMatches`, `RenderCanonDocument`, provenance/node/edge access policies, and the edge-type endpoint contract.
   - [`packages/ContentPipeline/base/src/__tests__/ConceptSeedClustering.test.ts`](../packages/ContentPipeline/base/src/__tests__/ConceptSeedClustering.test.ts) — `ResolveGraphOverlayConfig`, `ExtractLeafTopicFromHeading`, `ScoreConceptNameSimilarity`, `InferConceptTypeFromSignals`, `ClusterContentIntoConceptSeeds`, authority-tier sorting, day/currency conflict detection, and schema/query/action grounding.
   - [`packages/ContentPipeline/engine/src/__tests__/GraphStage.test.ts`](../packages/ContentPipeline/engine/src/__tests__/GraphStage.test.ts) — `GraphStage` registration, `Canon` vs. `Knowledge` mode execution, `ManagedPromptConceptSynthesizer`, `BroaderThan` hierarchy edges, `Contradicts` edges, `constrained` mode, dry-run (`IsTest: true`), and `AbortSignal` handling.
   - [`packages/AI/CorePlus/src/__tests__/dag-similarity.test.ts`](../packages/AI/CorePlus/src/__tests__/dag-similarity.test.ts) — Node signature canonicalization across all 8 `TaskGraphNodeKind` variants, WL isomorphism invariance, diamond/fan-out/fan-in topologies, 2-hop transitive reachability, complete-linkage clustering, and `DiscoverWorkflowPromotionCandidates`.
@@ -335,3 +339,153 @@ Wave 0.2 seeds the governance, access-control, and autonomy baseline metadata re
 - **Verification**:
   - Unit: [`GraphEdgeTypeRegistry.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/GraphEdgeTypeRegistry.test.ts), [`GraphPermissionProvider.test.ts`](../packages/MJCoreEntities/src/__tests__/PermissionProviders/GraphPermissionProvider.test.ts), and [`canonWave02Metadata.test.ts`](../packages/MJCoreEntities/src/__tests__/canonWave02Metadata.test.ts).
   - Integration: [`canon-wave02-metadata.check.mjs`](../packages/IntegrationTests/checks/canon-wave02-metadata.check.mjs) against both SQL Server and PostgreSQL.
+
+---
+
+## 9. Path Finding (`Find Graph Path`, `Graph.FindPath`, `FindPathBetween`)
+
+To answer *"how are these two concepts or records connected?"* without loading an entire graph, Canon exposes one permission-checked shortest-path implementation across the engine, agent actions, and client remote operations:
+
+1. **Engine Core (`GraphEngine.FindPath` & `CanonGraphEngine.FindPathBetween`)**:
+   - [`GraphEngine.FindPath`](../packages/MJCoreEntities/src/graph/GraphEngine.ts) runs the same hop-by-hop best-first expansion as `GraphEngine.Subgraph`, stopping as soon as the target node is admitted (`Depth` clamped to `GRAPH_MAX_DEPTH` = `4`; `MaxNodes` clamped to `GRAPH_MAX_NODES` = `200`). Every candidate node is checked for `user` and all `AudienceReaders` before traversal crosses it, so a path never leaks through an unauthorized intermediate node. An unauthorized or nonexistent endpoint returns `{ Found: false }` with the same `Message` shape as an unconnected node.
+   - [`CanonGraphEngine.FindPathBetween`](../packages/MJCoreEntities/src/engines/CanonGraphEngine.ts) resolves both endpoints (`GraphEndpointInput`: `{ EntityName, RecordID }` or `{ Concept }` name/synonym/ID) via `CanonGraphEngine.ResolveGraphEndpoint` before calling `GraphEngine.FindPath`. It returns `GraphPathRequestResult` (`Status`: `'Found' | 'NoPath' | 'AmbiguousEndpoint' | 'EndpointNotFound' | 'GraphNotFound'`, plus `Endpoint?: 'From' | 'To'` and `Candidates: ConceptMatch[]`).
+   - `GraphEngine.DescribePathForPrompt` formats the resulting `GraphPath` into Markdown hops (`-->`, `<--`, `<-->` with edge type and weight) for LLM prompt injection.
+2. **Agent Action (`Find Graph Path` / `FindGraphPathAction`)**:
+   - Registered as `@RegisterClass(BaseAction, 'Find Graph Path')` in [`find-graph-path.action.ts`](../packages/Actions/CoreActions/src/custom/data/find-graph-path.action.ts) and seeded in [`metadata/actions/.find-graph-path.json`](../metadata/actions/.find-graph-path.json).
+   - Accepts `From`, `To`, optional `GraphName` (default `'MJ Canon'`), `Depth`, `MaxNodes`, `EdgeTypes`, `MinWeight`, and `IncludeProposed`, returning `FindGraphPathActionResult` (`Path`, `PromptText`, `HopCount`, `Candidates`) with result codes `SUCCESS`, `NO_PATH` (`Success: true`), `AMBIGUOUS_ENDPOINT`, `ENDPOINT_NOT_FOUND`, and `GRAPH_NOT_FOUND`.
+3. **Remote Operation (`Graph.FindPath` / `GraphFindPathServerOperation`)**:
+   - Declared in [`metadata/remote-operations/.remote-operations.json`](../metadata/remote-operations/.remote-operations.json) with generated client proxy `GraphFindPathOperation` (`GraphFindPathInput` → `GraphFindPathOutput`) and implemented on the server by [`GraphFindPathServerOperation`](../packages/MJCoreEntitiesServer/src/custom/graph/GraphFindPathServerOperation.ts) (`HasEndpoint`, `TraversalOptionsOf`, `FindPathOutputOf`, `LoadGraphFindPathServerOperation`).
+
+---
+
+## 10. Collapsing Canon to Markdown (`CanonGraphEngine.RenderCanonDocument`)
+
+When agents, QueryGen, Skip Brain, or DBAutoDoc need a compact, deterministic summary of governed Canon rather than raw graph JSON, call [`CanonGraphEngine.RenderCanonDocument`](../packages/MJCoreEntities/src/engines/CanonGraphEngine.ts) (implemented by [`RenderCanonDocumentMarkdown`](../packages/MJCoreEntities/src/graph/CanonDocumentRenderer.ts)):
+
+```typescript
+const markdown = await CanonGraphEngine.Instance.RenderCanonDocument(contextUser, {
+    GraphName: 'MJ Canon',
+    Question: 'open receivables',
+    ConceptTypes: ['Metric', 'Policy'],
+    IncludeSpecifications: true,
+    IncludeProposed: false,
+    AudienceReaders: sharedRoomUsers,
+    MaxChars: 12000,
+});
+```
+
+- **Options (`CanonDocumentOptions`)**: `GraphName` (defaults to `ResolvePrimaryCanonGraphName()`), `Question` (slices to a bounded neighborhood around matched concepts), `Subgraph` (pre-expanded `GraphSubgraph`), `ConceptTypes`, `EntityNames`, `IncludeSpecifications` (default `true`), `IncludeProposed` (default `false`), `AudienceReaders`, `MaxChars`, and `Provider`.
+- **Deterministic 4-Section Output**:
+  1. `## 1. Precedence & Deprecation Rules` — renders `Preferred Over`, `Supersedes`, `Contradicts`, and `Same As` edges.
+  2. `## 2. Domain Concepts & Definitions` — renders visible concepts with `Synonyms`, `Description`, `Specification`, **Grounded By** (following the artifact → concept edge direction contract for `Defines`, `Measures`, `Describes`, `Implements`), and **Related Concepts** (`BroaderThan`, `Governs`, `DependsOn`, `RelatedTo`, `Same As`, `Supersedes`, `Preferred Over`).
+  3. `## 3. Canonical Alternate Base Views` — active `MJ: Entity Alternate Base Views` annotated with `Defines` / `Measures` Canon roles.
+  4. `## 4. Governed Ground-Truth Queries` — `Approved` `MJ: Queries` that every principal in `[user, ...AudienceReaders]` satisfies `UserCanRun` on, annotated with `Measures` / `Defines` Canon roles, `Reads`, and `Composes`.
+- **Security Enforcement**: Every read runs as `user` and every principal in `AudienceReaders`, checks field-level readability via `IsFieldReadableByAll`, and applies `GraphEngine.FilterNodesForUser` and `GraphEngine.FilterEdgesForUser`. Concepts marked `'Redacted'` by a policy are rendered with `NeutralGraphNodeLabel` and have `Description`, `Specification`, `Synonyms`, and `AuthorityTier` stripped.
+
+---
+
+## 11. Concept & Edge Approval Gate (Workstream 5a & D18/D19)
+
+Graph governance enforces the same fail-closed approval boundary on both concepts and edges using the **`Graph: Approve Edges`** authorization (`GRAPH_APPROVE_EDGES_AUTHORIZATION`), evaluated via `ApproveEdgesDenialReason` and `EvaluateAuthorizationChecks`:
+
+### Concept Governance (`MJGraphConceptEntityServer`)
+
+Implemented in [`MJGraphConceptEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJGraphConceptEntityServer.server.ts):
+
+- **Inverted Field Governance (D18 / MJ #6837)**: Only `Status` (`CONCEPT_UNGOVERNED_EXCLUSIONS = ['Status']`) and `__mj*` system audit columns are exempt (`IsGovernedConceptFieldName`). Every other business column — including newly added schema columns — is governed (`HasGovernedConceptFieldChanges`).
+- **When `Graph: Approve Edges` Is Required (`GraphConceptSaveNeedsApproval` / `EvaluateGraphConceptApproval`)**:
+  - Creating a concept with `Status` other than `'Draft'` or `'Proposed'` (i.e. `'Approved'`, `'Deprecated'`, or `'Provisional'`).
+  - Transitioning `Status` into or out of `'Approved'`, `'Deprecated'`, or `'Provisional'` (only `'Draft' <-> 'Proposed'` stays ungated).
+  - Modifying any governed field on an existing `'Approved'`, `'Deprecated'`, or `'Provisional'` concept.
+  - Binding `'Status'` or `'ID'` via a `'Use'` transaction variable.
+  - Deleting a governed concept (`GraphConceptDeleteRefusal` / `CheckDeleteRefusal`).
+
+### Edge Governance (`MJGraphEdgeEntityServer`)
+
+Implemented in [`MJGraphEdgeEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJGraphEdgeEntityServer.server.ts):
+
+- **Write-Time Invariants (`ValidateGraphEdgeInvariants`)**: Rejects self-loops, record IDs exceeding `MAX_GRAPH_EDGE_RECORD_ID_LENGTH` (`400`), provider-only edge types (`AllowStored = false`), cross-graph edge type mismatches, and disallowed endpoints (`GraphEngine.ValidateEdgeEndpoint`). Undirected edges are normalized via `CanonicalizeUndirectedEdgeEndpoints`, and endpoint existence is verified as the caller via `CheckGraphEdgeEndpointsExist`.
+- **Approval Gate (`GraphEdgeSaveNeedsApproval` / `EvaluateGraphEdgeApproval`)**: Requires `Graph: Approve Edges` when creating an edge that is not `'Proposed'` or `'Rejected'`, transitioning to/from `'Approved'` or `'Rejected'`, editing identity or content columns on an `'Approved'` edge, or deleting an `'Approved'` edge (`GraphEdgeDeleteRefusal`). Stamps `GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS` (`['ReviewedByUserID', 'ReviewedAt']`) on approval and rejects forged stamp changes via `FindReviewStampChange`.
+
+### Content Pipeline Server Operation Scopes
+
+Because `GraphStage` and `GraphEvidenceRetractor` run under the pipeline caller's identity rather than an interactive steward, two `ServerOperationScopeManager` scopes (which client CRUD boundaries always mask) permit narrow automated operations:
+
+- **`GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION`** (`'ContentPipeline.GraphStage.ApproveInferredEdges'`): Checked via `IsInGraphConceptPipelineApprovalScope` / `IsInGraphPipelineApprovalScope` and `IsPipelinePolicyApprovedConceptCreate` / `IsPipelinePolicyApprovedCreate`. Allows `EntityGraphOverlayStore` to create **brand-new** policy-approved `Approved` concepts and `Inferred` + `Approved` edges; never permits editing, transitioning, or deprecating existing governed rows.
+- **`GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION`** (`'ContentPipeline.Delete.RetractInferredEdges'`): Checked via `IsInGraphConceptPipelineRetractionScope` / `IsInGraphPipelineRetractionScope`. Allows `GraphEvidenceRetractor` to delete `Inferred` edges and orphaned `Inferred` (non-`Deprecated`) concepts when source chunks are removed. Curated (`Origin = 'Declared'`) and `'Deprecated'` tombstone rows remain protected and require `Graph: Approve Edges`.
+
+---
+
+## 12. Concept Ambiguity Resolution & Gap Alerts (`AMBIGUOUS_CONCEPT`, `NO_MATCH`)
+
+When resolving natural-language questions or concept seeds, Canon distinguishes a clean match from an ambiguous tie or an empty result so agents ask clarifying questions instead of guessing:
+
+- **Scoring & Classification (`CanonGraphEngine.ResolveConcepts` & `ClassifyConceptMatches`)**:
+  - `CanonGraphEngine.ResolveConcepts` scores visible `Name` and `Synonyms` (filtering by `IsFieldReadableByAll` and `GraphEngine.FilterNodesForUser` first so a hidden concept never leaks or creates false ambiguity) and passes matches to `ClassifyConceptMatches`.
+  - Match kinds (`ConceptMatchKind`): `'Exact'`, `'Mention'`, `'Partial'`, and `'Token'`, producing `ConceptResolution` (`Status`: `'Matched' | 'Ambiguous' | 'NoMatch'`, `Matches`, `Candidates`).
+  - `ClassifyConceptMatches` returns `'Ambiguous'` when two or more `'Exact'` matches tie, or when the top match is `'Partial'` or `'Token'` and at least one other concept scores within `CONCEPT_AMBIGUITY_MARGIN` (`0.05`). `'Mention'` matches are never classified as ambiguous so multi-concept questions expand all named concepts.
+- **`Get Graph Context` Result Codes ([`GetGraphContextAction`](../packages/Actions/CoreActions/src/custom/data/get-graph-context.action.ts))**:
+  - `SUCCESS` (`Success: true`, `Resolution: 'Matched'`): concepts matched unambiguously and the subgraph is returned.
+  - `AMBIGUOUS_CONCEPT` (`Success: true`, `Resolution: 'Ambiguous'`): the query or seed fits multiple concepts equally well; `Candidates` lists `{ Name, RecordID, Description, Score }` and the subgraph includes all tied candidates so the agent can ask the user which concept is meant.
+  - `NO_MATCH` (`Success: true`, `Resolution: 'NoMatch'`): no concept visible to the caller matched (an answer, not an error).
+  - `GRAPH_NOT_FOUND` / `MISSING_PARAMETER` (`Success: false`): unknown/inactive graph or missing inputs.
+- **Steward Gap Alerts**: Whenever `Get Graph Context` resolves to `NO_MATCH` or `AMBIGUOUS_CONCEPT`, it records a fault-isolated `MJ: Audit Logs` entry under `GRAPH_CONTEXT_NO_MATCH_AUDIT_TYPE` (`'Graph Context No Match'`) or `GRAPH_CONTEXT_AMBIGUOUS_AUDIT_TYPE` (`'Graph Context Ambiguous Concept'`) seeded in [`metadata/audit-log-types/.canon-gap-alert-audit-types.json`](../metadata/audit-log-types/.canon-gap-alert-audit-types.json), enabling knowledge stewards to audit unanswered questions and disambiguate overlapping synonyms.
+
+---
+
+## 13. Redaction & Provenance Access Policies
+
+Entity permissions and row-level security on `MJ: Graph Concepts` or `MJ: Content Item Chunks` alone do not know who may read the underlying source record a node was derived from. Canon closes that gap with code-registered access policies:
+
+- **Policy Framework ([`GraphAccessPolicy.ts`](../packages/MJCoreEntities/src/graph/GraphAccessPolicy.ts))**:
+  - Node policies extend `BaseGraphNodeAccessPolicy` (`Mode`: `'Extend' | 'Replace'`, `FilterNodes(nodes, ctx)`, `ReadNodes(nodes, ctx)`), returning a `GraphNodeAccessDecision` (`'Visible' | 'Redacted' | 'Hidden'`) per node key.
+  - Edge policies extend `BaseGraphEdgeAccessPolicy` (`FilterEdges(edges, ctx)`), returning the set of edge IDs visible to `ctx.Principal`.
+  - `GraphAccessPolicyRegistry` (`GetNodePolicy`, `GetEdgePolicy`) resolves `@RegisterClass` policies by entity name or normalized edge type name (`NormalizeGraphEdgeTypeName`). Any policy that fails instantiation or throws during evaluation **fails closed** (`FailClosedNodePolicy` / `FailClosedEdgePolicy`), hiding every affected node or edge.
+- **Redaction Semantics (`GraphEngine.FilterNodesForUser`)**:
+  - `'Hidden'` (or a missing decision) removes the node and prevents traversal across it.
+  - `'Redacted'` preserves the node in the graph topology so paths and shared structure do not break, but replaces `Label` with `NeutralGraphNodeLabel(entityName, recordId)` (`"<EntityName> <RecordID>"`) and clears `Description` (and `RenderCanonDocument` additionally clears `Specification`, `Synonyms`, and `AuthorityTier`).
+- **Built-In Provenance Policies ([`ProvenanceAccessPolicies.ts`](../packages/MJCoreEntities/src/graph/policies/ProvenanceAccessPolicies.ts), anchored via `LoadProvenanceAccessPolicies` / `LoadGraphEdgeProviders`)**:
+  - `ContentItemProvenancePolicy` (`'MJ: Content Items'`): follows `EntityRecordDocumentID` → `MJ: Entity Record Documents` → source record via `ctx.ResolveVisibleKeys`; items without an `EntityRecordDocumentID` keep the default check (`'Visible'`).
+  - `ContentChunkProvenancePolicy` (`'MJ: Content Item Chunks'`): follows `ContentItemID` → `'MJ: Content Items'` via `ctx.ResolveVisibleKeys`.
+  - `GraphConceptProvenancePolicy` (`'MJ: Graph Concepts'`): checks `SourcedFrom` edges from the concept to its source chunks:
+    - `Status === 'Approved'` in an active Canon graph (`ctx.IsCanonGraph(concept.GraphID)`) → `'Visible'` (approval in Canon is publication).
+    - `0` recorded sources: `'Visible'` when `Origin === 'Declared'`, `'Hidden'` when `Origin === 'Inferred'` (retracted/orphaned derived concept).
+    - All sources visible → `'Visible'`; some visible → `'Redacted'`; none visible → `'Hidden'`.
+    - Fails closed if a provenance query fails or exceeds `5,000` rows, and nested `ResolveVisibleKeys` resolution is bounded so cyclic references fail closed.
+
+---
+
+## 14. Artifact → Concept Edge Direction Contract
+
+Per [MJ #6842](https://github.com/MemberJunction/MJ/pull/6842) and [Canon Decision D2](../plans/canon-factory-run.md#decision-sheet), all four schema/operational grounding edge types follow one canonical direction: **`Artifact → Concept`** (`Source` = artifact, `Target` = `MJ: Graph Concepts`):
+
+| Edge Type | Permitted `Source` Entities (Artifact) | Permitted `Target` Entity | Inverse Label |
+|---|---|---|---|
+| `Defines` | `MJ: Entity Alternate Base Views`, `MJ: Queries` | `MJ: Graph Concepts` | `DefinedBy` |
+| `Describes` | `MJ: Entities`, `MJ: Entity Fields` | `MJ: Graph Concepts` | `DescribedBy` |
+| `Measures` | `MJ: Queries`, `MJ: Entity Alternate Base Views` | `MJ: Graph Concepts` | `MeasuredBy` |
+| `Implements` | `MJ: Actions`, `MJ: AI Skills`, `MJ: AI Agents` | `MJ: Graph Concepts` | `ImplementedBy` |
+| `AuthoritativeFor` | `MJ: Content Sources`, `MJ: Content Items` | `MJ: Graph Concepts` | `HasAuthoritativeSource` |
+
+- **Metadata Contract**: Enforced by [`metadata/graph-edge-type-endpoints/.graph-edge-type-endpoints.json`](../metadata/graph-edge-type-endpoints/.graph-edge-type-endpoints.json) and verified at test time by [`GraphEdgeTypeRegistry.test.ts`](../packages/MJCoreEntities/src/__tests__/graph/GraphEdgeTypeRegistry.test.ts).
+- **Runtime Enforcement**: `GraphEdgeEndpointAllows`, `GraphEngine.ValidateEdgeEndpoint`, `CanonGraphEngine.ValidateEdgeEndpoint`, and `MJGraphEdgeEntityServer` reject any stored edge whose `SourceEntityID` or `TargetEntityID` violates those endpoint rows (including legacy reversed `Concept → Artifact` edges).
+- **Retired Inverse Type (`NarrowerThan`)**: In [`metadata/graph-edge-types/.graph-edge-types.json`](../metadata/graph-edge-types/.graph-edge-types.json), `NarrowerThan` is marked `AllowStored = false` and remains solely as the `InverseName` of `BroaderThan` (`broader → narrower`).
+
+---
+
+## 15. Post-Upgrade Edge-Flip & Retype Record Processes
+
+Hosts upgrading from pre-MJ #6842 data ship two active, on-demand `FieldRules` Record Processes in [`metadata/record-processes/.graph-edge-maintenance.json`](../metadata/record-processes/.graph-edge-maintenance.json) to repair legacy stored edges:
+
+1. **`Graph Edges: Flip Concept Edges to Artifact → Concept`** (`ID: 09318058-DFC8-4459-9A4F-B1B699870F56`):
+   - **Scope Filter**: `EdgeType IN ('Defines', 'Describes', 'Measures', 'Implements') AND SourceEntity = 'MJ: Graph Concepts' AND TargetEntity <> 'MJ: Graph Concepts'`
+   - **Field Rules**: Swaps `SourceEntityID` ↔ `TargetEntityID` and `SourceRecordID` ↔ `TargetRecordID` on every matching edge.
+2. **`Graph Edges: Retype NarrowerThan as BroaderThan`** (`ID: 7C4D65BD-1FEB-47ED-9CF7-B75D72F28A0B`):
+   - **Scope Filter**: `EdgeTypeID = '2AC4EAD6-1FF7-44FB-9C6C-BE13451FE40D'` (retired `NarrowerThan` type)
+   - **Field Rules**: Swaps `SourceEntityID` ↔ `TargetEntityID` and `SourceRecordID` ↔ `TargetRecordID`, and sets `EdgeTypeID` to `'12797109-63C1-4581-BDB4-F1816020ACBF'` (`BroaderThan`).
+
+### Host Upgrade Procedure
+
+1. Run each process first with **`DryRun = true`** (via `RunRecordProcessAction` / `Run Record Process` or the Record Process Runner UX) to inspect the per-edge diff without writing.
+2. Re-run with **`DryRun = false`** as a user holding the **`Graph: Approve Edges`** (`GRAPH_APPROVE_EDGES_AUTHORIZATION`) authorization, since re-pointing an `Approved` edge is a governed review decision enforced by `MJGraphEdgeEntityServer`.
+3. Both scope filters select only unmigrated rows, so a second run is idempotent and matches zero edges.
