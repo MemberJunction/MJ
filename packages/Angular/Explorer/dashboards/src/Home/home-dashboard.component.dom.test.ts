@@ -30,8 +30,9 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import type { BaseApplication } from '@memberjunction/ng-base-application';
-import { DashboardNameDialogComponent, DashboardPartDialogComponent } from '@memberjunction/ng-dashboard-viewer';
-import type { DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent } from '@memberjunction/ng-dashboard-viewer';
+import { DashboardNameDialogComponent, DashboardPartDialogComponent, ResolveLayeredCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
+import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
+import type { WidgetSurface } from '@memberjunction/interactive-component-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { DashboardFavoritesService, HomeAppPinService, NavigationService, RecentAccessService } from '@memberjunction/ng-shared';
 import type { DashboardNavigationOptions, HomeAppPinInput, HomeAppPinnedItem, RecentAccessItem } from '@memberjunction/ng-shared';
@@ -42,6 +43,9 @@ import {
   MJConfirmService,
   MJDialogActionsComponent,
   MJDialogComponent,
+  MJPageBodyComponent,
+  MJPageHeaderComponent,
+  MJPageLayoutComponent,
   MJPageSearchComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
@@ -133,6 +137,96 @@ class UserAppConfigStub {
 
   public Open(): void {
     this.ShowDialog = true;
+  }
+}
+
+/**
+ * Inert <mj-dashboard-viewer> test double for Home Card Grid mode: parses `Dashboard.UIConfigDetails`,
+ * resolves the layered Card Grid via `ResolveLayeredCardGridLayout`, renders `.card-grid-item` tiles
+ * in the DOM, and implements `ResetToDefault()`.
+ */
+@Component({
+  standalone: true,
+  selector: 'mj-dashboard-viewer',
+  template: `
+    @if (ResolvedLayout) {
+      <div class="card-grid-container" [attr.data-winning-scope]="ResolvedLayout.WinningScope">
+        @for (p of ResolvedLayout.Placements; track p.placementId) {
+          <div class="card-grid-item"
+               [attr.data-placement-id]="p.placementId"
+               [attr.data-col-span]="p.colSpan"
+               [attr.data-locked]="p.locked"
+               [attr.data-compiled-widget]="p.widgetRef.compiledWidgetClassName ?? ''">
+            {{ p.title || p.widgetRef.compiledWidgetClassName || p.widgetRef.componentName || p.placementId }}
+          </div>
+        }
+      </div>
+    }
+  `,
+})
+class HomeDashboardViewerStub {
+  private _dashboard: MJDashboardEntity | null = null;
+  private _userRoleIds: string[] = [];
+  private _userOverrides: CardGridUserOverrides | null = null;
+
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input()
+  set Dashboard(value: MJDashboardEntity | null) {
+    this._dashboard = value;
+    this.recompute();
+  }
+  get Dashboard(): MJDashboardEntity | null {
+    return this._dashboard;
+  }
+  @Input()
+  set UserRoleIds(value: string[]) {
+    this._userRoleIds = value ?? [];
+    this.recompute();
+  }
+  get UserRoleIds(): string[] {
+    return this._userRoleIds;
+  }
+  @Input()
+  set UserOverrides(value: CardGridUserOverrides | null) {
+    this._userOverrides = value;
+    this.recompute();
+  }
+  get UserOverrides(): CardGridUserOverrides | null {
+    return this._userOverrides;
+  }
+  @Input() WidgetSurface: WidgetSurface = 'home';
+  @Input() IsEditing = false;
+  @Input() ShowToolbar = false;
+  @Input() ShowBreadcrumb = false;
+  @Input() ShowEditButton = false;
+  @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
+  @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
+
+  public ResolvedLayout: ResolvedCardGridLayout | null = null;
+  public ResetCount = 0;
+
+  public async ResetToDefault(): Promise<null> {
+    this.ResetCount++;
+    this._userOverrides = { placements: {} };
+    this.recompute();
+    return null;
+  }
+
+  private recompute(): void {
+    if (!this._dashboard?.UIConfigDetails) {
+      this.ResolvedLayout = null;
+      return;
+    }
+    try {
+      const parsed = JSON.parse(this._dashboard.UIConfigDetails) as DashboardConfig;
+      this.ResolvedLayout = ResolveLayeredCardGridLayout(parsed.cardGrid, {
+        userRoleIds: this._userRoleIds,
+        userOverrides: this._userOverrides,
+        surface: this.WidgetSurface,
+      });
+    } catch {
+      this.ResolvedLayout = null;
+    }
   }
 }
 
@@ -351,9 +445,20 @@ function stubUserInfo(recentIds: string[], settings: Record<string, string> = {}
     UserFavorites: [] as MJUserFavoriteEntity[],
     UserNotifications: [] as MJUserNotificationEntity[],
     UserNotificationsIfPermitted: [] as MJUserNotificationEntity[],
+    Config: vi.fn(async () => undefined),
     GetSetting: (key: string): string | undefined => settings[key],
-    SetSetting: vi.fn(async (_key: string, _value: string) => true),
-    SetSettingDebounced: vi.fn((_key: string, _value: string) => undefined),
+    SetSetting: vi.fn(async (key: string, value: string) => {
+      settings[key] = value;
+      return true;
+    }),
+    SetSettingDebounced: vi.fn((key: string, value: string) => {
+      settings[key] = value;
+    }),
+    DeleteSetting: vi.fn(async (key: string) => {
+      delete settings[key];
+      return true;
+    }),
+    FlushPendingSettings: vi.fn(async () => undefined),
     CheckUserApplicationAccess: (_appId: string): UserApplicationAccessStatus => 'not_installed',
     GetRecentRecordsForEntity: vi.fn((entityId: string, _maxItems?: number) => (entityId === DASHBOARDS_ENTITY_ID ? logs : [])),
     ReloadRecordLogs: (ids: string[]) => {
@@ -622,6 +727,12 @@ describe('HomeDashboardComponent (DOM)', () => {
     confirm?: ReturnType<typeof fakeConfirm>;
     /** Renders the real dashboard editor, with a viewer double for each dashboard it loads, in place of the editor double. */
     realEditor?: boolean;
+    /** Enables Core Home layered Card Grid mode via UseCardGridLayout input. */
+    useCardGridLayout?: boolean;
+    /** Optional layered Card Grid layout config passed via CardGridLayoutConfig input. */
+    cardGridLayoutConfig?: CardGridLayoutConfig | null;
+    /** Optional explicit role IDs passed via CardGridUserRoleIds input. */
+    cardGridUserRoleIds?: string[] | null;
   }
 
   /** Makes the AutoInstallDashboardsApp mock return `autoInstall`, or run the real helper. */
@@ -649,6 +760,9 @@ describe('HomeDashboardComponent (DOM)', () => {
     currentUser = {},
     confirm = fakeConfirm(),
     realEditor = false,
+    useCardGridLayout = false,
+    cardGridLayoutConfig = null,
+    cardGridUserRoleIds = null,
   }: HomeOptions = {}) {
     const provider = installProvider({
       currentUser,
@@ -685,12 +799,16 @@ describe('HomeDashboardComponent (DOM)', () => {
         MJAccordionModule,
         MJButtonDirective,
         MJClickableDirective,
+        MJPageLayoutComponent,
+        MJPageHeaderComponent,
+        MJPageBodyComponent,
         MJPageSearchComponent,
         StubLoadingComponent,
         StubEmptyStateComponent,
         ActionPinConfigDialogStub,
         ActionPinRunnerDialogStub,
         UserAppConfigStub,
+        HomeDashboardViewerStub,
         ...editorParts.imports,
         DashboardNameDialogComponent,
       ],
@@ -707,6 +825,15 @@ describe('HomeDashboardComponent (DOM)', () => {
         instance.Data = new ResourceData({
           Configuration: { tabId: TAB_ID, resourceType: 'Custom', driverClass: 'HomeDashboard', navItemName: 'Home', queryParams },
         });
+        if (useCardGridLayout) {
+          instance.UseCardGridLayout = true;
+        }
+        if (cardGridLayoutConfig) {
+          instance.CardGridLayoutConfig = cardGridLayoutConfig;
+        }
+        if (cardGridUserRoleIds) {
+          instance.CardGridUserRoleIds = cardGridUserRoleIds;
+        }
       },
     });
     await settle();
@@ -2809,6 +2936,213 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(pins.RemovePin).toHaveBeenCalledExactlyOnceWith(REVENUE_PIN.Id);
       expect(confirm.Confirm).not.toHaveBeenCalled();
       expect(Query(fixture, '.pin-context-menu')).toBeNull();
+    });
+  });
+
+  describe('Core Home layered Card Grid mode (DOM)', () => {
+    const ROLE_EXEC = 'AAAAAAAA-0000-4000-8000-000000000001';
+    const ROLE_STANDARD = 'BBBBBBBB-0000-4000-8000-000000000002';
+
+    const roleLayeredConfig: CardGridLayoutConfig = {
+      columns: 12,
+      gapPx: 16,
+      surface: 'home',
+      globalLayout: {
+        placements: [
+          {
+            placementId: 'global-qa',
+            title: 'Global Quick Access',
+            widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+            colSpan: 12,
+            rowSpan: 2,
+            order: 1,
+          },
+        ],
+      },
+      roleLayouts: [
+        {
+          roleId: ROLE_STANDARD,
+          roleName: 'Standard',
+          priority: 10,
+          placements: [
+            {
+              placementId: 'standard-pins',
+              title: 'Standard Pins',
+              widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+              colSpan: 12,
+              rowSpan: 2,
+              order: 1,
+            },
+          ],
+        },
+        {
+          roleId: ROLE_EXEC,
+          roleName: 'Executive',
+          priority: 100,
+          placements: [
+            {
+              placementId: 'exec-pins-locked',
+              title: 'Executive Pins',
+              widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+              colSpan: 6,
+              rowSpan: 2,
+              order: 1,
+              locked: true,
+            },
+            {
+              placementId: 'exec-qa',
+              title: 'Executive Apps',
+              widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+              colSpan: 6,
+              rowSpan: 2,
+              order: 2,
+            },
+            {
+              placementId: 'exec-notifs',
+              title: 'Executive Alerts',
+              widgetRef: { compiledWidgetClassName: 'HomeNotificationsSummaryWidget' },
+              colSpan: 12,
+              rowSpan: 1,
+              order: 3,
+            },
+          ],
+        },
+      ],
+    };
+
+    it('renders <mj-page-layout> and <mj-dashboard-viewer> with compiled Angular default widgets when HomeApp.CardGridEnabled is true', async () => {
+      const { fixture } = await renderHome({
+        settings: { 'HomeApp.CardGridEnabled': 'true' },
+      });
+
+      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).not.toBeNull();
+      expect(Query(fixture, 'mj-dashboard-viewer')).not.toBeNull();
+      const items = QueryAll(fixture, '.card-grid-item');
+      expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'home-pinned-shortcuts',
+        'home-quick-access',
+        'home-notifications-summary',
+      ]);
+      expect(Query(fixture, '.home-card-grid-reset-btn')).toBeNull();
+    });
+
+    it('selects single highest-priority Role base layout without merging roles and enforces locked placements', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: roleLayeredConfig,
+        cardGridUserRoleIds: [ROLE_STANDARD, ROLE_EXEC.toLowerCase()],
+      });
+
+      expect(Query(fixture, '.card-grid-container')?.getAttribute('data-winning-scope')).toBe('role');
+      const items = QueryAll(fixture, '.card-grid-item');
+      expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-qa',
+        'exec-notifs',
+      ]);
+      expect(items.some(el => el.getAttribute('data-placement-id') === 'standard-pins')).toBe(false);
+    });
+
+    it('supports customize/reorder/resize/hide, persists HomeApp.CardGridUserOverlay via UserInfoEngine, and Reset to default cleans up', async () => {
+      const { fixture, userInfo } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: roleLayeredConfig,
+        cardGridUserRoleIds: [ROLE_EXEC],
+        settings: {
+          'InteractiveComponents_UserState_Root/dashboard-widget-placement/home-core-card-grid/exec-qa': '{"showRecents":false}',
+        },
+      });
+
+      // Enter Customize mode
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, '.home-card-grid-customize-bar')).not.toBeNull();
+
+      // Locked placement controls are disabled
+      const lockedRow = Query(fixture, '.customize-placement-row[data-placement-id="exec-pins-locked"]');
+      expect(lockedRow?.querySelector('.customize-locked-badge')).not.toBeNull();
+
+      // Resize exec-qa to Full (12 cols) and move exec-notifs up
+      fixture.componentInstance.ResizeCardGridPlacement('exec-qa', 12);
+      fixture.componentInstance.MoveCardGridPlacement('exec-notifs', 'up');
+      fixture.detectChanges();
+
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith(
+        'HomeApp.CardGridUserOverlay',
+        expect.stringContaining('"exec-qa"'),
+        expect.anything(),
+      );
+      expect(Query(fixture, '.home-card-grid-reset-btn')).not.toBeNull();
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-notifs',
+        'exec-qa',
+      ]);
+
+      // Reset to default restores base order, deletes overlay & placement state, and hides Reset button
+      Click(fixture, '.home-card-grid-reset-btn');
+      await settleAndRender(fixture);
+
+      expect(userInfo.DeleteSetting).toHaveBeenCalledWith('HomeApp.CardGridUserOverlay');
+      expect(userInfo.DeleteSetting).toHaveBeenCalledWith(
+        'InteractiveComponents_UserState_Root/dashboard-widget-placement/home-core-card-grid/exec-qa',
+      );
+      expect(Query(fixture, '.home-card-grid-reset-btn')).toBeNull();
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-qa',
+        'exec-notifs',
+      ]);
+    });
+
+    it('falls back cleanly to compiled Angular defaults when Gate G11 validation fails', async () => {
+      const invalidConfig: CardGridLayoutConfig = {
+        columns: 12,
+        globalLayout: {
+          placements: [
+            {
+              placementId: 'broken-widget',
+              widgetRef: { compiledWidgetClassName: 'DoesNotExistWidget' },
+              colSpan: 6,
+              rowSpan: 1,
+              order: 1,
+            },
+          ],
+        },
+      };
+
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: invalidConfig,
+      });
+
+      expect(fixture.componentInstance.HomeCardGridUsedFallback).toBe(true);
+      expect(Query(fixture, '.home-card-grid-pill--fallback')).not.toBeNull();
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'home-pinned-shortcuts',
+        'home-quick-access',
+        'home-notifications-summary',
+      ]);
+    });
+
+    it('preserves ?dashboard= switching and mj-home-dashboard-switcher from Card Grid mode', async () => {
+      const { fixture, navigation } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN],
+      });
+
+      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout mj-home-dashboard-switcher')).not.toBeNull();
+
+      await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)?.Id).toBe(REVENUE.ID);
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).toBeNull();
+
+      await fixture.componentInstance.GoHome();
+      await settleAndRender(fixture);
+      expect(Query(fixture, 'mj-page-layout.home-card-grid-layout')).not.toBeNull();
     });
   });
 });
