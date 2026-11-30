@@ -203,6 +203,7 @@ class HomeDashboardViewerStub {
   @Input() ShowToolbar = false;
   @Input() ShowBreadcrumb = false;
   @Input() ShowEditButton = false;
+  @Input() HideFloatingBarOnMobile = false;
   @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
   @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
 

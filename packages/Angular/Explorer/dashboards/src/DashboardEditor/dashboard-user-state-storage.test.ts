@@ -345,5 +345,32 @@ describe('dashboard-user-state-storage', () => {
             const cachedThumb = ReadCachedDashboardLastRenderThumbnail(DASH_1, USER_A);
             expect(cachedThumb?.dataUrl).toBe('data:image/png;base64,LIVE_THUMB');
         });
+
+        it('round-trips explicit heightPx and null reset-to-Auto cleanly through MergeCardGridUserStateJson and ParseCardGridUserStateJson', () => {
+            const raw = MergeCardGridUserStateJson(null, {
+                overlay: {
+                    placements: {
+                        'p-tall': { placementId: 'p-tall', colSpan: 4, rowSpan: 6, heightPx: 480 },
+                        'p-reset': { placementId: 'p-reset', colSpan: 8, rowSpan: 1, heightPx: null },
+                    },
+                },
+                versions: [],
+                activeVersionId: null,
+                updatedAt: '2026-11-30T12:00:00.000Z',
+            });
+            const parsed = ParseCardGridUserStateJson(raw);
+            expect(parsed.overlay.placements['p-tall']).toEqual({
+                placementId: 'p-tall',
+                colSpan: 4,
+                rowSpan: 6,
+                heightPx: 480,
+            });
+            expect(parsed.overlay.placements['p-reset']).toEqual({
+                placementId: 'p-reset',
+                colSpan: 8,
+                rowSpan: 1,
+                heightPx: null,
+            });
+        });
     });
 });

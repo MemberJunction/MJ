@@ -1494,8 +1494,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Resizes an unlocked Core Home Card Grid placement's `colSpan` (and optional `rowSpan`) and persists to `MJ: Dashboard User States`. */
-  public ResizeCardGridPlacement(placementId: string, colSpan: number, rowSpan?: number): void {
+  /** Resizes an unlocked Core Home Card Grid placement's `colSpan`, optional `rowSpan`, and optional `heightPx` and persists to `MJ: Dashboard User States`. */
+  public ResizeCardGridPlacement(placementId: string, colSpan: number, rowSpan?: number, heightPx?: number | null): void {
     const activeConfig = this.HomeCardGridValidation?.Valid
       ? this.resolveCandidateCardGridConfig()
       : BuildDefaultHomeCardGridConfig();
@@ -1509,6 +1509,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         UserRoleIds: this.EffectiveUserRoleIds,
         Provider: this.ProviderToUse,
         Versions: this.HomeSavedVersions,
+        ...(heightPx !== undefined ? { HeightPx: heightPx } : {}),
       },
     );
     if (res.Applied) {
@@ -1679,12 +1680,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Applies direct-manipulation drag-and-drop reorder (including optional 2D row breaks) from `<mj-dashboard-viewer>`. */
+  /** Applies direct-manipulation drag-and-drop reorder (including optional 2D row breaks & rebalanced colSpans) from `<mj-dashboard-viewer>`. */
   public OnCardGridPlacementReordered(event: {
     placementId: string;
     targetIndex: number;
     orderedIds: string[];
     startNewRowOverrides?: Record<string, boolean>;
+    colSpanOverrides?: Record<string, number>;
   }): void {
     const activeConfig = this.HomeCardGridValidation?.Valid
       ? this.resolveCandidateCardGridConfig()
@@ -1697,16 +1699,18 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         UserRoleIds: this.EffectiveUserRoleIds,
         Provider: this.ProviderToUse,
         Versions: this.HomeSavedVersions,
+        StartNewRowOverrides: event.startNewRowOverrides,
+        ColSpanOverrides: event.colSpanOverrides,
       },
     );
-    if (res.Applied || event.startNewRowOverrides) {
+    if (res.Applied || event.startNewRowOverrides || event.colSpanOverrides) {
       const merged = ApplyStartNewRowOverridesToUserOverrides(
         res.Applied ? res.Overrides : this.HomeCardGridOverrides,
         event.startNewRowOverrides,
       );
       this.HomeCardGridOverrides = merged;
       this.HomeActiveVersionId = null;
-      if (event.startNewRowOverrides) {
+      if (event.startNewRowOverrides || event.colSpanOverrides) {
         void SaveHomeCardGridUserOverlay(merged, this.ProviderToUse, {
           Versions: this.HomeSavedVersions,
           ActiveVersionId: null,
@@ -1716,9 +1720,14 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Applies direct-manipulation 2D edge/corner drag resize (`colSpan` + optional `rowSpan`) from `<mj-dashboard-viewer>`. */
-  public OnCardGridPlacementResized(event: { placementId: string; colSpan: number; rowSpan?: number }): void {
-    this.ResizeCardGridPlacement(event.placementId, event.colSpan, event.rowSpan);
+  /** Applies direct-manipulation 2D edge/corner drag resize (`colSpan`, optional `rowSpan`, and optional `heightPx`) from `<mj-dashboard-viewer>`. */
+  public OnCardGridPlacementResized(event: {
+    placementId: string;
+    colSpan: number;
+    rowSpan?: number;
+    heightPx?: number | null;
+  }): void {
+    this.ResizeCardGridPlacement(event.placementId, event.colSpan, event.rowSpan, event.heightPx);
   }
 
   /** Starts dragging a widget from the Widget Gallery onto the visual canvas. */

@@ -203,6 +203,7 @@ function serializeOverridesToJson(overrides: CardGridUserOverrides): JsonObject 
         const serializedEntry: JsonObject = { placementId: entry.placementId };
         if (entry.colSpan !== undefined) serializedEntry['colSpan'] = entry.colSpan;
         if (entry.rowSpan !== undefined) serializedEntry['rowSpan'] = entry.rowSpan;
+        if (entry.heightPx !== undefined) serializedEntry['heightPx'] = entry.heightPx;
         if (entry.order !== undefined) serializedEntry['order'] = entry.order;
         if (entry.hidden !== undefined) serializedEntry['hidden'] = entry.hidden;
         if (entry.startNewRow !== undefined) serializedEntry['startNewRow'] = entry.startNewRow;
@@ -232,9 +233,11 @@ function serializePlacementToJson(placement: CardGridPlacement): JsonObject {
         order: placement.order,
         locked: placement.locked === true,
     };
+    if (placement.heightPx !== undefined) obj['heightPx'] = placement.heightPx;
     if (placement.title !== undefined) obj['title'] = placement.title;
     if (placement.icon !== undefined) obj['icon'] = placement.icon;
     if (placement.frameless !== undefined) obj['frameless'] = placement.frameless;
+    if (placement.selfHeaded !== undefined) obj['selfHeaded'] = placement.selfHeaded;
     if (placement.surface !== undefined) obj['surface'] = placement.surface;
     if (placement.config !== undefined) obj['config'] = serializePlacementConfigToJson(placement.config);
     return obj;
@@ -727,6 +730,11 @@ function parseOverlayObject(rawOverlay: JsonValue | undefined): CardGridUserOver
         if (typeof entry['rowSpan'] === 'number' && Number.isFinite(entry['rowSpan'])) {
             cleanEntry.rowSpan = entry['rowSpan'];
         }
+        if (entry['heightPx'] === null) {
+            cleanEntry.heightPx = null;
+        } else if (typeof entry['heightPx'] === 'number' && Number.isFinite(entry['heightPx'])) {
+            cleanEntry.heightPx = entry['heightPx'];
+        }
         if (typeof entry['order'] === 'number' && Number.isFinite(entry['order'])) {
             cleanEntry.order = entry['order'];
         }
@@ -789,6 +797,9 @@ function parseAddedPlacements(rawAdded: JsonValue | undefined): CardGridPlacemen
             ? entry['order']
             : results.length + 1;
 
+        const rawHeightPx = typeof entry['heightPx'] === 'number' && Number.isFinite(entry['heightPx']) && entry['heightPx'] > 0
+            ? entry['heightPx']
+            : undefined;
         seen.add(placementId);
         results.push({
             placementId,
@@ -797,8 +808,10 @@ function parseAddedPlacements(rawAdded: JsonValue | undefined): CardGridPlacemen
             ...(typeof entry['icon'] === 'string' && entry['icon'].trim() ? { icon: entry['icon'].trim() } : {}),
             colSpan,
             rowSpan,
+            ...(rawHeightPx !== undefined ? { heightPx: rawHeightPx } : {}),
             order,
             locked: false,
+            ...(entry['selfHeaded'] === true ? { selfHeaded: true } : {}),
             ...(surface ? { surface } : {}),
             ...(IsJsonObject(entry['config']) ? { config: entry['config'] as CardGridPlacementConfig } : {}),
         });

@@ -4,17 +4,29 @@ import {
     AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
     ApplyCardGridReorderOrder,
+    CARD_GRID_MAX_HEIGHT_ROWS,
+    CARD_GRID_MIN_COL_SPAN,
+    CARD_GRID_MIN_HEIGHT_ROWS,
+    CARD_GRID_RESIZE_SNAP_SPANS,
     CardGridLayoutConfig,
     CardGridUserOverrides,
     CardGridValidationContext,
     ClearCardGridUserOverrides,
+    ComputeAutoFitColSpanForBesideDrop,
     ComputeEdgeAutoScrollDelta,
     ComputeLandingZoneRenderIndex,
+    ComputeMicroRowSpanFromHeightPx,
     ComputeReorderedPlacementIds,
+    ComputeRowRebalanceColSpans,
     ComputeStartNewRowForDrop,
+    DEFAULT_CARD_GRID_ROW_UNIT_PX,
     FormatColSpanLabel,
     FormatPlacementDimensionsLabel,
+    GetCardGridResizeSnapSpans,
     LoadCardGridUserOverrides,
+    MAX_CARD_GRID_HEIGHT_PX,
+    MIN_CARD_GRID_HEIGHT_PX,
+    NormalizeCardGridHeightPx,
     RemoveCardGridUserWidget,
     ResetCardGridToDefault,
     ResolveGridDropTargetFromPoint,
@@ -22,8 +34,11 @@ import {
     ResolvePlacementSizeClass,
     SaveCardGridUserOverrides,
     SnapColSpanFromRatio,
+    SnapColSpanFromWidth,
+    SnapHeightPx,
     SnapRowSpanFromHeight,
     StepColSpanPreset,
+    StepHeightPx,
     StepRowSpanPreset,
     ValidateCardGridLayout,
 } from '../card-grid-layout';
@@ -583,22 +598,42 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
         expect(resized.Placements[1].frameless).toBe(false);
     });
 
-    it('snaps colSpan ratios cleanly across 1/3, 1/2, 2/3, Full and steps via keyboard', () => {
-        expect(SnapColSpanFromRatio(0.28, 12)).toBe(4);
-        expect(SnapColSpanFromRatio(0.51, 12)).toBe(6);
-        expect(SnapColSpanFromRatio(0.68, 12)).toBe(8);
-        expect(SnapColSpanFromRatio(0.92, 12)).toBe(12);
+    it('snaps fluid colSpan widths across every integer 3..12, formats crisp fractions, and steps via keyboard', () => {
+        expect(CARD_GRID_MIN_COL_SPAN).toBe(3);
+        expect(CARD_GRID_RESIZE_SNAP_SPANS).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        expect(GetCardGridResizeSnapSpans(12)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
-        expect(StepColSpanPreset(4, 1, 12)).toBe(6);
-        expect(StepColSpanPreset(6, 1, 12)).toBe(8);
-        expect(StepColSpanPreset(8, 1, 12)).toBe(12);
+        expect(SnapColSpanFromRatio(0.1, 12)).toBe(3);
+        expect(SnapColSpanFromRatio(0.25, 12)).toBe(3);
+        expect(SnapColSpanFromRatio(0.34, 12)).toBe(4);
+        expect(SnapColSpanFromRatio(0.42, 12)).toBe(5);
+        expect(SnapColSpanFromRatio(0.5, 12)).toBe(6);
+        expect(SnapColSpanFromRatio(0.58, 12)).toBe(7);
+        expect(SnapColSpanFromRatio(0.67, 12)).toBe(8);
+        expect(SnapColSpanFromRatio(0.75, 12)).toBe(9);
+        expect(SnapColSpanFromRatio(0.84, 12)).toBe(10);
+        expect(SnapColSpanFromRatio(0.92, 12)).toBe(11);
+        expect(SnapColSpanFromRatio(0.99, 12)).toBe(12);
+        expect(SnapColSpanFromWidth(300, 1200, 12)).toBe(3);
+        expect(SnapColSpanFromWidth(900, 1200, 12)).toBe(9);
+
+        expect(StepColSpanPreset(3, -1, 12)).toBe(3);
+        expect(StepColSpanPreset(3, 1, 12)).toBe(4);
+        expect(StepColSpanPreset(4, 1, 12)).toBe(5);
+        expect(StepColSpanPreset(8, 1, 12)).toBe(9);
+        expect(StepColSpanPreset(11, 1, 12)).toBe(12);
         expect(StepColSpanPreset(12, 1, 12)).toBe(12);
-        expect(StepColSpanPreset(12, -1, 12)).toBe(8);
-        expect(StepColSpanPreset(4, -1, 12)).toBe(4);
+        expect(StepColSpanPreset(12, -1, 12)).toBe(11);
 
+        expect(FormatColSpanLabel(3, 12)).toBe('1/4');
         expect(FormatColSpanLabel(4, 12)).toBe('1/3');
+        expect(FormatColSpanLabel(5, 12)).toBe('5/12');
         expect(FormatColSpanLabel(6, 12)).toBe('1/2');
+        expect(FormatColSpanLabel(7, 12)).toBe('7/12');
         expect(FormatColSpanLabel(8, 12)).toBe('2/3');
+        expect(FormatColSpanLabel(9, 12)).toBe('3/4');
+        expect(FormatColSpanLabel(10, 12)).toBe('10/12');
+        expect(FormatColSpanLabel(11, 12)).toBe('11/12');
         expect(FormatColSpanLabel(12, 12)).toBe('Full');
     });
 
@@ -683,61 +718,98 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
         ]);
     });
 
-    it('snaps and steps 2D rowSpan heights cleanly and formats 2D dimension labels', () => {
-        // Default 140px row unit + 16px gap => 1x=140, 2x=296, 3x=452
-        expect(SnapRowSpanFromHeight(120, 140, 16)).toBe(1);
-        expect(SnapRowSpanFromHeight(200, 140, 16)).toBe(1);
-        expect(SnapRowSpanFromHeight(260, 140, 16)).toBe(2);
-        expect(SnapRowSpanFromHeight(330, 140, 16)).toBe(2);
-        expect(SnapRowSpanFromHeight(410, 140, 16)).toBe(3);
-        expect(SnapRowSpanFromHeight(600, 140, 16)).toBe(3);
+    it('snaps and steps 48px micro-row heights cleanly and formats human-readable Auto / px dimension labels', () => {
+        expect(DEFAULT_CARD_GRID_ROW_UNIT_PX).toBe(48);
+        expect(CARD_GRID_MIN_HEIGHT_ROWS).toBe(3);
+        expect(CARD_GRID_MAX_HEIGHT_ROWS).toBe(24);
+        expect(MIN_CARD_GRID_HEIGHT_PX).toBe(144);
+        expect(MAX_CARD_GRID_HEIGHT_PX).toBe(1152);
 
-        expect(StepRowSpanPreset(1, 1)).toBe(2);
-        expect(StepRowSpanPreset(2, 1)).toBe(3);
-        expect(StepRowSpanPreset(3, 1)).toBe(3);
-        expect(StepRowSpanPreset(3, -1)).toBe(2);
-        expect(StepRowSpanPreset(2, -1)).toBe(1);
-        expect(StepRowSpanPreset(1, -1)).toBe(1);
+        expect(NormalizeCardGridHeightPx(undefined)).toBeNull();
+        expect(NormalizeCardGridHeightPx(null)).toBeNull();
+        expect(NormalizeCardGridHeightPx(0)).toBeNull();
+        expect(NormalizeCardGridHeightPx(120)).toBe(144);
+        expect(NormalizeCardGridHeightPx(470)).toBe(480);
+        expect(NormalizeCardGridHeightPx(2000)).toBe(1152);
 
-        expect(FormatPlacementDimensionsLabel(6, 1, 12)).toBe('1/2');
-        expect(FormatPlacementDimensionsLabel(6, 1, 12, { includeWidthSuffix: true })).toBe('1/2 width');
-        expect(FormatPlacementDimensionsLabel(6, 1, 12, { alwaysShowRows: true })).toBe('1/2 × 1 row');
-        expect(FormatPlacementDimensionsLabel(6, 2, 12, { includeWidthSuffix: true })).toBe('1/2 × 2 rows');
-        expect(FormatPlacementDimensionsLabel(12, 3, 12)).toBe('Full × 3 rows');
+        expect(SnapHeightPx(100)).toBe(144);
+        expect(SnapHeightPx(384)).toBe(384);
+        expect(SnapHeightPx(480)).toBe(480);
+        expect(SnapHeightPx(1400)).toBe(1152);
+
+        expect(StepHeightPx(null, 1, 384)).toBe(432);
+        expect(StepHeightPx(480, 1)).toBe(528);
+        expect(StepHeightPx(480, -1)).toBe(432);
+        expect(StepHeightPx(144, -1)).toBe(144);
+        expect(StepHeightPx(1152, 1)).toBe(1152);
+
+        expect(ComputeMicroRowSpanFromHeightPx(480, 16, 48)).toBe(7);
+        expect(ComputeMicroRowSpanFromHeightPx(480, 32, 48)).toBe(6);
+
+        expect(SnapRowSpanFromHeight(120, 48, 16)).toBe(3);
+        expect(SnapRowSpanFromHeight(480, 48, 16)).toBe(10);
+        expect(SnapRowSpanFromHeight(1500, 48, 16)).toBe(24);
+
+        expect(StepRowSpanPreset(3, 1)).toBe(4);
+        expect(StepRowSpanPreset(10, 1)).toBe(11);
+        expect(StepRowSpanPreset(24, 1)).toBe(24);
+        expect(StepRowSpanPreset(10, -1)).toBe(9);
+        expect(StepRowSpanPreset(3, -1)).toBe(3);
+
+        expect(FormatPlacementDimensionsLabel(4, 1, 12)).toBe('1/3 · Auto');
+        expect(FormatPlacementDimensionsLabel(4, 1, 12, { heightPx: null })).toBe('1/3 · Auto');
+        expect(FormatPlacementDimensionsLabel(4, 1, 12, { heightPx: 480 })).toBe('1/3 · 480px');
+        expect(FormatPlacementDimensionsLabel(9, 1, 12, { heightPx: 384 })).toBe('3/4 · 384px');
+        expect(FormatPlacementDimensionsLabel(12, 1, 12)).toBe('Full · Auto');
     });
 
-    it('persists rowSpan alongside colSpan in ApplyCardGridPlacementOverride and UserInfoEngine round-trip', async () => {
+    it('persists explicit heightPx and reset-to-Auto (null) alongside colSpan in ApplyCardGridPlacementOverride and UserInfoEngine round-trip', async () => {
         const config: CardGridLayoutConfig = {
             columns: 12,
             globalLayout: {
                 placements: [
-                    { placementId: 'card-1', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 4, rowSpan: 1, order: 1 },
+                    { placementId: 'card-1', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 4, rowSpan: 1, order: 1, selfHeaded: true },
+                    { placementId: 'card-2', widgetRef: { compiledWidgetClassName: 'W2' }, colSpan: 8, rowSpan: 1, heightPx: 384, order: 2 },
                 ],
             },
         };
         const applied = ApplyCardGridPlacementOverride(
             config,
             { placements: {} },
-            { placementId: 'card-1', colSpan: 6, rowSpan: 3 },
+            { placementId: 'card-1', colSpan: 9, rowSpan: 7, heightPx: 480 },
         );
         expect(applied.Applied).toBe(true);
         expect(applied.Overrides.placements['card-1']).toEqual({
             placementId: 'card-1',
-            colSpan: 6,
-            rowSpan: 3,
+            colSpan: 9,
+            rowSpan: 7,
+            heightPx: 480,
         });
+
+        // Resetting card-2 (whose base has heightPx: 384) back to Auto persists heightPx: null
+        const resetCard2 = ApplyCardGridPlacementOverride(
+            config,
+            applied.Overrides,
+            { placementId: 'card-2', colSpan: 8, rowSpan: 1, heightPx: null },
+        );
+        expect(resetCard2.Applied).toBe(true);
+        expect(resetCard2.Overrides.placements['card-2']?.heightPx).toBeNull();
 
         const store = createMockUserInfoStore();
         const provider = CreateFakeProvider({ currentUser: { ID: 'user-2d' } });
-        await SaveCardGridUserOverrides('dash-2d', applied.Overrides, provider, store);
+        await SaveCardGridUserOverrides('dash-2d', resetCard2.Overrides, provider, store);
         const reloaded = await LoadCardGridUserOverrides('dash-2d', provider, store);
-        expect(reloaded.placements['card-1'].colSpan).toBe(6);
-        expect(reloaded.placements['card-1'].rowSpan).toBe(3);
+        expect(reloaded.placements['card-1'].colSpan).toBe(9);
+        expect(reloaded.placements['card-1'].heightPx).toBe(480);
+        expect(reloaded.placements['card-2'].heightPx).toBeNull();
 
         const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: reloaded });
-        expect(resolved.Placements[0].colSpan).toBe(6);
-        expect(resolved.Placements[0].rowSpan).toBe(3);
+        expect(resolved.Placements[0].colSpan).toBe(9);
+        expect(resolved.Placements[0].heightPx).toBe(480);
+        expect(resolved.Placements[0].selfHeaded).toBe(true);
         expect(resolved.Placements[0].layerOrigin).toBe('user-override');
+        expect(resolved.Placements[1].heightPx).toBeNull();
+        expect(resolved.Placements[1].selfHeaded).toBe(false);
     });
 
     it('resolves 2D grid drop targets and landing-zone DOM render indices for card reorder and catalog drops', () => {
@@ -872,5 +944,169 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
         expect(resolved.Placements[0].startNewRow).toBe(true);
         expect(resolved.Placements[1].startNewRow).toBe(true);
         expect(resolved.Placements[0].hasUserOverride).toBe(true);
+    });
+
+    it('resolves empty side-space near top of tall cards, 36px capped lip, 9+3 side drops, and full-width 22% side bands as beside', () => {
+        // (a) Tall 550px 6-col card on left half of 1200px grid: empty right half near top (y=40) MUST resolve 'beside' (NOT 'new-row-before')
+        const tallRects = [
+            { PlacementId: 'apps', Left: 0, Top: 0, Width: 580, Height: 550 },
+        ];
+        expect(ResolveGridDropTargetFromPoint(tallRects, 1200, 760, 40)).toEqual({
+            TargetPlacementId: 'apps',
+            Position: 'after',
+            TargetIndex: 1,
+            RowIntent: 'beside',
+        });
+
+        // Capped 36px inside-card lip on tall 550px card: y=60 (upper body) resolves 'beside', y=20 (top lip) resolves 'new-row-before'
+        expect(ResolveGridDropTargetFromPoint(tallRects, 1200, 460, 60)).toEqual({
+            TargetPlacementId: 'apps',
+            Position: 'after',
+            TargetIndex: 1,
+            RowIntent: 'beside',
+        });
+        expect(ResolveGridDropTargetFromPoint(tallRects, 1200, 460, 20)).toEqual({
+            TargetPlacementId: 'apps',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        });
+
+        // (b) 9-col (75% width = 900px of 1200px) allows 3-col side-by-side drop in remaining 300px empty right space
+        const nineColRects = [
+            { PlacementId: 'wide-9', Left: 0, Top: 0, Width: 900, Height: 400 },
+        ];
+        expect(ResolveGridDropTargetFromPoint(nineColRects, 1200, 1020, 50)).toEqual({
+            TargetPlacementId: 'wide-9',
+            Position: 'after',
+            TargetIndex: 1,
+            RowIntent: 'beside',
+        });
+
+        // (c) Full-width 12-col card (1200px): left 22% and right 22% middle vertical band resolve 'beside', center 56% stacks above/below
+        const fullRects = [
+            { PlacementId: 'full-12', Left: 0, Top: 0, Width: 1200, Height: 300 },
+        ];
+        expect(ResolveGridDropTargetFromPoint(fullRects, 1200, 100, 150)).toEqual({
+            TargetPlacementId: 'full-12',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'beside',
+        });
+        expect(ResolveGridDropTargetFromPoint(fullRects, 1200, 1120, 150)).toEqual({
+            TargetPlacementId: 'full-12',
+            Position: 'after',
+            TargetIndex: 1,
+            RowIntent: 'beside',
+        });
+        expect(ResolveGridDropTargetFromPoint(fullRects, 1200, 600, 100)).toEqual({
+            TargetPlacementId: 'full-12',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        });
+    });
+
+    it('rebalances row colSpans cleanly for partial and full rows ([12]->[6,6]/[8,4], [8]+6->[8,4], [6,6]->[4,4,4], [4,4,4]->[3,3,3,3]) and falls back when full or locked', () => {
+        // Step A: Room already fits ([8] + 4) -> zero overrides
+        expect(ComputeRowRebalanceColSpans([{ placementId: 'a', colSpan: 8 }], 'b', 4, 12)).toEqual({
+            CanFit: true,
+            ColSpanOverrides: {},
+        });
+
+        // Step B: Open slot >= 3 ([8] + drop 6 -> [8, 4])
+        expect(ComputeAutoFitColSpanForBesideDrop(8, 6, 'beside', 12)).toBe(4);
+        expect(ComputeRowRebalanceColSpans([{ placementId: 'a', colSpan: 8 }], 'b', 6, 12)).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { b: 4 },
+        });
+
+        // Step C1: Full-width [12] + drop 12 -> [6, 6]; [12] + drop 4 -> [8, 4]
+        expect(ComputeRowRebalanceColSpans([{ placementId: 'a', colSpan: 12 }], 'b', 12, 12)).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { a: 6, b: 6 },
+        });
+        expect(ComputeRowRebalanceColSpans([{ placementId: 'a', colSpan: 12 }], 'b', 6, 12)).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { a: 6 },
+        });
+        expect(ComputeRowRebalanceColSpans([{ placementId: 'a', colSpan: 12 }], 'b', 4, 12)).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { a: 8 },
+        });
+
+        // Step C2: [6, 6] + drop -> [4, 4, 4]
+        expect(ComputeRowRebalanceColSpans(
+            [{ placementId: 'a', colSpan: 6 }, { placementId: 'b', colSpan: 6 }],
+            'c',
+            6,
+            12,
+        )).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { a: 4, b: 4, c: 4 },
+        });
+
+        // Step C3: [4, 4, 4] + drop -> [3, 3, 3, 3]
+        expect(ComputeRowRebalanceColSpans(
+            [{ placementId: 'a', colSpan: 4 }, { placementId: 'b', colSpan: 4 }, { placementId: 'c', colSpan: 4 }],
+            'd',
+            4,
+            12,
+        )).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { a: 3, b: 3, c: 3, d: 3 },
+        });
+
+        // Full 4-card row [3, 3, 3, 3] + drop -> CanFit: false (graceful new-row fallback)
+        expect(ComputeRowRebalanceColSpans(
+            [
+                { placementId: 'a', colSpan: 3 },
+                { placementId: 'b', colSpan: 3 },
+                { placementId: 'c', colSpan: 3 },
+                { placementId: 'd', colSpan: 3 },
+            ],
+            'e',
+            4,
+            12,
+        )).toEqual({
+            CanFit: false,
+            ColSpanOverrides: {},
+        });
+
+        // Locked neighbor preserved untouched; fully-locked row cannot split
+        expect(ComputeRowRebalanceColSpans(
+            [{ placementId: 'lk', colSpan: 3, locked: true }, { placementId: 'u', colSpan: 9 }],
+            'c',
+            6,
+            12,
+        )).toEqual({
+            CanFit: true,
+            ColSpanOverrides: { u: 5, c: 4 },
+        });
+        expect(ComputeRowRebalanceColSpans(
+            [{ placementId: 'lk', colSpan: 12, locked: true }],
+            'c',
+            6,
+            12,
+        )).toEqual({
+            CanFit: false,
+            ColSpanOverrides: {},
+        });
+    });
+
+    it('keeps empty right side-space beside a tall 6-col card targeting that card even when a full-width card sits closer vertically below', () => {
+        const siblings = [
+            { PlacementId: 'tall-left', Left: 162, Top: 252, Width: 542, Height: 787 },
+            { PlacementId: 'full-below', Left: 162, Top: 1071, Width: 1116, Height: 347 },
+        ];
+        // Pointer at (1166, 758): 462px right of tall-left, only 313px above full-below.
+        // Because clientY (758) falls inside tall-left's vertical band (252..1039), it must resolve 'beside' tall-left.
+        const res = ResolveGridDropTargetFromPoint(siblings, 1116, 1166, 758);
+        expect(res).toEqual({
+            TargetPlacementId: 'tall-left',
+            Position: 'after',
+            TargetIndex: 1,
+            RowIntent: 'beside',
+        });
     });
 });

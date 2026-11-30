@@ -82,13 +82,19 @@ const HOME_TWO_THIRDS_COL_SPAN = 8; // 8 of 12 columns = 66% width on desktop gr
 const HOME_FULL_WIDTH_COL_SPAN = 12; // 12 of 12 columns = 100% width row span
 
 /** Minimum configurable column span offered in Core Home customize controls. */
-export const HOME_MIN_CUSTOMIZE_COL_SPAN = 4; // 4 of 12 columns = one-third compact card width
+export const HOME_MIN_CUSTOMIZE_COL_SPAN = 3; // 3 of 12 columns = quarter-width card unlocking 3+9, 4+8, 5+7, 6+6, 4+4+4, 3+3+3+3
 
-/** Allowed column-span presets exposed by Core Home customize/resize controls. */
+/** Allowed fluid column-span presets exposed by Core Home customize/resize controls (every integer 3..12). */
 export const HOME_CUSTOMIZE_COL_SPAN_PRESETS: readonly number[] = [
     HOME_MIN_CUSTOMIZE_COL_SPAN,
+    4,
+    5,
     HOME_HALF_WIDTH_COL_SPAN,
+    7,
     HOME_TWO_THIRDS_COL_SPAN,
+    9,
+    10,
+    11,
     HOME_FULL_WIDTH_COL_SPAN,
 ];
 
@@ -251,6 +257,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     order: 1,
                     locked: false,
                     frameless: true,
+                    selfHeaded: true,
                     surface: 'home',
                 },
                 {
@@ -263,6 +270,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     order: 2,
                     locked: false,
                     frameless: true,
+                    selfHeaded: true,
                     surface: 'home',
                     config: {
                         props: {
@@ -281,6 +289,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     order: 3,
                     locked: false,
                     frameless: true,
+                    selfHeaded: true,
                     surface: 'home',
                 },
             ],
@@ -495,6 +504,11 @@ export function ParseHomeCardGridOverlayJson(raw: string): CardGridUserOverrides
             }
             if (typeof entry['rowSpan'] === 'number' && Number.isFinite(entry['rowSpan'])) {
                 cleanEntry.rowSpan = entry['rowSpan'];
+            }
+            if (entry['heightPx'] === null) {
+                cleanEntry.heightPx = null;
+            } else if (typeof entry['heightPx'] === 'number' && Number.isFinite(entry['heightPx'])) {
+                cleanEntry.heightPx = entry['heightPx'];
             }
             if (typeof entry['order'] === 'number' && Number.isFinite(entry['order'])) {
                 cleanEntry.order = entry['order'];
@@ -736,13 +750,18 @@ export function ApplyHomeCardGridReorderOrder(
     config: CardGridLayoutConfig | null | undefined,
     currentOverrides: CardGridUserOverrides | null | undefined,
     orderedPlacementIds: readonly string[],
-    options: HomeOverlayPersistenceOptions = {},
+    options: HomeOverlayPersistenceOptions & {
+        StartNewRowOverrides?: Readonly<Record<string, boolean>>;
+        ColSpanOverrides?: Readonly<Record<string, number>>;
+    } = {},
 ): ApplyHomeOverlayResult {
     const res = ApplyCardGridReorderOrder(
         config,
         currentOverrides,
         orderedPlacementIds,
         options.UserRoleIds,
+        options.StartNewRowOverrides,
+        options.ColSpanOverrides,
     );
     if (!res.Applied) {
         return {
@@ -764,8 +783,8 @@ export function ApplyHomeCardGridReorderOrder(
 }
 
 /**
- * Resizes an unlocked placement's `colSpan` (and optional `rowSpan`) and persists the updated
- * overlay via `UserInfoEngine.SetSettingDebounced`.
+ * Resizes an unlocked placement's `colSpan`, optional `rowSpan`, and optional `heightPx` (`null` resets to Auto)
+ * and persists the updated overlay to `MJ: Dashboard User States`.
  */
 export function ResizeHomeCardGridPlacement(
     config: CardGridLayoutConfig | null | undefined,
@@ -773,12 +792,13 @@ export function ResizeHomeCardGridPlacement(
     placementId: string,
     colSpan: number,
     rowSpan?: number,
-    options: HomeOverlayPersistenceOptions = {},
+    options: HomeOverlayPersistenceOptions & { HeightPx?: number | null } = {},
 ): ApplyHomeOverlayResult {
     const patch: CardGridUserPlacementOverride = {
         placementId,
         colSpan,
         ...(rowSpan !== undefined ? { rowSpan } : {}),
+        ...(options.HeightPx !== undefined ? { heightPx: options.HeightPx } : {}),
     };
     return ApplyHomeCardGridOverride(config, currentOverrides, patch, options);
 }

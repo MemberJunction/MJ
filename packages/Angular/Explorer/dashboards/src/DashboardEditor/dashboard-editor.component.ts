@@ -833,12 +833,13 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     }
 
     // ── Card Grid Canvas Events (Personal & Admin Targets) ────
-    /** Handles direct-manipulation card drag-reorder (including optional 2D row breaks) from `<mj-dashboard-viewer>`. */
+    /** Handles direct-manipulation card drag-reorder (including optional 2D row breaks & rebalanced colSpans) from `<mj-dashboard-viewer>`. */
     public async OnCardGridPlacementReordered(event: {
         placementId: string;
         targetIndex: number;
         orderedIds: string[];
         startNewRowOverrides?: Record<string, boolean>;
+        colSpanOverrides?: Record<string, number>;
     }): Promise<void> {
         if (!this.IsCardGridMode || this.IsSaving) return;
         const cardGrid = this.activeCardGridConfig();
@@ -852,6 +853,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                 this.SelectedRoleId,
                 event.orderedIds,
                 event.startNewRowOverrides,
+                event.colSpanOverrides,
             );
             this.commitBaseCardGridDraft(nextCardGrid);
             return;
@@ -862,8 +864,10 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.personalOverrides,
             event.orderedIds,
             this.currentUserRoleIds(),
+            event.startNewRowOverrides,
+            event.colSpanOverrides,
         );
-        if (res.Applied || event.startNewRowOverrides) {
+        if (res.Applied || event.startNewRowOverrides || event.colSpanOverrides) {
             const merged = ApplyStartNewRowOverridesToUserOverrides(
                 res.Applied ? res.Overrides : this.personalOverrides,
                 event.startNewRowOverrides,
@@ -872,8 +876,13 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** Handles direct-manipulation 2D card resize (`colSpan` and optional `rowSpan`) from `<mj-dashboard-viewer>`. */
-    public async OnCardGridPlacementResized(event: { placementId: string; colSpan: number; rowSpan?: number }): Promise<void> {
+    /** Handles direct-manipulation 2D card resize (`colSpan`, optional `rowSpan`, and optional `heightPx`) from `<mj-dashboard-viewer>`. */
+    public async OnCardGridPlacementResized(event: {
+        placementId: string;
+        colSpan: number;
+        rowSpan?: number;
+        heightPx?: number | null;
+    }): Promise<void> {
         if (!this.IsCardGridMode || this.IsSaving) return;
         const cardGrid = this.activeCardGridConfig();
         if (!cardGrid) return;
@@ -887,6 +896,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                 event.placementId,
                 event.colSpan,
                 event.rowSpan,
+                event.heightPx,
             );
             this.commitBaseCardGridDraft(nextCardGrid);
             return;
@@ -899,6 +909,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                 placementId: event.placementId,
                 colSpan: event.colSpan,
                 ...(event.rowSpan !== undefined ? { rowSpan: event.rowSpan } : {}),
+                ...(event.heightPx !== undefined ? { heightPx: event.heightPx } : {}),
             },
             this.currentUserRoleIds(),
         );
@@ -1917,6 +1928,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.currentUserRoleIds(),
         );
         viewer.ShowCardGridFloatingBar = true;
+        viewer.HideFloatingBarOnMobile = true;
         viewer.CardGridHasOverrides = this.EditTarget === 'personal' ? breakdown.HasCustomizations : false;
         viewer.CardGridHiddenCount = this.EditTarget === 'personal' ? breakdown.HiddenCount : 0;
         viewer.CardGridCatalogOpen = this.WidgetGalleryOpen;
