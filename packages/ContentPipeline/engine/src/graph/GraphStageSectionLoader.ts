@@ -15,6 +15,7 @@ import {
     GraphExtractionSectionInput,
     ResolvedGraphOverlayConfig,
     StageContext,
+    WellKnownField,
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
@@ -44,6 +45,11 @@ export interface GraphSectionLoaderStore {
     ): Promise<string[]>;
 }
 
+function readStringField(record: WorkingRecord, field: WellKnownField): string | null {
+    const value = record.GetField(field)?.Value;
+    return typeof value === 'string' ? value : null;
+}
+
 /** Loads section/chunk inputs for a `WorkingRecord`, falling back through store, `RunView`, and raw `Text`. */
 export async function LoadChunksForGraphRecord(
     record: WorkingRecord,
@@ -55,15 +61,15 @@ export async function LoadChunksForGraphRecord(
 ): Promise<ContentChunkSeedInput[]> {
     const tierFields = { AuthorityTier: tier.Name ?? undefined, AuthorityTierID: tier.ID };
     const itemID = record.Identity.RecordID ?? record.Identity.EphemeralID;
-    const itemTitle = (record.Get('Title') as string | null) ?? null;
-    const itemDecorator = (record.Get('Decorator') as string | null) ?? itemTitle;
+    const itemTitle = readStringField(record, 'Title');
+    const itemDecorator = readStringField(record, 'Decorator') ?? itemTitle;
 
     const childChunks = record.Children.filter((child) => child.Identity.Entity === 'Content Item Chunk');
     if (childChunks.length > 0) {
         return childChunks
             .map((child, idx) => {
-                const text = (child.Get('Text') as string | null) ?? '';
-                const decorator = (child.Get('Decorator') as string | null) ?? itemDecorator;
+                const text = readStringField(child, 'Text') ?? '';
+                const decorator = readStringField(child, 'Decorator') ?? itemDecorator;
                 const cols = child.GetExtension<StageContext['Configuration']>('Pipeline', 'columns');
                 const seq = typeof cols?.Sequence === 'number' ? cols.Sequence : idx;
                 const segTitleFromCols =
@@ -128,7 +134,7 @@ export async function LoadChunksForGraphRecord(
         }
     }
 
-    const rawText = (record.Get('Text') as string | null) ?? null;
+    const rawText = readStringField(record, 'Text');
     if (rawText && rawText.trim().length > 0) {
         return [
             {
