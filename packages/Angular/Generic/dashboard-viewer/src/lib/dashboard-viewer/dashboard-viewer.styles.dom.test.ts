@@ -193,7 +193,7 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         expect(componentPartSrc).toContain('background: var(--mj-component-part-bg, var(--mj-bg-surface));');
     });
 
-    it('enables row-preserving 2D Bento geometry, pointer-safe drag ghost & drop bands, and uses only semantic tokens in new Card Grid rules', () => {
+    it('enables row-preserving 2D Bento geometry, pointer-safe drag ghost, mobile move pills, and uses only semantic tokens in new Card Grid rules', () => {
         expect(declared('.card-grid-container', 'grid-auto-flow')?.Value).toBe('row');
         expect(declared('.card-grid-container', 'grid-auto-rows')?.Value).toContain('minmax(140px, auto)');
 
@@ -204,7 +204,9 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         expect(declared('.card-grid-landing-zone', 'pointer-events')?.Value).toBe('none');
         expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('dashed');
         expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('var(--mj-brand-primary)');
-        expect(declared('.card-grid-edge-drop-band', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-edge-drop-band', 'pointer-events')).toBeNull();
+        expect(declared('.card-grid-container--mobile', 'grid-template-columns')?.Value).toBe('minmax(0, 1fr)');
+        expect(declared('.card-grid-container--mobile', 'overflow-x')?.Value).toBe('hidden');
 
         // Edit-mode interaction shield: pointer-events none + user-select none with zero opacity dimming
         expect(declared('.card-grid-container--customizing .card-grid-item__body', 'pointer-events')?.Value).toBe('none');
@@ -215,10 +217,7 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
 
         const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
         const newSelectors = [
-            '.card-grid-edge-drop-band',
-            '.card-grid-edge-drop-band--top',
-            '.card-grid-edge-drop-band--bottom',
-            '.card-grid-edge-drop-band--active',
+            '.card-grid-move-pill',
             '.card-grid-drop-blueprint',
             '.card-grid-drop-blueprint__pill',
             '.card-grid-drop-blueprint__size',

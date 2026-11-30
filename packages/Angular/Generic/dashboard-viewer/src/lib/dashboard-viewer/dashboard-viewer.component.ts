@@ -154,6 +154,8 @@ export interface CardGridPlacementLockToggledEvent {
 const LAYOUT_CONTAINER_SIZE_TIMEOUT_MS = 10_000;
 /** Time a layout build waits after its parts are created, before its final size update. */
 const LAYOUT_SETTLE_DELAY_MS = 100;
+/** Viewport width threshold (px) below which Card Grid switches to single-column touch-friendly mode. */
+const CARD_GRID_MOBILE_BREAKPOINT_PX = 768;
 
 /**
  * Main dashboard viewer component.
@@ -704,6 +706,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         super();
         // Store the promise so layout initialization can wait for it
         this._partTypesLoaded = this.loadPartTypes();
+        this.updateMobileCardGridState();
     }
 
     // ========================================
@@ -1611,8 +1614,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public PreviewOrderedIds: string[] | null = null;
     /** Live visual `startNewRow` map during drag so cards preview dedicated rows above/below cleanly. */
     public PreviewStartNewRowIds: Record<string, boolean> | null = null;
-    /** Active top/bottom edge drop band when hovering above row 1 or below the last row during drag. */
-    public ActiveEdgeDropZone: 'top' | 'bottom' | null = null;
+    /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and shows Move Up/Down buttons. */
+    public IsMobileCardGrid = false;
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -1811,6 +1814,45 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             : `span ${colSpan}`;
     }
 
+    @HostListener('window:resize')
+    public OnWindowResize(): void {
+        this.updateMobileCardGridState();
+    }
+
+    private updateMobileCardGridState(): void {
+        const narrowViewport = typeof window !== 'undefined' && window.innerWidth <= CARD_GRID_MOBILE_BREAKPOINT_PX;
+        const coarsePointer = typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function'
+            && window.matchMedia('(pointer: coarse)').matches;
+        const next = narrowViewport || coarsePointer;
+        if (next !== this.IsMobileCardGrid) {
+            this.IsMobileCardGrid = next;
+            if (next) {
+                this.CancelActiveCardGridDrag();
+                this.CancelActiveCardGridResize();
+            }
+            this.cdr.markForCheck();
+        }
+    }
+
+    public CanMoveCardGridPlacement(index: number, direction: -1 | 1, placement: ResolvedCardGridPlacement): boolean {
+        if (!this.CanMutateCardGridPlacement(placement)) return false;
+        const count = this.ResolvedCardGrid?.Placements.length ?? 0;
+        const targetIndex = index + direction;
+        return targetIndex >= 0 && targetIndex < count;
+    }
+
+    public OnMoveCardGridPlacement(placement: ResolvedCardGridPlacement, direction: -1 | 1): void {
+        if (!this.IsEditing || !this.CanMutateCardGridPlacement(placement) || !this.ResolvedCardGrid) return;
+        const currentIds = this.ResolvedCardGrid.Placements.map(p => p.placementId);
+        const currentIndex = currentIds.indexOf(placement.placementId);
+        const targetIndex = currentIndex + direction;
+        if (currentIndex < 0 || targetIndex < 0 || targetIndex >= currentIds.length) return;
+        const orderedIds = ComputeReorderedPlacementIds(currentIds, placement.placementId, targetIndex);
+        this.commitCardGridReorder(placement.placementId, targetIndex, orderedIds);
+        this.cdr.markForCheck();
+    }
+
     @HostListener('window:pointermove', ['$event'])
     public OnWindowPointerMove(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
@@ -1901,7 +1943,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.DragGhost = null;
         this.PreviewOrderedIds = null;
         this.PreviewStartNewRowIds = null;
-        this.ActiveEdgeDropZone = null;
         this.DropTargetPlacementId = null;
         this.DropTargetPosition = null;
         this.DropTargetIndex = null;
@@ -1930,7 +1971,15 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     public OnCardDragPointerDown(event: PointerEvent, placement: ResolvedCardGridPlacement): void {
-        if (!this.IsEditing || !this.CanMutateCardGridPlacement(placement) || event.button !== 0) return;
+        if (
+            !this.IsEditing
+            || this.IsMobileCardGrid
+            || event.pointerType === 'touch'
+            || !this.CanMutateCardGridPlacement(placement)
+            || event.button !== 0
+        ) {
+            return;
+        }
         const target = event.target as HTMLElement | null;
         if (target?.closest('button, input, select, textarea, a, [data-resize-handle], .card-grid-customize-actions')) {
             return;
@@ -1961,7 +2010,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.DraggingPlacementId = placement.placementId;
         this.PreviewOrderedIds = initialOrder;
         this.PreviewStartNewRowIds = initialStartNewRow;
-        this.ActiveEdgeDropZone = null;
         this.DropTargetIndex = initialOrder.indexOf(placement.placementId);
         this.DropTargetPlacementId = null;
         this.DropTargetPosition = null;
@@ -2029,35 +2077,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const currentPreview = this.PreviewOrderedIds ?? this.ResolvedCardGrid.Placements.map(p => p.placementId);
         const currentStartNewRow = this.PreviewStartNewRowIds ?? this.buildCurrentStartNewRowMap();
         const draggedId = this.DraggingPlacementId;
-
-        // Check dedicated Top & Bottom Row Drop Bands FIRST (before insideDraggedBlueprint)
-        const canvas = this.CardGridCanvasEl?.nativeElement ?? container.parentElement;
-        const edgeBandHit = this.detectEdgeDropZone(canvas, event.clientY);
-        if (edgeBandHit === 'top') {
-            this.ActiveEdgeDropZone = 'top';
-            const nextPreview = ComputeReorderedPlacementIds(currentPreview, draggedId, 0);
-            const nextStartNewRow = ComputeStartNewRowForDrop(nextPreview, draggedId, 'new-row-before', currentStartNewRow, null, null);
-            this.PreviewOrderedIds = nextPreview;
-            this.PreviewStartNewRowIds = nextStartNewRow;
-            this.DropTargetPlacementId = nextPreview[1] ?? null;
-            this.DropTargetPosition = 'before';
-            this.DropTargetIndex = 0;
-            this.cdr.markForCheck();
-            return;
-        }
-        if (edgeBandHit === 'bottom') {
-            this.ActiveEdgeDropZone = 'bottom';
-            const nextPreview = ComputeReorderedPlacementIds(currentPreview, draggedId, currentPreview.length - 1);
-            const nextStartNewRow = ComputeStartNewRowForDrop(nextPreview, draggedId, 'new-row-after', currentStartNewRow, null, null);
-            this.PreviewOrderedIds = nextPreview;
-            this.PreviewStartNewRowIds = nextStartNewRow;
-            this.DropTargetPlacementId = nextPreview[nextPreview.length - 2] ?? null;
-            this.DropTargetPosition = 'after';
-            this.DropTargetIndex = nextPreview.length - 1;
-            this.cdr.markForCheck();
-            return;
-        }
-        this.ActiveEdgeDropZone = null;
 
         // If the pointer is currently inside the dragged card's own moved blueprint cell, stay rock-steady
         const draggedEl = container.querySelector<HTMLElement>(
@@ -2188,7 +2207,15 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         placement: ResolvedCardGridPlacement,
         axis: CardGridResizeAxis = 'width',
     ): void {
-        if (!this.IsEditing || !this.CanMutateCardGridPlacement(placement) || event.button !== 0) return;
+        if (
+            !this.IsEditing
+            || this.IsMobileCardGrid
+            || event.pointerType === 'touch'
+            || !this.CanMutateCardGridPlacement(placement)
+            || event.button !== 0
+        ) {
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
 
@@ -2337,29 +2364,18 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
 
             const container = this.CardGridContainerEl?.nativeElement;
-            const canvas = this.CardGridCanvasEl?.nativeElement ?? container?.parentElement ?? null;
             const placements = this.ResolvedCardGrid?.Placements ?? [];
             let targetIndex = placements.length;
-            const edgeHit = this.detectEdgeDropZone(canvas, event.clientY);
-            if (edgeHit === 'top') {
-                this.ActiveEdgeDropZone = 'top';
-                targetIndex = 0;
-            } else if (edgeHit === 'bottom') {
-                this.ActiveEdgeDropZone = 'bottom';
-                targetIndex = placements.length;
-            } else {
-                this.ActiveEdgeDropZone = null;
-                if (container && placements.length > 0) {
-                    const itemRects = this.collectCardGridItemHitRects(container);
-                    const resolution = ResolveGridDropTargetFromPoint(
-                        itemRects,
-                        container.getBoundingClientRect().width,
-                        event.clientX,
-                        event.clientY,
-                        null,
-                    );
-                    targetIndex = resolution.TargetIndex;
-                }
+            if (container && placements.length > 0) {
+                const itemRects = this.collectCardGridItemHitRects(container);
+                const resolution = ResolveGridDropTargetFromPoint(
+                    itemRects,
+                    container.getBoundingClientRect().width,
+                    event.clientX,
+                    event.clientY,
+                    null,
+                );
+                targetIndex = resolution.TargetIndex;
             }
 
             const orderedIds = placements.map(p => p.placementId);
@@ -2410,7 +2426,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.CatalogDropTargetIndex = null;
         if (!this.DraggingPlacementId) {
             this.LandingZoneRenderIndex = null;
-            this.ActiveEdgeDropZone = null;
         }
     }
 
@@ -2420,25 +2435,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             map[p.placementId] = p.startNewRow === true;
         }
         return map;
-    }
-
-    private detectEdgeDropZone(canvas: HTMLElement | null, clientY: number): 'top' | 'bottom' | null {
-        if (!canvas) return null;
-        const topBand = canvas.querySelector<HTMLElement>('[data-edge-drop-zone="top"]');
-        if (topBand) {
-            const topRect = topBand.getBoundingClientRect();
-            if (topRect.height > 0 && clientY <= topRect.bottom + 8) {
-                return 'top';
-            }
-        }
-        const bottomBand = canvas.querySelector<HTMLElement>('[data-edge-drop-zone="bottom"]');
-        if (bottomBand) {
-            const bottomRect = bottomBand.getBoundingClientRect();
-            if (bottomRect.height > 0 && clientY >= bottomRect.top - 8) {
-                return 'bottom';
-            }
-        }
-        return null;
     }
 
     private collectCardGridItemHitRects(container: HTMLElement): CardGridItemHitRect[] {

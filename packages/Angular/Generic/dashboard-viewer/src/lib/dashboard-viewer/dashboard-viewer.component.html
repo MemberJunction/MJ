@@ -100,24 +100,15 @@
     <div #cardGridCanvas
          class="card-grid-canvas"
          [class.card-grid-canvas--customizing]="IsEditing"
+         [class.card-grid-canvas--mobile]="IsMobileCardGrid"
          (dragover)="OnCanvasDragOver($event)"
          (dragleave)="OnCanvasDragLeave($event)"
          (drop)="OnCanvasDrop($event)">
 
-      <!-- Dedicated Top Row Drop Band: drop here to create a new row above row 1 -->
-      @if (DraggingPlacementId !== null || CanvasWidgetDragOver) {
-        <div class="card-grid-edge-drop-band card-grid-edge-drop-band--top"
-             [class.card-grid-edge-drop-band--active]="ActiveEdgeDropZone === 'top'"
-             data-edge-drop-zone="top"
-             aria-hidden="true">
-          <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
-          <span>Drop here — new row at top</span>
-        </div>
-      }
-
       <div #cardGridContainer
            class="card-grid-container"
            [class.card-grid-container--customizing]="IsEditing"
+           [class.card-grid-container--mobile]="IsMobileCardGrid"
            [class.card-grid-container--dragging]="DraggingPlacementId !== null"
            [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
            [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
@@ -165,15 +156,17 @@
               <div class="card-grid-customize-pill">
                 @if (!CanMutateCardGridPlacement(placement)) {
                   <i class="fa-solid fa-lock" aria-hidden="true"></i>
-                } @else {
+                } @else if (!IsMobileCardGrid) {
                   <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
                 }
                 <span class="card-grid-customize-title">
                   {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}
                 </span>
-                <span class="card-grid-width-badge">
-                  {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement)) }}
-                </span>
+                @if (!IsMobileCardGrid) {
+                  <span class="card-grid-width-badge">
+                    {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement)) }}
+                  </span>
+                }
                 <span class="card-grid-origin-pill"
                       [class]="'card-grid-origin-pill card-grid-origin-pill--' + GetPlacementOriginVariant(placement)"
                       [attr.data-layer-origin]="placement.layerOrigin"
@@ -185,6 +178,28 @@
                 </span>
               </div>
               <div class="card-grid-customize-actions">
+                @if (IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
+                  <button
+                    type="button"
+                    class="card-grid-move-pill"
+                    data-move-up="true"
+                    [disabled]="!CanMoveCardGridPlacement(idx, -1, placement)"
+                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' up'"
+                    title="Move up"
+                    (click)="OnMoveCardGridPlacement(placement, -1); $event.stopPropagation()">
+                    <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+                  </button>
+                  <button
+                    type="button"
+                    class="card-grid-move-pill"
+                    data-move-down="true"
+                    [disabled]="!CanMoveCardGridPlacement(idx, 1, placement)"
+                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' down'"
+                    title="Move down"
+                    (click)="OnMoveCardGridPlacement(placement, 1); $event.stopPropagation()">
+                    <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                  </button>
+                }
                 @if (CanToggleLock) {
                   <button
                     type="button"
@@ -246,8 +261,8 @@
             </div>
           }
 
-          <!-- Direct 2D drag-to-resize handles (width right edge, height bottom edge, 2D bottom-right corner) -->
-          @if (IsEditing && CanMutateCardGridPlacement(placement)) {
+          <!-- Direct 2D drag-to-resize handles (desktop only; hidden on mobile/touch so scroll is never hijacked) -->
+          @if (IsEditing && !IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
             @if (ResizingPlacementId === placement.placementId && (ResizingPreviewColSpan !== null || ResizingPreviewRowSpan !== null)) {
               <div class="card-grid-resize-ghost" aria-live="polite">
                 <span class="card-grid-resize-ghost-badge">
@@ -325,17 +340,6 @@
         </div>
       }
       </div>
-
-      <!-- Dedicated Bottom Row Drop Band: drop here to create a new row below the last row (clear above floating dock) -->
-      @if (DraggingPlacementId !== null || CanvasWidgetDragOver) {
-        <div class="card-grid-edge-drop-band card-grid-edge-drop-band--bottom"
-             [class.card-grid-edge-drop-band--active]="ActiveEdgeDropZone === 'bottom'"
-             data-edge-drop-zone="bottom"
-             aria-hidden="true">
-          <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
-          <span>Drop here — new row at bottom</span>
-        </div>
-      }
     </div>
 
     <!-- Floating elevated drag ghost following pointer smoothly during drag -->

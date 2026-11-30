@@ -92,18 +92,20 @@ async function settle(): Promise<void> {
 
 function createPointerEvent(
     type: string,
-    init: { pointerId?: number; clientX?: number; clientY?: number; button?: number; buttons?: number } = {},
+    init: { pointerId?: number; clientX?: number; clientY?: number; button?: number; buttons?: number; pointerType?: string } = {},
 ): PointerEvent {
     const pointerId = init.pointerId ?? 1;
     const clientX = init.clientX ?? 0;
     const clientY = init.clientY ?? 0;
     const button = init.button ?? 0;
     const buttons = init.buttons ?? (type === 'pointerdown' || type === 'pointermove' ? 1 : 0);
+    const pointerType = init.pointerType ?? 'mouse';
     if (typeof PointerEvent === 'function') {
-        return new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, clientX, clientY, button, buttons });
+        return new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, clientX, clientY, button, buttons, pointerType });
     }
     const evt = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button, buttons });
     Object.defineProperty(evt, 'pointerId', { value: pointerId });
+    Object.defineProperty(evt, 'pointerType', { value: pointerType });
     return evt as PointerEvent;
 }
 
@@ -834,7 +836,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(userStore.SetSetting).not.toHaveBeenCalled();
     });
 
-    it('renders Top & Bottom Row Drop Bands during drag and splits side-by-side 1/2 cards onto dedicated rows above or below', async () => {
+    it('splits side-by-side 1/2 cards onto dedicated rows above or below via invisible top/bottom row zones with zero visible banners', async () => {
         vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
 
@@ -892,35 +894,24 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         mockElementRect(leftCard, { left: 0, top: 60, width: 580, height: 140 });
         mockElementRect(rightCard, { left: 600, top: 60, width: 580, height: 140 });
 
-        // Before drag: Top & Bottom Row Drop Bands are NOT rendered
-        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone="top"]')).toBeNull();
-        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone="bottom"]')).toBeNull();
+        // Never render visible edge drop banners before or during drag
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone]')).toBeNull();
 
         const reorderedEvents: CardGridPlacementReorderedEvent[] = [];
         viewer.CardGridPlacementReordered.subscribe(e => reorderedEvents.push(e));
 
-        // 1. Drag top-left 1/2 card into Top Row Drop Band -> splits onto its own row ABOVE right-hand neighbor even though orderedIds stays ['half-left', 'half-right']!
+        // 1. Drag top-left 1/2 card above row 1 (clientY < minTop = 60) -> splits onto its own row ABOVE right-hand neighbor with ZERO banners!
         const leftDragBar = leftCard.querySelector('.card-grid-customize-bar') as HTMLElement;
         leftDragBar.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 21, clientX: 200, clientY: 90, button: 0 }));
-        // Cross 5px threshold first so Top & Bottom Row Drop Bands mount
         window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 21, clientX: 200, clientY: 80, button: 0 }));
         fixture.detectChanges();
 
-        const topBand = fixture.nativeElement.querySelector('[data-edge-drop-zone="top"]') as HTMLElement;
-        const bottomBand = fixture.nativeElement.querySelector('[data-edge-drop-zone="bottom"]') as HTMLElement;
-        expect(topBand).not.toBeNull();
-        expect(bottomBand).not.toBeNull();
-        expect(topBand.textContent).toContain('Drop here — new row at top');
-        expect(bottomBand.textContent).toContain('Drop here — new row at bottom');
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone]')).toBeNull();
 
-        mockElementRect(topBand, { left: 0, top: 8, width: 1200, height: 44 });
-        mockElementRect(bottomBand, { left: 0, top: 280, width: 1200, height: 44 });
-
-        // Hover over Top Row Drop Band
+        // Move above row 1 (Pass 0: clientY < 60)
         window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 21, clientX: 200, clientY: 25, button: 0 }));
         fixture.detectChanges();
-        expect(viewer.ActiveEdgeDropZone).toBe('top');
-        expect(topBand.classList.contains('card-grid-edge-drop-band--active')).toBe(true);
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone]')).toBeNull();
         expect(leftCard.style.gridColumn).toBe('1 / span 6');
         expect(rightCard.style.gridColumn).toBe('1 / span 6');
 
@@ -938,7 +929,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(viewer.ResolvedCardGrid?.Placements[0].startNewRow).toBe(true);
         expect(viewer.ResolvedCardGrid?.Placements[1].startNewRow).toBe(true);
 
-        // 2. Drag right card into Bottom Row Drop Band after resetting to side-by-side -> splits onto new row below
+        // 2. Drag right card below last row (Pass 2: clientY > maxBottom = 200) after resetting to side-by-side -> splits onto new row below
         await viewer.ResetToDefault();
         await settle();
         fixture.detectChanges();
@@ -955,18 +946,14 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 22, clientX: 700, clientY: 100, button: 0 }));
         fixture.detectChanges();
 
-        const bottomBand2 = fixture.nativeElement.querySelector('[data-edge-drop-zone="bottom"]') as HTMLElement;
-        const topBand2 = fixture.nativeElement.querySelector('[data-edge-drop-zone="top"]') as HTMLElement;
-        mockElementRect(topBand2, { left: 0, top: 8, width: 1200, height: 44 });
-        mockElementRect(bottomBand2, { left: 0, top: 280, width: 1200, height: 44 });
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone]')).toBeNull();
 
-        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 22, clientX: 700, clientY: 300, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 22, clientX: 700, clientY: 250, button: 0 }));
         fixture.detectChanges();
-        expect(viewer.ActiveEdgeDropZone).toBe('bottom');
-        expect(bottomBand2.classList.contains('card-grid-edge-drop-band--active')).toBe(true);
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone]')).toBeNull();
         expect(refreshedRight.style.gridColumn).toBe('1 / span 6');
 
-        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 22, clientX: 700, clientY: 300, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 22, clientX: 700, clientY: 250, button: 0 }));
         await settle();
         fixture.detectChanges();
 
@@ -977,6 +964,134 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             startNewRowOverrides: { 'half-right': true },
         });
         expect(viewer.ResolvedCardGrid?.Placements[1].startNewRow).toBe(true);
+    });
+
+    it('switches to touch-friendly single-column Move Up/Down controls on mobile viewports and blocks touch drag', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            const provider = CreateFakeProvider({ currentUser: { ID: 'user-mobile-1' } });
+            const userStore = createMemoryUserStore();
+            const dashboard = createDashboardEntity(
+                'dash-mobile-1',
+                'Mobile Card Grid',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                { placementId: 'm1', title: 'Top Card', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 1 },
+                                { placementId: 'm2', title: 'Middle Card', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2 },
+                                { placementId: 'm3', title: 'Bottom Card', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 12, rowSpan: 1, order: 3 },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const fixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    Provider: provider,
+                    UserSettingsStore: userStore,
+                    Dashboard: dashboard,
+                },
+            });
+
+            await settle();
+            fixture.detectChanges();
+
+            const viewer = fixture.componentInstance;
+
+            // 1. On desktop viewport, touch pointerdown must NOT initiate drag (prevents hijacking touch scrolling)
+            expect(viewer.IsMobileCardGrid).toBe(false);
+            const desktopCard2 = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="m2"]') as HTMLElement;
+            desktopCard2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 40, clientX: 650, clientY: 80, button: 0, pointerType: 'touch' }));
+            window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 40, clientX: 100, clientY: 80, button: 0, pointerType: 'touch' }));
+            fixture.detectChanges();
+            expect(viewer.DraggingPlacementId).toBeNull();
+            expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
+
+            // 2. Resize viewport to mobile (390px) -> activates mobile card grid mode
+            Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+            fixture.detectChanges();
+
+            expect(viewer.IsMobileCardGrid).toBe(true);
+            const container = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
+            expect(container.classList.contains('card-grid-container--mobile')).toBe(true);
+
+            // Resize handles hidden on mobile; Move Up/Down buttons visible on every mutable card
+            expect(fixture.nativeElement.querySelectorAll('.card-grid-resize-handle, .card-grid-resize-handle-bottom, .card-grid-resize-handle-corner').length).toBe(0);
+
+            const moveUpBtns = Array.from(fixture.nativeElement.querySelectorAll('[data-move-up]') as NodeListOf<HTMLButtonElement>);
+            const moveDownBtns = Array.from(fixture.nativeElement.querySelectorAll('[data-move-down]') as NodeListOf<HTMLButtonElement>);
+            expect(moveUpBtns.length).toBe(3);
+            expect(moveDownBtns.length).toBe(3);
+            // First card Move Up disabled; last card Move Down disabled; middle card both enabled
+            expect(moveUpBtns[0].disabled).toBe(true);
+            expect(moveDownBtns[0].disabled).toBe(false);
+            expect(moveUpBtns[1].disabled).toBe(false);
+            expect(moveDownBtns[1].disabled).toBe(false);
+            expect(moveUpBtns[2].disabled).toBe(false);
+            expect(moveDownBtns[2].disabled).toBe(true);
+
+            // Pointer drag is disabled on mobile even with mouse pointer
+            const mobileCard1 = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="m1"]') as HTMLElement;
+            mobileCard1.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 41, clientX: 100, clientY: 60, button: 0, pointerType: 'mouse' }));
+            window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 41, clientX: 100, clientY: 260, button: 0, pointerType: 'mouse' }));
+            fixture.detectChanges();
+            expect(viewer.DraggingPlacementId).toBeNull();
+            expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
+
+            // Clicking Move Down on first card reorders ['m2', 'm1', 'm3'] and emits CardGridPlacementReordered
+            const reordered: CardGridPlacementReorderedEvent[] = [];
+            viewer.CardGridPlacementReordered.subscribe(e => reordered.push(e));
+
+            moveDownBtns[0].click();
+            await settle();
+            fixture.detectChanges();
+
+            expect(reordered[0]).toEqual({
+                placementId: 'm1',
+                targetIndex: 1,
+                orderedIds: ['m2', 'm1', 'm3'],
+            });
+            expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['m2', 'm1', 'm3']);
+
+            // Clicking Move Up on the now-second card ('m1') restores ['m1', 'm2', 'm3']
+            const refreshedMoveUp = Array.from(fixture.nativeElement.querySelectorAll('[data-move-up]') as NodeListOf<HTMLButtonElement>);
+            refreshedMoveUp[1].click();
+            await settle();
+            fixture.detectChanges();
+
+            expect(reordered[1]).toEqual({
+                placementId: 'm1',
+                targetIndex: 0,
+                orderedIds: ['m1', 'm2', 'm3'],
+            });
+            expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['m1', 'm2', 'm3']);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
     });
 
     it('shields card widget bodies with inert in edit mode (zero visual change) and allows grab-anywhere drag from the card body', async () => {
