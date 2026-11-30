@@ -2050,6 +2050,47 @@ describe('ConversationEngine', () => {
             expect(window).toHaveLength(3); // summary + boundary raw + tail
         });
 
+        it('drops an orphaned leading assistant message when maxTailMessages slices mid-exchange', () => {
+            // 23 alternating messages: U1, A2, U3, A4, ..., U21, A22, U23
+            const rows = Array.from({ length: 23 }, (_, idx) =>
+                row(idx + 1, idx % 2 === 0 ? 'User' : 'AI', `m${idx + 1}`)
+            );
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 20 });
+            // Slicing the last 20 starts on A4 (sequence 4); dropping orphaned A4 yields 19 messages starting on U5.
+            expect(window).toHaveLength(19);
+            expect(window[0].role).toBe('user');
+            expect(window[0].content).toBe('m5');
+            expect(window[window.length - 1].content).toBe('m23');
+        });
+
+        it('keeps an all-assistant capped window intact rather than emptying it', () => {
+            const rows = [1, 2, 3, 4, 5].map(n => row(n, 'AI', `a${n}`));
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => m.content)).toEqual(['a3', 'a4', 'a5']);
+        });
+
+        it('drops multiple consecutive orphaned leading assistant messages and keeps a 2-message [assistant, user] or 1-message window intact', () => {
+            const multiAssistantRows = [
+                row(1, 'User', 'u1'),
+                row(2, 'AI', 'a1'),
+                row(3, 'AI', 'a2'),
+                row(4, 'User', 'u2'),
+                row(5, 'AI', 'a3'),
+                row(6, 'User', 'u3'),
+            ];
+            expect(ConversationEngine.AssembleContextWindow(multiAssistantRows, { maxTailMessages: 5 }).map(m => m.content))
+                .toEqual(['u2', 'a3', 'u3']);
+
+            const twoMsgWindowRows = [row(1, 'User', 'u1'), row(2, 'AI', 'a2'), row(3, 'User', 'u3')];
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 2 }).map(m => m.content))
+                .toEqual(['a2', 'u3']);
+
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['u3']);
+            expect(ConversationEngine.AssembleContextWindow([row(1, 'User', 'u1'), row(2, 'AI', 'a2')], { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['a2']);
+        });
+
         it('folds at the highest-sequence summary and includes the boundary row raw', () => {
             const rows = [1, 2, 3, 4].map(n => row(n, 'User', `m${n}`, n === 2 || n === 3 ? `SUMMARY@${n}` : undefined));
             const window = ConversationEngine.AssembleContextWindow(rows);

@@ -4,7 +4,7 @@
 import { GoogleGenAI, ApiError, Content, Part, Blob, FileData, FunctionDeclaration, FunctionCallingConfigMode, ToolConfig, ToolListUnion, GenerateContentResponseUsageMetadata, ThinkingConfig } from "@google/genai";
 
 // MJ stuff
-import { BaseLLM, ChatMessage, ChatParams, ChatResult, SummarizeParams, SummarizeResult, StreamingChatCallbacks, ChatMessageContent, ChatMessageContentBlock, ModelUsage, ErrorAnalyzer, FileCapabilities, ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, NormalizeFinishReason } from "@memberjunction/ai";
+import { BaseLLM, ChatMessage, ChatParams, ChatResult, SummarizeParams, SummarizeResult, StreamingChatCallbacks, ChatMessageContent, ChatMessageContentBlock, ModelUsage, ErrorAnalyzer, FileCapabilities, ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, NormalizeFinishReason, type VolatileStateMessageMetadata } from "@memberjunction/ai";
 import { RegisterClass, ToJSONSafe } from "@memberjunction/global";
 import { AcceptsCustomSampling } from "./geminiSampling";
 import { GeminiThinkingFallback, ResolveGeminiThinkingConfig } from "./geminiThinking";
@@ -193,6 +193,39 @@ export class GeminiLLM extends BaseLLM {
     }
 
     /**
+     * Recognizes framework volatile-state messages (`<mj-runtime-state>` /
+     * `<mj-agent-specialization>`), preferring explicit `metadata.volatileState` via `BaseLLM`
+     * and falling back to tag-prefix detection on plain user messages (matching `AnthropicLLM` and
+     * `BedrockLLM`) unless `metadata.volatileState === false` explicitly opts out.
+     */
+    protected override isVolatileStateMessage(message: ChatMessage | undefined): boolean {
+        if (super.isVolatileStateMessage(message)) {
+            return true;
+        }
+        if (!message || message.role !== 'user') {
+            return false;
+        }
+        const metadata = message.metadata as VolatileStateMessageMetadata | undefined;
+        if (metadata?.volatileState === false) {
+            return false;
+        }
+        const tagPattern = /^<mj-(?:runtime-state|agent-specialization)>/;
+        if (typeof message.content === 'string') {
+            return tagPattern.test(message.content.trimStart());
+        }
+        if (Array.isArray(message.content)) {
+            const first = message.content[0];
+            return Boolean(
+                first
+                && (first.type === 'text' || first.type === 'tool_result')
+                && typeof first.content === 'string'
+                && tagPattern.test(first.content.trimStart())
+            );
+        }
+        return false;
+    }
+
+    /**
      * Shapes converted messages into the alternating `contents` Gemini accepts: consecutive turns of
      * one role are combined, and the conversation opens with a user turn (see
      * {@link GEMINI_LEADING_USER_TURN_TEXT}).
@@ -204,19 +237,28 @@ export class GeminiLLM extends BaseLLM {
      *   {@link GEMINI_USER_TURN_SEPARATOR_TEXT} model turn, so each message is a cache boundary that
      *   the next request repeats. Function-response turns are never separated this way: a function
      *   response must follow the model turn that made the call.
-     * - A user turn that follows a function-response turn is kept as a turn of its own. Vertex AI
-     *   rejects a turn whose function responses are followed by text with "Requests ending with a
-     *   model turn are not supported", although the turn is the user's. Google AI Studio accepts both
-     *   shapes. The agent loop sends exactly this: a tool turn, then its per-turn runtime-state message.
+     * - A framework volatile-state user message (identified via `BaseLLM.isVolatileStateMessage`,
+     *   e.g. `<mj-runtime-state>`) following a plain user text turn is merged into that user turn
+     *   rather than placed behind a synthetic {@link GEMINI_USER_TURN_SEPARATOR_TEXT} (`'OK'`) model
+     *   turn. Inserting `'OK'` right after a user's question demotes the question into "past history"
+     *   as already answered, causing smaller Gemini models (e.g. Flash-Lite) to misread `'OK'` as a
+     *   user acknowledgment and skip action execution.
+     * - A user turn that follows a function-response turn is kept as a turn of its own (even when it
+     *   is a volatile-state message). Vertex AI rejects a turn whose function responses are followed
+     *   by text with "Requests ending with a model turn are not supported", although the turn is the
+     *   user's. Google AI Studio accepts both shapes. The agent loop sends exactly this: a tool turn,
+     *   then its per-turn runtime-state message.
      */
-    protected geminiMessageSpacing(messages: Content[]): Content[] {
+    protected geminiMessageSpacing(messages: Content[], volatileStateIndices?: ReadonlySet<number>): Content[] {
         const result: Content[] = [];
-        for (const message of messages) {
+        for (let i = 0; i < messages.length; i++) {
+            const message = messages[i];
             if (GeminiLLM.isEmptyModelTurn(message) || GeminiLLM.isEmptyUserTextTurn(message)) {
                 continue;
             }
             const current = result[result.length - 1];
-            if (current && GeminiLLM.areSeparateUserTextTurns(current, message)) {
+            const isVolatileState = volatileStateIndices?.has(i) === true;
+            if (current && GeminiLLM.areSeparateUserTextTurns(current, message) && !isVolatileState) {
                 result.push({ role: 'model', parts: [{ text: GEMINI_USER_TURN_SEPARATOR_TEXT }] });
                 result.push({ role: message.role, parts: [...(message.parts ?? [])] });
             } else if (current && current.role === message.role && !GeminiLLM.endsFunctionResponseTurn(current, message)) {
@@ -229,6 +271,23 @@ export class GeminiLLM extends BaseLLM {
             result.unshift({ role: 'user', parts: [{ text: GEMINI_LEADING_USER_TURN_TEXT }] });
         }
         return result;
+    }
+
+    /**
+     * Converts non-system MJ messages to Gemini `Content` turns, preserving volatile-state markers
+     * across spacing so `<mj-runtime-state>` merges into a preceding user text turn without an
+     * intervening synthetic `'OK'` model turn, then prepends the cache anchor.
+     */
+    private prepareGeminiContents(noSystemMessages: ChatMessage[], modelName: string): Content[] {
+        const signatureOrigin = this.thoughtSignatureOrigin(modelName);
+        const volatileStateIndices = new Set<number>();
+        const convertedMessages = noSystemMessages.map((m, i) => {
+            if (this.isVolatileStateMessage(m)) {
+                volatileStateIndices.add(i);
+            }
+            return GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin);
+        });
+        return this.withCacheAnchor(this.geminiMessageSpacing(convertedMessages, volatileStateIndices));
     }
 
     /**
@@ -318,9 +377,7 @@ export class GeminiLLM extends BaseLLM {
                 : '';
 
             // Convert all non-system messages and apply role alternation
-            const signatureOrigin = this.thoughtSignatureOrigin(modelName);
-            const convertedMessages = noSystemMessages.map(m => GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin));
-            const tempMessages = this.withCacheAnchor(this.geminiMessageSpacing(convertedMessages));
+            const tempMessages = this.prepareGeminiContents(noSystemMessages, modelName);
 
             // All but the last user turn go in the history; that turn is the message sent. The system
             // prompt is passed via systemInstruction (below), NOT bundled into the user message —
@@ -831,9 +888,7 @@ export class GeminiLLM extends BaseLLM {
             : '';
 
         // Convert all non-system messages and apply role alternation
-        const signatureOrigin = this.thoughtSignatureOrigin(modelName);
-        const convertedMessages = noSystemMessages.map(m => GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin));
-        const tempMessages = this.withCacheAnchor(this.geminiMessageSpacing(convertedMessages));
+        const tempMessages = this.prepareGeminiContents(noSystemMessages, modelName);
 
         // All but the last user turn go in the history; that turn is the message sent (see SplitForSend).
         const { history, message: finalMessageParts } = this.SplitForSend(tempMessages);

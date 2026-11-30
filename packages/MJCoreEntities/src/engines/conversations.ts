@@ -4695,7 +4695,17 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
         const all = ordered.map(d => ConversationEngine.detailToContextMessage(d, attribution));
         const cap = options?.maxTailMessages;
-        return cap && all.length > cap ? all.slice(-cap) : all;
+        if (cap && all.length > cap) {
+            const sliced = all.slice(-cap);
+            // An even cap (e.g. 20) slicing an odd-length User/AI/.../User transcript lands on an
+            // orphaned assistant reply whose prompting user turn was cut off. Drop leading assistant
+            // message(s) so the window opens on a user turn, unless doing so would leave only the
+            // final message (e.g. a 2-message [assistant, user] window where that assistant message
+            // is the immediate turn being replied to).
+            const firstUserIdx = sliced.findIndex(m => m.role === 'user');
+            return firstUserIdx > 0 && firstUserIdx < sliced.length - 1 ? sliced.slice(firstUserIdx) : sliced;
+        }
+        return all;
     }
 
     /**

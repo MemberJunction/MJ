@@ -79,7 +79,8 @@ vi.mock('@memberjunction/templates', () => ({
 }));
 
 import { BaseAgent } from '../base-agent';
-import { AGENT_SPECIALIZATION_TAG, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../constants';
+import { LoopAgentType } from '../agent-types/loop-agent-type';
+import { AGENT_SPECIALIZATION_TAG, CURRENT_PAYLOAD_PLACEHOLDER, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../constants';
 
 type VolatileMessage = ChatMessage<{ volatileState?: boolean }>;
 interface Internals {
@@ -1000,6 +1001,116 @@ describe('finalizePromptParams — a relocated specialization follows the native
         expect(turn2.conversationMessages!.find((m) => m.toolCalls?.[0]?.id === 'call-1')?.reasoning).toHaveLength(1);
         expect(params.conversationMessages.find((m) => m.toolCalls?.[0]?.id === 'call-1')?.reasoning).toHaveLength(1);
         expect(a.logStatus).not.toHaveBeenCalledWith(expect.stringContaining('Dropped replayed reasoning'), expect.anything(), expect.anything());
+    });
+
+    it('honors payload redaction recorded in promptParams.data._CURRENT_PAYLOAD during preparePromptParams (including on relocated-specialization refresh)', async () => {
+        templates.byId.set('tmpl-sage', '# Sage\n\nToday is {{ _CURRENT_DATE_AND_TIME }}.');
+        const a = flagAwareAgent();
+        const { params, promptParams } = makeInputs(TRAILING);
+        const unredactedPayload = {
+            RetrievedContent: '[{"Title":"Rule SHW567"}]',
+            ConversationHistory: 'SUPER_SECRET_DUPLICATE_HISTORY',
+            SourceName: 'LEAKED_SOURCE_NAME',
+        };
+        const redactedPayload = {
+            RetrievedContent: '[{"Title":"Rule SHW567"}]',
+        };
+        // Simulate what super.preparePromptParams -> LoopAgentType.InjectPayload writes when a
+        // subclass (e.g. KoalaAgent) passes a redacted view of payload to super.preparePromptParams.
+        promptParams.data = { ...promptParams.data, _CURRENT_PAYLOAD: redactedPayload };
+
+        const prepared = await a.finalizePromptParams(promptParams, { childPrompt: CHILD, agentType: AGENT_TYPE }, unredactedPayload, params);
+
+        const initialText = lastContent(prepared);
+        expect(initialText).toContain('Rule SHW567');
+        expect(initialText).not.toContain('SUPER_SECRET_DUPLICATE_HISTORY');
+        expect(initialText).not.toContain('LEAKED_SOURCE_NAME');
+
+        // Refreshing a relocated specialization must also keep the redacted payload, not revert to unredactedPayload.
+        prepared.data = { ...prepared.data, _NATIVE_TOOL_CALLING: true };
+        await prepared.OnTemplateDataFinalized!(prepared);
+
+        const refreshedText = lastContent(prepared);
+        expect(refreshedText).toContain('Call the tools.');
+        expect(refreshedText).toContain('Rule SHW567');
+        expect(refreshedText).not.toContain('SUPER_SECRET_DUPLICATE_HISTORY');
+        expect(refreshedText).not.toContain('LEAKED_SOURCE_NAME');
+    });
+
+    it('falls back to the payload argument when promptParams.data does not carry _CURRENT_PAYLOAD', async () => {
+        templates.byId.set('tmpl-sage', '# Sage\n\n## Role\n- static');
+        const a = flagAwareAgent();
+        const { params, promptParams } = makeInputs(TRAILING);
+
+        const prepared = await a.finalizePromptParams(promptParams, { childPrompt: CHILD, agentType: AGENT_TYPE }, { FallbackKey: 'present' }, params);
+
+        expect(lastContent(prepared)).toContain('FallbackKey');
+    });
+
+    it('honors redaction written by a subclass preparePromptParams override through real LoopAgentType.InjectPayload and late _CURRENT_PAYLOAD updates during OnTemplateDataFinalized', async () => {
+        templates.byId.set('tmpl-sage', '# Sage\n\nToday is {{ _CURRENT_DATE_AND_TIME }}.');
+        const loopType = new LoopAgentType();
+        const receivedPayloads: unknown[] = [];
+        class RedactingLoopAgent extends BaseAgent {
+            protected override async preparePromptParams<P>(
+                _config: { childPrompt?: MJAIPromptEntityExtended; agentType: MJAIAgentTypeEntity; systemPrompt?: MJAIPromptEntityExtended },
+                payload: P,
+                _params: ExecuteAgentParams
+            ): Promise<AIPromptParams> {
+                const raw = payload as Record<string, unknown>;
+                const redacted = { RetrievedContent: raw.RetrievedContent };
+                const { promptParams: pp } = makeInputs(TRAILING);
+                await loopType.InjectPayload(redacted, {}, pp, { agentId: 'a-1', agentRunId: 'run-1' });
+                return pp;
+            }
+            protected override async buildVolatileStateMessage<P>(
+                params: ExecuteAgentParams,
+                promptParams: AIPromptParams,
+                payload: P,
+                childPrompt: MJAIPromptEntityExtended | undefined,
+                agentType: MJAIAgentTypeEntity,
+                systemPrompt?: MJAIPromptEntityExtended
+            ): Promise<VolatileMessage | null> {
+                receivedPayloads.push(payload);
+                return super.buildVolatileStateMessage(params, promptParams, payload, childPrompt, agentType, systemPrompt);
+            }
+        }
+
+        const agent = new RedactingLoopAgent();
+        const internals = agent as unknown as Internals & {
+            preparePromptParams<P>(config: { childPrompt?: MJAIPromptEntityExtended; agentType: MJAIAgentTypeEntity }, payload: P, params: ExecuteAgentParams): Promise<AIPromptParams>;
+        };
+        internals._promptRunner = {
+            RenderChildPromptTemplates: vi.fn(async (_children: unknown[], p: AIPromptParams) => ({
+                renderedTemplates: { agentSpecificPrompt: p.data?._NATIVE_TOOL_CALLING === true ? 'Call the tools.' : 'Return JSON.' },
+            })),
+        };
+        internals.logStatus = vi.fn();
+        internals.logError = vi.fn();
+
+        const { params } = makeInputs(TRAILING);
+        const unredactedPayload = {
+            RetrievedContent: '[{"Title":"Rule VRH123"}]',
+            ConversationHistory: 'LEAKED_CONVERSATION_HISTORY',
+        };
+        const preparedFromHook = await internals.preparePromptParams({ childPrompt: CHILD, agentType: AGENT_TYPE }, unredactedPayload, params);
+        const finalized = await internals.finalizePromptParams(preparedFromHook, { childPrompt: CHILD, agentType: AGENT_TYPE }, unredactedPayload, params);
+
+        expect(receivedPayloads[0]).toEqual({ RetrievedContent: '[{"Title":"Rule VRH123"}]' });
+        expect(lastContent(finalized)).not.toContain('LEAKED_CONVERSATION_HISTORY');
+
+        // Even if promptParams.data._CURRENT_PAYLOAD is updated later before OnTemplateDataFinalized fires,
+        // RefreshRelocatedSpecialization resolves the updated _CURRENT_PAYLOAD when calling buildVolatileStateMessage.
+        finalized.data = {
+            ...finalized.data,
+            _NATIVE_TOOL_CALLING: true,
+            [CURRENT_PAYLOAD_PLACEHOLDER]: { RetrievedContent: '[{"Title":"Rule VRH123"}]', UpdatedFlag: true },
+        };
+        await finalized.OnTemplateDataFinalized!(finalized);
+
+        expect(receivedPayloads[1]).toEqual({ RetrievedContent: '[{"Title":"Rule VRH123"}]', UpdatedFlag: true });
+        expect(lastContent(finalized)).toContain('UpdatedFlag');
+        expect(lastContent(finalized)).not.toContain('LEAKED_CONVERSATION_HISTORY');
     });
 });
 
