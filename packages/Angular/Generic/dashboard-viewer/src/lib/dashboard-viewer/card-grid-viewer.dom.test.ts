@@ -10,6 +10,7 @@ import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent } from
 import { DashboardBreadcrumbComponent } from '../breadcrumb/dashboard-breadcrumb.component';
 import {
     CardGridPlacementLockToggledEvent,
+    CardGridPlacementReorderedEvent,
     CardGridPlacementResizedEvent,
     DashboardViewerComponent,
 } from './dashboard-viewer.component';
@@ -606,11 +607,13 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(card1.style.order).toBe('1');
         expect(card3.style.order).toBe('2');
 
-        // Also test moving Beta below Full-width Gamma -> moves cleanly to visual slot 2
+        // Also test moving Beta below Full-width Gamma -> moves cleanly to visual slot 2 with startNewRow preview
         window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, clientX: 400, clientY: 430, button: 0 }));
         fixture.detectChanges();
         expect(viewer.PreviewOrderedIds).toEqual(['c1', 'c3', 'c2']);
         expect(card2.style.order).toBe('2');
+        expect(card2.getAttribute('data-start-new-row')).toBe('true');
+        expect(card2.style.gridColumn).toBe('1 / span 6');
 
         // 3. Escape cancels drag cleanly without committing reorder
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -829,5 +832,150 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
 
         expect(adminResizeEvents).toEqual([{ placementId: 'r-locked', colSpan: 6, rowSpan: 1 }]);
         expect(userStore.SetSetting).not.toHaveBeenCalled();
+    });
+
+    it('renders Top & Bottom Row Drop Bands during drag and splits side-by-side 1/2 cards onto dedicated rows above or below', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-row-split' } });
+        const userStore = createMemoryUserStore();
+        const dashboard = createDashboardEntity(
+            'dash-row-bands',
+            'Row Split Grid',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 'half-left', title: 'Left Half', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 1 },
+                            { placementId: 'half-right', title: 'Right Half', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2 },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: true,
+                Provider: provider,
+                UserSettingsStore: userStore,
+                Dashboard: dashboard,
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const viewer = fixture.componentInstance;
+        const container = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
+        const leftCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="half-left"]') as HTMLElement;
+        const rightCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="half-right"]') as HTMLElement;
+
+        mockElementRect(container, { left: 0, top: 60, width: 1200, height: 220 });
+        mockElementRect(leftCard, { left: 0, top: 60, width: 580, height: 140 });
+        mockElementRect(rightCard, { left: 600, top: 60, width: 580, height: 140 });
+
+        // Before drag: Top & Bottom Row Drop Bands are NOT rendered
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone="top"]')).toBeNull();
+        expect(fixture.nativeElement.querySelector('[data-edge-drop-zone="bottom"]')).toBeNull();
+
+        const reorderedEvents: CardGridPlacementReorderedEvent[] = [];
+        viewer.CardGridPlacementReordered.subscribe(e => reorderedEvents.push(e));
+
+        // 1. Drag top-left 1/2 card into Top Row Drop Band -> splits onto its own row ABOVE right-hand neighbor even though orderedIds stays ['half-left', 'half-right']!
+        const leftDragBar = leftCard.querySelector('.card-grid-customize-bar') as HTMLElement;
+        leftDragBar.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 21, clientX: 200, clientY: 90, button: 0 }));
+        // Cross 5px threshold first so Top & Bottom Row Drop Bands mount
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 21, clientX: 200, clientY: 80, button: 0 }));
+        fixture.detectChanges();
+
+        const topBand = fixture.nativeElement.querySelector('[data-edge-drop-zone="top"]') as HTMLElement;
+        const bottomBand = fixture.nativeElement.querySelector('[data-edge-drop-zone="bottom"]') as HTMLElement;
+        expect(topBand).not.toBeNull();
+        expect(bottomBand).not.toBeNull();
+        expect(topBand.textContent).toContain('Drop here — new row at top');
+        expect(bottomBand.textContent).toContain('Drop here — new row at bottom');
+
+        mockElementRect(topBand, { left: 0, top: 8, width: 1200, height: 44 });
+        mockElementRect(bottomBand, { left: 0, top: 280, width: 1200, height: 44 });
+
+        // Hover over Top Row Drop Band
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 21, clientX: 200, clientY: 25, button: 0 }));
+        fixture.detectChanges();
+        expect(viewer.ActiveEdgeDropZone).toBe('top');
+        expect(topBand.classList.contains('card-grid-edge-drop-band--active')).toBe(true);
+        expect(leftCard.style.gridColumn).toBe('1 / span 6');
+        expect(rightCard.style.gridColumn).toBe('1 / span 6');
+
+        // Drop commits startNewRowOverrides even though orderedIds didn't change
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 21, clientX: 200, clientY: 25, button: 0 }));
+        await settle();
+        fixture.detectChanges();
+
+        expect(reorderedEvents[0]).toEqual({
+            placementId: 'half-left',
+            targetIndex: 0,
+            orderedIds: ['half-left', 'half-right'],
+            startNewRowOverrides: { 'half-left': true, 'half-right': true },
+        });
+        expect(viewer.ResolvedCardGrid?.Placements[0].startNewRow).toBe(true);
+        expect(viewer.ResolvedCardGrid?.Placements[1].startNewRow).toBe(true);
+
+        // 2. Drag right card into Bottom Row Drop Band after resetting to side-by-side -> splits onto new row below
+        await viewer.ResetToDefault();
+        await settle();
+        fixture.detectChanges();
+
+        const refreshedContainer = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
+        const refreshedLeft = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="half-left"]') as HTMLElement;
+        const refreshedRight = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="half-right"]') as HTMLElement;
+        mockElementRect(refreshedContainer, { left: 0, top: 60, width: 1200, height: 220 });
+        mockElementRect(refreshedLeft, { left: 0, top: 60, width: 580, height: 140 });
+        mockElementRect(refreshedRight, { left: 600, top: 60, width: 580, height: 140 });
+
+        const rightDragBar = refreshedRight.querySelector('.card-grid-customize-bar') as HTMLElement;
+        rightDragBar.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 22, clientX: 700, clientY: 90, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 22, clientX: 700, clientY: 100, button: 0 }));
+        fixture.detectChanges();
+
+        const bottomBand2 = fixture.nativeElement.querySelector('[data-edge-drop-zone="bottom"]') as HTMLElement;
+        const topBand2 = fixture.nativeElement.querySelector('[data-edge-drop-zone="top"]') as HTMLElement;
+        mockElementRect(topBand2, { left: 0, top: 8, width: 1200, height: 44 });
+        mockElementRect(bottomBand2, { left: 0, top: 280, width: 1200, height: 44 });
+
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 22, clientX: 700, clientY: 300, button: 0 }));
+        fixture.detectChanges();
+        expect(viewer.ActiveEdgeDropZone).toBe('bottom');
+        expect(bottomBand2.classList.contains('card-grid-edge-drop-band--active')).toBe(true);
+        expect(refreshedRight.style.gridColumn).toBe('1 / span 6');
+
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 22, clientX: 700, clientY: 300, button: 0 }));
+        await settle();
+        fixture.detectChanges();
+
+        expect(reorderedEvents[1]).toEqual({
+            placementId: 'half-right',
+            targetIndex: 1,
+            orderedIds: ['half-left', 'half-right'],
+            startNewRowOverrides: { 'half-right': true },
+        });
+        expect(viewer.ResolvedCardGrid?.Placements[1].startNewRow).toBe(true);
     });
 });

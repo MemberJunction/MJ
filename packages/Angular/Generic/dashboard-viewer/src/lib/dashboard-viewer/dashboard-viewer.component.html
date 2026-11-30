@@ -97,45 +97,62 @@
 
   <!-- Card Grid Container (opt-in Card Grid layout mode with 2D Bento geometry & direct-manipulation canvas editing) -->
   @if (IsCardGridMode && ResolvedCardGrid) {
-    <div #cardGridContainer
-         class="card-grid-container"
-         [class.card-grid-container--customizing]="IsEditing"
-         [class.card-grid-container--dragging]="DraggingPlacementId !== null"
-         [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
-         [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
-         [style.gap.px]="ResolvedCardGrid.GapPx"
+    <div #cardGridCanvas
+         class="card-grid-canvas"
+         [class.card-grid-canvas--customizing]="IsEditing"
          (dragover)="OnCanvasDragOver($event)"
          (dragleave)="OnCanvasDragLeave($event)"
          (drop)="OnCanvasDrop($event)">
-      @for (placement of ResolvedCardGrid.Placements; track placement.placementId; let idx = $index) {
-        @if (ShouldRenderLandingZoneBefore(idx)) {
-          <div class="card-grid-landing-zone"
-               data-landing-zone="true"
-               [attr.data-target-index]="ActiveLandingTargetIndex"
-               [style.grid-column]="'span ' + LandingZoneColSpan"
-               [style.grid-row]="'span ' + LandingZoneRowSpan"
-               aria-hidden="true">
-            <div class="card-grid-landing-zone__pill">
-              <i [class]="CanvasWidgetDragOver ? 'fa-solid fa-plus' : 'fa-solid fa-arrow-down'" aria-hidden="true"></i>
-              <span>Drop here</span>
-              <span class="card-grid-landing-zone__size">{{ LandingZoneDimensionsLabel }}</span>
-            </div>
-          </div>
-        }
 
-        <div class="card-grid-item"
-             [class.card-grid-item--locked]="placement.locked"
-             [class.card-grid-item--frameless]="placement.frameless && !IsEditing"
-             [class.card-grid-item--customizing]="IsEditing && CanMutateCardGridPlacement(placement)"
-             [class.card-grid-item--dragging]="DraggingPlacementId === placement.placementId"
-             [class.card-grid-item--resizing]="ResizingPlacementId === placement.placementId"
-             [attr.data-placement-id]="placement.placementId"
-             [attr.data-layer-origin]="placement.layerOrigin"
-             [attr.data-col-span]="EffectiveCardColSpan(placement)"
-             [attr.data-row-span]="EffectiveCardRowSpan(placement)"
-             [style.order]="GetPreviewOrderIndex(placement.placementId, idx)"
-             [style.grid-column]="'span ' + EffectiveCardColSpan(placement)"
-             [style.grid-row]="'span ' + EffectiveCardRowSpan(placement)">
+      <!-- Dedicated Top Row Drop Band: drop here to create a new row above row 1 -->
+      @if (DraggingPlacementId !== null || CanvasWidgetDragOver) {
+        <div class="card-grid-edge-drop-band card-grid-edge-drop-band--top"
+             [class.card-grid-edge-drop-band--active]="ActiveEdgeDropZone === 'top'"
+             data-edge-drop-zone="top"
+             aria-hidden="true">
+          <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+          <span>Drop here — new row at top</span>
+        </div>
+      }
+
+      <div #cardGridContainer
+           class="card-grid-container"
+           [class.card-grid-container--customizing]="IsEditing"
+           [class.card-grid-container--dragging]="DraggingPlacementId !== null"
+           [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
+           [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
+           [style.gap.px]="ResolvedCardGrid.GapPx">
+        @for (placement of ResolvedCardGrid.Placements; track placement.placementId; let idx = $index) {
+          @if (ShouldRenderLandingZoneBefore(idx)) {
+            <div class="card-grid-landing-zone"
+                 data-landing-zone="true"
+                 [attr.data-target-index]="ActiveLandingTargetIndex"
+                 [style.grid-column]="'span ' + LandingZoneColSpan"
+                 [style.grid-row]="'span ' + LandingZoneRowSpan"
+                 aria-hidden="true">
+              <div class="card-grid-landing-zone__pill">
+                <i [class]="CanvasWidgetDragOver ? 'fa-solid fa-plus' : 'fa-solid fa-arrow-down'" aria-hidden="true"></i>
+                <span>Drop here</span>
+                <span class="card-grid-landing-zone__size">{{ LandingZoneDimensionsLabel }}</span>
+              </div>
+            </div>
+          }
+
+          <div class="card-grid-item"
+               [class.card-grid-item--locked]="placement.locked"
+               [class.card-grid-item--frameless]="placement.frameless && !IsEditing"
+               [class.card-grid-item--customizing]="IsEditing && CanMutateCardGridPlacement(placement)"
+               [class.card-grid-item--dragging]="DraggingPlacementId === placement.placementId"
+               [class.card-grid-item--resizing]="ResizingPlacementId === placement.placementId"
+               [attr.data-placement-id]="placement.placementId"
+               [attr.data-layer-origin]="placement.layerOrigin"
+               [attr.data-col-span]="EffectiveCardColSpan(placement)"
+               [attr.data-row-span]="EffectiveCardRowSpan(placement)"
+               [attr.data-start-new-row]="EffectiveCardStartNewRow(placement) ? 'true' : null"
+               [style.order]="GetPreviewOrderIndex(placement.placementId, idx)"
+               [style.--mj-drag-row-span]="EffectiveCardRowSpan(placement)"
+               [style.grid-column]="EffectiveCardGridColumn(placement)"
+               [style.grid-row]="'span ' + EffectiveCardRowSpan(placement)">
 
           <!-- Direct-manipulation tactile Customize overlay chrome (lifts card gently on canvas) -->
           @if (IsEditing) {
@@ -304,6 +321,18 @@
             <span>Drop here</span>
             <span class="card-grid-landing-zone__size">{{ LandingZoneDimensionsLabel }}</span>
           </div>
+        </div>
+      }
+      </div>
+
+      <!-- Dedicated Bottom Row Drop Band: drop here to create a new row below the last row (clear above floating dock) -->
+      @if (DraggingPlacementId !== null || CanvasWidgetDragOver) {
+        <div class="card-grid-edge-drop-band card-grid-edge-drop-band--bottom"
+             [class.card-grid-edge-drop-band--active]="ActiveEdgeDropZone === 'bottom'"
+             data-edge-drop-zone="bottom"
+             aria-hidden="true">
+          <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+          <span>Drop here — new row at bottom</span>
         </div>
       }
     </div>

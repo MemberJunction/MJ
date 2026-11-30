@@ -88,6 +88,8 @@ export interface CardGridPlacement {
     locked?: boolean;
     /** When true, renders without outer card border/shadow/header in view mode so widgets blend seamlessly into the page. */
     frameless?: boolean;
+    /** When true, forces this placement to start on column 1 of a new grid row (`grid-column: 1 / span N`). */
+    startNewRow?: boolean;
     /** Placement configuration (props, input mappings, settings). */
     config?: CardGridPlacementConfig;
     /** Target surface (`'dashboard'` by default). */
@@ -127,6 +129,7 @@ export interface CardGridUserPlacementOverride {
     colSpan?: number;
     rowSpan?: number;
     order?: number;
+    startNewRow?: boolean;
     hidden?: boolean;
     config?: CardGridPlacementConfig;
 }
@@ -244,6 +247,8 @@ export interface ResolvedCardGridPlacement {
     locked: boolean;
     /** True when the card blends seamlessly with no outer frame/header in view mode (lifts into a tactile card in Customize mode). */
     frameless: boolean;
+    /** When true, forces this placement to start on column 1 of a new grid row (`grid-column: 1 / span N`). */
+    startNewRow: boolean;
     config?: CardGridPlacementConfig;
     surface: WidgetSurface;
     /** True when an unlocked placement received at least one applied user override field. */
@@ -636,6 +641,7 @@ function toResolvedPlacement(
         order: Number.isFinite(placement.order) ? placement.order : 0,
         locked: placement.locked === true,
         frameless: placement.frameless ?? defaultFrameless,
+        startNewRow: placement.startNewRow === true,
         config: placement.config ? { ...placement.config } : undefined,
         surface: placement.surface ?? defaultSurface,
         hasUserOverride,
@@ -664,6 +670,9 @@ function applyUnlockedOverride(
     const order = override.order !== undefined && Number.isFinite(override.order)
         ? override.order
         : base.order;
+    const startNewRow = override.startNewRow !== undefined
+        ? override.startNewRow === true
+        : base.startNewRow === true;
     const config = override.config
         ? mergePlacementConfig(base.config, override.config)
         : (base.config ? { ...base.config } : undefined);
@@ -671,6 +680,7 @@ function applyUnlockedOverride(
     const hasUserOverride = override.colSpan !== undefined
         || override.rowSpan !== undefined
         || override.order !== undefined
+        || override.startNewRow !== undefined
         || override.config !== undefined;
 
     // A frameless base card that the user resized below full width or stretched vertically adopts card chrome so 2D bento cards stay visually structured
@@ -691,6 +701,7 @@ function applyUnlockedOverride(
         order,
         locked: false,
         frameless,
+        startNewRow,
         config,
         surface: base.surface ?? defaultSurface,
         hasUserOverride,
@@ -1222,6 +1233,7 @@ function extractValidatedAddedPlacements(rawAdded: JsonValue | undefined): CardG
             rowSpan,
             order,
             locked: false,
+            ...(entry['startNewRow'] === true ? { startNewRow: true } : {}),
             ...(surface ? { surface } : {}),
             ...(IsJsonObject(entry['config']) ? { config: entry['config'] as CardGridPlacementConfig } : {}),
         });
@@ -1240,6 +1252,7 @@ function extractValidatedOverrides(rawPlacements: JsonObject): CardGridUserOverr
         if (typeof entry['colSpan'] === 'number') item.colSpan = entry['colSpan'];
         if (typeof entry['rowSpan'] === 'number') item.rowSpan = entry['rowSpan'];
         if (typeof entry['order'] === 'number') item.order = entry['order'];
+        if (typeof entry['startNewRow'] === 'boolean') item.startNewRow = entry['startNewRow'];
         if (typeof entry['hidden'] === 'boolean') item.hidden = entry['hidden'];
         if (IsJsonObject(entry['config'])) {
             item.config = entry['config'] as CardGridPlacementConfig;
@@ -1450,17 +1463,27 @@ export interface CardGridItemHitRect {
 }
 
 /**
+ * Row placement intent derived from 2D pointer hit-testing during drag-and-drop:
+ * - `'new-row-before'`: Start a dedicated row above the target (forces row-break on dragged card + following card).
+ * - `'new-row-after'`: Start a dedicated row below the target (forces row-break on dragged card).
+ * - `'beside'`: Place side-by-side on the same row as the target (clears row-break).
+ */
+export type CardGridDropRowIntent = 'new-row-before' | 'new-row-after' | 'beside';
+
+/**
  * Result of resolving a pointer coordinate into a Card Grid drop insertion slot.
  */
 export interface CardGridDropTargetResolution {
     TargetPlacementId: string | null;
     Position: 'before' | 'after' | null;
     TargetIndex: number;
+    RowIntent: CardGridDropRowIntent;
 }
 
 /**
  * Pure 2D grid hit-testing helper for both card-to-card drag reorder and catalog-to-canvas drops.
- * Resolves `(clientX, clientY)` against sibling rects with zero dead zones.
+ * Resolves `(clientX, clientY)` against sibling rects with explicit top/bottom row-break intent
+ * and zero dead zones.
  */
 export function ResolveGridDropTargetFromPoint(
     itemRects: readonly CardGridItemHitRect[],
@@ -1474,10 +1497,40 @@ export function ResolveGridDropTargetFromPoint(
         : [...itemRects];
 
     if (siblings.length === 0) {
-        return { TargetPlacementId: null, Position: null, TargetIndex: 0 };
+        return { TargetPlacementId: null, Position: null, TargetIndex: 0, RowIntent: 'new-row-before' };
     }
 
     const safeContainerWidth = Math.max(containerWidth, 1);
+
+    let minTop = Number.POSITIVE_INFINITY;
+    let maxBottom = Number.NEGATIVE_INFINITY;
+    for (const r of siblings) {
+        if (r.Top < minTop) minTop = r.Top;
+        const bottom = r.Top + r.Height;
+        if (bottom > maxBottom) maxBottom = bottom;
+    }
+
+    // Pass 0: Pointer is above all items -> new row at very top
+    if (clientY < minTop) {
+        return {
+            TargetPlacementId: siblings[0].PlacementId,
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        };
+    }
+
+    // Pass 2 (checked before padded direct-hit): Pointer is below all items -> new row at very bottom
+    if (clientY > maxBottom) {
+        const last = siblings[siblings.length - 1];
+        return {
+            TargetPlacementId: last.PlacementId,
+            Position: 'after',
+            TargetIndex: siblings.length,
+            RowIntent: 'new-row-after',
+        };
+    }
+
     const hitPad = 16;
 
     // Pass 1: Direct hit inside a sibling card (padded by gutter tolerance)
@@ -1500,30 +1553,16 @@ export function ResolveGridDropTargetFromPoint(
 
     if (directBestIdx >= 0) {
         const hit = siblings[directBestIdx];
-        const pos = resolveBeforeOrAfter(hit, safeContainerWidth, clientX, clientY);
+        const { Position, RowIntent } = resolveBeforeOrAfterWithIntent(hit, safeContainerWidth, clientX, clientY);
         return {
             TargetPlacementId: hit.PlacementId,
-            Position: pos,
-            TargetIndex: pos === 'after' ? directBestIdx + 1 : directBestIdx,
+            Position,
+            TargetIndex: Position === 'after' ? directBestIdx + 1 : directBestIdx,
+            RowIntent,
         };
     }
 
-    // Pass 2: Pointer is below all items -> append cleanly at end
-    let maxBottom = Number.NEGATIVE_INFINITY;
-    for (const r of siblings) {
-        const bottom = r.Top + r.Height;
-        if (bottom > maxBottom) maxBottom = bottom;
-    }
-    if (clientY > maxBottom + hitPad) {
-        const last = siblings[siblings.length - 1];
-        return {
-            TargetPlacementId: last.PlacementId,
-            Position: 'after',
-            TargetIndex: siblings.length,
-        };
-    }
-
-    // Pass 3: Pointer is in a gap or beside cards -> nearest sibling center
+    // Pass 3: Pointer is in a gap or beside cards -> nearest sibling rect
     let nearestIdx = 0;
     let nearestDistSq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < siblings.length; i++) {
@@ -1538,27 +1577,83 @@ export function ResolveGridDropTargetFromPoint(
     }
 
     const nearest = siblings[nearestIdx];
-    const pos = resolveBeforeOrAfter(nearest, safeContainerWidth, clientX, clientY);
+    const { Position, RowIntent } = resolveBeforeOrAfterWithIntent(nearest, safeContainerWidth, clientX, clientY);
     return {
         TargetPlacementId: nearest.PlacementId,
-        Position: pos,
-        TargetIndex: pos === 'after' ? nearestIdx + 1 : nearestIdx,
+        Position,
+        TargetIndex: Position === 'after' ? nearestIdx + 1 : nearestIdx,
+        RowIntent,
     };
 }
 
-function resolveBeforeOrAfter(
+function resolveBeforeOrAfterWithIntent(
     rect: CardGridItemHitRect,
     containerWidth: number,
     clientX: number,
     clientY: number,
-): 'before' | 'after' {
+): { Position: 'before' | 'after'; RowIntent: CardGridDropRowIntent } {
     const midX = rect.Left + rect.Width / 2;
     const midY = rect.Top + rect.Height / 2;
     const isMultiColumnCard = rect.Width < containerWidth * 0.75;
     if (isMultiColumnCard) {
-        return clientX < midX ? 'before' : 'after';
+        const topEdgeLimit = rect.Top + rect.Height * 0.24;
+        const bottomEdgeLimit = rect.Top + rect.Height * 0.76;
+        if (clientY < topEdgeLimit) {
+            return { Position: 'before', RowIntent: 'new-row-before' };
+        }
+        if (clientY > bottomEdgeLimit) {
+            return { Position: 'after', RowIntent: 'new-row-after' };
+        }
+        return { Position: clientX < midX ? 'before' : 'after', RowIntent: 'beside' };
     }
-    return clientY < midY ? 'before' : 'after';
+    return clientY < midY
+        ? { Position: 'before', RowIntent: 'new-row-before' }
+        : { Position: 'after', RowIntent: 'new-row-after' };
+}
+
+/**
+ * Pure helper computing the updated `startNewRow` map for every placement after dropping `draggedId`
+ * into `nextOrderedIds` with the given `rowIntent`.
+ */
+export function ComputeStartNewRowForDrop(
+    nextOrderedIds: readonly string[],
+    draggedId: string,
+    rowIntent: CardGridDropRowIntent,
+    currentStartNewRowMap: Readonly<Record<string, boolean>>,
+    targetPlacementId: string | null = null,
+    position: 'before' | 'after' | null = null,
+): Record<string, boolean> {
+    const nextMap: Record<string, boolean> = { ...currentStartNewRowMap };
+    const draggedIdx = nextOrderedIds.indexOf(draggedId);
+    if (draggedIdx < 0) return nextMap;
+    const nextSiblingId = draggedIdx + 1 < nextOrderedIds.length ? nextOrderedIds[draggedIdx + 1] : null;
+
+    if (rowIntent === 'new-row-before') {
+        nextMap[draggedId] = true;
+        if (nextSiblingId) {
+            nextMap[nextSiblingId] = true;
+        }
+        return nextMap;
+    }
+
+    if (rowIntent === 'new-row-after') {
+        nextMap[draggedId] = true;
+        if (nextSiblingId) {
+            nextMap[nextSiblingId] = true;
+        }
+        return nextMap;
+    }
+
+    // rowIntent === 'beside': place side-by-side on the same row
+    if (position === 'before' && targetPlacementId) {
+        // Take the target's row-start position if it had one, and clear target's row-break so they sit side-by-side
+        const targetWasNewRow = nextMap[targetPlacementId] === true;
+        nextMap[draggedId] = targetWasNewRow;
+        nextMap[targetPlacementId] = false;
+    } else {
+        nextMap[draggedId] = false;
+    }
+    return nextMap;
 }
 
 /**
@@ -1643,23 +1738,31 @@ export function ComputeReorderedPlacementIds(
 }
 
 /**
- * Applies an explicit ordered sequence of visible placement IDs to `CardGridUserOverrides`,
- * preserving locked base placements untouched.
+ * Applies an explicit ordered sequence of visible placement IDs (and optional `startNewRow`
+ * overrides) to `CardGridUserOverrides`, preserving locked base placements untouched.
  */
 export function ApplyCardGridReorderOrder(
     config: CardGridLayoutConfig | null | undefined,
     currentOverrides: CardGridUserOverrides | null | undefined,
     orderedIds: readonly string[],
     userRoleIds?: readonly string[],
+    startNewRowOverrides?: Readonly<Record<string, boolean>>,
 ): { Overrides: CardGridUserOverrides; Applied: boolean } {
     let working = cloneUserOverrides(currentOverrides);
     let anyApplied = false;
     for (let i = 0; i < orderedIds.length; i++) {
         const placementId = orderedIds[i];
+        const hasRowFlag = startNewRowOverrides !== undefined
+            && Object.prototype.hasOwnProperty.call(startNewRowOverrides, placementId);
+        const patch: CardGridUserPlacementOverride = {
+            placementId,
+            order: i + 1,
+            ...(hasRowFlag ? { startNewRow: startNewRowOverrides[placementId] } : {}),
+        };
         const res = ApplyCardGridPlacementOverride(
             config,
             working,
-            { placementId, order: i + 1 },
+            patch,
             userRoleIds,
         );
         if (res.Applied) {

@@ -58,6 +58,7 @@ import {
     ComputeEdgeAutoScrollDelta,
     ComputeLandingZoneRenderIndex,
     ComputeReorderedPlacementIds,
+    ComputeStartNewRowForDrop,
     DEFAULT_CARD_GRID_COL_SPAN,
     DEFAULT_CARD_GRID_GAP_PX,
     DEFAULT_CARD_GRID_ROW_SPAN,
@@ -127,6 +128,14 @@ export interface CardGridDragGhostState {
     RowSpan: number;
     ClientX: number;
     ClientY: number;
+}
+
+/** Event payload emitted when a Card Grid placement is reordered (and/or moved to a new row). */
+export interface CardGridPlacementReorderedEvent {
+    placementId: string;
+    targetIndex: number;
+    orderedIds: string[];
+    startNewRowOverrides?: Record<string, boolean>;
 }
 
 /** Event payload emitted when a Card Grid placement is resized in 1D or 2D. */
@@ -551,11 +560,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     @Output() layoutDeferred = this.LayoutDeferred;
 
     /** Emitted when a Card Grid placement is directly reordered via direct-manipulation drag-and-drop. */
-    @Output() CardGridPlacementReordered = new EventEmitter<{
-        placementId: string;
-        targetIndex: number;
-        orderedIds: string[];
-    }>();
+    @Output() CardGridPlacementReordered = new EventEmitter<CardGridPlacementReorderedEvent>();
 
     /** Emitted when a Card Grid placement is directly resized via the edge/corner drag handle or keyboard. */
     @Output() CardGridPlacementResized = new EventEmitter<CardGridPlacementResizedEvent>();
@@ -581,6 +586,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     // ========================================
     // View Children
     // ========================================
+
+    @ViewChild('cardGridCanvas')
+    public CardGridCanvasEl?: ElementRef<HTMLElement>;
 
     @ViewChild('cardGridContainer')
     public CardGridContainerEl?: ElementRef<HTMLElement>;
@@ -1601,6 +1609,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public DragGhost: CardGridDragGhostState | null = null;
     /** Live visual placement order applied via CSS `order` during card-to-card drag (zero DOM remounts, zero duplicate boxes). */
     public PreviewOrderedIds: string[] | null = null;
+    /** Live visual `startNewRow` map during drag so cards preview dedicated rows above/below cleanly. */
+    public PreviewStartNewRowIds: Record<string, boolean> | null = null;
+    /** Active top/bottom edge drop band when hovering above row 1 or below the last row during drag. */
+    public ActiveEdgeDropZone: 'top' | 'bottom' | null = null;
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -1624,6 +1636,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     private lastSwapClientX = 0;
     private lastSwapClientY = 0;
     private lastSwapPreviousIds: string[] | null = null;
+    private lastSwapPreviousStartNewRow: Record<string, boolean> | null = null;
     private edgeAutoScrollRafId: number | null = null;
     private lastDragClientY = 0;
 
@@ -1784,6 +1797,20 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         return placement.rowSpan;
     }
 
+    public EffectiveCardStartNewRow(placement: ResolvedCardGridPlacement): boolean {
+        if (this.PreviewStartNewRowIds !== null) {
+            return this.PreviewStartNewRowIds[placement.placementId] === true;
+        }
+        return placement.startNewRow === true;
+    }
+
+    public EffectiveCardGridColumn(placement: ResolvedCardGridPlacement): string {
+        const colSpan = this.EffectiveCardColSpan(placement);
+        return this.EffectiveCardStartNewRow(placement)
+            ? `1 / span ${colSpan}`
+            : `span ${colSpan}`;
+    }
+
     @HostListener('window:pointermove', ['$event'])
     public OnWindowPointerMove(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
@@ -1873,10 +1900,13 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.DraggingPlacementId = null;
         this.DragGhost = null;
         this.PreviewOrderedIds = null;
+        this.PreviewStartNewRowIds = null;
+        this.ActiveEdgeDropZone = null;
         this.DropTargetPlacementId = null;
         this.DropTargetPosition = null;
         this.DropTargetIndex = null;
         this.lastSwapPreviousIds = null;
+        this.lastSwapPreviousStartNewRow = null;
         if (!this.CanvasWidgetDragOver) {
             this.LandingZoneRenderIndex = null;
         }
@@ -1924,15 +1954,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
 
         const initialOrder = this.ResolvedCardGrid.Placements.map(p => p.placementId);
+        const initialStartNewRow = this.buildCurrentStartNewRowMap();
         this.activeDragPointerId = this.pendingDragPointerId;
         this.pendingDragPlacement = null;
         this.pendingDragPointerId = null;
         this.DraggingPlacementId = placement.placementId;
         this.PreviewOrderedIds = initialOrder;
+        this.PreviewStartNewRowIds = initialStartNewRow;
+        this.ActiveEdgeDropZone = null;
         this.DropTargetIndex = initialOrder.indexOf(placement.placementId);
         this.DropTargetPlacementId = null;
         this.DropTargetPosition = null;
         this.lastSwapPreviousIds = null;
+        this.lastSwapPreviousStartNewRow = null;
         this.lastSwapClientX = event.clientX;
         this.lastSwapClientY = event.clientY;
         this.DragGhost = {
@@ -1992,9 +2026,42 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.lastDragClientY = event.clientY;
         this.updateDragEdgeAutoScroll(event.clientY);
 
+        const currentPreview = this.PreviewOrderedIds ?? this.ResolvedCardGrid.Placements.map(p => p.placementId);
+        const currentStartNewRow = this.PreviewStartNewRowIds ?? this.buildCurrentStartNewRowMap();
+        const draggedId = this.DraggingPlacementId;
+
+        // Check dedicated Top & Bottom Row Drop Bands FIRST (before insideDraggedBlueprint)
+        const canvas = this.CardGridCanvasEl?.nativeElement ?? container.parentElement;
+        const edgeBandHit = this.detectEdgeDropZone(canvas, event.clientY);
+        if (edgeBandHit === 'top') {
+            this.ActiveEdgeDropZone = 'top';
+            const nextPreview = ComputeReorderedPlacementIds(currentPreview, draggedId, 0);
+            const nextStartNewRow = ComputeStartNewRowForDrop(nextPreview, draggedId, 'new-row-before', currentStartNewRow, null, null);
+            this.PreviewOrderedIds = nextPreview;
+            this.PreviewStartNewRowIds = nextStartNewRow;
+            this.DropTargetPlacementId = nextPreview[1] ?? null;
+            this.DropTargetPosition = 'before';
+            this.DropTargetIndex = 0;
+            this.cdr.markForCheck();
+            return;
+        }
+        if (edgeBandHit === 'bottom') {
+            this.ActiveEdgeDropZone = 'bottom';
+            const nextPreview = ComputeReorderedPlacementIds(currentPreview, draggedId, currentPreview.length - 1);
+            const nextStartNewRow = ComputeStartNewRowForDrop(nextPreview, draggedId, 'new-row-after', currentStartNewRow, null, null);
+            this.PreviewOrderedIds = nextPreview;
+            this.PreviewStartNewRowIds = nextStartNewRow;
+            this.DropTargetPlacementId = nextPreview[nextPreview.length - 2] ?? null;
+            this.DropTargetPosition = 'after';
+            this.DropTargetIndex = nextPreview.length - 1;
+            this.cdr.markForCheck();
+            return;
+        }
+        this.ActiveEdgeDropZone = null;
+
         // If the pointer is currently inside the dragged card's own moved blueprint cell, stay rock-steady
         const draggedEl = container.querySelector<HTMLElement>(
-            `.card-grid-item[data-placement-id="${this.DraggingPlacementId}"]`,
+            `.card-grid-item[data-placement-id="${draggedId}"]`,
         );
         if (draggedEl) {
             const dRect = draggedEl.getBoundingClientRect();
@@ -2010,8 +2077,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
         }
 
-        const currentPreview = this.PreviewOrderedIds ?? this.ResolvedCardGrid.Placements.map(p => p.placementId);
-        const siblingRects = this.collectCardGridItemHitRectsInOrder(container, currentPreview, this.DraggingPlacementId);
+        const siblingRects = this.collectCardGridItemHitRectsInOrder(container, currentPreview, draggedId);
         if (siblingRects.length === 0) {
             this.cdr.markForCheck();
             return;
@@ -2025,19 +2091,34 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             null,
         );
 
-        const nextPreview = ComputeReorderedPlacementIds(currentPreview, this.DraggingPlacementId, resolution.TargetIndex);
-        if (!arraysEqual(nextPreview, currentPreview)) {
+        const nextPreview = ComputeReorderedPlacementIds(currentPreview, draggedId, resolution.TargetIndex);
+        const nextStartNewRow = ComputeStartNewRowForDrop(
+            nextPreview,
+            draggedId,
+            resolution.RowIntent,
+            currentStartNewRow,
+            resolution.TargetPlacementId,
+            resolution.Position,
+        );
+
+        const orderChanged = !arraysEqual(nextPreview, currentPreview);
+        const rowBreakChanged = !recordsEqual(nextStartNewRow, currentStartNewRow);
+        if (orderChanged || rowBreakChanged) {
             const wouldRevertImmediately = this.lastSwapPreviousIds !== null
+                && this.lastSwapPreviousStartNewRow !== null
                 && arraysEqual(nextPreview, this.lastSwapPreviousIds)
+                && recordsEqual(nextStartNewRow, this.lastSwapPreviousStartNewRow)
                 && Math.hypot(event.clientX - this.lastSwapClientX, event.clientY - this.lastSwapClientY) < CARD_GRID_DRAG_SWAP_HYSTERESIS_PX;
             if (!wouldRevertImmediately) {
                 this.lastSwapPreviousIds = currentPreview;
+                this.lastSwapPreviousStartNewRow = currentStartNewRow;
                 this.lastSwapClientX = event.clientX;
                 this.lastSwapClientY = event.clientY;
                 this.PreviewOrderedIds = nextPreview;
+                this.PreviewStartNewRowIds = nextStartNewRow;
                 this.DropTargetPlacementId = resolution.TargetPlacementId;
                 this.DropTargetPosition = resolution.Position;
-                this.DropTargetIndex = nextPreview.indexOf(this.DraggingPlacementId);
+                this.DropTargetIndex = nextPreview.indexOf(draggedId);
             }
         }
         this.cdr.markForCheck();
@@ -2057,14 +2138,35 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
         const draggedId = this.DraggingPlacementId!;
         const finalOrder = this.PreviewOrderedIds ? [...this.PreviewOrderedIds] : null;
+        const finalStartNewRow = this.PreviewStartNewRowIds ? { ...this.PreviewStartNewRowIds } : null;
         const originalIds = this.ResolvedCardGrid?.Placements.map(p => p.placementId) ?? [];
+        const originalStartNewRow = this.buildCurrentStartNewRowMap();
 
         this.CancelActiveCardGridDrag();
 
-        if (finalOrder && !arraysEqual(finalOrder, originalIds)) {
-            const targetIndex = finalOrder.indexOf(draggedId);
-            if (targetIndex >= 0) {
-                this.commitCardGridReorder(draggedId, targetIndex, finalOrder);
+        if (finalOrder) {
+            const orderChanged = !arraysEqual(finalOrder, originalIds);
+            const changedStartNewRow: Record<string, boolean> = {};
+            if (finalStartNewRow) {
+                for (const id of finalOrder) {
+                    const prevVal = originalStartNewRow[id] === true;
+                    const nextVal = finalStartNewRow[id] === true;
+                    if (nextVal !== prevVal) {
+                        changedStartNewRow[id] = nextVal;
+                    }
+                }
+            }
+            const hasStartNewRowChanges = Object.keys(changedStartNewRow).length > 0;
+            if (orderChanged || hasStartNewRowChanges) {
+                const targetIndex = finalOrder.indexOf(draggedId);
+                if (targetIndex >= 0) {
+                    this.commitCardGridReorder(
+                        draggedId,
+                        targetIndex,
+                        finalOrder,
+                        hasStartNewRowChanges ? changedStartNewRow : undefined,
+                    );
+                }
             }
         }
         this.cdr.markForCheck();
@@ -2235,18 +2337,29 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
 
             const container = this.CardGridContainerEl?.nativeElement;
+            const canvas = this.CardGridCanvasEl?.nativeElement ?? container?.parentElement ?? null;
             const placements = this.ResolvedCardGrid?.Placements ?? [];
             let targetIndex = placements.length;
-            if (container && placements.length > 0) {
-                const itemRects = this.collectCardGridItemHitRects(container);
-                const resolution = ResolveGridDropTargetFromPoint(
-                    itemRects,
-                    container.getBoundingClientRect().width,
-                    event.clientX,
-                    event.clientY,
-                    null,
-                );
-                targetIndex = resolution.TargetIndex;
+            const edgeHit = this.detectEdgeDropZone(canvas, event.clientY);
+            if (edgeHit === 'top') {
+                this.ActiveEdgeDropZone = 'top';
+                targetIndex = 0;
+            } else if (edgeHit === 'bottom') {
+                this.ActiveEdgeDropZone = 'bottom';
+                targetIndex = placements.length;
+            } else {
+                this.ActiveEdgeDropZone = null;
+                if (container && placements.length > 0) {
+                    const itemRects = this.collectCardGridItemHitRects(container);
+                    const resolution = ResolveGridDropTargetFromPoint(
+                        itemRects,
+                        container.getBoundingClientRect().width,
+                        event.clientX,
+                        event.clientY,
+                        null,
+                    );
+                    targetIndex = resolution.TargetIndex;
+                }
             }
 
             const orderedIds = placements.map(p => p.placementId);
@@ -2268,9 +2381,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     public OnCanvasDragLeave(event: DragEvent): void {
-        const container = this.CardGridContainerEl?.nativeElement;
+        const boundary = this.CardGridCanvasEl?.nativeElement ?? this.CardGridContainerEl?.nativeElement;
         const related = event.relatedTarget as Node | null;
-        if (container && related && container.contains(related)) return;
+        if (boundary && related && boundary.contains(related)) return;
         if (this.CanvasWidgetDragOver) {
             this.clearCatalogDragState();
             this.cdr.markForCheck();
@@ -2297,7 +2410,35 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.CatalogDropTargetIndex = null;
         if (!this.DraggingPlacementId) {
             this.LandingZoneRenderIndex = null;
+            this.ActiveEdgeDropZone = null;
         }
+    }
+
+    private buildCurrentStartNewRowMap(): Record<string, boolean> {
+        const map: Record<string, boolean> = {};
+        for (const p of this.ResolvedCardGrid?.Placements ?? []) {
+            map[p.placementId] = p.startNewRow === true;
+        }
+        return map;
+    }
+
+    private detectEdgeDropZone(canvas: HTMLElement | null, clientY: number): 'top' | 'bottom' | null {
+        if (!canvas) return null;
+        const topBand = canvas.querySelector<HTMLElement>('[data-edge-drop-zone="top"]');
+        if (topBand) {
+            const topRect = topBand.getBoundingClientRect();
+            if (topRect.height > 0 && clientY <= topRect.bottom + 8) {
+                return 'top';
+            }
+        }
+        const bottomBand = canvas.querySelector<HTMLElement>('[data-edge-drop-zone="bottom"]');
+        if (bottomBand) {
+            const bottomRect = bottomBand.getBoundingClientRect();
+            if (bottomRect.height > 0 && clientY >= bottomRect.top - 8) {
+                return 'bottom';
+            }
+        }
+        return null;
     }
 
     private collectCardGridItemHitRects(container: HTMLElement): CardGridItemHitRect[] {
@@ -2437,8 +2578,16 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    private commitCardGridReorder(placementId: string, targetIndex: number, orderedIds: string[]): void {
-        this.CardGridPlacementReordered.emit({ placementId, targetIndex, orderedIds });
+    private commitCardGridReorder(
+        placementId: string,
+        targetIndex: number,
+        orderedIds: string[],
+        startNewRowOverrides?: Record<string, boolean>,
+    ): void {
+        const payload: CardGridPlacementReorderedEvent = startNewRowOverrides
+            ? { placementId, targetIndex, orderedIds, startNewRowOverrides }
+            : { placementId, targetIndex, orderedIds };
+        this.CardGridPlacementReordered.emit(payload);
         if (this._explicitUserOverrides !== null || this.EditingLayerScope !== 'user' || !this.config) {
             return;
         }
@@ -2447,6 +2596,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.activeCardGridOverrides,
             orderedIds,
             this.effectiveRoleIds(),
+            startNewRowOverrides,
         );
         if (res.Applied) {
             this.activeCardGridOverrides = res.Overrides;
@@ -3195,6 +3345,16 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
         if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function recordsEqual(a: Readonly<Record<string, boolean>>, b: Readonly<Record<string, boolean>>): boolean {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const key of keys) {
+        if ((a[key] === true) !== (b[key] === true)) {
+            return false;
+        }
     }
     return true;
 }

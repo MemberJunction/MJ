@@ -11,6 +11,7 @@ import {
     ComputeEdgeAutoScrollDelta,
     ComputeLandingZoneRenderIndex,
     ComputeReorderedPlacementIds,
+    ComputeStartNewRowForDrop,
     FormatColSpanLabel,
     FormatPlacementDimensionsLabel,
     LoadCardGridUserOverrides,
@@ -746,35 +747,80 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
             { PlacementId: 'c', Left: 0, Top: 160, Width: 900, Height: 140 },
         ];
 
-        // Multi-column card: left half -> before, right half -> after
+        // Multi-column card: middle 52% -> horizontal before/after with 'beside' intent
         expect(ResolveGridDropTargetFromPoint(rects, 960, 40, 70, 'c')).toEqual({
             TargetPlacementId: 'a',
             Position: 'before',
             TargetIndex: 0,
+            RowIntent: 'beside',
         });
         expect(ResolveGridDropTargetFromPoint(rects, 960, 580, 70, 'c')).toEqual({
             TargetPlacementId: 'b',
             Position: 'after',
             TargetIndex: 2,
+            RowIntent: 'beside',
         });
 
-        // Full-width card: top half -> before, bottom half -> after
+        // Multi-column card: top 24% -> 'new-row-before', bottom 24% -> 'new-row-after'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 150, 15, 'c')).toEqual({
+            TargetPlacementId: 'a',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        });
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 450, 125, 'c')).toEqual({
+            TargetPlacementId: 'b',
+            Position: 'after',
+            TargetIndex: 2,
+            RowIntent: 'new-row-after',
+        });
+
+        // Pass 0: Above all cards (clientY < minTop) -> index 0 with 'new-row-before'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 450, -10, 'c')).toEqual({
+            TargetPlacementId: 'a',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        });
+
+        // Full-width card: top half -> before/'new-row-before', bottom half -> after/'new-row-after'
         expect(ResolveGridDropTargetFromPoint(rects, 960, 450, 180, 'a')).toEqual({
             TargetPlacementId: 'c',
             Position: 'before',
             TargetIndex: 1,
+            RowIntent: 'new-row-before',
         });
         expect(ResolveGridDropTargetFromPoint(rects, 960, 450, 280, 'a')).toEqual({
             TargetPlacementId: 'c',
             Position: 'after',
             TargetIndex: 2,
+            RowIntent: 'new-row-after',
         });
 
-        // Below all cards (catalog drag with draggedPlacementId = null) -> end of grid
-        expect(ResolveGridDropTargetFromPoint(rects, 960, 200, 420, null)).toEqual({
+        // Pass 2: Immediately below all cards (clientY > maxBottom, even by 2px) -> end with 'new-row-after'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 200, 302, null)).toEqual({
             TargetPlacementId: 'c',
             Position: 'after',
             TargetIndex: 3,
+            RowIntent: 'new-row-after',
+        });
+
+        // ComputeStartNewRowForDrop: split onto new row above/below and re-merge side-by-side
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'a', 'new-row-before', { a: false, b: false })).toEqual({
+            a: true,
+            b: true,
+        });
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'b', 'new-row-after', { a: false, b: false })).toEqual({
+            a: false,
+            b: true,
+        });
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'b', 'beside', { a: true, b: true }, 'a', 'after')).toEqual({
+            a: true,
+            b: false,
+        });
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'a', 'beside', { a: false, b: true }, 'b', 'before')).toEqual({
+            a: true,
+            b: false,
         });
 
         // Landing-zone DOM render index calculation
@@ -793,5 +839,38 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
         expect(ComputeEdgeAutoScrollDelta(400, 0, 800, 72)).toBe(0);
         expect(ComputeEdgeAutoScrollDelta(760, 0, 800, 72)).toBeGreaterThan(0);
         expect(ComputeEdgeAutoScrollDelta(795, 0, 800, 72)).toBeGreaterThan(ComputeEdgeAutoScrollDelta(750, 0, 800, 72));
+    });
+
+    it('persists startNewRow overrides through ApplyCardGridReorderOrder and UserInfoEngine round-trip', async () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'left', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 6, rowSpan: 1, order: 1 },
+                    { placementId: 'right', widgetRef: { compiledWidgetClassName: 'W2' }, colSpan: 6, rowSpan: 1, order: 2 },
+                ],
+            },
+        };
+
+        const reordered = ApplyCardGridReorderOrder(
+            config,
+            { placements: {} },
+            ['left', 'right'],
+            undefined,
+            { left: true, right: true },
+        );
+        expect(reordered.Applied).toBe(true);
+        expect(reordered.Overrides.placements['left']?.startNewRow).toBe(true);
+        expect(reordered.Overrides.placements['right']?.startNewRow).toBe(true);
+
+        const store = createMockUserInfoStore();
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-row-break' } });
+        await SaveCardGridUserOverrides('dash-row-break', reordered.Overrides, provider, store);
+        const reloaded = await LoadCardGridUserOverrides('dash-row-break', provider, store);
+        const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: reloaded });
+
+        expect(resolved.Placements[0].startNewRow).toBe(true);
+        expect(resolved.Placements[1].startNewRow).toBe(true);
+        expect(resolved.Placements[0].hasUserOverride).toBe(true);
     });
 });
