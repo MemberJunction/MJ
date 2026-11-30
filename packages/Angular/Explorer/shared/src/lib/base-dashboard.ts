@@ -8,8 +8,37 @@ export interface DashboardConfig {
   userState?: any;
 }
 
+/** Payload of {@link BaseDashboard.OpenEntityRecord}. */
+export interface DashboardOpenEntityRecordEvent {
+  EntityName: string;
+  RecordPKey: CompositeKey;
+}
+
 /**
- * Make the base class a directive so we can use Angular functionality and sub-classes can be @Component 
+ * An `EventEmitter` for an output that a host is expected to handle, but that some hosts never
+ * subscribe to (MJ#7083). When nobody is subscribed at emit time, `emit` runs `whenUnobserved`
+ * instead of dropping the value — an RxJS Subject with no observers would discard it silently.
+ *
+ * Whether a host listens is decided per emit (`Subject.observed`), so a host that subscribes late,
+ * or unsubscribes when its view is destroyed, is handled correctly. A template binding
+ * `(Output)="..."` and an imperative `.subscribe(...)` both count as a host.
+ */
+class HostOptionalEventEmitter<T> extends EventEmitter<T> {
+  constructor(private readonly whenUnobserved: (value: T | undefined) => void) {
+    super();
+  }
+
+  override emit(value?: T): void {
+    if (this.observed) {
+      super.emit(value);
+    } else {
+      this.whenUnobserved(value);
+    }
+  }
+}
+
+/**
+ * Make the base class a directive so we can use Angular functionality and sub-classes can be @Component
  */
 @Directive()
 export abstract class BaseDashboard extends BaseResourceComponent implements OnInit, OnDestroy {
@@ -31,20 +60,37 @@ export abstract class BaseDashboard extends BaseResourceComponent implements OnI
 
   /**
    * Subclasses should emit this event anytime their internal state changes in a way that they'd like to persist.
+   *
+   * Only a host that knows the dashboard's `MJ: Dashboards` record can persist it (DashboardResource
+   * does). When no host is subscribed — e.g. a dashboard opened from a `Custom` application nav item —
+   * the state is not persisted, and the first such emit logs a console warning instead of failing silently.
    */
-  @Output() UserStateChanged = new EventEmitter<any>();
+  @Output() UserStateChanged = new HostOptionalEventEmitter<any>(() => this.warnUnhandledOutputOnce('UserStateChanged', 'the user state is not persisted in this host'));
 
   /**
    * Subclasses can emit this event anytime they want to communicate with the container to let it know that something has happened of significance.
+   *
+   * When no host is subscribed, the first such emit logs a console warning instead of being dropped silently (see MJ#4354).
    */
-  @Output() Interaction = new EventEmitter<any>();
+  @Output() Interaction = new HostOptionalEventEmitter<any>(() => this.warnUnhandledOutputOnce('Interaction', 'no container handles the interaction (see MJ#4354)'));
 
   /**
-   * Subclasses can emit this event anytime they want to open a record within a particular entity. The container should handle this event and open the record.
+   * Subclasses can emit this event anytime they want to open a record within a particular entity.
+   *
+   * A host that subscribes (DashboardResource, or a wrapper binding `(OpenEntityRecord)`) handles it
+   * and the dashboard does nothing more. When no host is subscribed at emit time — e.g. a dashboard
+   * opened directly from a `Custom` application nav item, whose shell host wires no dashboard outputs
+   * (MJ#7083) — the dashboard opens the record itself through NavigationService.
    */
-  @Output() OpenEntityRecord = new EventEmitter<{EntityName: string, RecordPKey: CompositeKey}>();
+  @Output() OpenEntityRecord = new HostOptionalEventEmitter<DashboardOpenEntityRecordEvent>((event) => this.openEntityRecordWithoutHost(event));
 
   protected _config: DashboardConfig | null = null;
+
+  /** True once ngOnDestroy has run: a destroyed dashboard (a closed tab) must not navigate. */
+  private destroyed = false;
+
+  /** Outputs already warned about on this instance, so an unhandled output warns once, not per emit. */
+  private readonly warnedUnhandledOutputs = new Set<string>();
 
   async ngOnInit() {
     super.ngOnInit();
@@ -57,7 +103,32 @@ export abstract class BaseDashboard extends BaseResourceComponent implements OnI
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     super.ngOnDestroy();
+  }
+
+  /**
+   * The no-host default for {@link OpenEntityRecord}. A destroyed dashboard does nothing: its host
+   * unsubscribes when the view is destroyed, so a late async emit from a closed tab would otherwise
+   * open a record the user never asked for. An incomplete payload is reported, not navigated.
+   */
+  private openEntityRecordWithoutHost(event: DashboardOpenEntityRecordEvent | undefined): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (!event?.EntityName || !event.RecordPKey) {
+      LogError(`${this.constructor.name}: OpenEntityRecord was emitted without an EntityName and RecordPKey, so no record was opened.`, undefined, event);
+      return;
+    }
+    this.navigationService.OpenEntityRecord(event.EntityName, event.RecordPKey);
+  }
+
+  private warnUnhandledOutputOnce(outputName: string, consequence: string): void {
+    if (this.warnedUnhandledOutputs.has(outputName)) {
+      return;
+    }
+    this.warnedUnhandledOutputs.add(outputName);
+    console.warn(`${this.constructor.name} emitted ${outputName}, but no host subscribed to it: ${consequence}.`);
   }
 
   /**
