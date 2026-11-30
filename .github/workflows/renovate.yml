@@ -1,0 +1,126 @@
+# .github/workflows/renovate.yml
+#
+# Runs Renovate self-hosted on GitHub Actions using a dedicated GitHub App token
+# (not the release App, and not the Mend-hosted app whose 3 GB memory cap OOMs on MJ).
+# Policy: renovate/default.json and guides/DEPENDENCY_SECURITY_GUIDE.md.
+#
+# REUSABLE, like dependency-security.yml and dependency-pr-gate.yml:
+#
+#   name: Renovate
+#   on:
+#     schedule:
+#       - cron: '17 */4 * * *'
+#       - cron: '17 5-12 * * 1'
+#     workflow_dispatch:
+#   jobs:
+#     renovate:
+#       uses: MemberJunction/MJ/.github/workflows/renovate.yml@next
+#       with:
+#         app-id: ${{ vars.RENOVATE_APP_ID }}
+#       secrets:
+#         RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+#         NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # optional; needed only for private npm scopes
+#
+# Same-org callers (MemberJunction/*) may use `secrets: inherit` instead of listing secrets.
+# Cross-org callers (e.g. MJ-Central/*, BlueCypress/*) must pass secrets explicitly.
+
+name: Renovate
+
+on:
+  # Every 4 hours for security fixes, Tier 0 automerge follow-ups (`platformAutomerge: false`),
+  # and Dependency Dashboard checkbox ticks; plus hourly through Monday 05:00-12:59 UTC to cover
+  # America/Chicago's "before 6am on monday" window in both CDT and CST plus one post-window pass.
+  schedule:
+    - cron: '17 */4 * * *'
+    - cron: '17 5-12 * * 1'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      app-id:
+        description: 'GitHub App ID for Renovate (defaults to caller vars.RENOVATE_APP_ID if omitted).'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY:
+        description: 'GitHub App private key PEM for Renovate.'
+        required: true
+      NPM_TOKEN:
+        description: 'Optional npm auth token for private registries (e.g. @bluecypress/*).'
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renovate-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    name: Run Renovate
+    # Mend's free hosted plan caps at 3 GB RAM; MJ peaks ~3.5 GB on lookup + pnpm re-resolve.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Generate GitHub App token
+        id: generate-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ inputs.app-id || vars.RENOVATE_APP_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+
+      # Cross-repo callers extend MemberJunction/MJ//renovate/default. A repo-scoped App token
+      # for another repo/org can be rejected when reading MemberJunction/MJ; mint a read-only
+      # token for MemberJunction/MJ with the same App when available (non-fatal if not installed there).
+      - name: Generate preset read token (MemberJunction/MJ)
+        id: preset-token
+        if: github.repository != 'MemberJunction/MJ'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ inputs.app-id || vars.RENOVATE_APP_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          owner: MemberJunction
+          repositories: MJ
+          permission-contents: read
+
+      - name: Configure Renovate host rules
+        env:
+          NPM_TOKEN_VALUE: ${{ secrets.NPM_TOKEN }}
+          PRESET_TOKEN_VALUE: ${{ steps.preset-token.outputs.token }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const rules = [];
+            if (process.env.NPM_TOKEN_VALUE) {
+              rules.push({
+                matchHost: "registry.npmjs.org",
+                hostType: "npm",
+                token: process.env.NPM_TOKEN_VALUE,
+              });
+            }
+            if (process.env.PRESET_TOKEN_VALUE) {
+              rules.push({
+                matchHost: "https://api.github.com/repos/MemberJunction/MJ",
+                hostType: "github",
+                token: process.env.PRESET_TOKEN_VALUE,
+              });
+            }
+            if (rules.length > 0) {
+              const json = JSON.stringify(rules);
+              console.log("::add-mask::" + json);
+              fs.appendFileSync(process.env.GITHUB_ENV, "RENOVATE_HOST_RULES=" + json + "\n");
+            }
+          '
+
+      - name: Run Renovate
+        uses: renovatebot/github-action@6ade2f452bcca36cb9f578a9ca21cb1f16894fa5 # v48.0.1
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          additional-env-list: NPM_TOKEN
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: 'false'
+          RENOVATE_PLATFORM_COMMIT: enabled
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
