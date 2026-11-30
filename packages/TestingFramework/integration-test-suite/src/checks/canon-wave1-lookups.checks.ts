@@ -13,7 +13,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { BaseRemotableOperation, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams, type ActionResult } from '@memberjunction/actions-base';
 import {
@@ -29,10 +29,13 @@ import {
     MJUserEntity,
     QueryEngine,
     type GraphAccessPolicyContext,
+    type GraphFindPathInput,
+    type GraphFindPathOutput,
     type GraphNodeAccessDecision,
     type GraphPolicyNode,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { LoadGraphFindPathServerOperation } from '@memberjunction/core-entities-server';
+import { EscapeSQLString, IsPlainObject, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
@@ -365,6 +368,35 @@ async function runCoreAction(
         trackedExecutionLogIds.push(result.LogEntry.ID);
     }
     return result;
+}
+
+interface OutputCandidate {
+    Name?: string;
+    RecordID?: string;
+    GraphName?: string;
+    GraphID?: string;
+    Status?: string;
+}
+
+function extractOutputCandidates(result: ActionResult): OutputCandidate[] {
+    const raw = result.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value;
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const candidates: OutputCandidate[] = [];
+    for (const item of raw) {
+        if (!IsPlainObject(item)) {
+            continue;
+        }
+        candidates.push({
+            Name: typeof item['Name'] === 'string' ? item['Name'] : undefined,
+            RecordID: typeof item['RecordID'] === 'string' ? item['RecordID'] : undefined,
+            GraphName: typeof item['GraphName'] === 'string' ? item['GraphName'] : undefined,
+            GraphID: typeof item['GraphID'] === 'string' ? item['GraphID'] : undefined,
+            Status: typeof item['Status'] === 'string' ? item['Status'] : undefined,
+        });
+    }
+    return candidates;
 }
 
 export const CanonWave1LookupsChecks: NamedCheck[] = [
@@ -727,10 +759,9 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 const ctxMulti = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [graphA.Name, graphB.Name] }, { Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxMulti.ResultCode, 'AMBIGUOUS_CONCEPT', 'Get Graph Context across Graph A + B with shared name must return AMBIGUOUS_CONCEPT covering both');
                 Assert(ctxMulti.Message?.includes(queryA.Name) === true && ctxMulti.Message?.includes(queryB.Name) === true, 'Multi-graph Get Graph Context must expand each seed in its owning graph');
-                const candOut = ctxMulti.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value as Array<{ GraphName?: string; RecordID?: string }> | undefined;
+                const candOut = extractOutputCandidates(ctxMulti);
                 Assert(
-                    Array.isArray(candOut) &&
-                        candOut.some((c) => c.GraphName === graphA.Name) &&
+                    candOut.some((c) => c.GraphName === graphA.Name) &&
                         candOut.some((c) => c.GraphName === graphB.Name),
                     'D52: Get Graph Context AMBIGUOUS_CONCEPT Candidates must include owning GraphName for each match',
                 );
@@ -745,16 +776,35 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 const ctxEmptyNames = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [] }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxEmptyNames.ResultCode, 'GRAPH_NOT_FOUND', 'Get Graph Context(empty GraphNames) must fail closed with GRAPH_NOT_FOUND');
 
-                // D52 / Finding 53: with no graph named, every active Canon graph is in scope and none is preferred,
-                // so a name owned by Graph A and Graph B is ambiguous and both owners are reported.
+                // D52 / Finding 53 & Finding 65: with no graph named, every readable active Canon graph is in scope,
+                // ambiguity message instructs passing candidate RecordID or GraphName (not concept's name), and retrying with RecordID resolves.
                 const ctxNoGraph = await runCoreAction('Get Graph Context', [{ Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxNoGraph.ResultCode, 'AMBIGUOUS_CONCEPT', `Finding 53: Get Graph Context with no graph must return AMBIGUOUS_CONCEPT for a name in two graphs (got ${ctxNoGraph.ResultCode}: ${ctxNoGraph.Message})`);
-                const noGraphCandidates = ctxNoGraph.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value as Array<{ GraphName?: string }> | undefined;
                 Assert(
-                    Array.isArray(noGraphCandidates) &&
-                        noGraphCandidates.some((c) => c.GraphName === graphA.Name) &&
+                    ctxNoGraph.Message?.includes('RecordID') === true &&
+                        ctxNoGraph.Message?.includes('GraphName') === true &&
+                        ctxNoGraph.Message?.includes("concept's name") === false,
+                    'Finding 65: Get Graph Context ambiguity message must tell callers to pass RecordID or GraphName (never concept name)',
+                );
+                const noGraphCandidates = extractOutputCandidates(ctxNoGraph);
+                Assert(
+                    noGraphCandidates.some((c) => c.GraphName === graphA.Name) &&
                         noGraphCandidates.some((c) => c.GraphName === graphB.Name),
                     'Finding 53: Get Graph Context with no graph must list the Graph A and Graph B candidates',
+                );
+                const candidateA = noGraphCandidates.find((c) => c.GraphName === graphA.Name);
+                Assert(candidateA?.RecordID != null, 'Finding 65: Candidate A must carry RecordID for retry');
+                const ctxRetryById = await runCoreAction(
+                    'Get Graph Context',
+                    [{ Name: 'Seeds', Value: [candidateA!.RecordID] }, { Name: 'Depth', Value: 1 }],
+                    ctx.User,
+                    ctx.Provider,
+                    trackedExecutionLogIds,
+                );
+                AssertEqual(ctxRetryById.ResultCode, 'SUCCESS', `Finding 65: Retrying Get Graph Context with candidate RecordID must succeed (got ${ctxRetryById.ResultCode}: ${ctxRetryById.Message})`);
+                Assert(
+                    ctxRetryById.Message?.includes(queryA.Name) === true && ctxRetryById.Message?.includes(queryB.Name) === false,
+                    'Finding 65: Candidate-ID retry on Get Graph Context must resolve strictly to Graph A',
                 );
 
                 // 2. Find Graph Path scoped by GraphName and GraphNames
@@ -783,8 +833,9 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 );
                 AssertEqual(pathCross.ResultCode, 'NO_PATH', 'Find Graph Path(Graph A -> Query B) must find NO_PATH');
 
-                // D52 / Findings 53 and 54: a From name matching in Graph A and Graph B is ambiguous, both with no graph
-                // named (every active Canon graph) and with both graphs named; both owners come back as candidates.
+                // D52 / Findings 53, 54, 65: a From name matching in Graph A and Graph B is ambiguous, both with no graph
+                // named (every active Canon graph) and with both graphs named; retrying with candidate RecordID resolves.
+                let retryCandidateBId: string | undefined;
                 for (const scopeParams of [[], [{ Name: 'GraphNames', Value: [graphA.Name, graphB.Name] }]]) {
                     const ambiguousPath = await runCoreAction(
                         'Find Graph Path',
@@ -795,14 +846,79 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     );
                     const scopeLabel = scopeParams.length === 0 ? 'no graph' : 'GraphNames [A, B]';
                     AssertEqual(ambiguousPath.ResultCode, 'AMBIGUOUS_ENDPOINT', `Finding 54: Find Graph Path(${scopeLabel}) must return AMBIGUOUS_ENDPOINT (got ${ambiguousPath.ResultCode}: ${ambiguousPath.Message})`);
-                    const pathCandidates = ambiguousPath.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value as Array<{ GraphName?: string }> | undefined;
                     Assert(
-                        Array.isArray(pathCandidates) &&
-                            pathCandidates.some((c) => c.GraphName === graphA.Name) &&
-                            pathCandidates.some((c) => c.GraphName === graphB.Name),
-                        `Finding 54: Find Graph Path(${scopeLabel}) must list the Graph A and Graph B candidates`,
+                        ambiguousPath.Message?.includes('RecordID') === true &&
+                            ambiguousPath.Message?.includes('GraphName') === true &&
+                            ambiguousPath.Message?.includes('exact name') === false,
+                        `Finding 65: Find Graph Path(${scopeLabel}) ambiguity message must tell callers to pass RecordID or GraphName`,
                     );
+                    const pathCandidates = extractOutputCandidates(ambiguousPath);
+                    Assert(
+                        pathCandidates.some((c) => c.GraphName === graphA.Name && c.GraphID != null && c.Status === 'Approved') &&
+                            pathCandidates.some((c) => c.GraphName === graphB.Name && c.GraphID != null && c.Status === 'Approved'),
+                        `Finding 54: Find Graph Path(${scopeLabel}) must list Graph A and Graph B candidates with GraphName, GraphID, and Status`,
+                    );
+                    retryCandidateBId = pathCandidates.find((c) => c.GraphName === graphB.Name)?.RecordID;
                 }
+                Assert(retryCandidateBId != null, 'Finding 65: Ambiguous Find Graph Path must provide candidate B RecordID');
+                const pathRetryById = await runCoreAction(
+                    'Find Graph Path',
+                    [{ Name: 'From', Value: retryCandidateBId }, { Name: 'To', Value: { EntityName: 'MJ: Queries', RecordID: queryB.ID } }],
+                    ctx.User,
+                    ctx.Provider,
+                    trackedExecutionLogIds,
+                );
+                AssertEqual(pathRetryById.ResultCode, 'SUCCESS', `Finding 65: Retrying Find Graph Path with candidate RecordID must succeed (got ${pathRetryById.ResultCode}: ${pathRetryById.Message})`);
+
+                // Finding 64: Graph.FindPath remote operation returns GraphName/GraphID/Status on candidates and fails closed on blank GraphName
+                LoadGraphFindPathServerOperation();
+                const remoteOp = MJGlobal.Instance.ClassFactory.CreateInstance<BaseRemotableOperation<GraphFindPathInput, GraphFindPathOutput>>(
+                    BaseRemotableOperation,
+                    'Graph.FindPath',
+                );
+                Assert(remoteOp != null, 'Graph.FindPath remote operation must be registered');
+                const remoteBlank = await remoteOp!.Execute(
+                    { GraphName: '   ', From: { Concept: sharedName }, To: { EntityName: 'MJ: Queries', RecordID: queryB.ID } },
+                    { provider: ctx.Provider, user: ctx.User },
+                );
+                Assert(remoteBlank.Success && remoteBlank.Output?.Status === 'GraphNotFound', 'Finding 64: Graph.FindPath blank GraphName must fail closed with GraphNotFound');
+                const remoteAmbig = await remoteOp!.Execute(
+                    { From: { Concept: sharedName }, To: { EntityName: 'MJ: Queries', RecordID: queryB.ID } },
+                    { provider: ctx.Provider, user: ctx.User },
+                );
+                Assert(remoteAmbig.Success && remoteAmbig.Output?.Status === 'AmbiguousEndpoint', 'Finding 64: Graph.FindPath unscoped shared name must return AmbiguousEndpoint');
+                Assert(
+                    remoteAmbig.Output!.Candidates.some((c) => c.GraphName === graphA.Name && UUIDsEqual(c.GraphID, graphA.ID) && c.Status === 'Approved') &&
+                        remoteAmbig.Output!.Candidates.some((c) => c.GraphName === graphB.Name && UUIDsEqual(c.GraphID, graphB.ID) && c.Status === 'Approved'),
+                    'Finding 64: Graph.FindPath candidates must carry GraphName, GraphID, and Status',
+                );
+
+                // Finding 66: caller with zero readable graphs gets NO_MATCH / NO_PATH with zero graph names leaked
+                const noAccessUser = await createThrowawayUser(ctx, `no-graph-${suffix}`, cleanups);
+                const noAccessCtx = await runCoreAction(
+                    'Get Graph Context',
+                    [{ Name: 'Question', Value: sharedName }],
+                    noAccessUser,
+                    ctx.Provider,
+                    trackedExecutionLogIds,
+                );
+                AssertEqual(noAccessCtx.ResultCode, 'NO_MATCH', 'Finding 66: Unscoped Get Graph Context with zero readable graphs must return NO_MATCH');
+                Assert(
+                    noAccessCtx.Message?.includes(graphA.Name) === false && noAccessCtx.Message?.includes(graphB.Name) === false,
+                    'Finding 66: Unscoped Get Graph Context NO_MATCH must not leak graph names',
+                );
+                const noAccessPath = await runCoreAction(
+                    'Find Graph Path',
+                    [{ Name: 'From', Value: sharedName }, { Name: 'To', Value: { EntityName: 'MJ: Queries', RecordID: queryB.ID } }],
+                    noAccessUser,
+                    ctx.Provider,
+                    trackedExecutionLogIds,
+                );
+                AssertEqual(noAccessPath.ResultCode, 'NO_PATH', 'Finding 66: Unscoped Find Graph Path with zero readable graphs must return NO_PATH');
+                Assert(
+                    noAccessPath.Message?.includes(graphA.Name) === false && noAccessPath.Message?.includes(graphB.Name) === false,
+                    'Finding 66: Unscoped Find Graph Path NO_PATH must not leak graph names',
+                );
 
                 const missingGraph = `NoSuchGraph_${suffix}`;
                 for (const mixedNames of [

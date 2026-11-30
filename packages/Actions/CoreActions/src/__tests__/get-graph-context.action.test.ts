@@ -82,11 +82,17 @@ describe('GetGraphContextAction', () => {
     let subgraphSpy: ReturnType<typeof vi.spyOn>;
     let resolveSpy: ReturnType<typeof vi.spyOn>;
     let ensureSpy: ReturnType<typeof vi.spyOn>;
+    let readableGraphsSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
         vi.restoreAllMocks();
         ensureSpy = vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
-        vi.spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames').mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon']));
+        readableGraphsSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockImplementation(async (names?: readonly string[]) => {
+            if (!names) {
+                return [canon];
+            }
+            return names.some((n) => n.toLowerCase() === 'mj canon') ? [canon] : [];
+        });
         resolveSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConcepts').mockResolvedValue(matched(concept));
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
@@ -151,7 +157,7 @@ describe('GetGraphContextAction', () => {
         expect(subgraphSpy.mock.calls[0][1]).toEqual([{ EntityName: 'MJ: Graph Concepts', RecordID: '33333333-3333-4333-8333-333333333333' }]);
     });
 
-    it('reports AMBIGUOUS_CONCEPT with the candidates when the question fits several concepts equally well, and still returns their context', async () => {
+    it('reports AMBIGUOUS_CONCEPT with candidate retry guidance (RecordID or GraphName) and still returns their context (Finding 65)', async () => {
         const candidates = [match(concept, 0.9, 'Partial'), match(openOrders, 0.9, 'Partial')];
         resolveSpy.mockResolvedValue({ Status: 'Ambiguous', Matches: candidates, Candidates: candidates });
         const result = await run([{ Name: 'Question', Value: 'open' }]);
@@ -160,15 +166,19 @@ describe('GetGraphContextAction', () => {
         expect(result.Resolution).toBe('Ambiguous');
         expect(result.Candidates?.map((c) => c.Node.Label)).toEqual(['Open AR', 'Open Orders']);
         expect(result.Message).toContain('"Open AR", "Open Orders"');
+        expect(result.Message).toContain('RecordID');
+        expect(result.Message).toContain('GraphName');
+        expect(result.Message).not.toContain("concept's name");
         expect(subgraphSpy.mock.calls[0][1]).toHaveLength(2);
     });
 
-    it('reports NO_MATCH (an answer, not a failure) when nothing the caller can see matches', async () => {
+    it('reports NO_MATCH without naming unrequested graphs when nothing the caller can see matches (Finding 66)', async () => {
         resolveSpy.mockResolvedValue({ Status: 'NoMatch', Matches: [], Candidates: [] });
         const result = await run([{ Name: 'Question', Value: 'zebra crossings' }]);
         expect(result.Success).toBe(true);
         expect(result.ResultCode).toBe('NO_MATCH');
         expect(result.NodeCount).toBe(0);
+        expect(result.Message).not.toContain('MJ Canon');
         expect(subgraphSpy).not.toHaveBeenCalled();
     });
 
@@ -214,23 +224,15 @@ describe('GetGraphContextAction', () => {
         expect(subgraphSpy.mock.calls[0][0]).toBe('MJ Canon');
     });
 
-    it('with no graph given, searches every active Canon graph so a name in two graphs reaches the engine ambiguity result (D52 / Finding 53)', async () => {
+    it('with no graph given, searches every active Canon graph the caller can read via ResolveReadableActiveGraphs (D52 / Findings 53, 66)', async () => {
         const finance = { ID: 'g-fin', Name: 'Finance', Status: 'Active', LoadMode: 'Preload' } as unknown as MJGraphEntity;
-        const activeNamesSpy = vi
-            .spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames')
-            .mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon', 'Finance']));
+        readableGraphsSpy.mockResolvedValue([canon, finance]);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => {
             const lower = name.toLowerCase();
             return lower === 'mj canon' ? canon : lower === 'finance' ? finance : undefined;
         });
-        vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
-            new Map([
-                ['mj: graphs:g-canon', { Key: 'mj: graphs:g-canon', EntityName: 'MJ: Graphs', RecordID: 'g-canon', Label: 'MJ Canon', Icon: null, Description: null }],
-                ['mj: graphs:g-fin', { Key: 'mj: graphs:g-fin', EntityName: 'MJ: Graphs', RecordID: 'g-fin', Label: 'Finance', Icon: null, Description: null }],
-            ]),
-        );
         await run([{ Name: 'Question', Value: 'Open AR' }]);
-        expect(activeNamesSpy).toHaveBeenCalledWith(undefined);
+        expect(readableGraphsSpy).toHaveBeenCalledWith(undefined, caller, { Provider: undefined });
         expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon', 'Finance'], IncludeProposed: false, provider: undefined });
     });
 
@@ -589,15 +591,31 @@ describe('GetGraphContextAction', () => {
             expect(details.question?.length).toBe(500);
         });
 
-        it('returns ACCESS_DENIED / NoAccess and emits zero gap alerts when caller cannot see the graph', async () => {
-            vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(new Map());
+        it('returns ACCESS_DENIED / NoAccess when explicit graph is unreadable, and NO_MATCH with no names when unscoped and zero graphs are readable (Finding 66)', async () => {
+            readableGraphsSpy.mockResolvedValue([]);
             const { provider, savedRows, getEntitySpy } = createAuditProvider();
-            const result = await runWithProvider([{ Name: 'Question', Value: 'secret graph question' }], provider);
 
-            expect(result.Success).toBe(true);
-            expect(result.ResultCode).toBe('ACCESS_DENIED');
-            expect(result.Resolution).toBe('NoAccess');
-            expect(result.NodeCount).toBe(0);
+            const explicitDenied = await runWithProvider(
+                [
+                    { Name: 'GraphName', Value: 'MJ Canon' },
+                    { Name: 'Question', Value: 'secret graph question' },
+                ],
+                provider,
+            );
+            expect(explicitDenied.Success).toBe(true);
+            expect(explicitDenied.ResultCode).toBe('ACCESS_DENIED');
+            expect(explicitDenied.Resolution).toBe('NoAccess');
+            expect(explicitDenied.Message).toContain('MJ Canon');
+            expect(explicitDenied.NodeCount).toBe(0);
+            expect(getEntitySpy).not.toHaveBeenCalled();
+            expect(savedRows).toHaveLength(0);
+
+            const unscopedNoReadable = await runWithProvider([{ Name: 'Question', Value: 'secret graph question' }], provider);
+            expect(unscopedNoReadable.Success).toBe(true);
+            expect(unscopedNoReadable.ResultCode).toBe('NO_MATCH');
+            expect(unscopedNoReadable.Resolution).toBe('NoMatch');
+            expect(unscopedNoReadable.Message).not.toContain('MJ Canon');
+            expect(unscopedNoReadable.NodeCount).toBe(0);
             expect(getEntitySpy).not.toHaveBeenCalled();
             expect(savedRows).toHaveLength(0);
         });

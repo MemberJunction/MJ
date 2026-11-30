@@ -479,5 +479,37 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
                 Edges: [],
             });
         });
+
+        it('Finding 66: unscoped default scope only includes active Canon graphs the caller can read, and returns NoMatch with no names when none are readable', async () => {
+            await setupProvider();
+            // Hide Sales and MJ Canon graph rows from analyst so only Finance is readable
+            provider.HiddenFor[analyst.ID] = [`MJ: Graphs|${GRAPH_SALES_ID}`, `MJ: Graphs|${IDS.GraphCanon}`];
+
+            const readableGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst);
+            expect(readableGraphs.map((g) => g.Name)).toEqual(['Finance']);
+
+            const resolved = await CanonGraphEngine.Instance.ResolveConcepts('Active Customer', analyst);
+            expect(resolved.Status).toBe('Matched');
+            expect(resolved.Matches).toHaveLength(1);
+            expect(resolved.Matches[0].GraphName).toBe('Finance');
+
+            const explained = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst);
+            expect(explained.Status).toBe('Matched');
+            expect(explained.Explanation?.GraphName).toBe('Finance');
+            expect(explained.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
+
+            const ctxOneReadable = await CanonGraphEngine.Instance.CanonContext('Active Customer', { Depth: 1 }, analyst);
+            expect(ctxOneReadable.Nodes.some((n) => n.RecordID === QUERY_FINANCE_ID)).toBe(true);
+            expect(ctxOneReadable.Nodes.some((n) => n.RecordID === QUERY_SALES_ID)).toBe(false);
+
+            // Hide Finance too -> zero readable graphs -> NoMatch across every method without leaking names
+            provider.HiddenFor[analyst.ID].push(`MJ: Graphs|${GRAPH_FINANCE_ID}`);
+            expect(await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst)).toEqual([]);
+            expect((await CanonGraphEngine.Instance.ResolveConcepts('Active Customer', analyst)).Status).toBe('NoMatch');
+            expect((await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst)).Status).toBe('NoMatch');
+            expect(await CanonGraphEngine.Instance.CanonContext('Active Customer', { Depth: 1 }, analyst)).toEqual({ Nodes: [], Edges: [] });
+            const entityExplained = await CanonGraphEngine.Instance.ExplainEntity('Invoices', analyst);
+            expect(entityExplained.DescribedConcepts).toEqual([]);
+        });
     });
 });
