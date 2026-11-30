@@ -3,6 +3,7 @@ import { UserInfo, Metadata, RunView, LogError, LogStatus } from '@memberjunctio
 import { MJAIAgentNoteEntity, MJAIAgentExampleEntity } from '@memberjunction/core-entities';
 import { ExecuteAgentParams, MJAIAgentEntityExtended, AgentConfiguration, BaseAgentNextStep } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { ExcludeCanonicalApprovedNotes } from './canonical-note-protection';
 
 /**
  * Result of a cleanup operation
@@ -163,7 +164,8 @@ export class MemoryCleanupAgent extends BaseAgent {
             ResultType: 'entity_object'
         }, contextUser);
 
-        return result.Success ? result.Results : [];
+        // Finding 68 (D54): never archive an approved canonical note.
+        return result.Success ? ExcludeCanonicalApprovedNotes(result.Results) : [];
     }
 
     /**
@@ -212,7 +214,8 @@ export class MemoryCleanupAgent extends BaseAgent {
             ResultType: 'entity_object'
         }, contextUser);
 
-        return result.Success ? result.Results : [];
+        // Finding 68 (D54): never archive an approved canonical note.
+        return result.Success ? ExcludeCanonicalApprovedNotes(result.Results) : [];
     }
 
     /**

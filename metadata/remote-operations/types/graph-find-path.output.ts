@@ -31,7 +31,8 @@ export interface GraphFindPathCandidate {
     RecordID: string;
     GraphName?: string;
     GraphID?: string;
-    Status?: 'Approved' | 'Deprecated' | 'Draft' | 'Proposed' | 'Provisional';
+    /** The concept's status (an `MJ: Graph Concepts` Status value); a wire contract, so it is not narrowed here. */
+    Status?: string;
     Description: string | null;
     Score: number;
 }

@@ -24,6 +24,7 @@ import {
     type GraphPolicyNode,
 } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
+import { ComputeComponentFingerprintAsync } from '../../custom/approvals';
 import {
     CanonMetadataRows,
     FakeGraphProvider,
@@ -399,6 +400,8 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         // Mutate SQL & Description after approval without re-stamping ApprovedFingerprint -> Stale
         editedQuery.SQL = 'SELECT * FROM vwInvoicesOpen WHERE Balance > 999999 -- UNRATIFIED EDIT';
         editedQuery.Description = 'UNRATIFIED EDITED DESCRIPTION';
+        // Finding 69b: the edit also renames the query, so the snapshot's name is what must be printed.
+        editedQuery.Name = 'UNRATIFIED RENAMED QUERY';
 
         const queries = [editedQuery, cleanQuery];
         vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
@@ -491,7 +494,8 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         const warnedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
         // Finding 57: a stale entry carries the marker, the approved snapshot's name and description, and none of the
         // edited query's path, Reads: or Composes: lines.
-        expect(warnedDoc).toContain(`\`${editedQuery.Name}\`** [Stale — update pending review] — Approved AR Aging description`);
+        expect(warnedDoc).toContain('`AR Aging`** [Stale — update pending review] — Approved AR Aging description');
+        expect(warnedDoc).not.toContain('UNRATIFIED RENAMED QUERY');
         expect(warnedDoc).not.toContain('`Finance/AR/AR Aging`** [Stale');
         expect(warnedDoc).not.toContain('UNRATIFIED EDITED DESCRIPTION');
 
@@ -521,6 +525,79 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         const restoredDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
         expect(restoredDoc).toContain('`Finance/AR/AR Aging`** — Re-approved AR Aging description');
         expect(restoredDoc).not.toContain('[Stale');
+    });
+
+    it('Finding 69a: a stale component grounding a concept is rendered under its approved snapshot name with the marker, never its edited name', async () => {
+        const componentMetaID = '22222222-2222-4222-8222-222222222291';
+        const componentID = '77777777-7777-4777-8777-777777770691';
+        const specV1 = JSON.stringify({ name: 'ArCard', template: '<div>v1</div>' });
+        const specV2 = JSON.stringify({ name: 'ArCard', template: '<div>UNRATIFIED</div>' });
+        const fp1 = await ComputeComponentFingerprintAsync({ Specification: specV1, Version: '1.0.0' });
+        const componentSpec: FakeEntitySpec = {
+            ID: componentMetaID,
+            Name: 'MJ: Components',
+            NameField: 'Name',
+            Fields: [
+                { ID: 'c-id', Name: 'ID' },
+                { ID: 'c-name', Name: 'Name' },
+                { ID: 'c-title', Name: 'Title' },
+                { ID: 'c-status', Name: 'Status' },
+                { ID: 'c-app', Name: 'ApprovalStatus' },
+                { ID: 'c-fp', Name: 'ApprovedFingerprint' },
+                { ID: 'c-at', Name: 'ApprovedAt' },
+                { ID: 'c-by', Name: 'ApprovedByUserID' },
+                { ID: 'c-spec', Name: 'Specification' },
+                { ID: 'c-ver', Name: 'Version' },
+            ],
+            Rule: { ReadRoles: 'all' },
+        };
+        const approvedRow: FakeRow = {
+            ID: componentID,
+            Name: 'AR Card',
+            Title: null,
+            Status: 'Published',
+            ApprovalStatus: 'Approved',
+            ApprovedFingerprint: fp1,
+            ApprovedAt: '2026-11-01T00:00:00.000Z',
+            ApprovedByUserID: 'u-steward',
+            Specification: specV1,
+            Version: '1.0.0',
+        };
+        const editedRow: FakeRow = { ...approvedRow, Name: 'UNRATIFIED RENAMED CARD', Specification: specV2 };
+        await setup(
+            {
+                'MJ: Graphs': CanonMetadataRows()['MJ: Graphs'].map((g) =>
+                    g['ID'] === IDS.GraphCanon ? { ...g, StaleMemberPolicy: 'Show With Warning' } : g,
+                ),
+                'MJ: Graph Edges': [
+                    StoredEdge(
+                        IDS.GraphCanon,
+                        IDS.EdgeTypeDescribes,
+                        'Describes',
+                        { EntityID: componentMetaID, EntityName: 'MJ: Components', RecordID: componentID },
+                        NODE.Concept(IDS.ConceptOpenAr),
+                        0.9,
+                    ),
+                ],
+                'MJ: Components': [editedRow],
+                'MJ: Record Changes': [
+                    {
+                        ID: 'rc-approved-ar-card',
+                        EntityID: componentMetaID,
+                        RecordID: componentID,
+                        Status: 'Complete',
+                        ChangedAt: '2026-11-01T12:00:00.000Z',
+                        FullRecordJSON: JSON.stringify(approvedRow),
+                    },
+                ],
+            },
+            { 'MJ: Record Changes': { ReadRoles: 'all' } },
+            analyst,
+            [RECORD_CHANGES_SPEC, componentSpec],
+        );
+        const doc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
+        expect(doc).toContain('**Grounded By:** AR Card [Stale — update pending review] (Describes)');
+        expect(doc).not.toContain('UNRATIFIED RENAMED CARD');
     });
 });
 

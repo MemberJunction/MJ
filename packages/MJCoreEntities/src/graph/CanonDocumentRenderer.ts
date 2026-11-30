@@ -17,6 +17,7 @@ import {
     NeutralGraphNodeLabel,
 } from './GraphEngine';
 import {
+    FormatStaleMemberWarning,
     IsCanonStateAdmitted,
     ResolveStaleMemberPolicy,
     type StaleMemberPolicy,
@@ -921,6 +922,7 @@ async function renderGovernedQueriesSection(
         Query: (typeof queries)[number];
         IsStale: boolean;
         StaleWarning?: string;
+        ApprovedAt?: Date | null;
     }> = [];
 
     for (const query of queries) {
@@ -956,6 +958,7 @@ async function renderGovernedQueriesSection(
             Query: query,
             IsStale: evaluation?.State === 'Stale',
             StaleWarning: evaluation?.StaleWarning,
+            ApprovedAt: evaluation?.ApprovedAt ?? null,
         });
     }
 
@@ -982,17 +985,16 @@ async function renderGovernedQueriesSection(
         if (entry.IsStale) {
             const viewKey = GraphEngine.Instance.GetNodeKey({ EntityName: ENTITY_QUERIES, RecordID: query.ID });
             const snapshot = staleQueryViews?.get(viewKey)?.ApprovedSnapshot;
-            const approvedName =
-                typeof snapshot?.['Name'] === 'string' && snapshot['Name'].trim()
-                    ? snapshot['Name'].trim()
-                    : NeutralGraphNodeLabel(ENTITY_QUERIES, query.ID);
+            const snapshotName = typeof snapshot?.['Name'] === 'string' && snapshot['Name'].trim() ? snapshot['Name'].trim() : null;
+            const approvedName = snapshotName ?? NeutralGraphNodeLabel(ENTITY_QUERIES, query.ID);
             const approvedDesc =
                 typeof snapshot?.['Description'] === 'string' && snapshot['Description'].trim()
                     ? ` — ${snapshot['Description'].trim()}`
                     : '';
             lines.push(`- **\`${approvedName}\`** ${STALE_MEMBER_BADGE}${approvedDesc}`);
             if (entry.StaleWarning) {
-                lines.push(`  - **Warning:** ${entry.StaleWarning}`);
+                // Finding 69b: the warning names the approved snapshot, never the edited name.
+                lines.push(`  - **Warning:** ${FormatStaleMemberWarning(ENTITY_QUERIES, snapshotName, entry.ApprovedAt ?? null)}`);
             }
             if (measuredConcepts.length > 0) {
                 lines.push(`  - **Canon Role:** ${measuredConcepts.join('; ')}`);

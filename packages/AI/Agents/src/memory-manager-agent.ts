@@ -1,4 +1,5 @@
 import { BaseAgent } from './base-agent';
+import { IsContradictionDecisionWithinPair } from './canonical-note-protection';
 import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider } from '@memberjunction/core';
 import {
@@ -2811,9 +2812,16 @@ export class MemoryManagerAgent extends BaseAgent {
 
         const { revokeNoteId: revokeId, keepNoteId: keepId } = llmResult;
         if (!revokeId || !keepId) return 'skipped';
+        // Finding 68: the model may only choose between the two notes compared, never a third note.
+        if (!IsContradictionDecisionWithinPair(noteA, noteB, revokeId, keepId)) {
+            LogError(`Memory Manager: refused contradiction decision naming notes outside the compared pair (revoke ${revokeId}, keep ${keepId})`);
+            return 'skipped';
+        }
 
         const noteToRevoke = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
         if (!(await noteToRevoke.Load(revokeId))) return 'skipped';
+        // Finding 68 (D54): an approved canonical note is never retired without a person.
+        if (IsCanonicalApprovedNote(noteToRevoke)) return 'skipped';
 
         noteToRevoke.Status = 'Revoked';
         noteToRevoke.ConsolidatedIntoNoteID = keepId;
@@ -3524,6 +3532,8 @@ export class MemoryManagerAgent extends BaseAgent {
     ): Promise<boolean> {
         const noteToArchive = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
         if (!(await noteToArchive.Load(note.ID))) return false;
+        // Finding 68 (D54): ExpiresAt is not governed, so expiry never archives an approved canonical note.
+        if (IsCanonicalApprovedNote(noteToArchive)) return false;
         noteToArchive.Status = 'Archived';
         noteToArchive.Comments = `${noteToArchive.Comments || ''} [Archived by Memory Manager: expired on ${note.ExpiresAt}]`.trim();
         return await noteToArchive.Save();

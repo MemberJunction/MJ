@@ -557,7 +557,8 @@ export interface GraphFindPathCandidate {
     RecordID: string;
     GraphName?: string;
     GraphID?: string;
-    Status?: 'Approved' | 'Deprecated' | 'Draft' | 'Proposed' | 'Provisional';
+    /** The concept's status (an `MJ: Graph Concepts` Status value); a wire contract, so it is not narrowed here. */
+    Status?: string;
     Description: string | null;
     Score: number;
 }
@@ -2812,7 +2813,7 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly OperationKey = "Graph.FindPath";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_5ad2703daa74cb50";
+    public readonly ContractFingerprint = "ro_fp_72f5a5123e7c6025";
 }
 
 // ============================================================
