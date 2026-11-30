@@ -188,6 +188,7 @@
           [class.dragging]="DraggingId === dashboard.ID"
           [draggable]="AllowDragDrop"
           [Dashboard]="dashboard"
+          [ThumbnailOverride]="GetThumbnailOverride(dashboard.ID)"
           [IsFavorite]="IsFavorite(dashboard.ID)"
           [ShowFavorite]="ShowFavorites"
           [IsShared]="IsShared(dashboard.ID)"
