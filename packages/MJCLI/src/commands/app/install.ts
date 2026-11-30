@@ -1,8 +1,8 @@
-import { Args, Command, Flags } from '@oclif/core';
-import { InstallApp, NormalizeAppSource } from '@memberjunction/open-app-engine';
+import { Args, Command, Flags, Interfaces } from '@oclif/core';
+import { InstallApp, InstallAppPackages, NormalizeAppSource, type AppOperationResult, type InstallOptions } from '@memberjunction/open-app-engine';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { BuildOrchestratorContext, BuildPackageStepContext } from '../../utils/open-app-context.js';
 import { ParseDependenciesFromHead } from '../../utils/dependencies-from-head.js';
 
 /**
@@ -11,9 +11,10 @@ import { ParseDependenciesFromHead } from '../../utils/dependencies-from-head.js
  * Installs an Open App from a GitHub repository URL or a folder in this repository, executing
  * the full install flow (manifest validation, dependency resolution, schema creation,
  * migration execution, npm package management, and config updates).
+ * `--packages-only` and `--database-only` run the two halves of that flow separately.
  */
 export default class AppInstall extends Command {
-  // The second paragraph deliberately mirrors CONFIGURE_CREDENTIAL_REMEDY in
+  // The last paragraph deliberately mirrors CONFIGURE_CREDENTIAL_REMEDY in
   // github-client.ts (module-private there, phrased as a clause rather than a sentence —
   // not shared as an import). Kept in sync by hand; update both when either wording changes.
   //
@@ -24,6 +25,8 @@ export default class AppInstall extends Command {
 A folder path (for example ./openapps/analytics) installs the app from that folder. The folder must be inside the repository root, its version is the version in its mj-app.json, and its npm packages must be projects in this pnpm or yarn workspace (they are added as workspace:*).
 
 To install from an unpublished Git branch, tag, or commit SHA instead of a published release, pass --ref <branch|tag|sha> (for example --ref next). The same ref is tried for uninstalled dependencies unless --dep-ref is provided, falling back to published releases if a dependency repo lacks that ref. Inside a joined mj dev workspace (or with --local-workspace), app packages already present in the workspace are linked with workspace:* and skip the npm registry preflight.
+
+To install in two steps (for example with Docker), run --packages-only first: it changes only package.json, the lockfile, mj.config.cjs and angular.json and needs no database, so it can run in a Docker build. Then run --database-only where the database is available (for example at container start): it creates the schema, runs the migrations, records the app and runs its post-install steps, and changes no files.
 
 Private repositories need a GitHub credential. GitHub returns 404 (not 403) for a repo it will not show you, so without one an install fails as though the app or its version did not exist. Set GITHUB_TOKEN in the environment, or add the repo to openApps.github.tokens (or set openApps.github.token) in mj.config.cjs.`;
 
@@ -36,6 +39,8 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
     '<%= config.bin %> app install https://github.com/MemberJunction/Integrations/CRM/HubSpot',
     '<%= config.bin %> app install https://github.com/acme/mj-crm --non-interactive',
     '<%= config.bin %> app install https://github.com/acme/mj-crm --dependencies-from-head mj-common',
+    '<%= config.bin %> app install https://github.com/acme/mj-crm --version 1.2.0 --packages-only',
+    '<%= config.bin %> app install https://github.com/acme/mj-crm --version 1.2.0 --database-only --non-interactive',
     'GITHUB_TOKEN=$(gh auth token) <%= config.bin %> app install https://github.com/acme/private-app',
     '<%= config.bin %> app install ./openapps/analytics',
   ];
@@ -84,6 +89,18 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       multiple: true,
       multipleNonGreedy: true,
     }),
+    'packages-only': Flags.boolean({
+      description:
+        'Run only the package step (package.json, lockfile, mj.config.cjs, angular.json) for the app and its dependencies. Opens no database connection; use in a Docker build.',
+      default: false,
+      exclusive: ['database-only'],
+    }),
+    'database-only': Flags.boolean({
+      description:
+        'Run only the database step (schema, migrations, app records, post-install steps) for the app and its dependencies. Changes no files; use at container start after a --packages-only build.',
+      default: false,
+      exclusive: ['packages-only'],
+    }),
     'dangerously-ignore-dbl-underscore-schema-rule': Flags.boolean({
       hidden: true,
       default: false,
@@ -96,36 +113,15 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
     let failed = false;
 
     try {
-      const context = await BuildOrchestratorContext(this, flags.verbose, !flags['non-interactive']);
-      // A folder path becomes a `file:` locator relative to the repository root; a URL is unchanged.
-      const source = NormalizeAppSource(args.source, context.RepoRoot);
-      if ('ErrorMessage' in source) {
-        spinner.fail(chalk.red(`Install failed: ${source.ErrorMessage}`));
-        failed = true;
-      } else {
-        const result = await InstallApp(
-          {
-            Source: source.Source,
-            Version: flags.version,
-            ...(flags.ref ? { Ref: flags.ref } : {}),
-            ...(flags['dep-ref'] ? { DepRef: flags['dep-ref'] } : {}),
-            ...(flags['local-workspace'] ? { LocalWorkspace: true } : {}),
-            Verbose: flags.verbose,
-            AllowDoubleUnderscoreSchema: flags['dangerously-ignore-dbl-underscore-schema-rule'],
-            DependenciesFromHead: ParseDependenciesFromHead(flags['dependencies-from-head']),
-          },
-          context
-        );
-
-        if (result.Success) {
-          spinner.succeed(chalk.green(`Installed ${result.AppName} v${result.Version}`));
-          if (result.Summary) {
-            this.log(`\n${result.Summary}`);
-          }
-        } else {
-          spinner.fail(chalk.red(`Install failed: ${result.ErrorMessage}`));
-          failed = true;
+      const result = await this.runInstall(args.source, flags);
+      if (result.Success) {
+        spinner.succeed(chalk.green(`Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version}`));
+        if (result.Summary) {
+          this.log(`\n${result.Summary}`);
         }
+      } else {
+        spinner.fail(chalk.red(`Install failed: ${result.ErrorMessage}`));
+        failed = true;
       }
     } catch (error) {
       spinner.fail('Install failed');
@@ -138,4 +134,50 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       this.exit(1);
     }
   }
+
+  /** Runs the package step with a context that has no database, or InstallApp for the other modes. */
+  private async runInstall(rawSource: string, flags: AppInstallFlags): Promise<AppOperationResult> {
+    const interactive = !flags['non-interactive'];
+    if (flags['packages-only']) {
+      const packageContext = BuildPackageStepContext(this, flags.verbose, interactive);
+      const options = BuildInstallOptions(rawSource, flags, packageContext.RepoRoot);
+      return 'Action' in options ? options : InstallAppPackages(options, packageContext);
+    }
+    const context = await BuildOrchestratorContext(this, flags.verbose, interactive);
+    const options = BuildInstallOptions(rawSource, flags, context.RepoRoot);
+    return 'Action' in options ? options : InstallApp(options, context);
+  }
+}
+
+/**
+ * Maps the flags to install options. A folder path becomes a `file:` locator relative to the
+ * repository root; a URL is unchanged. Returns a failed result when the folder is not valid.
+ */
+function BuildInstallOptions(rawSource: string, flags: AppInstallFlags, repoRoot: string): InstallOptions | AppOperationResult {
+  const source = NormalizeAppSource(rawSource, repoRoot);
+  if ('ErrorMessage' in source) {
+    return { Success: false, Action: 'Install', AppName: rawSource, Version: '', DurationSeconds: 0, ErrorMessage: source.ErrorMessage };
+  }
+  return {
+    Source: source.Source,
+    Version: flags.version,
+    ...(flags.ref ? { Ref: flags.ref } : {}),
+    ...(flags['dep-ref'] ? { DepRef: flags['dep-ref'] } : {}),
+    ...(flags['local-workspace'] ? { LocalWorkspace: true } : {}),
+    ...(flags['database-only'] ? { DatabaseOnly: true } : {}),
+    Verbose: flags.verbose,
+    AllowDoubleUnderscoreSchema: flags['dangerously-ignore-dbl-underscore-schema-rule'],
+    DependenciesFromHead: ParseDependenciesFromHead(flags['dependencies-from-head']),
+  };
+}
+
+/** The parsed flags of {@link AppInstall}. */
+type AppInstallFlags = Interfaces.InferredFlags<typeof AppInstall.flags>;
+
+/** The prefix of the success message that names which step ran. */
+function DescribeInstallStep(flags: AppInstallFlags): string {
+  if (flags['packages-only']) {
+    return 'the packages of ';
+  }
+  return flags['database-only'] ? 'the database step of ' : '';
 }
