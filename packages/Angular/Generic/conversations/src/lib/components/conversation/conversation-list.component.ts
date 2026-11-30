@@ -761,11 +761,6 @@ interface ListContextMenu {
       font-size: 13px;
       font-weight: 500;
     }
-    .section-title span {
-      color: inherit;
-      font-size: inherit;
-      font-weight: inherit;
-    }
     .section-title i {
       font-size: 10px;
     }
