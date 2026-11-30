@@ -5,6 +5,7 @@ import {
     DEFAULT_CARD_GRID_COLUMNS,
     DEFAULT_CARD_GRID_GAP_PX,
     DEFAULT_CARD_GRID_ROW_SPAN,
+    NormalizeCardGridHeightPx,
     ResolveLayeredCardGridLayout,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
@@ -123,6 +124,7 @@ export function ComputeOverrideBreakdown(
         if (
             (ov.colSpan !== undefined && ov.colSpan !== basePlacement.colSpan)
             || (ov.rowSpan !== undefined && ov.rowSpan !== basePlacement.rowSpan)
+            || (ov.heightPx !== undefined && ov.heightPx !== basePlacement.heightPx)
         ) {
             resizedIds.add(basePlacement.placementId);
         }
@@ -386,15 +388,18 @@ export function ToggleBasePlacementLock(
     );
 }
 
-/** Reorders placements in Org Default or a specific Role Layout according to `orderedIds` and optional row-break overrides. */
+/** Reorders placements in Org Default or a specific Role Layout according to `orderedIds`, optional row-break overrides, and optional rebalanced `colSpan` overrides. */
 export function ReorderBasePlacements(
     cardGrid: CardGridLayoutConfig | null | undefined,
     target: 'global' | 'role',
     roleId: string | null,
     orderedIds: readonly string[],
     startNewRowOverrides?: Readonly<Record<string, boolean>>,
+    colSpanOverrides?: Readonly<Record<string, number>>,
 ): CardGridLayoutConfig {
-    return mutateBaseLayerPlacements(cardGrid, target, roleId, placements => {
+    const ensured = EnsureCardGridGlobalLayout(cardGrid);
+    const maxCols = resolveLayerColumns(ensured, target, roleId);
+    return mutateBaseLayerPlacements(ensured, target, roleId, placements => {
         const orderIndex = new Map<string, number>();
         orderedIds.forEach((id, idx) => orderIndex.set(id, idx + 1));
 
@@ -403,8 +408,15 @@ export function ReorderBasePlacements(
             const explicitOrder = orderIndex.get(p.placementId);
             const hasRowBreakOverride = startNewRowOverrides !== undefined
                 && Object.prototype.hasOwnProperty.call(startNewRowOverrides, p.placementId);
+            const hasColSpanOverride = colSpanOverrides !== undefined
+                && Object.prototype.hasOwnProperty.call(colSpanOverrides, p.placementId)
+                && Number.isFinite(colSpanOverrides[p.placementId]);
+            const nextColSpan = hasColSpanOverride
+                ? Math.min(Math.max(1, Math.floor(colSpanOverrides[p.placementId])), maxCols)
+                : p.colSpan;
             const nextPlacement: CardGridPlacement & { startNewRow?: boolean } = {
                 ...p,
+                colSpan: nextColSpan,
                 order: explicitOrder !== undefined ? explicitOrder : fallbackOrder++,
                 ...(hasRowBreakOverride ? { startNewRow: startNewRowOverrides[p.placementId] } : {}),
             };
@@ -416,7 +428,7 @@ export function ReorderBasePlacements(
     });
 }
 
-/** Resizes a placement's `colSpan` (and optional `rowSpan`) in Org Default or a specific Role Layout. */
+/** Resizes a placement's `colSpan`, optional `rowSpan`, and optional `heightPx` (`null` resets to Auto) in Org Default or a specific Role Layout. */
 export function ResizeBasePlacement(
     cardGrid: CardGridLayoutConfig | null | undefined,
     target: 'global' | 'role',
@@ -424,6 +436,7 @@ export function ResizeBasePlacement(
     placementId: string,
     colSpan: number,
     rowSpan?: number,
+    heightPx?: number | null,
 ): CardGridLayoutConfig {
     const ensured = EnsureCardGridGlobalLayout(cardGrid);
     const maxCols = resolveLayerColumns(ensured, target, roleId);
@@ -432,11 +445,26 @@ export function ResizeBasePlacement(
         ? Math.max(1, Math.floor(rowSpan))
         : undefined;
     return mutateBaseLayerPlacements(ensured, target, roleId, placements =>
-        placements.map(p =>
-            p.placementId === placementId
-                ? { ...p, colSpan: clampedCol, ...(clampedRow !== undefined ? { rowSpan: clampedRow } : {}) }
-                : p,
-        ),
+        placements.map(p => {
+            if (p.placementId !== placementId) return p;
+            const next: CardGridPlacement = {
+                ...p,
+                colSpan: clampedCol,
+                ...(clampedRow !== undefined ? { rowSpan: clampedRow } : {}),
+            };
+            if (heightPx === null) {
+                delete next.heightPx;
+                next.rowSpan = DEFAULT_CARD_GRID_ROW_SPAN;
+            } else if (heightPx !== undefined) {
+                const normalized = NormalizeCardGridHeightPx(heightPx);
+                if (normalized === null) {
+                    delete next.heightPx;
+                } else {
+                    next.heightPx = normalized;
+                }
+            }
+            return next;
+        }),
     );
 }
 
@@ -498,6 +526,7 @@ export function AddWidgetToBaseLayout(
             rowSpan,
             order: maxOrder + 1,
             locked: false,
+            ...(widget.SelfHeaded === true ? { selfHeaded: true } : {}),
             surface,
         };
         return [...placements, createdPlacement];

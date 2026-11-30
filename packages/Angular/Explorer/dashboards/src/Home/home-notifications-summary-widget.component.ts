@@ -129,6 +129,7 @@ export class HomeNotificationsSummaryWidgetComponent extends BaseDashboardPart {
             DefaultSizeClass: 'wide',
             DefaultColSpan: 12, // Full-width summary strip at the bottom of Core Home
             DefaultRowSpan: 1, // Compact single-row height
+            SelfHeaded: true,
             Properties: [
                 {
                     name: 'maxItems',

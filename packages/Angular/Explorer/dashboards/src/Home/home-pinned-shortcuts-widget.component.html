@@ -1,22 +1,130 @@
-<div class="ps-widget">
-  <mj-accordion-panel class="ps-accordion" [Bare]="true" [TitleIconMuted]="true" [HeadingLevel]="2" [FlushBody]="true"
-      [Expanded]="PinnedExpanded" (ExpandedChange)="OnPinnedExpandedChange($event)">
-    <ng-template mjAccordionTitle>
-      <span class="ps-title"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i> Pinned</span>
-    </ng-template>
-    <ng-template mjAccordionActions>
-      <div class="ps-actions">
-        <button type="button" mjButton Variant="primary" Size="sm" (click)="RequestAddPin()">
-          <i class="fa-solid fa-plus" aria-hidden="true"></i>
-          <span class="ps-action-label">Add Pin</span>
-        </button>
-        <button type="button" mjButton Variant="secondary" Size="sm" (click)="RequestOpenDashboards()">
-          <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-          <span class="ps-action-label">Dashboards</span>
-        </button>
+<div class="ps-widget" [attr.data-layout-mode]="LayoutMode">
+  <div class="ps-surface"
+       [class.ps-surface--auto]="LayoutMode === 'auto'"
+       [class.ps-surface--cards]="LayoutMode === 'cards'"
+       [class.ps-surface--compact]="LayoutMode === 'compact'">
+    <div class="ps-header">
+      <div class="ps-header-left">
+        @if (AllowCollapse) {
+          <button
+            type="button"
+            class="ps-collapse-btn"
+            [attr.aria-expanded]="PinnedExpanded"
+            [attr.aria-label]="PinnedExpanded ? 'Collapse Pinned' : 'Expand Pinned'"
+            [title]="PinnedExpanded ? 'Collapse' : 'Expand'"
+            (click)="TogglePinnedExpanded()">
+            <i [class]="PinnedExpanded ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
+          </button>
+        }
+        <h2 class="ps-title">
+          <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+          <span>Pinned</span>
+        </h2>
       </div>
-    </ng-template>
-    <ng-template mjAccordionBody>
+
+      <div class="ps-header-actions">
+        <div class="ps-menu-anchor">
+          <button
+            type="button"
+            class="ps-gear-btn"
+            [class.ps-gear-btn--open]="GearMenuOpen"
+            aria-haspopup="menu"
+            [attr.aria-expanded]="GearMenuOpen"
+            aria-label="Pinned widget options"
+            title="Pinned options"
+            (click)="ToggleGearMenu($event)">
+            <i class="fa-solid fa-gear" aria-hidden="true"></i>
+          </button>
+
+          @if (GearMenuOpen) {
+            <div class="ps-gear-menu"
+                 [class.ps-gear-menu--fixed]="GearMenuFixedStyle !== null"
+                 [style.top]="GearMenuFixedStyle?.top ?? null"
+                 [style.right]="GearMenuFixedStyle?.right ?? null"
+                 role="menu"
+                 aria-label="Pinned widget options"
+                 (click)="$event.stopPropagation()">
+              <button
+                type="button"
+                class="ps-menu-item"
+                role="menuitem"
+                (click)="OnMenuAddPin()">
+                <i class="fa-solid fa-plus ps-menu-icon" aria-hidden="true"></i>
+                <span class="ps-menu-label">Add Pin</span>
+              </button>
+              <button
+                type="button"
+                class="ps-menu-item"
+                role="menuitem"
+                (click)="OnMenuOpenDashboards()">
+                <i class="fa-solid fa-gauge-high ps-menu-icon" aria-hidden="true"></i>
+                <span class="ps-menu-label">Open Dashboards</span>
+              </button>
+
+              <div class="ps-menu-divider" role="separator"></div>
+              <div class="ps-menu-section-label">Layout</div>
+
+              <button
+                type="button"
+                class="ps-menu-item"
+                [class.ps-menu-item--active]="LayoutMode === 'auto'"
+                role="menuitemradio"
+                [attr.aria-checked]="LayoutMode === 'auto'"
+                (click)="SetLayoutMode('auto')">
+                <i class="fa-solid fa-wand-magic-sparkles ps-menu-icon" aria-hidden="true"></i>
+                <span class="ps-menu-label">Auto (Adapts to Size)</span>
+                @if (LayoutMode === 'auto') {
+                  <i class="fa-solid fa-check ps-menu-check" aria-hidden="true"></i>
+                }
+              </button>
+              <button
+                type="button"
+                class="ps-menu-item"
+                [class.ps-menu-item--active]="LayoutMode === 'cards'"
+                role="menuitemradio"
+                [attr.aria-checked]="LayoutMode === 'cards'"
+                (click)="SetLayoutMode('cards')">
+                <i class="fa-solid fa-grip ps-menu-icon" aria-hidden="true"></i>
+                <span class="ps-menu-label">Cards</span>
+                @if (LayoutMode === 'cards') {
+                  <i class="fa-solid fa-check ps-menu-check" aria-hidden="true"></i>
+                }
+              </button>
+              <button
+                type="button"
+                class="ps-menu-item"
+                [class.ps-menu-item--active]="LayoutMode === 'compact'"
+                role="menuitemradio"
+                [attr.aria-checked]="LayoutMode === 'compact'"
+                (click)="SetLayoutMode('compact')">
+                <i class="fa-solid fa-list ps-menu-icon" aria-hidden="true"></i>
+                <span class="ps-menu-label">Compact List</span>
+                @if (LayoutMode === 'compact') {
+                  <i class="fa-solid fa-check ps-menu-check" aria-hidden="true"></i>
+                }
+              </button>
+
+              <div class="ps-menu-divider" role="separator"></div>
+
+              <button
+                type="button"
+                class="ps-menu-item"
+                role="menuitemcheckbox"
+                [attr.aria-checked]="AllowCollapse"
+                (click)="ToggleAllowCollapse()">
+                <i class="fa-solid fa-chevron-up ps-menu-icon" aria-hidden="true"></i>
+                <span class="ps-menu-label">Allow Collapse</span>
+                <span class="ps-menu-toggle" [class.ps-menu-toggle--on]="AllowCollapse" aria-hidden="true">
+                  <span class="ps-menu-toggle-thumb"></span>
+                </span>
+              </button>
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+
+    @if (IsBodyExpanded) {
       <div class="ps-body">
         @if (Shortcuts.length > 0) {
           <div class="ps-grid">
@@ -93,6 +201,6 @@
           </mj-card>
         }
       </div>
-    </ng-template>
-  </mj-accordion-panel>
+    }
+  </div>
 </div>

@@ -387,7 +387,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         const handle = fixture.nativeElement.querySelector('.card-grid-resize-handle') as HTMLElement;
         handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
         fixture.detectChanges();
-        expect(resizedEvents).toEqual([{ placementId: 'p-1', colSpan: 8, rowSpan: 1 }]);
+        expect(resizedEvents).toEqual([{ placementId: 'p-1', colSpan: 11, rowSpan: 1 }]);
 
         let addRequested = false;
         let doneRequested = false;
@@ -457,52 +457,65 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         const resizedEvents: CardGridPlacementResizedEvent[] = [];
         viewer.CardGridPlacementResized.subscribe(e => resizedEvents.push(e));
 
-        // 1. Bottom-right 2D corner handle resizes BOTH colSpan (6->8) and rowSpan (1->2) simultaneously
+        // 1. Bottom-right 2D corner handle resizes BOTH colSpan (6->9) and fluid heightPx (48px steps -> 384px) simultaneously
         const cornerHandle = firstCard.querySelector('.card-grid-resize-handle-corner') as HTMLElement;
         expect(cornerHandle).not.toBeNull();
-        expect(cornerHandle.getAttribute('aria-valuetext')).toBe('1/2 × 1 row');
+        expect(cornerHandle.getAttribute('aria-valuetext')).toBe('1/2 · Auto');
+        expect(firstCard.style.gridRow).toBe('auto');
 
-        cornerHandle.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 7, clientX: 600, clientY: 140, button: 0 }));
+        cornerHandle.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 7, clientX: 600, clientY: 144, button: 0 }));
         fixture.detectChanges();
-        cornerHandle.dispatchEvent(createPointerEvent('pointermove', { pointerId: 7, clientX: 800, clientY: 300, button: 0 }));
+        cornerHandle.dispatchEvent(createPointerEvent('pointermove', { pointerId: 7, clientX: 900, clientY: 384, button: 0 }));
         fixture.detectChanges();
 
-        // Live resize ghost shows BOTH dimensions
+        // Live resize ghost shows human-readable width + px dimensions
         const ghostBadge = firstCard.querySelector('.card-grid-resize-ghost-badge') as HTMLElement;
         expect(ghostBadge).not.toBeNull();
-        expect(ghostBadge.textContent?.trim()).toBe('2/3 × 2 rows');
-        expect(firstCard.getAttribute('data-col-span')).toBe('8');
-        expect(firstCard.getAttribute('data-row-span')).toBe('2');
+        expect(ghostBadge.textContent?.trim()).toBe('3/4 · 384px');
+        expect(firstCard.getAttribute('data-col-span')).toBe('9');
+        expect(firstCard.getAttribute('data-height-px')).toBe('384');
+        expect(firstCard.classList.contains('card-grid-item--explicit-height')).toBe(true);
 
         // Commit on pointerup
-        cornerHandle.dispatchEvent(createPointerEvent('pointerup', { pointerId: 7, clientX: 800, clientY: 300, button: 0 }));
+        cornerHandle.dispatchEvent(createPointerEvent('pointerup', { pointerId: 7, clientX: 900, clientY: 384, button: 0 }));
         await settle();
         fixture.detectChanges();
 
-        expect(resizedEvents).toEqual([{ placementId: 'card-a', colSpan: 8, rowSpan: 2 }]);
+        expect(resizedEvents).toEqual([{ placementId: 'card-a', colSpan: 9, rowSpan: 6, heightPx: 384 }]);
         const persistedRaw = userStore.GetSetting('Dashboard_CardGrid_Overrides/dash-2d-resize');
         expect(persistedRaw).toBeDefined();
         const persisted = JSON.parse(persistedRaw!);
-        expect(persisted.placements['card-a']).toMatchObject({ colSpan: 8, rowSpan: 2 });
+        expect(persisted.placements['card-a']).toMatchObject({ colSpan: 9, rowSpan: 6, heightPx: 384 });
 
-        // 2. Keyboard ArrowDown / ArrowUp steps rowSpan (2 -> 3) on bottom height handle
+        // 2. Keyboard ArrowDown steps height by +48px (384 -> 432) on bottom height handle
         const refreshedFirstCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="card-a"]') as HTMLElement;
         const bottomHandle = refreshedFirstCard.querySelector('.card-grid-resize-handle-bottom') as HTMLElement;
-        expect(bottomHandle.getAttribute('aria-valuenow')).toBe('2');
-        expect(bottomHandle.getAttribute('aria-valuetext')).toBe('2/3 × 2 rows');
+        expect(bottomHandle.getAttribute('aria-valuenow')).toBe('384');
+        expect(bottomHandle.getAttribute('aria-valuetext')).toBe('3/4 · 384px');
 
         bottomHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
         await settle();
         fixture.detectChanges();
-        expect(resizedEvents[resizedEvents.length - 1]).toEqual({ placementId: 'card-a', colSpan: 8, rowSpan: 3 });
+        expect(resizedEvents[resizedEvents.length - 1]).toEqual({ placementId: 'card-a', colSpan: 9, rowSpan: 7, heightPx: 432 });
+
+        // 2b. Double-clicking bottom handle resets height cleanly back to Auto (heightPx: null)
+        const cardBeforeReset = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="card-a"]') as HTMLElement;
+        const bottomBeforeReset = cardBeforeReset.querySelector('.card-grid-resize-handle-bottom') as HTMLElement;
+        bottomBeforeReset.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        await settle();
+        fixture.detectChanges();
+        expect(resizedEvents[resizedEvents.length - 1]).toEqual({ placementId: 'card-a', colSpan: 9, rowSpan: 1, heightPx: null });
+        const cardAfterReset = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="card-a"]') as HTMLElement;
+        expect(cardAfterReset.getAttribute('data-height-px')).toBeNull();
+        expect(cardAfterReset.classList.contains('card-grid-item--explicit-height')).toBe(false);
 
         // 3. Escape cancels an in-flight pointer resize without emitting
         const cardAfter = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="card-a"]') as HTMLElement;
-        mockElementRect(cardAfter, { left: 0, top: 0, width: 800, height: 452 });
+        mockElementRect(cardAfter, { left: 0, top: 0, width: 900, height: 384 });
         const bottomAfter = cardAfter.querySelector('.card-grid-resize-handle-bottom') as HTMLElement;
         const countBeforeCancel = resizedEvents.length;
-        bottomAfter.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 9, clientX: 400, clientY: 452, button: 0 }));
-        bottomAfter.dispatchEvent(createPointerEvent('pointermove', { pointerId: 9, clientX: 400, clientY: 140, button: 0 }));
+        bottomAfter.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 9, clientX: 400, clientY: 384, button: 0 }));
+        bottomAfter.dispatchEvent(createPointerEvent('pointermove', { pointerId: 9, clientX: 400, clientY: 480, button: 0 }));
         fixture.detectChanges();
         expect(viewer.ResizingPlacementId).toBe('card-a');
 
@@ -593,7 +606,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         const ghost = fixture.nativeElement.querySelector('.card-grid-drag-ghost[data-drag-ghost]') as HTMLElement;
         expect(ghost).not.toBeNull();
         expect(ghost.textContent).toContain('Beta');
-        expect(ghost.textContent).toContain('1/2 × 2 rows');
+        expect(ghost.textContent).toContain('1/2 · Auto');
         expect(ghost.style.transform).toContain('translate3d(100px, 60px, 0)');
 
         // ZERO duplicate phantom .card-grid-landing-zone siblings during card-to-card reorder
@@ -602,7 +615,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         const blueprint = card2.querySelector('.card-grid-drop-blueprint[data-drop-blueprint]') as HTMLElement;
         expect(blueprint).not.toBeNull();
         expect(blueprint.textContent).toContain('Drop here');
-        expect(blueprint.textContent).toContain('1/2 × 2 rows');
+        expect(blueprint.textContent).toContain('1/2 · Auto');
         // Live CSS `order` moved Beta to visual slot 0, Alpha to slot 1, Gamma to slot 2
         expect(viewer.PreviewOrderedIds).toEqual(['c2', 'c1', 'c3']);
         expect(card2.style.order).toBe('0');
@@ -832,7 +845,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         lockedResizeHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
         fixture.detectChanges();
 
-        expect(adminResizeEvents).toEqual([{ placementId: 'r-locked', colSpan: 6, rowSpan: 1 }]);
+        expect(adminResizeEvents).toEqual([{ placementId: 'r-locked', colSpan: 5, rowSpan: 1 }]);
         expect(userStore.SetSetting).not.toHaveBeenCalled();
     });
 
@@ -1177,5 +1190,171 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 31, clientX: 100, clientY: 70, button: 0 }));
         fixture.detectChanges();
         expect(reordered).toEqual([{ placementId: 's2', targetIndex: 0, orderedIds: ['s2', 's1'] }]);
+    });
+
+    it('suppresses outer card-grid-item__header for selfHeaded cards in View mode while preserving it for standard cards, and hides floating bar on mobile when HideFloatingBarOnMobile is true', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const dashboard = createDashboardEntity(
+            'dash-self-headed',
+            'Self Headed Board',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 'self-card', title: 'Pinned', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 1, frameless: false, selfHeaded: true },
+                            { placementId: 'std-card', title: 'Standard KPI', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 8, rowSpan: 1, order: 2, frameless: false },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: false,
+                HideFloatingBarOnMobile: true,
+                Dashboard: dashboard,
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const selfCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="self-card"]') as HTMLElement;
+        const stdCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="std-card"]') as HTMLElement;
+        expect(selfCard.getAttribute('data-self-headed')).toBe('true');
+        expect(selfCard.querySelector('.card-grid-item__header')).toBeNull();
+        expect(stdCard.querySelector('.card-grid-item__header')).not.toBeNull();
+
+        // Desktop Customize mode shows floating bar; mobile Customize mode hides it when HideFloatingBarOnMobile is true
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+            fixture.componentRef.setInput('IsEditing', true);
+            fixture.detectChanges();
+            const barDesktop = fixture.nativeElement.querySelector('.card-grid-floating-bar') as HTMLElement | null;
+            expect(barDesktop).not.toBeNull();
+            expect(barDesktop?.classList.contains('card-grid-floating-bar--hide-mobile')).toBe(true);
+
+            Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+            fixture.detectChanges();
+            expect(fixture.nativeElement.querySelector('.card-grid-floating-bar')).toBeNull();
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
+
+    it('previews live row rebalancing when dropping beside a full-width or 8-col card and persists colSpanOverrides on drop (reverting cleanly on Escape)', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-rebalance' } });
+        const userStore = createMemoryUserStore();
+        const dashboard = createDashboardEntity(
+            'dash-rebalance',
+            'Rebalance Board',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 'apps', title: 'My applications', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 8, rowSpan: 1, order: 1 },
+                            { placementId: 'turnout', title: 'Turnout Summary', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2 },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: true,
+                Provider: provider,
+                UserSettingsStore: userStore,
+                Dashboard: dashboard,
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const viewer = fixture.componentInstance;
+        const container = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
+        const appsCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="apps"]') as HTMLElement;
+        const turnoutCard = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="turnout"]') as HTMLElement;
+        mockElementRect(container, { left: 0, top: 0, width: 1200, height: 800 });
+        mockElementRect(appsCard, { left: 0, top: 0, width: 780, height: 550 });
+        mockElementRect(turnoutCard, { left: 0, top: 566, width: 580, height: 180 });
+
+        const reorderedEvents: CardGridPlacementReorderedEvent[] = [];
+        viewer.CardGridPlacementReordered.subscribe(e => reorderedEvents.push(e));
+
+        // Drag 6-col Turnout Summary into the empty right half near the top of tall 8-col My applications -> live auto-fit to 4 cols!
+        turnoutCard.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 41, clientX: 200, clientY: 600, button: 0, buttons: 1 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 41, clientX: 980, clientY: 60, button: 0, buttons: 1 }));
+        fixture.detectChanges();
+
+        expect(viewer.PreviewColSpanOverrides).toEqual({ turnout: 4 });
+        expect(turnoutCard.getAttribute('data-col-span')).toBe('4');
+
+        // Pressing Escape reverts live preview cleanly with zero emissions
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+        expect(viewer.PreviewColSpanOverrides).toBeNull();
+        expect(turnoutCard.getAttribute('data-col-span')).toBe('6');
+        expect(reorderedEvents).toHaveLength(0);
+
+        // Now drop into the empty right half -> commits colSpanOverrides: { turnout: 4 } and persists via UserInfoEngine!
+        turnoutCard.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 42, clientX: 200, clientY: 600, button: 0, buttons: 1 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 42, clientX: 980, clientY: 60, button: 0, buttons: 1 }));
+        fixture.detectChanges();
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 42, clientX: 980, clientY: 60, button: 0, buttons: 0 }));
+        await settle();
+        fixture.detectChanges();
+
+        expect(reorderedEvents).toEqual([{
+            placementId: 'turnout',
+            targetIndex: 1,
+            orderedIds: ['apps', 'turnout'],
+            colSpanOverrides: { turnout: 4 },
+        }]);
+        const persisted = JSON.parse(userStore.GetSetting('Dashboard_CardGrid_Overrides/dash-rebalance')!);
+        expect(persisted.placements['turnout'].colSpan).toBe(4);
     });
 });

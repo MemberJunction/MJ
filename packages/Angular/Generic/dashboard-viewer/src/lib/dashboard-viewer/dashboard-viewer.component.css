@@ -164,7 +164,7 @@
     flex: 0 0 auto;
     display: grid;
     grid-auto-flow: row;
-    grid-auto-rows: var(--mj-card-grid-auto-rows, minmax(140px, auto));
+    grid-auto-rows: var(--mj-card-grid-auto-rows, minmax(48px, auto));
     align-content: start;
     padding: var(--mj-card-grid-padding, var(--mj-space-4));
     min-height: 0;
@@ -185,6 +185,7 @@
 .card-grid-container--mobile .card-grid-item {
     grid-column: 1 / -1 !important;
     grid-row: auto !important;
+    height: auto !important;
     min-width: 0;
     max-width: 100%;
 }
@@ -242,6 +243,17 @@
 
 .card-grid-item:not(.card-grid-item--frameless):not(.card-grid-item--customizing) > .card-grid-item__body {
     padding: var(--mj-space-4);
+}
+
+/* Explicit-height cards scroll cleanly inside their body so content never clips mid-line */
+.card-grid-item--explicit-height {
+    box-sizing: border-box;
+}
+
+.card-grid-item--explicit-height > .card-grid-item__body {
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1;
 }
 
 .card-grid-item--locked {
@@ -984,6 +996,10 @@
         overflow-x: hidden;
     }
 
+    .card-grid-canvas--customizing {
+        padding-bottom: var(--mj-space-6);
+    }
+
     .card-grid-container {
         grid-template-columns: minmax(0, 1fr) !important;
         padding: var(--mj-space-3);
@@ -994,6 +1010,7 @@
     .card-grid-landing-zone {
         grid-column: 1 / -1 !important;
         grid-row: auto !important;
+        height: auto !important;
         min-width: 0;
         max-width: 100%;
     }
@@ -1011,7 +1028,15 @@
     }
 
     .card-grid-floating-bar {
-        max-width: calc(100vw - 24px);
+        left: var(--mj-space-3);
+        right: auto;
+        bottom: var(--mj-space-4);
+        transform: none;
+        max-width: calc(100vw - 88px);
+    }
+
+    .card-grid-floating-bar--hide-mobile {
+        display: none;
     }
 }
 

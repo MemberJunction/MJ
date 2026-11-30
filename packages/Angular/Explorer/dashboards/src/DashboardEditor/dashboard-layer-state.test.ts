@@ -304,5 +304,25 @@ describe('dashboard-layer-state', () => {
             expect(personalItems.find(i => i.PlacementId === 'p-activity')?.Hidden).toBe(true);
             expect(personalItems.find(i => i.PlacementId === 'p-mandatory')?.Locked).toBe(true);
         });
+
+        it('ResizeBasePlacement persists explicit 48px heightPx and resets to Auto on null, and ComputeOverrideBreakdown tracks height overrides', () => {
+            const resized = ResizeBasePlacement(sampleCardGrid(), 'global', null, 'p-kpi', 9, 6, 480);
+            const kpi = resized.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
+            expect(kpi?.colSpan).toBe(9);
+            expect(kpi?.heightPx).toBe(480);
+
+            const resetAuto = ResizeBasePlacement(resized, 'global', null, 'p-kpi', 9, 1, null);
+            const kpiReset = resetAuto.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
+            expect(kpiReset?.heightPx).toBeUndefined();
+            expect(kpiReset?.rowSpan).toBe(1);
+
+            const breakdown = ComputeOverrideBreakdown(sampleCardGrid(), {
+                placements: {
+                    'p-kpi': { placementId: 'p-kpi', heightPx: 384 },
+                },
+            });
+            expect(breakdown.ResizedCount).toBe(1);
+            expect(breakdown.HasCustomizations).toBe(true);
+        });
     });
 });

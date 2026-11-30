@@ -132,6 +132,7 @@
           <div class="card-grid-item"
                [class.card-grid-item--locked]="placement.locked"
                [class.card-grid-item--frameless]="placement.frameless && !IsEditing"
+               [class.card-grid-item--explicit-height]="EffectiveCardHeightPx(placement) !== null"
                [class.card-grid-item--customizing]="IsEditing && CanMutateCardGridPlacement(placement)"
                [class.card-grid-item--dragging]="DraggingPlacementId === placement.placementId"
                [class.card-grid-item--resizing]="ResizingPlacementId === placement.placementId"
@@ -139,11 +140,14 @@
                [attr.data-layer-origin]="placement.layerOrigin"
                [attr.data-col-span]="EffectiveCardColSpan(placement)"
                [attr.data-row-span]="EffectiveCardRowSpan(placement)"
+               [attr.data-height-px]="EffectiveCardHeightPx(placement)"
+               [attr.data-self-headed]="placement.selfHeaded ? 'true' : null"
                [attr.data-start-new-row]="EffectiveCardStartNewRow(placement) ? 'true' : null"
                [style.order]="GetPreviewOrderIndex(placement.placementId, idx)"
                [style.--mj-drag-row-span]="EffectiveCardRowSpan(placement)"
                [style.grid-column]="EffectiveCardGridColumn(placement)"
-               [style.grid-row]="'span ' + EffectiveCardRowSpan(placement)"
+               [style.grid-row]="EffectiveCardGridRow(placement)"
+               [style.height.px]="EffectiveCardHeightPx(placement)"
                (pointerdown)="OnCardDragPointerDown($event, placement)"
                (pointermove)="OnCardDragPointerMove($event)"
                (pointerup)="OnCardDragPointerUp($event)"
@@ -164,7 +168,7 @@
                 </span>
                 @if (!IsMobileCardGrid) {
                   <span class="card-grid-width-badge">
-                    {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement)) }}
+                    {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement), EffectiveCardHeightPx(placement)) }}
                   </span>
                 }
                 <span class="card-grid-origin-pill"
@@ -225,7 +229,7 @@
                 }
               </div>
             </div>
-          } @else if (!placement.frameless && config?.settings?.showHeaders !== false) {
+          } @else if (!placement.frameless && !placement.selfHeaded && config?.settings?.showHeaders !== false) {
             <div class="card-grid-item__header">
               <div class="card-grid-item__title">
                 @if (placement.icon) {
@@ -255,7 +259,7 @@
                 <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
                 <span>Drop here</span>
                 <span class="card-grid-drop-blueprint__size">
-                  {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement)) }}
+                  {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement), EffectiveCardHeightPx(placement)) }}
                 </span>
               </div>
             </div>
@@ -263,7 +267,7 @@
 
           <!-- Direct 2D drag-to-resize handles (desktop only; hidden on mobile/touch so scroll is never hijacked) -->
           @if (IsEditing && !IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
-            @if (ResizingPlacementId === placement.placementId && (ResizingPreviewColSpan !== null || ResizingPreviewRowSpan !== null)) {
+            @if (ResizingPlacementId === placement.placementId && (ResizingPreviewColSpan !== null || ResizingPreviewHeightPx !== null)) {
               <div class="card-grid-resize-ghost" aria-live="polite">
                 <span class="card-grid-resize-ghost-badge">
                   {{ FormatResizeGhostText(placement) }}
@@ -275,11 +279,11 @@
                  tabindex="0"
                  data-resize-handle="right"
                  [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width'"
-                 [attr.aria-valuemin]="4"
+                 [attr.aria-valuemin]="CardGridMinColSpan"
                  [attr.aria-valuemax]="ResolvedCardGrid.Columns"
                  [attr.aria-valuenow]="EffectiveCardColSpan(placement)"
                  [attr.aria-valuetext]="GetResizeAriaValueText(placement)"
-                 title="Drag to resize width (or use arrow keys)"
+                 title="Drag to resize width (or use Left/Right arrows)"
                  (pointerdown)="OnCardResizePointerDown($event, placement, 'width')"
                  (pointermove)="OnCardResizePointerMove($event)"
                  (pointerup)="OnCardResizePointerUp($event)"
@@ -292,15 +296,16 @@
                  tabindex="0"
                  data-resize-handle="bottom"
                  [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' height'"
-                 [attr.aria-valuemin]="1"
-                 [attr.aria-valuemax]="3"
-                 [attr.aria-valuenow]="EffectiveCardRowSpan(placement)"
+                 [attr.aria-valuemin]="CardGridMinHeightPx"
+                 [attr.aria-valuemax]="CardGridMaxHeightPx"
+                 [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
                  [attr.aria-valuetext]="GetResizeAriaValueText(placement)"
-                 title="Drag to resize height (or use Up/Down arrows)"
+                 title="Drag to resize height · Double-click to reset to Auto"
                  (pointerdown)="OnCardResizePointerDown($event, placement, 'height')"
                  (pointermove)="OnCardResizePointerMove($event)"
                  (pointerup)="OnCardResizePointerUp($event)"
                  (pointercancel)="OnCardResizePointerCancel($event)"
+                 (dblclick)="OnCardResizeHeightReset($event, placement)"
                  (keydown)="OnCardResizeKeydown($event, placement)">
               <span class="card-grid-resize-pill-horizontal"></span>
             </div>
@@ -309,15 +314,16 @@
                  tabindex="0"
                  data-resize-handle="corner"
                  [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width and height'"
-                 [attr.aria-valuemin]="1"
-                 [attr.aria-valuemax]="3"
-                 [attr.aria-valuenow]="EffectiveCardRowSpan(placement)"
+                 [attr.aria-valuemin]="CardGridMinHeightPx"
+                 [attr.aria-valuemax]="CardGridMaxHeightPx"
+                 [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
                  [attr.aria-valuetext]="GetResizeAriaValueText(placement)"
-                 title="Drag corner to resize width and height (or use arrow keys)"
+                 title="Drag corner to resize width & height · Double-click to reset height to Auto"
                  (pointerdown)="OnCardResizePointerDown($event, placement, 'both')"
                  (pointermove)="OnCardResizePointerMove($event)"
                  (pointerup)="OnCardResizePointerUp($event)"
                  (pointercancel)="OnCardResizePointerCancel($event)"
+                 (dblclick)="OnCardResizeHeightReset($event, placement)"
                  (keydown)="OnCardResizeKeydown($event, placement)">
               <span class="card-grid-resize-corner-grip" aria-hidden="true"></span>
             </div>
@@ -362,8 +368,11 @@
     }
 
     <!-- Minimal floating glass customization bar (+ Add Widget · Reset · Done) -->
-    @if (IsEditing && ShowCardGridFloatingBar) {
-      <div class="card-grid-floating-bar" role="toolbar" aria-label="Dashboard customization controls">
+    @if (ShouldShowCardGridFloatingBar) {
+      <div class="card-grid-floating-bar"
+           [class.card-grid-floating-bar--hide-mobile]="HideFloatingBarOnMobile"
+           role="toolbar"
+           aria-label="Dashboard customization controls">
         <button
           type="button"
           class="floating-bar-btn floating-bar-btn--accent"
