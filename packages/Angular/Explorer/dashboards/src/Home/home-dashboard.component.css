@@ -1417,6 +1417,10 @@
   align-items: center;
 }
 
+.home-card-grid-layer-bar {
+  display: block;
+}
+
 .home-card-grid-viewer-wrap {
   width: 100%;
   min-height: 240px;

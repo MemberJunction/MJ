@@ -285,6 +285,21 @@
           </div>
         </div>
 
+        <!-- Layer Status Strip: shows Base (Org Default vs Role) -> Your customizations + 1-click Reset -->
+        <mj-dashboard-layer-bar
+          class="home-card-grid-layer-bar"
+          [Mode]="IsCardGridCustomizing ? 'edit' : 'view'"
+          [Compact]="true"
+          [CanEditLayers]="false"
+          [BaseScope]="HomeLayerBaseScope"
+          [BaseRoleName]="HomeLayerBaseRoleName"
+          [OverrideBreakdown]="HomeLayerOverrideBreakdown"
+          [EditTarget]="'personal'"
+          [LayerPlacements]="HomeLayerPlacementItems"
+          (ResetPersonalOverridesRequested)="ResetHomeCardGrid()"
+          (RestoreHiddenPlacementRequested)="ToggleCardGridPlacementHidden($event)">
+        </mj-dashboard-layer-bar>
+
         <!-- Tactile Widget Gallery (click or drag any widget straight onto the canvas) -->
         @if (IsCardGridCustomizing && WidgetCatalogOpen) {
           <mj-surface

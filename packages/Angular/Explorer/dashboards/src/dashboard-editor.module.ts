@@ -9,6 +9,7 @@ import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
 
 import { DashboardEditorComponent } from './DashboardEditor/dashboard-editor.component';
+import { DashboardLayerBarComponent } from './DashboardEditor/dashboard-layer-bar.component';
 import { DashboardShareDialogComponent } from './DashboardBrowser/dashboard-share-dialog.component';
 
 /**
@@ -26,11 +27,13 @@ import { DashboardShareDialogComponent } from './DashboardBrowser/dashboard-shar
     FormsModule,
     MJButtonDirective,
     MJStatBadgeComponent,
+    DashboardLayerBarComponent,
     DashboardViewerModule,
     ResourcePermissionsModule
   ],
   exports: [
     DashboardEditorComponent,
+    DashboardLayerBarComponent,
     DashboardShareDialogComponent
   ]
 })
@@ -39,5 +42,7 @@ export class DashboardEditorModule { }
 export type { ShareDialogResult } from './DashboardBrowser/dashboard-share-dialog.component';
 export { DashboardShareDialogComponent } from './DashboardBrowser/dashboard-share-dialog.component';
 export { DashboardEditorComponent } from './DashboardEditor/dashboard-editor.component';
+export { DashboardLayerBarComponent } from './DashboardEditor/dashboard-layer-bar.component';
 export { DashboardViewerFactory } from './DashboardEditor/dashboard-viewer-factory';
 export * from './DashboardEditor/dashboard-editor.types';
+export * from './DashboardEditor/dashboard-layer-state';

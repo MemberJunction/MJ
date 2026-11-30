@@ -1,7 +1,9 @@
 @if (Dashboard; as dashboard) {
-  <header class="dashboard-editor-header" [class.is-editing]="IsEditing">
+  <header class="dashboard-editor-header" [class.is-editing]="IsEditing || IsCustomizingPersonal">
     @if (IsEditing) {
       <mj-stat-badge class="dashboard-editor-badge" Variant="info" Icon="fa-solid fa-pen" Label="Editing"></mj-stat-badge>
+    } @else if (IsCustomizingPersonal) {
+      <mj-stat-badge class="dashboard-editor-badge" Variant="info" Icon="fa-solid fa-sliders" Label="Customizing"></mj-stat-badge>
     }
 
     <div class="dashboard-editor-namewrap">
@@ -31,7 +33,7 @@
 
     <div class="dashboard-editor-actions">
       <ng-content select="[headerTools]"></ng-content>
-      @if (!IsEditing) {
+      @if (!IsEditing && !IsCustomizingPersonal) {
         @if (ShowFavorite) {
           <button type="button" mjButton Variant="icon" Size="sm" class="dashboard-editor-favorite" [class.is-favorite]="IsFavorite"
                   [title]="IsFavorite ? 'Remove from favorites' : 'Add to favorites'"
@@ -45,16 +47,39 @@
             <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open in Dashboards
           </button>
         }
+        @if (IsCardGridMode) {
+          <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-customize" [disabled]="IsSaving" (click)="TogglePersonalCustomizeMode()">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i> Customize
+          </button>
+        }
         @if (CanEdit) {
           <span class="dashboard-editor-divider" aria-hidden="true"></span>
           <button type="button" mjButton Variant="primary" Size="sm" class="dashboard-editor-edit" [disabled]="IsSaving" (click)="EnterEditMode()">
             <i class="fa-solid fa-pen" aria-hidden="true"></i> Edit
           </button>
         }
-      } @else {
-        <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-part" [disabled]="IsSaving" (click)="OpenAddPartDialog()">
-          <i class="fa-solid fa-plus" aria-hidden="true"></i> Add part
+      } @else if (IsCustomizingPersonal && !IsEditing) {
+        <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-widget"
+                [attr.aria-expanded]="WidgetGalleryOpen" [disabled]="IsSaving" (click)="ToggleWidgetGallery()">
+          <i [class]="WidgetGalleryOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+          {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add Widget' }}
         </button>
+        <span class="dashboard-editor-divider" aria-hidden="true"></span>
+        <button type="button" mjButton Variant="primary" Size="sm" class="dashboard-editor-done-customize" [disabled]="IsSaving" (click)="TogglePersonalCustomizeMode()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i> Done
+        </button>
+      } @else {
+        @if (IsCardGridMode) {
+          <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-widget"
+                  [attr.aria-expanded]="WidgetGalleryOpen" [disabled]="IsSaving" (click)="ToggleWidgetGallery()">
+            <i [class]="WidgetGalleryOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+            {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add Widget' }}
+          </button>
+        } @else {
+          <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-part" [disabled]="IsSaving" (click)="OpenAddPartDialog()">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i> Add part
+          </button>
+        }
         <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-properties" [disabled]="IsSaving" (click)="OpenPropertiesDialog()">
           <i class="fa-solid fa-sliders" aria-hidden="true"></i> Properties
         </button>
@@ -67,6 +92,147 @@
       }
     </div>
   </header>
+
+  <!-- Layout Mode Bar (shown in Edit mode for admins/owners to switch between Golden Layout and Card Grid Canvas) -->
+  @if (IsEditing && CanEdit) {
+    <div class="dashboard-editor-mode-bar" role="region" aria-label="Dashboard layout mode">
+      <span class="mode-bar-label">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        Canvas Mode:
+      </span>
+      <div class="mode-bar-segments" role="radiogroup" aria-label="Layout engine mode">
+        <button
+          type="button"
+          role="radio"
+          class="mode-bar-btn"
+          data-layout-mode="golden-layout"
+          [class.is-active]="!IsCardGridMode"
+          [attr.aria-checked]="!IsCardGridMode"
+          [disabled]="IsSaving"
+          (click)="SwitchLayoutMode('golden-layout')">
+          <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+          Golden Layout
+        </button>
+        <button
+          type="button"
+          role="radio"
+          class="mode-bar-btn"
+          data-layout-mode="card-grid"
+          [class.is-active]="IsCardGridMode"
+          [attr.aria-checked]="IsCardGridMode"
+          [disabled]="IsSaving"
+          (click)="SwitchLayoutMode('card-grid')">
+          <i class="fa-solid fa-grip" aria-hidden="true"></i>
+          Card Grid Canvas
+        </button>
+      </div>
+      @if (!IsCardGridMode) {
+        <span class="mode-bar-hint">Switch to Card Grid Canvas for drag-and-drop widgets, role layouts, and personal user layers.</span>
+      }
+    </div>
+  }
+
+  <!-- Unmistakable Override Layer Bar (Card Grid Mode) -->
+  @if (IsCardGridMode) {
+    <mj-dashboard-layer-bar
+      [Mode]="IsCardGridInteractiveEdit ? 'edit' : 'view'"
+      [CanEditLayers]="CanEdit && IsEditing"
+      [BaseScope]="BaseScope"
+      [BaseRoleName]="BaseRoleName"
+      [OverrideBreakdown]="OverrideBreakdown"
+      [EditTarget]="IsEditing && CanEdit ? EditTarget : 'personal'"
+      [AvailableRoles]="AvailableRoles"
+      [SelectedRoleId]="SelectedRoleId"
+      [SelectedRoleName]="SelectedRoleName"
+      [SelectedRolePriority]="SelectedRolePriority"
+      [SelectedRoleHasLayout]="SelectedRoleHasLayout"
+      [RolesLoading]="RolesLoading"
+      [LayerPlacements]="LayerPlacements"
+      [IsSaving]="IsSaving"
+      (EditTargetChange)="OnEditTargetChange($event)"
+      (RoleSelected)="OnRoleSelected($event)"
+      (CreateRoleLayoutRequested)="OnCreateRoleLayout($event)"
+      (DeleteRoleLayoutRequested)="OnDeleteRoleLayout($event)"
+      (RolePriorityChanged)="OnRolePriorityChanged($event)"
+      (ResetPersonalOverridesRequested)="ResetPersonalOverrides()"
+      (TogglePlacementLockRequested)="OnTogglePlacementLock($event)"
+      (RestoreHiddenPlacementRequested)="RestoreHiddenPlacement($event)">
+    </mj-dashboard-layer-bar>
+  }
+
+  <!-- Inline Widget Gallery (Card Grid Mode) -->
+  @if (IsCardGridInteractiveEdit && WidgetGalleryOpen) {
+    <section class="dashboard-editor-gallery" role="region" aria-label="Widget Gallery">
+      <div class="gallery-header">
+        <div class="gallery-title-group">
+          <h3 class="gallery-title">
+            <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+            Widget Gallery
+          </h3>
+          <span class="gallery-count">{{ FilteredGalleryWidgets.length }} available</span>
+          <span class="gallery-hint">Click Add or drag a widget onto the canvas</span>
+        </div>
+        <div class="gallery-search">
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+          <input
+            type="search"
+            class="gallery-search-input"
+            placeholder="Search widgets..."
+            aria-label="Search widgets"
+            [value]="WidgetGallerySearch"
+            (input)="OnWidgetGallerySearchChange(ReadInputValue($event))" />
+        </div>
+      </div>
+
+      <div class="gallery-tabs" role="tablist" aria-label="Widget kind filter">
+        <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'all'"
+                [attr.aria-selected]="WidgetGalleryFilter === 'all'" (click)="SetWidgetGalleryFilter('all')">All</button>
+        <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'compiled-angular'"
+                [attr.aria-selected]="WidgetGalleryFilter === 'compiled-angular'" (click)="SetWidgetGalleryFilter('compiled-angular')">Compiled Widgets</button>
+        <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'runtime-spec'"
+                [attr.aria-selected]="WidgetGalleryFilter === 'runtime-spec'" (click)="SetWidgetGalleryFilter('runtime-spec')">Runtime Specs</button>
+      </div>
+
+      @if (WidgetGalleryLoading) {
+        <div class="gallery-empty">
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          Discovering widgets...
+        </div>
+      } @else if (FilteredGalleryWidgets.length === 0) {
+        <div class="gallery-empty">No matching widgets found for this dashboard surface.</div>
+      } @else {
+        <div class="gallery-grid">
+          @for (widget of FilteredGalleryWidgets; track widget.WidgetId) {
+            <div
+              class="gallery-card"
+              draggable="true"
+              [attr.data-widget-id]="widget.WidgetId"
+              (dragstart)="OnGalleryWidgetDragStart($event, widget)">
+              <div class="gallery-card-icon">
+                <i [class]="widget.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+              </div>
+              <div class="gallery-card-body">
+                <div class="gallery-card-title">{{ widget.Title }}</div>
+                @if (widget.Description) {
+                  <div class="gallery-card-desc">{{ widget.Description }}</div>
+                }
+              </div>
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                class="gallery-add-btn"
+                [attr.aria-label]="'Add ' + widget.Title"
+                (click)="AddWidgetFromGallery(widget)">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i> Add
+              </button>
+            </div>
+          }
+        </div>
+      }
+    </section>
+  }
 }
 
 <div class="dashboard-editor-main" [class.is-card]="BodyStyle === 'card'">
@@ -76,7 +242,7 @@
 </div>
 
 <!-- The part dialog belongs to one edit session -->
-@if (Dashboard && IsEditing && PartDialogMode) {
+@if (Dashboard && IsEditing && !IsCardGridMode && PartDialogMode) {
   <mj-dashboard-part-dialog [Visible]="true" [Mode]="PartDialogMode" [PartTypes]="PartTypes"
       [Panel]="EditPartPanel" [Provider]="Provider" [DashboardProperties]="DashboardProperties"
       (Saved)="OnPartDialogSaved($event)" (Cancelled)="ClosePartDialog()"></mj-dashboard-part-dialog>

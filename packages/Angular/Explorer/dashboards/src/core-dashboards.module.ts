@@ -331,8 +331,10 @@ export {
 export type { ShareDialogResult } from './DashboardBrowser/dashboard-share-dialog.component';
 export { DashboardShareDialogComponent } from './DashboardBrowser/dashboard-share-dialog.component';
 export { DashboardEditorComponent } from './DashboardEditor/dashboard-editor.component';
+export { DashboardLayerBarComponent } from './DashboardEditor/dashboard-layer-bar.component';
 export { DashboardViewerFactory } from './DashboardEditor/dashboard-viewer-factory';
 export * from './DashboardEditor/dashboard-editor.types';
+export * from './DashboardEditor/dashboard-layer-state';
 
 // Re-export HomeApplication so it's reachable from this subpath for lazy loading.
 // The @RegisterClass decorator fires on import, registering it with ClassFactory.

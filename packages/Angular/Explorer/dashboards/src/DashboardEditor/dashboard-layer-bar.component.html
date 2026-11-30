@@ -1,0 +1,317 @@
+@if (ShouldRender) {
+  <section
+    class="dashboard-layer-bar"
+    [class.dashboard-layer-bar--view]="Mode === 'view'"
+    [class.dashboard-layer-bar--edit]="Mode === 'edit'"
+    [class.dashboard-layer-bar--compact]="Compact"
+    [class.dashboard-layer-bar--target-global]="Mode === 'edit' && CanEditLayers && EditTarget === 'global'"
+    [class.dashboard-layer-bar--target-role]="Mode === 'edit' && CanEditLayers && EditTarget === 'role'"
+    role="region"
+    aria-label="Dashboard layout layers">
+
+    <!-- Primary Row: Active Layer Stack + Admin Target Switcher / Personal Reset -->
+    <div class="layer-bar-primary">
+      <div class="layer-stack" aria-label="Active layer hierarchy">
+        <span
+          class="layer-pill layer-pill--base"
+          [class.layer-pill--role]="BaseScope === 'role'">
+          <i [class]="BaseScope === 'role' ? 'fa-solid fa-user-shield' : 'fa-solid fa-globe'" aria-hidden="true"></i>
+          <span class="layer-pill-label">Base: {{ BaseLayerLabel }}</span>
+        </span>
+
+        <i class="fa-solid fa-arrow-right layer-stack-arrow" aria-hidden="true"></i>
+
+        @if (Mode === 'edit' && CanEditLayers && EditTarget === 'global') {
+          <span class="layer-pill layer-pill--editing-global">
+            <i class="fa-solid fa-globe" aria-hidden="true"></i>
+            <span class="layer-pill-label">Editing: Org Default (Global)</span>
+          </span>
+        } @else if (Mode === 'edit' && CanEditLayers && EditTarget === 'role') {
+          <span class="layer-pill layer-pill--editing-role">
+            <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+            <span class="layer-pill-label">Editing: Role — {{ SelectedRoleName || 'Select Role' }}</span>
+          </span>
+        } @else {
+          <span
+            class="layer-pill layer-pill--personal"
+            [class.layer-pill--customized]="OverrideBreakdown.HasCustomizations">
+            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+            <span class="layer-pill-label">Your Layer: {{ PersonalLayerSummary }}</span>
+          </span>
+
+          @if (BreakdownBadges.length > 0) {
+            <span class="layer-breakdown-list" aria-label="Customization breakdown">
+              @for (item of BreakdownBadges; track item) {
+                <span class="layer-breakdown-chip">{{ item }}</span>
+              }
+            </span>
+          }
+        }
+      </div>
+
+      <div class="layer-bar-controls">
+        @if ((Mode === 'view' || EditTarget === 'personal') && OverrideBreakdown.HasCustomizations) {
+          <button
+            type="button"
+            mjButton
+            Variant="outline"
+            Size="sm"
+            class="layer-reset-btn"
+            [disabled]="IsSaving"
+            (click)="OnResetPersonalClick()">
+            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+            {{ ResetButtonLabel }}
+          </button>
+        }
+
+        @if (Mode === 'edit' && CanEditLayers) {
+          <div class="layer-target-switcher" role="radiogroup" aria-label="Editing target layer">
+            <span class="layer-target-label">Editing Target:</span>
+            <div class="layer-target-segments">
+              <button
+                type="button"
+                role="radio"
+                class="layer-target-btn"
+                data-target="personal"
+                [class.is-active]="EditTarget === 'personal'"
+                [attr.aria-checked]="EditTarget === 'personal'"
+                [disabled]="IsSaving"
+                (click)="SelectTarget('personal')">
+                <i class="fa-solid fa-user" aria-hidden="true"></i>
+                My View (Personal)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layer-target-btn layer-target-btn--global"
+                data-target="global"
+                [class.is-active]="EditTarget === 'global'"
+                [attr.aria-checked]="EditTarget === 'global'"
+                [disabled]="IsSaving"
+                (click)="SelectTarget('global')">
+                <i class="fa-solid fa-globe" aria-hidden="true"></i>
+                Org Default (Global)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layer-target-btn layer-target-btn--role"
+                data-target="role"
+                [class.is-active]="EditTarget === 'role'"
+                [attr.aria-checked]="EditTarget === 'role'"
+                [disabled]="IsSaving"
+                (click)="SelectTarget('role')">
+                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                Role Layout
+              </button>
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+
+    <!-- Contextual Banner Row (Edit mode) -->
+    @if (Mode === 'edit' && CanEditLayers) {
+      @if (EditTarget === 'personal') {
+        <div class="layer-banner layer-banner--personal" role="status">
+          <i class="fa-solid fa-user" aria-hidden="true"></i>
+          <span>Editing <strong>My View (Personal)</strong> — changes are saved only to your User Settings and never modify Org or Role defaults.</span>
+        </div>
+      } @else if (EditTarget === 'global') {
+        <div class="layer-banner layer-banner--global" role="status">
+          <div class="layer-banner-message">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span><strong>Editing Org Default</strong> — changes apply to all users without a role layout.</span>
+          </div>
+          <div class="layer-banner-actions">
+            <button
+              type="button"
+              mjButton
+              Variant="outline"
+              Size="sm"
+              class="layer-locks-toggle-btn"
+              [attr.aria-expanded]="LocksPanelOpen"
+              (click)="ToggleLocksPanel()">
+              <i class="fa-solid fa-lock" aria-hidden="true"></i>
+              Placement Locks ({{ LockedPlacementCount }}/{{ LayerPlacements.length }})
+              <i [class]="LocksPanelOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+      } @else if (EditTarget === 'role') {
+        <div class="layer-banner layer-banner--role" role="status">
+          <div class="layer-banner-role-row">
+            <div class="layer-role-picker">
+              <label class="layer-role-picker-label" for="mj-dashboard-role-select">
+                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                Role:
+              </label>
+              <select
+                id="mj-dashboard-role-select"
+                class="layer-role-select"
+                aria-label="Select role layout"
+                [disabled]="RolesLoading || IsSaving"
+                [value]="SelectedRoleId || ''"
+                (change)="OnRoleSelectChange(ReadSelectValue($event))">
+                @if (RolesLoading) {
+                  <option value="">Loading roles...</option>
+                } @else if (AvailableRoles.length === 0) {
+                  <option value="">No roles available</option>
+                } @else {
+                  @if (!SelectedRoleId) {
+                    <option value="">Choose a role...</option>
+                  }
+                  @if (RolesWithLayouts.length > 0) {
+                    <optgroup label="Roles with Custom Layouts">
+                      @for (role of RolesWithLayouts; track role.RoleId) {
+                        <option [value]="role.RoleId" [selected]="role.RoleId === SelectedRoleId">
+                          {{ role.RoleName }} (Custom · Priority {{ role.Priority }})
+                        </option>
+                      }
+                    </optgroup>
+                  }
+                  @if (RolesWithoutLayouts.length > 0) {
+                    <optgroup label="Roles Inheriting Org Default">
+                      @for (role of RolesWithoutLayouts; track role.RoleId) {
+                        <option [value]="role.RoleId" [selected]="role.RoleId === SelectedRoleId">
+                          {{ role.RoleName }} (Uses Org Default)
+                        </option>
+                      }
+                    </optgroup>
+                  }
+                }
+              </select>
+            </div>
+
+            @if (SelectedRoleId && SelectedRoleHasLayout) {
+              <div class="layer-role-meta">
+                <span class="layer-priority-badge" title="Higher priority wins when a user belongs to multiple roles">
+                  <i class="fa-solid fa-arrow-up-wide-short" aria-hidden="true"></i>
+                  Priority:
+                  <input
+                    type="number"
+                    class="layer-priority-input"
+                    aria-label="Role layout priority"
+                    [disabled]="IsSaving"
+                    [value]="SelectedRolePriority"
+                    (change)="OnPriorityInputChange(ReadInputValue($event))" />
+                </span>
+
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  class="layer-locks-toggle-btn"
+                  [attr.aria-expanded]="LocksPanelOpen"
+                  (click)="ToggleLocksPanel()">
+                  <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                  Placement Locks ({{ LockedPlacementCount }}/{{ LayerPlacements.length }})
+                  <i [class]="LocksPanelOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
+                </button>
+
+                <button
+                  type="button"
+                  mjButton
+                  Variant="danger"
+                  Size="sm"
+                  class="layer-delete-role-btn"
+                  [disabled]="IsSaving"
+                  (click)="OnDeleteRoleLayoutClick()">
+                  <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                  Delete Role Layout
+                </button>
+              </div>
+            } @else if (SelectedRoleId) {
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                class="layer-create-role-btn"
+                [disabled]="IsSaving"
+                (click)="OnCreateRoleLayoutClick()">
+                <i class="fa-solid fa-copy" aria-hidden="true"></i>
+                Create role layout (copies Org Default)
+              </button>
+            }
+          </div>
+
+          @if (SelectedRoleId && SelectedRoleHasLayout) {
+            <div class="layer-banner-message">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span><strong>Editing Role Layout: {{ SelectedRoleName }}</strong> — overrides Org Default for members of this role.</span>
+            </div>
+          } @else if (SelectedRoleId) {
+            <div class="layer-banner-message">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              <span><strong>{{ SelectedRoleName }}</strong> currently inherits Org Default. Create a role layout to customize it independently.</span>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <!-- Expandable Per-Placement Lock / Unlock Manager (Admin Org Default or Role Layout Mode) -->
+    @if (Mode === 'edit' && IsEditingBaseLayer && LocksPanelOpen) {
+      <div class="layer-locks-panel" role="region" aria-label="Mandatory placement locks">
+        <div class="layer-locks-header">
+          <span class="layer-locks-title">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            Mandatory Placements
+          </span>
+          <span class="layer-locks-hint">Locked widgets cannot be moved, resized, hidden, or removed by individual users.</span>
+        </div>
+
+        @if (LayerPlacements.length === 0) {
+          <p class="layer-locks-empty">No widgets in this layer yet. Add a widget to configure locks.</p>
+        } @else {
+          <div class="layer-locks-grid">
+            @for (placement of LayerPlacements; track placement.PlacementId) {
+              <div class="layer-lock-row" [class.is-locked]="placement.Locked" [attr.data-placement-id]="placement.PlacementId">
+                <div class="layer-lock-info">
+                  <i [class]="placement.Icon || 'fa-solid fa-cubes'" class="layer-lock-icon" aria-hidden="true"></i>
+                  <span class="layer-lock-name">{{ placement.Title }}</span>
+                  <span class="layer-lock-span">{{ placement.ColSpan }}/12 cols</span>
+                </div>
+                <button
+                  type="button"
+                  class="layer-lock-toggle"
+                  [class.is-locked]="placement.Locked"
+                  [attr.aria-pressed]="placement.Locked"
+                  [attr.aria-label]="(placement.Locked ? 'Unlock ' : 'Lock ') + placement.Title"
+                  [title]="placement.Locked ? 'Locked (mandatory) — click to unlock' : 'Unlocked — click to lock'"
+                  [disabled]="IsSaving"
+                  (click)="OnTogglePlacementLock(placement.PlacementId)">
+                  <i [class]="placement.Locked ? 'fa-solid fa-lock' : 'fa-solid fa-lock-open'" aria-hidden="true"></i>
+                  {{ placement.Locked ? 'Locked' : 'Unlocked' }}
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    <!-- Hidden Base Placements Restore Strip (Personal Customize Mode) -->
+    @if (Mode === 'edit' && EditTarget === 'personal' && HiddenPlacements.length > 0) {
+      <div class="layer-hidden-strip" role="region" aria-label="Hidden default widgets">
+        <span class="layer-hidden-label">
+          <i class="fa-solid fa-eye-slash" aria-hidden="true"></i>
+          Hidden from your view:
+        </span>
+        @for (item of HiddenPlacements; track item.PlacementId) {
+          <button
+            type="button"
+            class="layer-restore-chip"
+            [attr.aria-label]="'Restore ' + item.Title"
+            [disabled]="IsSaving"
+            (click)="OnRestoreHiddenClick(item.PlacementId)">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            {{ item.Title }}
+          </button>
+        }
+      </div>
+    }
+  </section>
+}

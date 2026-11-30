@@ -80,6 +80,7 @@ import { AutoInstallDashboardsApp } from '../shared/dashboards-app.helpers';
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
 import { HomeDashboardComponent } from './home-dashboard.component';
+import { DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
 import { HomeDashboardSwitcherComponent } from './home-dashboard-switcher.component';
 import {
     BuildDefaultHomeCardGridConfig,
@@ -468,6 +469,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                 CatalogTestUserAppConfigStub,
                 CatalogTestDashboardEditorStub,
                 CatalogTestDashboardViewerStub,
+                DashboardLayerBarComponent,
                 DashboardNameDialogComponent,
             ],
             declarations: [HomeDashboardComponent, HomeDashboardSwitcherComponent],

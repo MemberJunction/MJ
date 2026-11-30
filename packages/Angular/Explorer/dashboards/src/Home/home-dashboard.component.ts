@@ -25,6 +25,15 @@ import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings/use
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import type { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
+import {
+  ComputeOverrideBreakdown,
+  EMPTY_OVERRIDE_BREAKDOWN,
+  ResolveWinningRoleName,
+} from '../DashboardEditor/dashboard-layer-state';
+import type {
+  DashboardLayerPlacementItem,
+  DashboardOverrideBreakdown,
+} from '../DashboardEditor/dashboard-layer-state';
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
 import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
@@ -397,6 +406,10 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public HomeCardGridUsedFallback = false;
   public HomeCardGridDashboardEntity: MJDashboardEntity | null = null;
   public CustomizableCardGridPlacements: HomeCustomizablePlacement[] = [];
+  public HomeLayerBaseScope: 'global' | 'role' = 'global';
+  public HomeLayerBaseRoleName: string | null = null;
+  public HomeLayerOverrideBreakdown: DashboardOverrideBreakdown = EMPTY_OVERRIDE_BREAKDOWN;
+  public HomeLayerPlacementItems: DashboardLayerPlacementItem[] = [];
   public readonly CardGridColSpanPresets: readonly number[] = HOME_CUSTOMIZE_COL_SPAN_PRESETS;
   public readonly CoreHomeScopeId = CORE_HOME_DASHBOARD_SCOPE_ID;
 
@@ -1632,6 +1645,30 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       CORE_HOME_DASHBOARD_SCOPE_ID,
     );
     this.refreshCustomizablePlacements(result.EffectiveConfig);
+    this.HomeLayerBaseScope = result.ResolvedLayout.WinningScope;
+    const providerRoles = (this.ProviderToUse?.Roles ?? []).map(r => ({ ID: r.ID, Name: r.Name }));
+    this.HomeLayerBaseRoleName = ResolveWinningRoleName(
+      result.EffectiveConfig,
+      result.ResolvedLayout.WinningRoleId,
+      providerRoles,
+    );
+    this.HomeLayerOverrideBreakdown = ComputeOverrideBreakdown(
+      result.EffectiveConfig,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+      'home',
+    );
+    this.HomeLayerPlacementItems = this.CustomizableCardGridPlacements.map(p => ({
+      PlacementId: p.PlacementId,
+      Title: p.Title,
+      Icon: p.Icon,
+      ColSpan: p.ColSpan,
+      RowSpan: p.RowSpan,
+      Order: p.Order,
+      Locked: p.Locked,
+      Hidden: p.Hidden,
+      IsUserAdded: p.IsUserAdded,
+    }));
     this.refreshWidgetCatalogItems();
     this.cdr.markForCheck();
   }

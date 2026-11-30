@@ -64,6 +64,7 @@ import {
   TypeInto,
 } from '@memberjunction/ng-test-utils';
 import { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
+import { DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
 import { DashboardViewerFactory } from '../DashboardEditor/dashboard-viewer-factory';
 import { AutoInstallDashboardsApp } from '../shared/dashboards-app.helpers';
 import { DASHBOARDS_APP_INSTALL_STEP_TIMEOUT_MS } from '../shared/dashboards-app-install';
@@ -813,6 +814,7 @@ describe('HomeDashboardComponent (DOM)', () => {
         ActionPinRunnerDialogStub,
         UserAppConfigStub,
         HomeDashboardViewerStub,
+        DashboardLayerBarComponent,
         ...editorParts.imports,
         DashboardNameDialogComponent,
       ],
@@ -3150,6 +3152,77 @@ describe('HomeDashboardComponent (DOM)', () => {
       await fixture.componentInstance.GoHome();
       await settleAndRender(fixture);
       expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+    });
+
+    it('renders the compact Layer Status bar in Customize mode showing Base (Org Default vs Role), customization count, and Reset', async () => {
+      const roleConfig: CardGridLayoutConfig = {
+        columns: 12,
+        gapPx: 16,
+        surface: 'home',
+        globalLayout: {
+          placements: [
+            {
+              placementId: 'home-pinned-shortcuts',
+              widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+              title: 'Pinned',
+              colSpan: 12,
+              rowSpan: 1,
+              order: 1,
+            },
+          ],
+        },
+        roleLayouts: [
+          {
+            roleId: 'role-exec',
+            roleName: 'Executives',
+            priority: 100,
+            placements: [
+              {
+                placementId: 'exec-pins',
+                widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+                title: 'Executive Pins',
+                colSpan: 12,
+                rowSpan: 1,
+                order: 1,
+                locked: false,
+              },
+              {
+                placementId: 'exec-qa',
+                widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+                title: 'Quick Access',
+                colSpan: 12,
+                rowSpan: 1,
+                order: 2,
+                locked: false,
+              },
+            ],
+          },
+        ],
+      };
+
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: roleConfig,
+        cardGridUserRoleIds: ['role-exec'],
+      });
+
+      // Role-scoped Home shows subtle Base: Role pill even in view mode
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--base')).toBe('Base: Role — Executives');
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: Unmodified');
+
+      // Enter Customize mode and resize one placement -> shows +1 customization + Reset button
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      fixture.componentInstance.ResizeCardGridPlacement('exec-qa', 6);
+      fixture.detectChanges();
+
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: +1 customization');
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-reset-btn')).toContain('Reset to Role Default');
+
+      // Clicking Reset clears personal override cleanly
+      Click(fixture, '.home-card-grid-layer-bar .layer-reset-btn');
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.HasCardGridUserOverrides).toBe(false);
     });
   });
 });
