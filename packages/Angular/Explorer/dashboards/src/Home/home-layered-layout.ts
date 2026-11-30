@@ -39,6 +39,13 @@ import {
     SaveDashboardCardGridUserState,
 } from '../DashboardEditor/dashboard-user-state-storage';
 import type { DashboardCardGridUserState, DashboardLayoutVersion } from '../DashboardEditor/dashboard-user-state-storage';
+import {
+    MatchesPartGalleryFilters,
+    PART_GALLERY_APP_ALL,
+    ResolvePartGalleryAppIcon,
+    ResolvePartGalleryAppKey,
+    ResolvePartGalleryAppLabel,
+} from '../shared/part-gallery-helpers';
 
 /**
  * UserInfoEngine setting key indicating whether Core Home renders in layered Card Grid mode.
@@ -201,11 +208,17 @@ export interface RemoveHomeWidgetResult {
 export type HomeWidgetCatalogFilterKind = 'all' | 'compiled-angular' | 'runtime-spec';
 
 /**
- * Catalog entry pairing discovered {@link WidgetDiscoveryMetadata} with live Home overlay status.
+ * Catalog entry pairing discovered {@link WidgetDiscoveryMetadata} with live Home overlay status
+ * and owning application display metadata for the App-Categorized Part Gallery.
  */
 export interface HomeWidgetCatalogItem {
     Metadata: WidgetDiscoveryMetadata;
     KindLabel: 'Angular' | 'JSX' | 'TSX';
+    AppKey: string;
+    AppLabel: string;
+    AppIcon: string;
+    AppColor: string | null;
+    Category: string | null;
     CleanDescription: string;
     IsAdded: boolean;
     AddedPlacementIds: string[];
@@ -358,7 +371,9 @@ export function ResolveHomeWidgetDescriptor(
     if (compiledName) {
         const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, compiledName);
         if (!reg?.SubClass) {
-            return { Exists: false };
+            // Allow compiled widgets declared in a caller-supplied DB catalog (e.g., unloaded lazy-app chunks).
+            const catalogMatch = runtimeCatalog?.get(compiledName);
+            return catalogMatch ?? { Exists: false };
         }
         const regMeta = (reg.Metadata as { widgetDiscovery?: WidgetDiscoveryMetadata } | undefined)?.widgetDiscovery;
         const ctorMeta = (reg.SubClass as CompiledWidgetConstructorWithMeta).WidgetDiscoveryMetadata;
@@ -1021,6 +1036,11 @@ export function BuildHomeWidgetCatalogItems(
         return {
             Metadata: metadata,
             KindLabel: ResolveWidgetKindBadgeLabel(metadata),
+            AppKey: ResolvePartGalleryAppKey(metadata),
+            AppLabel: ResolvePartGalleryAppLabel(metadata),
+            AppIcon: ResolvePartGalleryAppIcon(metadata),
+            AppColor: metadata.ApplicationColor?.trim() || null,
+            Category: metadata.Category?.trim() || null,
             CleanDescription: StripMarkdownPreview(metadata.Description),
             IsAdded: addedIds.length > 0,
             AddedPlacementIds: addedIds,
@@ -1029,32 +1049,18 @@ export function BuildHomeWidgetCatalogItems(
 }
 
 /**
- * Filters Widget Catalog Picker entries by kind tab and case-insensitive search query.
+ * Filters Part Gallery entries by owning Application pill, optional execution-kind filter,
+ * and case-insensitive search query (matching title, name, app, category, namespace, or description).
  */
 export function FilterHomeWidgetCatalog(
     items: readonly HomeWidgetCatalogItem[],
     filterKind: HomeWidgetCatalogFilterKind,
     searchQuery: string,
+    appKey: string = PART_GALLERY_APP_ALL,
 ): HomeWidgetCatalogItem[] {
-    const normalizedQuery = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
-        if (filterKind !== 'all' && item.Metadata.Kind !== filterKind) {
-            return false;
-        }
-        if (!normalizedQuery) {
-            return true;
-        }
-        const haystack = [
-            item.Metadata.Title,
-            item.Metadata.Description ?? '',
-            item.Metadata.Name,
-            item.Metadata.Namespace ?? '',
-            item.KindLabel,
-        ]
-            .join(' ')
-            .toLowerCase();
-        return haystack.includes(normalizedQuery);
-    });
+    return items.filter((item) =>
+        MatchesPartGalleryFilters(item.Metadata, appKey, filterKind, searchQuery),
+    );
 }
 
 function doesPlacementMatchWidget(placement: CardGridPlacement, widget: WidgetDiscoveryMetadata): boolean {

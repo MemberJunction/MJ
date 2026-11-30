@@ -17426,6 +17426,42 @@ export const MJComponentSchema = z.object({
         * * Display Name: Approved Fingerprint
         * * SQL Data Type: nvarchar(100)
         * * Description: SHA-256 fingerprint of the definition that was approved: the component's specification for this version. The approval is current only while this matches the fingerprint of the current definition.`),
+    ApplicationID: z.string().nullable().describe(`
+        * * Field Name: ApplicationID
+        * * Display Name: Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+        * * Description: Optional owning MJ: Applications ID for app-categorized Part Gallery grouping and user application-access filtering. NULL indicates a global or custom component.`),
+    DriverClass: z.string().nullable().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Registered ClassFactory key (e.g., BaseDashboardPart @RegisterClass key) instantiated via GetRegistrationAsync when ExecutionMode is Compiled.`),
+    ExecutionMode: z.union([z.literal('Compiled'), z.literal('Runtime')]).describe(`
+        * * Field Name: ExecutionMode
+        * * Display Name: Execution Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Runtime
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Compiled
+    *   * Runtime
+        * * Description: Determines how the component is rendered: Runtime for interpreted ComponentSpec (JSX/TSX) or Compiled for native Angular BaseDashboardPart widgets registered in ClassFactory.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class (e.g., fa-solid fa-chart-line) displayed for this component in galleries and pickers.`),
+    Category: z.string().nullable().describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional domain category label (e.g., Operations, Financials, Analytics) displayed alongside application metadata in galleries.`),
+    SupportedSurfaces: z.string().nullable().describe(`
+        * * Field Name: SupportedSurfaces
+        * * Display Name: Supported Surfaces
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional comma-separated list of host surfaces supported by this component (e.g., home,dashboard,tray,companion,desktop-widget).`),
     SourceRegistry: z.string().nullable().describe(`
         * * Field Name: SourceRegistry
         * * Display Name: Source Registry
@@ -17433,6 +17469,10 @@ export const MJComponentSchema = z.object({
     ApprovedByUser: z.string().nullable().describe(`
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User
+        * * SQL Data Type: nvarchar(100)`),
+    Application: z.string().nullable().describe(`
+        * * Field Name: Application
+        * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
 });
 

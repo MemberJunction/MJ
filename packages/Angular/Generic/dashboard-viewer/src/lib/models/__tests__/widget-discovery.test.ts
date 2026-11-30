@@ -239,4 +239,147 @@ describe('DiscoverPluggableWidgets', () => {
             { name: 'limit', type: 'number', description: 'Row limit', required: true, defaultValue: 10 },
         ]);
     });
+
+    it('maps Compiled DB rows including unloaded lazy-app parts, enriches Application metadata, and lets DB take precedence over ClassFactory fallback', async () => {
+        const homeAppId = '5D0419BD-21AE-44DD-BC87-DCE0819860F5';
+        const crmAppId = '11111111-2222-3333-4444-555555555555';
+        const provider = CreateFakeProvider({
+            runViewResults: () => [
+                {
+                    ID: 'comp-compiled-loaded',
+                    Name: 'AlphaHomeCompiledWidget',
+                    Namespace: 'MJ/Home',
+                    Version: '1.0.0',
+                    VersionSequence: 1,
+                    Title: 'Alpha Home Widget',
+                    Description: 'DB-enriched compiled widget',
+                    Type: 'Widget',
+                    Status: 'Published',
+                    ApprovalStatus: 'Approved',
+                    ExecutionMode: 'Compiled',
+                    ApplicationID: homeAppId,
+                    DriverClass: 'AlphaHomeCompiledWidget',
+                    Icon: 'fa-solid fa-house',
+                    Category: 'Workspace',
+                    SupportedSurfaces: 'home,dashboard',
+                    Specification: JSON.stringify({
+                        name: 'AlphaHomeCompiledWidget',
+                        driverClass: 'AlphaHomeCompiledWidget',
+                        defaultColSpan: 12,
+                        selfHeaded: true,
+                        supportedSurfaces: ['home', 'dashboard'],
+                    }),
+                },
+                {
+                    ID: 'comp-compiled-lazy',
+                    Name: 'LazyCrmPipelineWidget',
+                    Namespace: 'CRM/Widgets',
+                    Version: '1.0.0',
+                    VersionSequence: 1,
+                    Title: 'CRM Pipeline Health',
+                    Description: 'Compiled widget from an unloaded lazy application chunk',
+                    Type: 'Widget',
+                    Status: 'Published',
+                    ApprovalStatus: 'Approved',
+                    ExecutionMode: 'Compiled',
+                    ApplicationID: crmAppId,
+                    DriverClass: 'LazyCrmPipelineWidget',
+                    Icon: 'fa-solid fa-funnel-dollar',
+                    Category: 'Sales',
+                    SupportedSurfaces: 'home,dashboard',
+                    Specification: JSON.stringify({
+                        name: 'LazyCrmPipelineWidget',
+                        driverClass: 'LazyCrmPipelineWidget',
+                        defaultColSpan: 6,
+                        supportedSurfaces: ['home', 'dashboard'],
+                    }),
+                },
+            ],
+        });
+
+        Object.defineProperty(provider, 'Applications', {
+            value: [
+                { ID: homeAppId, Name: 'Home', Icon: 'fa-solid fa-home', Color: '#2196f3', Status: 'Active' },
+                { ID: crmAppId, Name: 'CRM', Icon: 'fa-solid fa-handshake', Color: '#009688', Status: 'Active' },
+            ],
+            configurable: true,
+        });
+
+        const widgets = await DiscoverPluggableWidgets(provider, 'home', {
+            BaseClass: TestWidgetDiscoveryBase,
+            AccessibleApplicationIDs: [homeAppId, crmAppId],
+        });
+
+        const alpha = widgets.find(w => w.WidgetId === 'AlphaHomeCompiledWidget');
+        expect(alpha).toBeDefined();
+        expect(alpha?.Kind).toBe('compiled-angular');
+        expect(alpha?.ApplicationID).toBe(homeAppId);
+        expect(alpha?.ApplicationName).toBe('Home');
+        expect(alpha?.ApplicationIcon).toBe('fa-solid fa-home');
+        expect(alpha?.ApplicationColor).toBe('#2196f3');
+        expect(alpha?.Category).toBe('Workspace');
+        expect(alpha?.Icon).toBe('fa-solid fa-house');
+        expect(alpha?.DefaultColSpan).toBe(12);
+        expect(alpha?.SelfHeaded).toBe(true);
+
+        const lazyCrm = widgets.find(w => w.WidgetId === 'LazyCrmPipelineWidget');
+        expect(lazyCrm).toBeDefined();
+        expect(lazyCrm?.Kind).toBe('compiled-angular');
+        expect(lazyCrm?.CompiledWidgetClassName).toBe('LazyCrmPipelineWidget');
+        expect(lazyCrm?.ApplicationName).toBe('CRM');
+        expect(lazyCrm?.ApplicationIcon).toBe('fa-solid fa-handshake');
+        expect(lazyCrm?.Category).toBe('Sales');
+    });
+
+    it('filters out parts belonging to unauthorized applications while always preserving global parts and blocking ClassFactory fallback leaks', async () => {
+        const homeAppId = '5D0419BD-21AE-44DD-BC87-DCE0819860F5';
+        const restrictedAppId = '99999999-8888-7777-6666-555555555555';
+        const provider = CreateFakeProvider({
+            runViewResults: () => [
+                {
+                    ID: 'comp-restricted-compiled',
+                    Name: 'AlphaHomeCompiledWidget',
+                    Version: '1.0.0',
+                    VersionSequence: 1,
+                    Title: 'Restricted Alpha',
+                    Type: 'Widget',
+                    Status: 'Published',
+                    ApprovalStatus: 'Approved',
+                    ExecutionMode: 'Compiled',
+                    ApplicationID: restrictedAppId,
+                    DriverClass: 'AlphaHomeCompiledWidget',
+                    SupportedSurfaces: 'home,dashboard',
+                },
+                {
+                    ID: 'comp-global-runtime',
+                    Name: 'GlobalQuickNote',
+                    Namespace: 'Custom',
+                    Version: '1.0.0',
+                    VersionSequence: 1,
+                    Title: 'Global Quick Note',
+                    Type: 'Widget',
+                    Status: 'Published',
+                    ApprovalStatus: 'Approved',
+                    ExecutionMode: 'Runtime',
+                    ApplicationID: null,
+                    SupportedSurfaces: 'home,dashboard',
+                    Specification: JSON.stringify(makeSpec({
+                        name: 'GlobalQuickNote',
+                        namespace: 'Custom',
+                        title: 'Global Quick Note',
+                    })),
+                },
+            ],
+        });
+
+        const widgets = await DiscoverPluggableWidgets(provider, 'home', {
+            BaseClass: TestWidgetDiscoveryBase,
+            AccessibleApplicationIDs: [homeAppId],
+        });
+
+        // Restricted compiled widget must be excluded AND not leak back via ClassFactory fallback
+        expect(widgets.find(w => w.WidgetId === 'AlphaHomeCompiledWidget')).toBeUndefined();
+        // Global runtime part (ApplicationID == null) must always be included
+        expect(widgets.find(w => w.WidgetId === 'Custom/GlobalQuickNote')).toBeDefined();
+    });
 });

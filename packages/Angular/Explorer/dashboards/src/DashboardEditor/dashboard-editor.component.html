@@ -81,7 +81,7 @@
         <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-widget"
                 [attr.aria-expanded]="WidgetGalleryOpen" [disabled]="IsSaving" (click)="ToggleWidgetGallery()">
           <i [class]="WidgetGalleryOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
-          {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add Widget' }}
+          {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add Part' }}
         </button>
         <span class="dashboard-editor-divider" aria-hidden="true"></span>
         <button type="button" mjButton Variant="primary" Size="sm" class="dashboard-editor-done-customize" [disabled]="IsSaving" (click)="TogglePersonalCustomizeMode()">
@@ -92,7 +92,7 @@
           <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-widget"
                   [attr.aria-expanded]="WidgetGalleryOpen" [disabled]="IsSaving" (click)="ToggleWidgetGallery()">
             <i [class]="WidgetGalleryOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
-            {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add Widget' }}
+            {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add Part' }}
           </button>
         } @else {
           <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-part" [disabled]="IsSaving" (click)="OpenAddPartDialog()">
@@ -185,28 +185,28 @@
     </mj-dashboard-layer-bar>
   }
 
-  <!-- Widget Gallery Modal Overlay (Card Grid Mode; Escape or backdrop click closes) -->
+  <!-- Part Gallery Modal Overlay (Card Grid Mode; Escape or backdrop click closes) -->
   @if (IsCardGridInteractiveEdit && WidgetGalleryOpen) {
     <div class="gallery-modal-backdrop" (click)="ToggleWidgetGallery(false)">
       <section
         class="dashboard-editor-gallery"
         role="dialog"
         aria-modal="true"
-        aria-label="Widget Gallery"
+        aria-label="Part Gallery"
         (click)="$event.stopPropagation()">
         <div class="gallery-modal-top">
           <div class="gallery-header">
             <div class="gallery-title-group">
               <h3 class="gallery-title">
                 <i class="fa-solid fa-cubes" aria-hidden="true"></i>
-                Widget Gallery
+                Part Gallery
               </h3>
               <span class="gallery-count">{{ FilteredGalleryWidgets.length }} available</span>
             </div>
             <button
               type="button"
               class="gallery-close-btn"
-              aria-label="Close Widget Gallery"
+              aria-label="Close Part Gallery"
               title="Close (Esc)"
               (click)="ToggleWidgetGallery(false)">
               <i class="fa-solid fa-xmark" aria-hidden="true"></i>
@@ -214,25 +214,80 @@
           </div>
 
           <div class="gallery-controls">
-            <div class="gallery-search">
-              <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-              <input
-                type="search"
-                class="gallery-search-input"
-                placeholder="Search widgets..."
-                aria-label="Search widgets"
-                [value]="WidgetGallerySearch"
-                (input)="OnWidgetGallerySearchChange(ReadInputValue($event))" />
+            <div class="gallery-search-row">
+              <div class="gallery-search">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input
+                  type="search"
+                  class="gallery-search-input"
+                  placeholder="Search parts by name, app, or description..."
+                  aria-label="Search parts"
+                  [value]="WidgetGallerySearch"
+                  (input)="OnWidgetGallerySearchChange(ReadInputValue($event))" />
+              </div>
+              <button
+                type="button"
+                class="gallery-advanced-btn"
+                [class.is-active]="WidgetGalleryAdvancedOpen || WidgetGalleryFilter !== 'all'"
+                [attr.aria-expanded]="WidgetGalleryAdvancedOpen"
+                aria-label="Advanced filters"
+                title="Advanced filters"
+                (click)="ToggleWidgetGalleryAdvanced()">
+                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+              </button>
             </div>
 
-            <div class="gallery-tabs" role="tablist" aria-label="Widget kind filter">
-              <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'all'"
-                      [attr.aria-selected]="WidgetGalleryFilter === 'all'" (click)="SetWidgetGalleryFilter('all')">All</button>
-              <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'compiled-angular'"
-                      [attr.aria-selected]="WidgetGalleryFilter === 'compiled-angular'" (click)="SetWidgetGalleryFilter('compiled-angular')">Compiled Widgets</button>
-              <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'runtime-spec'"
-                      [attr.aria-selected]="WidgetGalleryFilter === 'runtime-spec'" (click)="SetWidgetGalleryFilter('runtime-spec')">Runtime ComponentSpec</button>
+            <div class="gallery-tabs gallery-app-pills" role="tablist" aria-label="Filter parts by application">
+              @for (pill of GalleryAppPills; track pill.Key) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="gallery-tab gallery-app-pill"
+                  [class.is-active]="WidgetGalleryAppFilter === pill.Key"
+                  [attr.aria-selected]="WidgetGalleryAppFilter === pill.Key"
+                  [attr.data-app-key]="pill.Key"
+                  (click)="SetWidgetGalleryAppFilter(pill.Key)">
+                  <i [class]="pill.Icon" aria-hidden="true"></i>
+                  <span class="gallery-pill-label">{{ pill.Label }}</span>
+                  <span class="gallery-pill-count">{{ pill.Count }}</span>
+                </button>
+              }
             </div>
+
+            @if (WidgetGalleryAdvancedOpen) {
+              <div class="gallery-advanced-row" role="group" aria-label="Advanced part type filter">
+                <span class="gallery-advanced-label">Type</span>
+                <div class="gallery-advanced-pills">
+                  <button
+                    type="button"
+                    class="gallery-type-pill"
+                    [class.is-active]="WidgetGalleryFilter === 'all'"
+                    [attr.aria-pressed]="WidgetGalleryFilter === 'all'"
+                    data-type-filter="all"
+                    (click)="SetWidgetGalleryFilter('all')">
+                    All Types
+                  </button>
+                  <button
+                    type="button"
+                    class="gallery-type-pill"
+                    [class.is-active]="WidgetGalleryFilter === 'compiled-angular'"
+                    [attr.aria-pressed]="WidgetGalleryFilter === 'compiled-angular'"
+                    data-type-filter="compiled-angular"
+                    (click)="SetWidgetGalleryFilter('compiled-angular')">
+                    Compiled
+                  </button>
+                  <button
+                    type="button"
+                    class="gallery-type-pill"
+                    [class.is-active]="WidgetGalleryFilter === 'runtime-spec'"
+                    [attr.aria-pressed]="WidgetGalleryFilter === 'runtime-spec'"
+                    data-type-filter="runtime-spec"
+                    (click)="SetWidgetGalleryFilter('runtime-spec')">
+                    Runtime
+                  </button>
+                </div>
+              </div>
+            }
           </div>
         </div>
 
@@ -240,21 +295,32 @@
           @if (WidgetGalleryLoading) {
             <div class="gallery-empty">
               <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-              Discovering widgets...
+              Loading parts...
             </div>
           } @else if (FilteredGalleryWidgets.length === 0) {
-            <div class="gallery-empty">No matching widgets found for this dashboard surface.</div>
+            <div class="gallery-empty">No matching parts found for this dashboard surface.</div>
           } @else {
             <div class="gallery-grid">
               @for (widget of FilteredGalleryWidgets; track widget.WidgetId) {
                 <div
                   class="gallery-card"
-                  [attr.data-widget-id]="widget.WidgetId">
+                  [attr.data-widget-id]="widget.WidgetId"
+                  [attr.data-widget-kind]="widget.Kind"
+                  [attr.data-app-key]="GetGalleryPartAppKey(widget)">
                   <div class="gallery-card-icon">
                     <i [class]="widget.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
                   </div>
                   <div class="gallery-card-body">
                     <div class="gallery-card-title">{{ widget.Title }}</div>
+                    <div class="gallery-card-meta">
+                      <span class="gallery-app-badge" [class.is-custom]="!widget.ApplicationID">
+                        <i [class]="GetGalleryPartAppIcon(widget)" aria-hidden="true"></i>
+                        <span>{{ GetGalleryPartAppLabel(widget) }}</span>
+                      </span>
+                      @if (widget.Category) {
+                        <span class="gallery-category-chip">{{ widget.Category }}</span>
+                      }
+                    </div>
                     @if (widget.Description) {
                       <div class="gallery-card-desc">{{ widget.Description }}</div>
                     }
