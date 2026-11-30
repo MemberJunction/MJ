@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Component, Input, Output, EventEmitter } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -229,5 +229,66 @@ describe('ConversationListComponent (DOM) — search escalation', () => {
       c.isSelectionMode = true;
     });
     expect(queryAll(f, '.search-escalate').length).toBe(0);
+  });
+});
+
+describe('ConversationListComponent (DOM) — section header style isolation', () => {
+  const currentUser = { ID: 'u1' } as unknown as UserInfo;
+  const conv = (id: string, name: string) =>
+    ({ ID: id, Name: name, Description: '', ProjectID: null } as unknown as MJConversationEntity);
+  let leakedStyle: HTMLStyleElement | null = null;
+
+  beforeEach(() => {
+    vi.spyOn(ConversationListComponent.prototype, 'ngOnInit').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    leakedStyle?.remove();
+    leakedStyle = null;
+    document.documentElement.style.removeProperty('--mj-chat-list-ink');
+  });
+
+  it('preserves section header typography, spacing, and ink against unencapsulated .section-header / .section-title rules', () => {
+    document.documentElement.style.setProperty('--mj-chat-list-ink', 'rgb(255, 255, 255)');
+    leakedStyle = document.createElement('style');
+    leakedStyle.textContent = `
+      .section-header { margin-bottom: 16px; border-bottom: 1px solid rgb(226, 232, 240); }
+      .section-title { margin: 0 0 8px 0; font-size: 22px; font-weight: 600; color: rgb(30, 41, 59); }
+      .section-title i { font-size: 20px; color: rgb(0, 118, 182); }
+    `;
+    document.head.appendChild(leakedStyle);
+
+    const f = renderComponentFixture(ConversationListComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
+      providers: [
+        { provide: DialogService, useValue: {} },
+        { provide: NotificationService, useValue: {} },
+        { provide: ActiveTasksService, useValue: {} },
+        { provide: MJDialogService, useValue: {} },
+      ],
+      inputs: { environmentId: 'env1', currentUser },
+      setup: (c) => {
+        c.pinnedConversations = [];
+        c.ungroupedConversations = [conv('c2', 'Loose One')];
+        c.unpinnedConversations = [conv('c2', 'Loose One')];
+      },
+    });
+
+    const header = query(f, '.ungrouped-section .section-header') as HTMLElement;
+    const title = query(f, '.ungrouped-section .section-title') as HTMLElement;
+    const chevron = query(f, '.ungrouped-section .section-title i') as HTMLElement;
+
+    const headerStyles = getComputedStyle(header);
+    const titleStyles = getComputedStyle(title);
+    const chevronStyles = getComputedStyle(chevron);
+
+    expect(headerStyles.marginBottom).toBe('0px');
+    expect(titleStyles.marginBottom).toBe('0px');
+    expect(titleStyles.fontSize).toBe('13px');
+    expect(titleStyles.fontWeight).toBe('500');
+    expect(titleStyles.color).not.toBe('rgb(30, 41, 59)');
+    expect(chevronStyles.fontSize).toBe('10px');
+    expect(chevronStyles.color).not.toBe('rgb(0, 118, 182)');
   });
 });
