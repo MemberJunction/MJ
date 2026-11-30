@@ -58,13 +58,11 @@ export class LLMJudge extends BaseJudge {
         const request = new JudgePromptRequest();
         request.Goal = context.Goal;
         request.CurrentScreenshot = context.CurrentScreenshot;
-        // Current-frame-only by default: "is the goal visibly done?"
-        // almost always needs only the current frame, and re-uploading the full
-        // image history every judge call is the dominant judge cost. The textual
-        // step summary (URLs + per-action OK/FAIL + page-state) carries the
-        // progression the history images used to. (Deferred: re-add history
-        // conditionally for Impossible-leaning verdicts.)
-        request.ScreenshotHistory = [];
+        // Current frame only by default: sending the full image history on each
+        // judge call is the dominant judge cost, and the step summary carries the
+        // progression. A caller that judges one time for a whole run asks for the
+        // earlier frames (the last history entry is the current frame).
+        request.ScreenshotHistory = context.IncludeScreenshotHistory ? context.ScreenshotHistory.slice(0, -1) : [];
         request.StepNumber = context.StepNumber;
         request.MaxSteps = context.MaxSteps;
         request.StepSummary = this.buildStepSummary(context);

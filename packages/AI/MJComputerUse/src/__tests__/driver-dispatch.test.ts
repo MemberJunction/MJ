@@ -160,6 +160,20 @@ describe('dispatchRun tier selection', () => {
         expect(out.fellBackToLlm).toBe(false);
     });
 
+    it('CU_REPLAY_ALLOW_LLM_FALLBACK=false stops the fallback for a test that allows it', async () => {
+        process.env.CU_REPLAY_ALLOW_LLM_FALLBACK = 'false';
+        try {
+            const engine = new StubEngine(result('Failed', { diverged: 1 }), result('Completed'));
+            const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, params(), {}, ctx(fakeTest(scriptJson())));
+
+            expect(engine.runCalls).toBe(0);
+            expect(out.result.Status).toBe('Failed');
+            expect(out.fellBackToLlm).toBe(false);
+        } finally {
+            delete process.env.CU_REPLAY_ALLOW_LLM_FALLBACK;
+        }
+    });
+
     it('leaves the stored script untouched when replay mutates the trace it was given', async () => {
         const test = fakeTest(scriptJson('#old'));
         class MutatingEngine extends StubEngine {

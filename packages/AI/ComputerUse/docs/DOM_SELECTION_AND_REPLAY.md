@@ -62,6 +62,28 @@ Each step in a script is an action plus the conditions that make it safe to repl
 - **Postcondition** — confirm the step actually advanced the page the way it did when recorded. A click that silently does nothing is a divergence, not a success.
 - **GoalPostconditions** (on the script, not the step) — deterministic end-state assertions distilled from the passing run. **This is what keeps the tier free**: a replayed run is scored against these, not against a model verdict.
 
+### What is not recorded, and what does not replay
+
+A passing run is saved as a script only when each action can be done again from the page alone.
+
+**The run is refused** (log line `Not recording trace: …`):
+
+- A click on a position that matches no extracted element. The recorder first looks for an element with the same box. If there is none, it uses the smallest element under the click point, but not one that scrolls and not one with more than 4 times the area of the click box. Before a position click the adapter reads the topmost DOM element at the point, and a listed element is a match only if it is that element or holds it, so an element that a popover covers is not a match. Row checkboxes with no role, expand arrows and clickable `div` cards are the usual cases.
+- A `Drag` action.
+- A `Type` action with no selector when the focus is not known. The focus is known after a click or a type on an element, and stays known through keypresses, waits and scrolls. Such a step is stored as a `type` step with no `Target`, and replay types with the keyboard.
+- A tool call.
+
+**The run is recorded, but the script can diverge:**
+
+- **Click modifiers are not stored.** A `Click` with `Modifiers` (Shift, Control) is stored as a plain click. A `Keypress` keeps its modifiers as one chord.
+- **Actions of one step share one element list.** The list is read at the start of the step. If the first action changes the page, the role, name and selector stored for a later action describe the page before the change.
+- **The entry URL of a step is a precondition.** When the app goes to a new page after a delay, the recorded URL can be the old page, and replay then sees the new one.
+- **Role and name are the repair signal.** A target whose name is its content (a code editor) or that has no stable name (a diagram node) cannot be found again after it changes.
+
+A browser-native `<select>` is recorded as a `select` step: the option label is in `Text`, and replay chooses the option with that label. The element list shows the selected option and up to 25 options.
+
+Test authors: see "What makes a test hard to script" in `metadata-optional/regression-test/README.md` for how to write a goal inside these limits.
+
 ---
 
 ## Part 3 — The three tiers

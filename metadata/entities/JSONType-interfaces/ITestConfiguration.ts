@@ -76,6 +76,8 @@ export interface IReplayScript {
     Steps: IReplayScriptStep[];
     /** Final goal-level deterministic assertions. */
     GoalPostconditions: IReplayScriptGoalPostcondition[];
+    /** Tour checkpoints the recording run confirmed on the screen after the last step. */
+    EndCheckpoints?: string[];
 }
 
 /** Viewport at record time. */
@@ -93,12 +95,15 @@ export interface IReplayScriptStep {
     Action: IReplayScriptAction;
     Precondition: IReplayScriptPrecondition;
     Postcondition?: IReplayScriptPostcondition;
+    /** Tour checkpoints the recording run confirmed on the screen at the start of this step. */
+    CheckpointsSeen?: string[];
 }
 
 /** The deterministic subset of browser actions a step can record — elements, never pixels. */
 export type IReplayScriptActionMethod =
     | 'click'
     | 'type'
+    | 'select'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -112,7 +117,7 @@ export interface IReplayScriptAction {
     Method: IReplayScriptActionMethod;
     /** Target for click / type / scroll actions. */
     Target?: IReplayScriptTarget;
-    /** Text to type, possibly with `%placeholder%` variable tokens. */
+    /** Text to type, or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     Text?: string;
     /** Key or chord to press. */
     Key?: string;
@@ -125,6 +130,12 @@ export interface IReplayScriptAction {
     Button?: 'left' | 'right' | 'middle';
     /** Wait duration in ms. */
     DurationMs?: number;
+    /** Scroll delta in pixels (scroll); positive is right / down. */
+    DeltaX?: number;
+    DeltaY?: number;
+    /** Point the scroll is made at, in the action space (scroll); absent for a page scroll. */
+    PointX?: number;
+    PointY?: number;
 }
 
 /**

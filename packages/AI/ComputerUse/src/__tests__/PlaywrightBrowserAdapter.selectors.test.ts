@@ -19,6 +19,7 @@ import {
     BrowserConfig,
     ClickAction,
     TypeAction,
+    SelectOptionAction,
     ScrollAction,
     WaitAction,
 } from '../types/browser.js';
@@ -163,6 +164,21 @@ async function launchedAdapter(): Promise<PlaywrightBrowserAdapter> {
 }
 
 describe('PlaywrightBrowserAdapter selector branches — Click', () => {
+    it('clicks a free point of the element when its center is on a nested control', async () => {
+        const adapter = await launchedAdapter();
+        const evaluate = vi.fn().mockResolvedValue([
+            { X: 600, Y: 20, OnTarget: true, OnNestedControl: true },
+            { X: 850, Y: 20, OnTarget: true, OnNestedControl: false },
+        ]);
+        Object.assign(locator, { evaluate });
+        const action = Object.assign(new ClickAction(), { Selector: '.grid-row' });
+
+        await adapter.ExecuteAction(action);
+
+        expect(locator.click).toHaveBeenCalledTimes(1);
+        expect(locator.click.mock.calls[0][0]).toMatchObject({ position: { x: 850, y: 20 } });
+    });
+
     it('clicks the matched element via the resolved locator when Selector is set', async () => {
         const adapter = await launchedAdapter();
         const action = Object.assign(new ClickAction(), {
@@ -251,6 +267,21 @@ describe('PlaywrightBrowserAdapter selector branches — Type', () => {
         expect(page.keyboard.type).toHaveBeenCalledWith('plain');
         expect(page.locator).not.toHaveBeenCalled();
         expect(locator.focus).not.toHaveBeenCalled();
+    });
+});
+
+describe('PlaywrightBrowserAdapter selector branches — SelectOption', () => {
+    it('selects the option by its label on the matched dropdown', async () => {
+        const adapter = await launchedAdapter();
+        const selectOption = vi.fn().mockResolvedValue(['2']);
+        Object.assign(locator, { selectOption });
+        const action = Object.assign(new SelectOptionAction(), { Selector: '#domain', Option: 'Entity Permissions' });
+
+        const result = await adapter.ExecuteAction(action);
+
+        expect(result.Success).toBe(true);
+        expect(page.locator).toHaveBeenCalledWith('#domain');
+        expect(selectOption).toHaveBeenCalledWith({ label: 'Entity Permissions' }, { timeout: ACTION_TIMEOUT });
     });
 });
 

@@ -145,6 +145,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
 
     /** Per-test controller generation overrides, populated in Run(). */
     private controllerGeneration?: { temperature?: number; effortLevel?: number };
+    private judgeGeneration?: { temperature?: number; effortLevel?: number };
 
     constructor() {
         super();
@@ -202,6 +203,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         this.agentRunId = params.AgentRunId;
         this.CaptureRunCredentials(params);
         this.controllerGeneration = params.ControllerGeneration;   // per-test determinism knobs
+        this.judgeGeneration = params.JudgeGeneration;
         this.lastPromptRunId = undefined;
         this.lastJudgePromptRunId = undefined;
 
@@ -376,7 +378,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 diagnostics: request.Diagnostics,
                 validationCriteria: request.ValidationCriteria,
                 applicationContext: request.ApplicationContext,
-            }, request.Signal);
+            }, request.Signal, this.judgeGeneration);
 
             if (!result.success) {
                 const response = new JudgePromptResponse();

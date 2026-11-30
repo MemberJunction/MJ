@@ -6,7 +6,7 @@
  * Pure — the engine supplies observed facts and owns the running counters.
  */
 
-import { GoalPostcondition, TraceTarget } from '../types/trace.js';
+import { GoalPostcondition, TraceStep, TraceTarget } from '../types/trace.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import { RunCheckpoint } from '../types/params.js';
 import type { CriterionVerdict } from '../judge/rubric.js';
@@ -292,11 +292,8 @@ export function LatchVisualFromVerdict(
     stepNumber: number,
     onlyCheckpoint?: string
 ): Map<string, CheckpointLatch> {
-    const byCriterion = new Map<string, CriterionVerdict>();
-    for (const cv of verdict.CriteriaVerdicts ?? []) {
-        byCriterion.set(cv.criterion, cv);
-    }
-    const scalarOnly = byCriterion.size === 0;
+    const criteriaVerdicts = verdict.CriteriaVerdicts ?? [];
+    const scalarOnly = criteriaVerdicts.length === 0;
     const scope = onlyCheckpoint?.trim().toLowerCase();
     for (const cp of checkpoints) {
         // A judge call scoped to ONE section must latch only that section. The
@@ -307,6 +304,7 @@ export function LatchVisualFromVerdict(
         const latch = ensureLatch(cp, latches);
         if (latch.visualMet) continue; // already satisfied (or none declared)
         const criteria = cp.VisualCriteria ?? [];
+        const byCriterion = matchCriteriaVerdicts(criteria, criteriaVerdicts, scope !== undefined);
         const allMet = scalarOnly
             ? verdict.Done === true
             : criteria.every(c => byCriterion.get(c)?.met === true);
@@ -320,6 +318,39 @@ export function LatchVisualFromVerdict(
         }
     }
     return latches;
+}
+
+/** A criterion text reduced to lower-case letters and digits, for comparison with the text the judge returned. */
+function criterionKey(text: string): string {
+    return text.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/**
+ * Pairs each criterion of one checkpoint with the judge's verdict for it.
+ *
+ * The judge returns the criterion text itself, often with small differences, so
+ * the texts are compared without case, spacing and punctuation. When the judge
+ * call asked about this checkpoint only (`scoped`) and returned one verdict for
+ * each criterion, a criterion with no text match takes the verdict at its position.
+ */
+function matchCriteriaVerdicts(
+    criteria: string[],
+    verdicts: CriterionVerdict[],
+    scoped: boolean
+): Map<string, CriterionVerdict> {
+    const byKey = new Map<string, CriterionVerdict>();
+    for (const cv of verdicts) {
+        byKey.set(criterionKey(cv.criterion), cv);
+    }
+    const byPosition = scoped && verdicts.length === criteria.length;
+    const matched = new Map<string, CriterionVerdict>();
+    criteria.forEach((criterion, i) => {
+        const found = byKey.get(criterionKey(criterion)) ?? (byPosition ? verdicts[i] : undefined);
+        if (found) {
+            matched.set(criterion, found);
+        }
+    });
+    return matched;
 }
 
 /** @deprecated Use {@link LatchVisualFromVerdict}. */
@@ -380,7 +411,11 @@ export interface ReplayFrame {
  * show at most the last one — which is why a tour that replayed every step
  * perfectly still scored 0/11 and was reported incomplete.
  *
- * Selection is by the checkpoint's own URL assertion rather than by step index,
+ * When the script stores the step where the recording run saw the checkpoint
+ * ({@link TraceStep.CheckpointsSeen}), the frame of that step is used. A checkpoint
+ * the recording run saw after the last step has no frame: the end state shows it.
+ *
+ * Otherwise selection is by the checkpoint's own URL assertion rather than by step index,
  * because replay captures frames PRE-action: the frame showing what step N did is
  * the one captured at step N+1. Matching on URL sidesteps that offset entirely.
  * The LAST match wins — later frames of the same section have had more time to
@@ -390,8 +425,19 @@ export interface ReplayFrame {
 export function SelectCheckpointFrame(
     checkpoint: RunCheckpoint,
     frames: ReplayFrame[],
-    volatileParams: string[] = []
+    volatileParams: string[] = [],
+    traceSteps: TraceStep[] = [],
+    endCheckpoints: string[] = []
 ): ReplayFrame | undefined {
+    const key = checkpoint.Name.trim().toLowerCase();
+    if (endCheckpoints.some(n => n.trim().toLowerCase() === key)) {
+        return undefined;
+    }
+    const seenAt = traceSteps.findIndex(s => (s.CheckpointsSeen ?? []).some(n => n.trim().toLowerCase() === key));
+    const recorded = seenAt >= 0 ? frames.find(f => f.stepNumber === seenAt + 1) : undefined;
+    if (recorded) {
+        return recorded;
+    }
     const patterns = (checkpoint.Assertions ?? [])
         .filter(a => a.Kind === 'url' && a.UrlPattern)
         .map(a => a.UrlPattern as string);
@@ -413,6 +459,11 @@ export function selectCheckpointFrame(
     volatileParams: string[] = []
 ): ReplayFrame | undefined {
     return SelectCheckpointFrame(checkpoint, frames, volatileParams);
+}
+
+/** Names of the checkpoints that declare visual criteria and have them confirmed. */
+export function VisualMetCheckpointNames(checkpoints: RunCheckpoint[], latches: Map<string, CheckpointLatch>): string[] {
+    return checkpoints.filter(cp => hasVisual(cp) && latches.get(cp.Name)?.visualMet === true).map(cp => cp.Name);
 }
 
 /** Find a checkpoint by name (case-insensitive, trimmed) — tolerant of LLM casing drift. */

@@ -16,6 +16,8 @@ You can perform the following browser actions:
 - **ClickElement / TypeIntoElement** (preferred when an "Interactive Elements" list is provided): target an element by its `[index]` from that list. The engine clicks/fills that exact element with automatic actionability waiting — no coordinate estimation. Use these over coordinate Click/Type whenever the target appears in the list.
   `{ "Type": "ClickElement", "Index": 12 }` (double-click: add `"ClickCount": 2`; right-click: `"Button": "right"`)
   `{ "Type": "TypeIntoElement", "Index": 13, "Text": "hello", "PressEnter": true }`
+- **SelectOption** (for a dropdown that the element list shows with `options:`): choose one option by its visible label. Do NOT click such a dropdown to open it and do NOT click an option by coordinates — its option list is drawn by the browser and cannot be clicked.
+  `{ "Type": "SelectOption", "Index": 7, "Option": "Entity Permissions" }`
 - **Keypress**: Press a key or key combination (e.g., "Enter", "Tab", "Shift+A", "ControlOrMeta+C")
   `{ "Type": "Keypress", "Key": "Enter" }`
   You may also supply modifiers structurally: `{ "Type": "Keypress", "Key": "a", "Modifiers": ["ControlOrMeta"] }` (select-all).

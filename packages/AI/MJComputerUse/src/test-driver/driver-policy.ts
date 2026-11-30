@@ -7,7 +7,7 @@
  */
 import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-engine';
 import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
-import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy } from '@memberjunction/computer-use';
+import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace } from '@memberjunction/computer-use';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -53,6 +53,66 @@ export function RecordsReplayScript(config: ComputerUseTestConfig): boolean {
 /** @deprecated Use {@link RecordsReplayScript}. */
 export function recordsReplayScript(config: ComputerUseTestConfig): boolean {
     return RecordsReplayScript(config);
+}
+
+/** True when a step of the script types a password variable, so the script contains a login. */
+function scriptLogsIn(trace: ComputerUseTrace): boolean {
+    return trace.Steps.some(s => s.Action.Method === 'type' && /^%\w*password\w*%$/i.test(s.Action.Text ?? ''));
+}
+
+/**
+ * Picks the browser session strategy for a test. A strategy set on the test wins.
+ * A script that contains a login starts in a context with no saved session
+ * ('new-clean'), because its login steps need the logged-out page. All other
+ * tests use the default ('new').
+ */
+export function ResolveBrowserSession(config: ComputerUseTestConfig, trace: ComputerUseTrace | null | undefined): string {
+    if (config.browserSession) {
+        return config.browserSession;
+    }
+    return trace && scriptLogsIn(trace) ? 'new-clean' : 'new';
+}
+
+/** Run-level replay settings. A set value wins over the setting of each test. */
+export interface ReplayRunOverrides {
+    AllowLLMFallback?: boolean;
+    ReplayHeal?: ReplayHealPolicy;
+    RecordReplayScript?: boolean;
+}
+
+const REPLAY_HEAL_POLICIES: readonly ReplayHealPolicy[] = ['llm', 'deterministic', 'off'];
+
+function readBooleanSwitch(raw: string | undefined): boolean | undefined {
+    const value = raw?.trim().toLowerCase();
+    if (value === 'true' || value === '1') {
+        return true;
+    }
+    if (value === 'false' || value === '0') {
+        return false;
+    }
+    return undefined;
+}
+
+/**
+ * Reads the run-level replay settings from environment variables:
+ * `CU_REPLAY_ALLOW_LLM_FALLBACK`, `CU_REPLAY_HEAL` and `CU_RECORD_REPLAY_SCRIPT`.
+ * A variable that is not set, or holds an unknown value, gives no override.
+ */
+export function ReadReplayRunOverrides(env: Record<string, string | undefined>): ReplayRunOverrides {
+    const overrides: ReplayRunOverrides = {};
+    const fallback = readBooleanSwitch(env.CU_REPLAY_ALLOW_LLM_FALLBACK);
+    if (fallback !== undefined) {
+        overrides.AllowLLMFallback = fallback;
+    }
+    const heal = REPLAY_HEAL_POLICIES.find(p => p === env.CU_REPLAY_HEAL?.trim().toLowerCase());
+    if (heal) {
+        overrides.ReplayHeal = heal;
+    }
+    const record = readBooleanSwitch(env.CU_RECORD_REPLAY_SCRIPT);
+    if (record !== undefined) {
+        overrides.RecordReplayScript = record;
+    }
+    return overrides;
 }
 
 // ─── Oracle gating ─────────────────────────────────────────
@@ -488,6 +548,9 @@ export function MergeComputerUseConfig(
     const merged: ComputerUseTestConfig = { ...suite, ...perTest };
     if (suite.generation || perTest.generation) {
         merged.generation = { ...suite.generation, ...perTest.generation };
+    }
+    if (suite.judgeGeneration || perTest.judgeGeneration) {
+        merged.judgeGeneration = { ...suite.judgeGeneration, ...perTest.judgeGeneration };
     }
     if (suite.appProfile || perTest.appProfile) {
         merged.appProfile = { ...suite.appProfile, ...perTest.appProfile };

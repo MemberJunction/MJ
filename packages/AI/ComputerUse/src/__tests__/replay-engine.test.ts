@@ -43,6 +43,11 @@ class FakeAdapter extends BaseBrowserAdapter {
     public async ExtractInteractiveElements(): Promise<InteractiveElement[]> {
         return this.elements;
     }
+    /** Elements returned for a whole-page search; none by default. */
+    public allElements: InteractiveElement[] = [];
+    public async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return this.allElements;
+    }
     public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
         const r = new ActionExecutionResult(action);
         if (action.Type === 'Click' && action.Selector && this.failSelectors.has(action.Selector)) {
@@ -235,6 +240,37 @@ describe('ComputerUseEngine.Replay', () => {
         expect(result.Replay?.Diverged).toBe(0);
     });
 
+    it('waits for the route change of the previous step to land before judging the entry URL', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new SlowNavAdapter();
+        adapter.visible.set('#nav', true);
+        adapter.visible.set('#next', true);
+        // The first step has no postcondition, so nothing waits for its navigation.
+        adapter.clickNavigatesAfter('#nav', 'http://localhost:4200/app/data', 60);
+        engine.SetBrowserAdapter(adapter);
+
+        const t = trace([clickStep('#nav'), clickStep('#next', { urlBefore: 'http://localhost:4200/app/data' })]);
+        const params = baseParams();
+        params.BrowserConfig!.ActionTimeoutMs = 400;
+        params.AppProfile!.Settle!.MaxWaitMs = 10;
+        const result = await engine.Replay(t, params);
+
+        expect(result.Replay?.Diverged).toBe(0);
+        expect(result.Replay?.Steps[1].Outcome).toBe('hit');
+    });
+
+    it('starts a step recorded on the site root from the default route the root redirects to', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.Url = 'http://localhost:4200/app/home/Home';
+        adapter.visible.set('#card', true);
+        engine.SetBrowserAdapter(adapter);
+
+        const result = await engine.Replay(trace([clickStep('#card', { urlBefore: 'http://localhost:4200/' })]), baseParams());
+
+        expect(result.Replay?.Steps[0].Outcome).toBe('hit');
+    });
+
     it('replays a step whose recorded URL carried a one-time token, when that param is declared volatile', async () => {
         // The MJ suite's login step recorded Auth0's `?state=<nonce>`, which is
         // regenerated per login transaction. Declaring `state` volatile is what
@@ -284,6 +320,73 @@ describe('ComputerUseEngine.Replay', () => {
 
         expect(result.Replay?.Steps[0].Outcome).not.toBe('diverged');
         expect(adapter.Url).toBe('http://localhost:4200/app/actions/Overview');
+    });
+
+    it('does not click when the recorded selector points at a different element and no match exists', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#row1', true);
+        adapter.clickNavigates.set('#row1', 'http://localhost:4200/app/wrong-record');
+        adapter.elements = [
+            Object.assign(new InteractiveElement(), { Index: 0, Role: 'row', Name: 'Membership Committee 2021', Selector: '#row1' }),
+        ];
+        engine.SetBrowserAdapter(adapter);
+
+        const step = clickStep('#row1');
+        step.Action.Target = Object.assign(new TraceTarget(), { Selector: '#row1', Role: 'row', Name: 'Standards Board 2015' });
+
+        const result = await engine.Replay(trace([step]), baseParams());
+
+        expect(result.Replay?.Steps[0].Outcome).toBe('diverged');
+        expect(result.Replay?.Steps[0].Detail).toContain('different element');
+        expect(adapter.Url).toBe('http://localhost:4200/app/home');
+    });
+
+    it('waits for the recorded element to replace a stale one at the same selector', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#row1', true);
+        const row = Object.assign(new InteractiveElement(), { Index: 0, Role: 'row', Name: 'Membership Committee 2021', Selector: '#row1' });
+        adapter.elements = [row];
+        // The grid applies its filter a moment after the previous step returns.
+        setTimeout(() => { row.Name = 'Standards Board 2015'; adapter.clickNavigates.set('#row1', 'http://localhost:4200/app/right-record'); }, 120);
+        engine.SetBrowserAdapter(adapter);
+
+        const step = clickStep('#row1');
+        step.Action.Target = Object.assign(new TraceTarget(), { Selector: '#row1', Role: 'row', Name: 'Standards Board 2015' });
+        const params = baseParams();
+        params.BrowserConfig!.ActionTimeoutMs = 1500;
+        params.AppProfile!.Settle!.MaxWaitMs = 10;
+
+        const result = await engine.Replay(trace([step]), params);
+
+        expect(result.Replay?.Steps[0].Outcome).toBe('hit');
+        expect(adapter.Url).toBe('http://localhost:4200/app/right-record');
+    });
+
+    it('finds the recorded element outside the viewport when the selector points at a different element', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#tile3', true);
+        adapter.visible.set('#tile9', true);
+        adapter.clickNavigates.set('#tile9', 'http://localhost:4200/app/studio');
+        // A new section moved the tiles: the recorded position now holds a different app.
+        const lists = Object.assign(new InteractiveElement(), { Index: 0, Role: 'link', Name: 'Lists', Selector: '#tile3' });
+        const studio = Object.assign(new InteractiveElement(), { Index: 1, Role: 'link', Name: 'Predictive Studio', Selector: '#tile9' });
+        adapter.elements = [lists];
+        adapter.allElements = [lists, studio];
+        engine.SetBrowserAdapter(adapter);
+
+        const step = clickStep('#tile3', { postUrl: '/app/studio' });
+        step.Action.Target = Object.assign(new TraceTarget(), { Selector: '#tile3', Role: 'link', Name: 'Predictive Studio' });
+        const params = baseParams();
+        params.BrowserConfig!.ActionTimeoutMs = 4000;
+        params.AppProfile!.Settle!.MaxWaitMs = 10;
+
+        const result = await engine.Replay(trace([step]), params);
+
+        expect(result.Replay?.Steps[0].Outcome).toBe('healed');
+        expect(adapter.Url).toBe('http://localhost:4200/app/studio');
     });
 
     it('keeps the recorded selector when it still points at the recorded element', async () => {
@@ -416,6 +519,139 @@ describe('ComputerUseEngine.Replay end-state judge (Option 1 — goal-completion
         expect(result.Status).toBe('Completed');
         expect(engine.judgeCalls).toBe(0);
         expect(result.FinalJudgeVerdict).toBeUndefined();
+    });
+});
+
+describe('ComputerUseEngine.Replay — actions that run faster than a person', () => {
+    /** Records each click. A click on `lostFirstClick` has no effect the first time. */
+    class ClickLogAdapter extends FakeAdapter {
+        public clicks: { selector: string; at: number }[] = [];
+        public lostFirstClick?: string;
+        public onEffectiveClick = new Map<string, () => void>();
+
+        public override async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+            if (action.Type === 'Click' && action.Selector) {
+                const earlier = this.clicks.filter(c => c.selector === action.Selector).length;
+                this.clicks.push({ selector: action.Selector, at: performance.now() });
+                if (!(action.Selector === this.lostFirstClick && earlier === 0)) {
+                    this.onEffectiveClick.get(action.Selector)?.();
+                }
+            }
+            return super.ExecuteAction(action);
+        }
+    }
+
+    function namedClick(selector: string, role: string, name: string): TraceStep {
+        const s = clickStep(selector);
+        s.Action.Target = Object.assign(new TraceTarget(), { Selector: selector, Role: role, Name: name });
+        return s;
+    }
+
+    it('repeats the previous click one time when it had no effect and the next target does not appear', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new ClickLogAdapter();
+        const opener = Object.assign(new InteractiveElement(), { Index: 0, Role: 'row', Name: 'Elena', Selector: '#row' });
+        const panelButton = Object.assign(new InteractiveElement(), { Index: 1, Role: 'button', Name: 'Open Full Record', Selector: '#open' });
+        adapter.visible.set('#row', true);
+        adapter.elements = [opener];
+        adapter.lostFirstClick = '#row';
+        adapter.onEffectiveClick.set('#row', () => { adapter.visible.set('#open', true); adapter.elements = [opener, panelButton]; });
+        engine.SetBrowserAdapter(adapter);
+
+        const result = await engine.Replay(trace([namedClick('#row', 'row', 'Elena'), namedClick('#open', 'button', 'Open Full Record')]), baseParams());
+
+        expect(result.Replay?.Diverged).toBe(0);
+        expect(result.Replay?.Steps[1].Outcome).toBe('healed');
+        expect(adapter.clicks.map(c => c.selector)).toEqual(['#row', '#row', '#open']);
+    });
+
+    it('does not repeat a typed step', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new ClickLogAdapter();
+        adapter.visible.set('#name', true);
+        engine.SetBrowserAdapter(adapter);
+
+        const result = await engine.Replay(trace([typeStep('#name', 'abc'), namedClick('#missing', 'button', 'Reset')]), baseParams());
+
+        expect(result.Replay?.Steps[1].Outcome).toBe('diverged');
+        expect(adapter.typed.length).toBe(1);
+    });
+
+    it('keeps two recorded clicks on one element apart so they do not make a double click', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new ClickLogAdapter();
+        adapter.visible.set('#row', true);
+        engine.SetBrowserAdapter(adapter);
+
+        await engine.Replay(trace([clickStep('#row'), clickStep('#row')]), baseParams());
+
+        expect(adapter.clicks.length).toBe(2);
+        expect(adapter.clicks[1].at - adapter.clicks[0].at).toBeGreaterThanOrEqual(600);
+    });
+});
+
+describe('ComputerUseEngine.Replay end-state judge evidence', () => {
+    class HistoryRecordingEngine extends ComputerUseEngine {
+        public historySizes: number[] = [];
+        protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+            this.historySizes.push(r.ScreenshotHistory.length);
+            const resp = new JudgePromptResponse();
+            resp.RawResponse = JSON.stringify({ done: true, confidence: 0.9, reason: 'goal met' });
+            return resp;
+        }
+    }
+
+    it('judges one more time when the page changes after a verdict that did not confirm the goal', async () => {
+        // The grid applies a filter some seconds after the last step, and shows no busy marker.
+        class LateFrameAdapter extends FakeAdapter {
+            public lateFrom = Number.POSITIVE_INFINITY;
+            public override async CaptureScreenshot(): Promise<string> {
+                return performance.now() >= this.lateFrom ? 'FILTERED_GRID' : 'UNFILTERED_GRID';
+            }
+        }
+        class FrameJudgingEngine extends ComputerUseEngine {
+            public judged: string[] = [];
+            public adapter?: LateFrameAdapter;
+            protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+                this.judged.push(r.CurrentScreenshot);
+                if (this.judged.length === 1 && this.adapter) {
+                    this.adapter.lateFrom = performance.now() + 300;
+                }
+                const done = r.CurrentScreenshot === 'FILTERED_GRID';
+                const resp = new JudgePromptResponse();
+                resp.RawResponse = JSON.stringify({ done, confidence: 0.9, reason: done ? 'rows narrowed' : 'rows not narrowed' });
+                return resp;
+            }
+        }
+        const engine = new FrameJudgingEngine();
+        const adapter = new LateFrameAdapter();
+        adapter.visible.set('#filter', true);
+        engine.adapter = adapter;
+        engine.SetBrowserAdapter(adapter);
+
+        const params = baseParams();
+        params.ValidationCriteria = ['the grid rows narrowed to the matches'];
+        params.BrowserConfig!.ActionTimeoutMs = 4000;
+        const result = await engine.Replay(trace([clickStep('#filter')]), params);
+
+        expect(engine.judged).toEqual(['UNFILTERED_GRID', 'FILTERED_GRID']);
+        expect(result.Status).toBe('Completed');
+    });
+
+    it('gives the judge the frames of all replayed steps, not only the configured recent few', async () => {
+        const engine = new HistoryRecordingEngine();
+        const adapter = new FakeAdapter();
+        const steps = ['#a', '#b', '#c', '#d', '#e'].map(sel => { adapter.visible.set(sel, true); return clickStep(sel); });
+        engine.SetBrowserAdapter(adapter);
+
+        const params = baseParams();
+        params.ScreenshotHistoryDepth = 3;
+        params.ValidationCriteria = ['the dialog opened and then closed'];
+        const result = await engine.Replay(trace(steps), params);
+
+        expect(result.Status).toBe('Completed');
+        // The 5 step frames. The end-state frame is sent as the current frame.
+        expect(engine.historySizes[0]).toBe(5);
     });
 });
 
@@ -628,6 +864,126 @@ describe('ComputerUseEngine.Replay — a tour section only on screen mid-traject
         // 1/2, not 0/2: 'home' latched from its own frame while 'data' — judged at
         // the end state, where this judge says no — correctly did not.
         expect(result.FinalJudgeVerdict?.Reason).toContain('1/2 checkpoints reached');
+    });
+});
+
+describe('ComputerUseEngine.Replay — tour sections that are still pending at the end state', () => {
+    class CriteriaRecordingJudgeEngine extends ComputerUseEngine {
+        public judgedCriteria: string[][] = [];
+        protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+            this.judgedCriteria.push([...(r.ValidationCriteria ?? [])]);
+            const resp = new JudgePromptResponse();
+            resp.RawResponse = JSON.stringify({ done: true, confidence: 0.9, reason: 'met' });
+            return resp;
+        }
+    }
+
+    it('judges each pending section in its own call', async () => {
+        const engine = new CriteriaRecordingJudgeEngine();
+        const adapter = new FakeAdapter();
+        adapter.visible.set('#nav', true);
+        adapter.clickNavigates.set('#nav', 'http://localhost:4200/app/data');
+        engine.SetBrowserAdapter(adapter);
+        const params = baseParams();
+        params.Checkpoints = ['the grid is sorted', 'the edit panel has tabs'].map(criterion => {
+            const cp = new RunCheckpoint();
+            cp.Name = criterion;
+            cp.VisualCriteria = [criterion];
+            return cp;
+        });
+
+        const result = await engine.Replay(trace([clickStep('#nav', { postUrl: '/app/data' })]), params);
+
+        expect(engine.judgedCriteria).toEqual([['the grid is sorted'], ['the edit panel has tabs']]);
+        expect(result.FinalJudgeVerdict?.Reason).toContain('2/2 checkpoints reached');
+    });
+});
+
+describe('ComputerUseEngine.Replay — a tour section judged at its recorded step', () => {
+    class HistoryCountingEngine extends ComputerUseEngine {
+        public historySizes: number[] = [];
+        protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+            this.historySizes.push((r.ScreenshotHistory ?? []).length);
+            const resp = new JudgePromptResponse();
+            resp.RawResponse = JSON.stringify({ done: true, confidence: 0.9, reason: 'met' });
+            return resp;
+        }
+    }
+
+    it('gives the judge the frames of the steps before it, up to the configured depth', async () => {
+        const engine = new HistoryCountingEngine();
+        const adapter = new FakeAdapter();
+        const steps = ['#a', '#b', '#c', '#d', '#e'].map(sel => { adapter.visible.set(sel, true); return clickStep(sel); });
+        steps[3].CheckpointsSeen = ['row-added-then-removed'];
+        engine.SetBrowserAdapter(adapter);
+
+        const params = baseParams();
+        params.ScreenshotHistoryDepth = 3;
+        const cp = new RunCheckpoint();
+        cp.Name = 'row-added-then-removed';
+        cp.VisualCriteria = ['a row was added and then removed'];
+        params.Checkpoints = [cp];
+        const result = await engine.Replay(trace(steps), params);
+
+        expect(result.Status).toBe('Completed');
+        expect(engine.historySizes).toEqual([2]);   // steps 2 and 3; step 4 is the current frame
+    });
+});
+
+describe('ComputerUseEngine.Replay — the step summary of a tour section judged at its recorded step', () => {
+    class SummaryRecordingEngine extends ComputerUseEngine {
+        public summaries: string[] = [];
+        protected async executeJudgePrompt(r: JudgePromptRequest): Promise<JudgePromptResponse> {
+            this.summaries.push(r.StepSummary ?? '');
+            const resp = new JudgePromptResponse();
+            resp.RawResponse = JSON.stringify({ done: true, confidence: 0.9, reason: 'met' });
+            return resp;
+        }
+    }
+
+    it('holds only the steps before that step', async () => {
+        const engine = new SummaryRecordingEngine();
+        const adapter = new FakeAdapter();
+        const steps = ['#a', '#b', '#c', '#d'].map(sel => { adapter.visible.set(sel, true); return clickStep(sel); });
+        steps[2].CheckpointsSeen = ['panel-open'];
+        engine.SetBrowserAdapter(adapter);
+
+        const params = baseParams();
+        const cp = new RunCheckpoint();
+        cp.Name = 'panel-open';
+        cp.VisualCriteria = ['the panel is open'];
+        params.Checkpoints = [cp];
+        await engine.Replay(trace(steps), params);
+
+        expect(engine.summaries).toHaveLength(1);
+        expect(engine.summaries[0].split('\n').filter(line => line.trim() !== '')).toHaveLength(2);
+    });
+});
+
+describe('ComputerUseEngine.Replay — an app that stays on the site root', () => {
+    /** Leaves the site root for the home route only after a page reload. */
+    class StuckRootAdapter extends FakeAdapter {
+        public reloads = 0;
+        public override async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+            if (action.Type === 'Refresh') {
+                this.reloads++;
+                this.Url = 'http://localhost:4200/app/home/Home';
+            }
+            return super.ExecuteAction(action);
+        }
+    }
+
+    it('reloads the page one time before the first step when the recorded redirect does not come', async () => {
+        const engine = new ComputerUseEngine();
+        const adapter = new StuckRootAdapter();
+        adapter.Url = 'http://localhost:4200/';
+        adapter.visible.set('#switcher', true);
+        engine.SetBrowserAdapter(adapter);
+
+        const first = clickStep('#switcher', { urlBefore: 'http://localhost:4200/', postUrl: 'http://localhost:4200/app/home/Home' });
+        await engine.Replay(trace([first]), baseParams());
+
+        expect(adapter.reloads).toBe(1);
     });
 });
 

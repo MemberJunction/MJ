@@ -8,7 +8,7 @@ import {
 } from '../engine/verdict.js';
 import { JudgeVerdict } from '../types/judge.js';
 import { RunCheckpoint } from '../types/params.js';
-import { GoalPostcondition } from '../types/trace.js';
+import { GoalPostcondition, TraceStep } from '../types/trace.js';
 
 /**
  * A replayed tour judged its still-pending visual criteria against ONE end-state
@@ -39,6 +39,28 @@ const TRAJECTORY: ReplayFrame[] = [
 ];
 
 describe('selectCheckpointFrame', () => {
+    it('picks the frame of the step where the recording run saw the checkpoint, before any URL match', () => {
+        const steps = TRAJECTORY.map(() => new TraceStep());
+        steps[2].CheckpointsSeen = ['Roles grid'];
+        const picked = SelectCheckpointFrame(urlCheckpoint('Roles grid', '/app/admin/Roles'), TRAJECTORY, [], steps);
+        expect(picked?.stepNumber).toBe(3);
+    });
+
+    it('picks the recorded step for a checkpoint that names no URL', () => {
+        const cp = new RunCheckpoint();
+        cp.Name = 'share-dialog';
+        cp.VisualCriteria = ['the dialog is open'];
+        const steps = TRAJECTORY.map(() => new TraceStep());
+        steps[3].CheckpointsSeen = ['Share-Dialog '];
+        expect(SelectCheckpointFrame(cp, TRAJECTORY, [], steps)?.stepNumber).toBe(4);
+    });
+
+    it('picks no frame for a checkpoint the recording run saw after the last action', () => {
+        const steps = TRAJECTORY.map(() => new TraceStep());
+        const picked = SelectCheckpointFrame(urlCheckpoint('Roles grid', '/app/admin/Roles'), TRAJECTORY, [], steps, ['roles grid']);
+        expect(picked).toBeUndefined();
+    });
+
     it('picks the frame captured where the checkpoint was on screen', () => {
         const picked = SelectCheckpointFrame(urlCheckpoint('Users grid', '/app/admin/Users'), TRAJECTORY);
         expect(picked?.stepNumber).toBe(2);
@@ -98,6 +120,33 @@ describe('latchVisualFromVerdict — scoped to the section that was actually jud
 
         expect(latches.get('home')?.visualMet).toBe(true);
         expect(CountMetCheckpoints(checkpoints, latches)).toBe(1);   // 'data' was never shown to the judge
+    });
+
+    it('latches the named checkpoint when the judge rewords its one criterion', () => {
+        const checkpoints = [pendingVisual('home'), pendingVisual('data')];
+        const latches = new Map<string, CheckpointLatch>();
+        const verdict = doneVerdict();
+        verdict.CriteriaVerdicts = [{ criterion: 'The home section is rendered', met: true, evidence: 'banner visible' }];
+
+        LatchVisualFromVerdict(checkpoints, latches, verdict, 1, 'home');
+
+        expect(latches.get('home')?.visualMet).toBe(true);
+        expect(CountMetCheckpoints(checkpoints, latches)).toBe(1);
+    });
+
+    it('matches a criterion that differs only in case, spacing and punctuation', () => {
+        const checkpoints = [pendingVisual('home'), pendingVisual('data')];
+        const latches = new Map<string, CheckpointLatch>();
+        const verdict = doneVerdict();
+        verdict.CriteriaVerdicts = [
+            { criterion: ' Home  rendered.', met: true, evidence: '' },
+            { criterion: 'data rendered', met: false, evidence: '' },
+        ];
+
+        LatchVisualFromVerdict(checkpoints, latches, verdict, 1);
+
+        expect(latches.get('home')?.visualMet).toBe(true);
+        expect(latches.get('data')?.visualMet).toBe(false);
     });
 
     it('still latches every pending checkpoint when the call was not scoped', () => {

@@ -27,6 +27,7 @@ import { BoundingBox } from './browser.js';
 export type TraceActionMethod =
     | 'click'
     | 'type'
+    | 'select'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -71,12 +72,18 @@ export class TraceAction {
     public Method: TraceActionMethod = 'click';
     /** Target for click / type / scroll actions. */
     public Target?: TraceTarget;
-    /** Text to type (type), possibly with `%placeholder%` variable tokens. */
+    /** Text to type (type), or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     public Text?: string;
     /** Key or chord to press (keypress). */
     public Key?: string;
     /** Destination (navigate), normalized + variable-tokenized. */
     public Url?: string;
+    /** Scroll delta in pixels (scroll); positive is right / down. */
+    public DeltaX?: number;
+    public DeltaY?: number;
+    /** Point the scroll is made at, in the action space (scroll); absent for a page scroll. */
+    public PointX?: number;
+    public PointY?: number;
     /** Press Enter after typing (type). */
     public PressEnter?: boolean;
     /** Click count (click) — 1 = single, 2 = double. */
@@ -178,6 +185,8 @@ export class ComputerUseTrace {
     public Steps: TraceStep[] = [];
     /** Final goal-level deterministic assertions. */
     public GoalPostconditions: GoalPostcondition[] = [];
+    /** Tour checkpoints the recording run confirmed on the screen after the last step. */
+    public EndCheckpoints?: string[];
 }
 
 // ─── Replay Telemetry ──────────────────────────────────────
@@ -229,4 +238,6 @@ export class TraceStep {
     public Action: TraceAction = new TraceAction();
     public Precondition: StepPrecondition = new StepPrecondition();
     public Postcondition?: StepPostcondition;
+    /** Tour checkpoints the recording run confirmed on the screen at the start of this step. */
+    public CheckpointsSeen?: string[];
 }

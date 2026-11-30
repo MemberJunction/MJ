@@ -7,12 +7,13 @@
  */
 
 import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget } from '../types/trace.js';
-import { ResolveElementByBox } from './trace.js';
+import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
 import {
     BrowserAction,
     ClickAction,
     TypeAction,
     KeypressAction,
+    SelectOptionAction,
     NavigateAction,
     ScrollAction,
     WaitAction,
@@ -60,13 +61,19 @@ export function PlanReplayActions(step: TraceStep, values: Record<string, string
             return [click];
         }
         case 'type': {
-            const sel = a.Target?.Selector;
+            const type = new TypeAction();
+            type.Text = SubstituteVariables(a.Text, values) ?? '';
+            if (!a.Target) {
+                // The recorded run typed into the element that had the focus from the step before.
+                return [type];
+            }
+            const sel = a.Target.Selector;
             if (!sel) {
                 return [];
             }
-            const type = new TypeAction();
             type.Selector = sel;
-            type.Text = SubstituteVariables(a.Text, values) ?? '';
+            // The recorded run typed with fill semantics: the text replaced the field content.
+            type.ReplaceContent = true;
             const out: BrowserAction[] = [type];
             if (a.PressEnter) {
                 const key = new KeypressAction();
@@ -74,6 +81,16 @@ export function PlanReplayActions(step: TraceStep, values: Record<string, string
                 out.push(key);
             }
             return out;
+        }
+        case 'select': {
+            const sel = a.Target?.Selector;
+            if (!sel) {
+                return [];
+            }
+            const select = new SelectOptionAction();
+            select.Selector = sel;
+            select.Option = SubstituteVariables(a.Text, values) ?? '';
+            return [select];
         }
         case 'keypress': {
             const key = new KeypressAction();
@@ -94,6 +111,10 @@ export function PlanReplayActions(step: TraceStep, values: Record<string, string
             if (a.Target?.Selector) {
                 scroll.Selector = a.Target.Selector;
             }
+            scroll.DeltaX = a.DeltaX ?? 0;
+            scroll.DeltaY = a.DeltaY ?? 0;
+            scroll.X = a.PointX;
+            scroll.Y = a.PointY;
             return [scroll];
         }
         case 'wait': {
@@ -155,6 +176,192 @@ export function DescribeUrlMismatch(pattern: string, observed?: string): string 
 /** @deprecated Use {@link DescribeUrlMismatch}. */
 export function describeUrlMismatch(pattern: string, observed?: string): string {
     return DescribeUrlMismatch(pattern, observed);
+}
+
+/** Most frames a replay keeps for its end-state judge. */
+export const MAX_REPLAY_JUDGE_FRAMES = 12;
+
+/**
+ * Screenshot history size for a replay. The end-state judge is the only judge call
+ * of a replay, so it gets one frame for each step and one for the end state, up to
+ * {@link MAX_REPLAY_JUDGE_FRAMES}. A larger configured depth is kept.
+ */
+export function ReplayScreenshotDepth(configuredDepth: number, stepCount: number): number {
+    return Math.max(configuredDepth, Math.min(stepCount + 1, MAX_REPLAY_JUDGE_FRAMES));
+}
+
+/**
+ * Describes a replayed step for the judge. The completed action comes first, as a
+ * fact, because the recorded instruction is written as a plan and a judge reads a
+ * plan as work that is not done. Typed text is left out.
+ */
+export function DescribeReplayedStep(traceStep: TraceStep): string {
+    const action = traceStep.Action;
+    const target = action.Target;
+    const label = target ? [target.Role, target.Name ? `"${target.Name.replace(/\s+/g, ' ').trim()}"` : ''].filter(Boolean).join(' ') : '';
+    const on = label ? ` ${label}` : '';
+    let done: string;
+    switch (action.Method) {
+        case 'click':
+            done = `clicked${on || ' the recorded element'}`;
+            break;
+        case 'type':
+            done = `typed into${on || ' the recorded field'}`;
+            break;
+        case 'select':
+            done = `chose the option "${action.Text ?? ''}"${on ? ` in${on}` : ''}`;
+            break;
+        case 'keypress':
+            done = `pressed the key ${action.Key ?? ''}`.trimEnd();
+            break;
+        case 'navigate':
+            done = `went to ${action.Url ?? 'the recorded URL'}`;
+            break;
+        default:
+            done = `did the recorded action (${action.Method})`;
+    }
+    return `[replay] DONE: ${done}. This action was executed and it succeeded. Intent recorded in the passing run: ${traceStep.Instruction}`;
+}
+
+/** How the live element at a recorded selector compares with the recorded element. */
+export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
+
+/** Share of words two names have in common, from 0 to 1. Numbers and time-of-day markers do not count when other words exist. */
+function nameSimilarity(a: string, b: string): number {
+    const words = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+    // Numbers are counts, dates or page numbers, and "am" / "pm" belong to a time of day.
+    // They are compared only when a name has no other words.
+    const withoutNumbers = (all: Set<string>) => {
+        const kept = new Set([...all].filter(word => !/^\p{N}+$/u.test(word) && word !== 'am' && word !== 'pm'));
+        return kept.size > 0 ? kept : all;
+    };
+    const left = withoutNumbers(words(a));
+    const right = withoutNumbers(words(b));
+    if (left.size === 0 || right.size === 0) {
+        return left.size === right.size ? 1 : 0;
+    }
+    let shared = 0;
+    for (const word of left) {
+        if (right.has(word)) {
+            shared++;
+        }
+    }
+    return shared / (left.size + right.size - shared);
+}
+
+/** Lowest name similarity at which a changed name still counts as the same element. */
+const SIMILAR_NAME_THRESHOLD = 0.5;
+
+/**
+ * Compares the live element at the recorded selector with the recorded role and name.
+ *  - confirmed: same role and name.
+ *  - similar: same role, and the name changed only in a small part (a count, a date).
+ *  - different: another element now sits at the selector.
+ *  - absent: no perceived element has the selector.
+ *  - unknown: nothing to compare (no selector, no role or name, or an empty element list).
+ */
+export function ClassifyTargetIdentity(target: TraceTarget, elements: InteractiveElement[]): TargetIdentity {
+    if (!target.Selector || (!target.Role && !target.Name) || elements.length === 0) {
+        return 'unknown';
+    }
+    const live = elements.find(e => e.Selector === target.Selector);
+    if (!live) {
+        return 'absent';
+    }
+    const fold = (text: string | undefined) => (text ?? '').trim().toLowerCase();
+    if (target.Role && fold(live.Role) !== fold(target.Role)) {
+        return 'different';
+    }
+    if (!target.Name || fold(live.Name) === fold(target.Name)) {
+        return 'confirmed';
+    }
+    return nameSimilarity(live.Name ?? '', target.Name) >= SIMILAR_NAME_THRESHOLD ? 'similar' : 'different';
+}
+
+/** True when the pattern is a full URL that names only the root of a site. */
+function isSiteRoot(url: URL): boolean {
+    return (url.pathname === '/' || url.pathname === '') && url.search === '' && url.hash === '';
+}
+
+/**
+ * The URL that the app's own redirect of the site root is expected to reach before the step acts.
+ * Defined for a step that was recorded from the site root, is not a navigation, and ended on
+ * another page, while the app is still on the site root. Undefined in every other case.
+ */
+export function SiteRootRedirectTarget(traceStep: TraceStep, liveUrl: string): string | undefined {
+    const entry = traceStep.Precondition?.UrlPattern;
+    const exit = traceStep.Postcondition?.UrlPattern;
+    if (!entry || !exit || traceStep.Action.Method === 'navigate') {
+        return undefined;
+    }
+    try {
+        const onRoot = isSiteRoot(new URL(entry)) && isSiteRoot(new URL(liveUrl));
+        return onRoot && !isSiteRoot(new URL(exit)) ? exit : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Decides whether the live page is an acceptable end page for a recorded step.
+ * The recorded end URL always passes. A step recorded from the site root also passes
+ * while the app is still on the site root: a single-page app redirects its root to a
+ * default route at a time that changes between runs, so a recording can hold that
+ * redirect as the result of the step. The next step's own guards check the page.
+ */
+export function ExitUrlMatches(traceStep: TraceStep, liveUrl: string, volatileParams: string[] = []): boolean {
+    const pattern = traceStep.Postcondition?.UrlPattern;
+    if (!pattern || TraceUrlMatches(pattern, liveUrl, volatileParams)) {
+        return true;
+    }
+    const entry = traceStep.Precondition?.UrlPattern;
+    if (!entry) {
+        return false;
+    }
+    try {
+        const recordedEntry = new URL(entry);
+        const live = new URL(liveUrl);
+        return recordedEntry.origin === live.origin && isSiteRoot(recordedEntry) && isSiteRoot(live);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Decides whether the live page is an acceptable entry page for a recorded step.
+ * A navigate step can start from any page. A step recorded on the site root accepts
+ * any page of the same origin, because a single-page app redirects its root to a
+ * default route at a time that changes between runs. A step that names its element
+ * (role and name) can also start on the site root: an app sends a deep link there
+ * when the user must log in, and the element identity check guards the action.
+ * Such a step can also start on the page where it ends: a recording can read the
+ * address before the app has updated it after the step before.
+ * All other steps must match the recorded pattern.
+ */
+export function EntryUrlMatches(traceStep: TraceStep, liveUrl: string, volatileParams: string[] = []): boolean {
+    const pattern = traceStep.Precondition?.UrlPattern;
+    if (!pattern || traceStep.Action.Method === 'navigate') {
+        return true;
+    }
+    if (TraceUrlMatches(pattern, liveUrl, volatileParams)) {
+        return true;
+    }
+    try {
+        const recorded = new URL(pattern);
+        const live = new URL(liveUrl);
+        if (recorded.origin !== live.origin) {
+            return false;
+        }
+        const target = traceStep.Action.Target;
+        const namesElement = Boolean(target?.Role && target?.Name);
+        if (isSiteRoot(recorded) || (isSiteRoot(live) && namesElement)) {
+            return true;
+        }
+        const endPattern = traceStep.Postcondition?.UrlPattern;
+        return namesElement && Boolean(endPattern) && TraceUrlMatches(endPattern as string, liveUrl, volatileParams);
+    } catch {
+        return false;
+    }
 }
 
 /**

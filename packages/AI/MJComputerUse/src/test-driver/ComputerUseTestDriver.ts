@@ -116,6 +116,7 @@ import {
     ShouldRetainArtifact,
     ComputeDivergence,
     UsesElementGrounding,
+    ReadReplayRunOverrides, ResolveBrowserSession,
     RecordsReplayScript,
     ResolveReplayHeal,
     type ConsoleLogLevel,
@@ -670,10 +671,13 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // Element-grounded perception: on unless a test opts out. A coordinate click
         // records no durable target, so grounding is the precondition for replay.
         params.ElementGrounding = UsesElementGrounding(config);
-        params.ReplayHeal = ResolveReplayHeal(config);
+        params.ReplayHeal = ReadReplayRunOverrides(process.env).ReplayHeal ?? ResolveReplayHeal(config);
         // Per-test controller generation overrides: determinism knobs.
         if (config.generation) {
             params.ControllerGeneration = config.generation;
+        }
+        if (config.judgeGeneration) {
+            params.JudgeGeneration = config.judgeGeneration;
         }
 
         // Adaptive settle profile: MJ-Explorer defaults, config-overridable.
@@ -792,7 +796,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // than recycled, so teardown can skip the between-test state scrub
         // (a wasted app boot). The legacy "shared:*"/literal-key modes recycle
         // the context and still need the scrub, so they stay non-ephemeral.
-        const strategy = config.browserSession ?? 'new';
+        const strategy = ResolveBrowserSession(config, LoadScript(context.test));
         params.EphemeralContext = strategy === 'new' || strategy === 'new-clean';
 
         // Pre-flight: probe MJAPI health before starting the test
@@ -898,10 +902,10 @@ export class ComputerUseTestDriver extends BaseTestDriver {
 
             // Pinned to deterministic execution: a stale script is a finding, so the
             // divergence stands and the script is left exactly as recorded.
-            if (!AllowsLLMFallback(context.test)) {
+            if (!(ReadReplayRunOverrides(process.env).AllowLLMFallback ?? AllowsLLMFallback(context.test))) {
                 this.logToTestRun(context, 'warn',
-                    `Replay failed (${replayResult.Replay?.Diverged ?? 0} diverged step(s)) and this test sets ` +
-                    `Configuration.AllowLLMFallback = false — reporting the divergence instead of re-deriving the goal`);
+                    `Replay failed (${replayResult.Replay?.Diverged ?? 0} diverged step(s)) and LLM fallback is off for this test or this run ` +
+                    `— reporting the divergence instead of re-deriving the goal`);
                 return { result: replayResult, tier: decision.tier, replayInfo: replayResult.Replay, fellBackToLlm: false };
             }
             // The LLM leg restarts CLEAN — deliberately NOT fed `replayResult.
@@ -947,7 +951,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     }): Promise<void> {
         const { result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config } = args;
 
-        if (!RecordsReplayScript(config)) {
+        if (!(ReadReplayRunOverrides(process.env).RecordReplayScript ?? RecordsReplayScript(config))) {
             return;
         }
         const ranLlmLeg = tier === 'llm' || fellBackToLlm;
@@ -1091,7 +1095,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         config: ComputerUseTestConfig,
         context: DriverExecutionContext
     ): Promise<BaseBrowserAdapter | null> {
-        const strategy = config.browserSession ?? 'new';
+        const strategy = ResolveBrowserSession(config, LoadScript(context.test));
 
         // "new-clean" — return null so engine builds its own truly-fresh adapter
         // (no engine-pool involvement, no state replay).

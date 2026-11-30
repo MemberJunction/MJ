@@ -15,6 +15,7 @@ export type BrowserAction =
     | TypeAction
     | ClickElementAction
     | TypeIntoElementAction
+    | SelectOptionAction
     | KeypressAction
     | KeyDownAction
     | KeyUpAction
@@ -74,6 +75,12 @@ export class TypeAction {
      * focused element (existing behavior).
      */
     public Selector?: string;
+    /**
+     * With a {@link Selector}: when true, the text replaces the content of the
+     * element (an empty text clears it). When false or omitted, the text is typed
+     * after the content that is already there.
+     */
+    public ReplaceContent?: boolean;
 }
 
 /**
@@ -109,6 +116,20 @@ export class TypeIntoElementAction {
     public Text: string = '';
     /** When true, press Enter after typing (submit-on-enter fields). */
     public PressEnter: boolean = false;
+}
+
+/**
+ * Choose an option of a dropdown (`<select>`) by the option's visible label. The dropdown is
+ * the element at `Index` in the current step's element list, or the element at `Selector`.
+ */
+export class SelectOptionAction {
+    public readonly Type = 'SelectOption' as const;
+    /** Index of the dropdown in the current step's interactive-element list. */
+    public Index: number = -1;
+    /** Selector of the dropdown; used in place of `Index` when set. */
+    public Selector?: string;
+    /** Visible label of the option to choose. */
+    public Option: string = '';
 }
 
 export class KeypressAction {
@@ -420,6 +441,8 @@ export class InteractiveElement {
     public Scope?: string;
     /** Current value for inputs (e.g. '' → rendered as "(empty)"), when applicable. */
     public Value?: string;
+    /** Option labels of a dropdown (`<select>`), in order. Its `Value` is the selected label. */
+    public Options?: string[];
     /** The element's bounding box in viewport pixels, when available. */
     public BoundingBox?: BoundingBox;
     /** True when the element is a scrollable container (rendered with a |SCROLL| marker). */
@@ -449,6 +472,8 @@ export class ActionExecutionResult {
     public Action: BrowserAction;
     public Error?: string;
     public DurationMs: number = 0;
+    /** Selector (`xpath=…`) of the topmost DOM element at the point of a position click, read before the click. */
+    public HitSelector?: string;
 
     constructor(action: BrowserAction) {
         this.Action = action;

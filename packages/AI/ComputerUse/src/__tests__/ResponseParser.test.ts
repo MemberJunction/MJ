@@ -565,6 +565,15 @@ That should work.`;
     });
 });
 
+describe('ResponseParser — SelectOption', () => {
+    it('parses a SelectOption action with its element index and its option', () => {
+        const input = JSON.stringify({ reasoning: 'r', actions: [{ Type: 'SelectOption', Index: 7, Option: 'Entity Permissions' }] });
+        const result = ResponseParser.ParseControllerResponse(input);
+        expect(result.Actions).toHaveLength(1);
+        expect(result.Actions[0]).toMatchObject({ Type: 'SelectOption', Index: 7, Option: 'Entity Permissions' });
+    });
+});
+
 describe('ResponseParser JSON extraction without backtracking regexes (#4589)', () => {
     const payload = { reasoning: 'r', actions: [{ Type: 'Click', X: 1, Y: 2 }] };
 

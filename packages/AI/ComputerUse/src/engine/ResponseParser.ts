@@ -22,6 +22,7 @@ import {
     TypeAction,
     ClickElementAction,
     TypeIntoElementAction,
+    SelectOptionAction,
     KeypressAction,
     KeyDownAction,
     KeyUpAction,
@@ -150,6 +151,15 @@ export class ResponseParser {
                 action.Index = ResponseParser.toNumber(raw.Index ?? raw.index, -1);
                 action.Text = String(raw.Text ?? raw.text ?? '');
                 action.PressEnter = (raw.PressEnter ?? raw.pressEnter) === true;
+                return action;
+            }
+
+            case 'SelectOption': {
+                const action = new SelectOptionAction();
+                action.Index = ResponseParser.toNumber(raw.Index ?? raw.index, -1);
+                const selector = raw.Selector ?? raw.selector;
+                action.Selector = typeof selector === 'string' && selector ? selector : undefined;
+                action.Option = String(raw.Option ?? raw.option ?? '');
                 return action;
             }
 
