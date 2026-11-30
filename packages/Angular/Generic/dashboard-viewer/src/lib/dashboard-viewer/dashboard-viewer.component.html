@@ -367,7 +367,7 @@
       </div>
     }
 
-    <!-- Minimal floating glass customization bar (+ Add Widget · Reset · Done) -->
+    <!-- Minimal floating glass customization bar (+ Add Part · Reset · Done) -->
     @if (ShouldShowCardGridFloatingBar) {
       <div class="card-grid-floating-bar"
            [class.card-grid-floating-bar--hide-mobile]="HideFloatingBarOnMobile"
@@ -380,7 +380,7 @@
           [attr.aria-expanded]="CardGridCatalogOpen"
           (click)="OnFloatingAddWidgetClick()">
           <i [class]="CardGridCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
-          <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Widget' }}</span>
+          <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Part' }}</span>
         </button>
         @if (EffectiveHasCardGridOverrides || CardGridHiddenCount > 0) {
           <span class="floating-bar-divider" aria-hidden="true"></span>

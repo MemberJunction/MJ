@@ -42703,6 +42703,30 @@ export class MJComponent_ {
     @MaxLength(100)
     ApprovedFingerprint?: string;
         
+    @Field({nullable: true, description: "Optional owning MJ: Applications ID for app-categorized Part Gallery grouping and user application-access filtering. NULL indicates a global or custom component."}) 
+    @MaxLength(36)
+    ApplicationID?: string;
+        
+    @Field({nullable: true, description: "Registered ClassFactory key (e.g., BaseDashboardPart @RegisterClass key) instantiated via GetRegistrationAsync when ExecutionMode is Compiled."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true, description: "Determines how the component is rendered: Runtime for interpreted ComponentSpec (JSX/TSX) or Compiled for native Angular BaseDashboardPart widgets registered in ClassFactory."}) 
+    @MaxLength(20)
+    ExecutionMode?: string;
+        
+    @Field({nullable: true, description: "Optional Font Awesome icon class (e.g., fa-solid fa-chart-line) displayed for this component in galleries and pickers."}) 
+    @MaxLength(100)
+    Icon?: string;
+        
+    @Field({nullable: true, description: "Optional domain category label (e.g., Operations, Financials, Analytics) displayed alongside application metadata in galleries."}) 
+    @MaxLength(100)
+    Category?: string;
+        
+    @Field({nullable: true, description: "Optional comma-separated list of host surfaces supported by this component (e.g., home,dashboard,tray,companion,desktop-widget)."}) 
+    @MaxLength(255)
+    SupportedSurfaces?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     SourceRegistry?: string;
@@ -42710,6 +42734,10 @@ export class MJComponent_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     ApprovedByUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Application?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -42823,6 +42851,24 @@ export class CreateMJComponentInput {
     @Field({ nullable: true })
     ApprovedFingerprint: string | null;
 
+    @Field({ nullable: true })
+    ApplicationID: string | null;
+
+    @Field({ nullable: true })
+    DriverClass: string | null;
+
+    @Field({ nullable: true })
+    ExecutionMode?: string;
+
+    @Field({ nullable: true })
+    Icon: string | null;
+
+    @Field({ nullable: true })
+    Category: string | null;
+
+    @Field({ nullable: true })
+    SupportedSurfaces: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -42934,6 +42980,24 @@ export class UpdateMJComponentInput {
 
     @Field({ nullable: true })
     ApprovedFingerprint?: string | null;
+
+    @Field({ nullable: true })
+    ApplicationID?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string | null;
+
+    @Field({ nullable: true })
+    ExecutionMode?: string;
+
+    @Field({ nullable: true })
+    Icon?: string | null;
+
+    @Field({ nullable: true })
+    Category?: string | null;
+
+    @Field({ nullable: true })
+    SupportedSurfaces?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

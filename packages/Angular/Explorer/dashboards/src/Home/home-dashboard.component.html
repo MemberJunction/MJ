@@ -256,7 +256,7 @@
                 @if (WidgetCatalogOpen) {
                   <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 }
-                {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Widget' }}
+                {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Part' }}
               </button>
             }
             <button
@@ -312,7 +312,7 @@
           </mj-dashboard-layer-bar>
         }
 
-        <!-- Widget Gallery Modal Overlay (covers dashboard; Escape or backdrop click closes) -->
+        <!-- Part Gallery Modal Overlay (covers dashboard; Escape or backdrop click closes) -->
         @if (IsCardGridCustomizing && WidgetCatalogOpen) {
           <div class="widget-catalog-backdrop" (click)="ToggleWidgetCatalog(false)">
             <mj-surface
@@ -323,7 +323,7 @@
               Radius="surface"
               role="dialog"
               aria-modal="true"
-              aria-label="Widget Gallery"
+              aria-label="Part Gallery"
               (click)="$event.stopPropagation()">
               <!-- Sticky Modal Header -->
               <div class="widget-catalog-modal-top">
@@ -331,7 +331,7 @@
                   <div class="widget-catalog-title-group">
                     <h3 class="widget-catalog-title">
                       <i class="fa-solid fa-cubes" aria-hidden="true"></i>
-                      Widget Gallery
+                      Part Gallery
                     </h3>
                     <mj-badge class="widget-catalog-count-badge" Tone="info" Variant="subtle" Size="xs" Pill>
                       {{ FilteredWidgetCatalogItems.length }} available
@@ -340,55 +340,89 @@
                   <button
                     type="button"
                     class="widget-catalog-close-btn"
-                    aria-label="Close Widget Gallery"
+                    aria-label="Close Part Gallery"
                     title="Close (Esc)"
                     (click)="ToggleWidgetCatalog(false)">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                   </button>
                 </div>
 
-                <!-- Sticky Search + Kind Filter Pills -->
+                <!-- Sticky Search + Subtle Advanced Filters Toggle + App Filter Pills -->
                 <div class="widget-catalog-controls">
-                  <div class="widget-catalog-search">
-                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-                    <input
-                      type="search"
-                      class="widget-catalog-search-input"
-                      placeholder="Search widgets by name or description..."
-                      aria-label="Search widgets"
-                      [value]="WidgetCatalogSearchQuery"
-                      (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
+                  <div class="widget-catalog-search-row">
+                    <div class="widget-catalog-search">
+                      <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                      <input
+                        type="search"
+                        class="widget-catalog-search-input"
+                        placeholder="Search parts by name, app, or description..."
+                        aria-label="Search parts"
+                        [value]="WidgetCatalogSearchQuery"
+                        (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
+                    </div>
+                    <button
+                      type="button"
+                      class="widget-catalog-advanced-btn"
+                      [class.is-active]="WidgetCatalogAdvancedOpen || WidgetCatalogFilter !== 'all'"
+                      [attr.aria-expanded]="WidgetCatalogAdvancedOpen"
+                      aria-label="Advanced filters"
+                      title="Advanced filters"
+                      (click)="ToggleWidgetCatalogAdvanced()">
+                      <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    </button>
                   </div>
 
-                  <div class="widget-catalog-tabs" role="tablist" aria-label="Widget kind filter">
-                    <button
-                      type="button"
-                      role="tab"
-                      class="widget-catalog-tab"
-                      [class.active]="WidgetCatalogFilter === 'all'"
-                      [attr.aria-selected]="WidgetCatalogFilter === 'all'"
-                      (click)="SetWidgetCatalogFilter('all')">
-                      All
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      class="widget-catalog-tab"
-                      [class.active]="WidgetCatalogFilter === 'compiled-angular'"
-                      [attr.aria-selected]="WidgetCatalogFilter === 'compiled-angular'"
-                      (click)="SetWidgetCatalogFilter('compiled-angular')">
-                      Compiled Widgets
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      class="widget-catalog-tab"
-                      [class.active]="WidgetCatalogFilter === 'runtime-spec'"
-                      [attr.aria-selected]="WidgetCatalogFilter === 'runtime-spec'"
-                      (click)="SetWidgetCatalogFilter('runtime-spec')">
-                      Runtime ComponentSpec (JSX / TSX)
-                    </button>
+                  <div class="widget-catalog-tabs widget-catalog-app-pills" role="tablist" aria-label="Filter parts by application">
+                    @for (pill of WidgetCatalogAppPills; track pill.Key) {
+                      <button
+                        type="button"
+                        role="tab"
+                        class="widget-catalog-tab widget-catalog-app-pill"
+                        [class.active]="WidgetCatalogAppFilter === pill.Key"
+                        [attr.aria-selected]="WidgetCatalogAppFilter === pill.Key"
+                        [attr.data-app-key]="pill.Key"
+                        (click)="SetWidgetCatalogAppFilter(pill.Key)">
+                        <i [class]="pill.Icon" aria-hidden="true"></i>
+                        <span class="widget-catalog-pill-label">{{ pill.Label }}</span>
+                        <span class="widget-catalog-pill-count">{{ pill.Count }}</span>
+                      </button>
+                    }
                   </div>
+
+                  @if (WidgetCatalogAdvancedOpen) {
+                    <div class="widget-catalog-advanced-row" role="group" aria-label="Advanced part type filter">
+                      <span class="widget-catalog-advanced-label">Type</span>
+                      <div class="widget-catalog-advanced-pills">
+                        <button
+                          type="button"
+                          class="widget-catalog-type-pill"
+                          [class.active]="WidgetCatalogFilter === 'all'"
+                          [attr.aria-pressed]="WidgetCatalogFilter === 'all'"
+                          data-type-filter="all"
+                          (click)="SetWidgetCatalogFilter('all')">
+                          All Types
+                        </button>
+                        <button
+                          type="button"
+                          class="widget-catalog-type-pill"
+                          [class.active]="WidgetCatalogFilter === 'compiled-angular'"
+                          [attr.aria-pressed]="WidgetCatalogFilter === 'compiled-angular'"
+                          data-type-filter="compiled-angular"
+                          (click)="SetWidgetCatalogFilter('compiled-angular')">
+                          Compiled
+                        </button>
+                        <button
+                          type="button"
+                          class="widget-catalog-type-pill"
+                          [class.active]="WidgetCatalogFilter === 'runtime-spec'"
+                          [attr.aria-pressed]="WidgetCatalogFilter === 'runtime-spec'"
+                          data-type-filter="runtime-spec"
+                          (click)="SetWidgetCatalogFilter('runtime-spec')">
+                          Runtime
+                        </button>
+                      </div>
+                    </div>
+                  }
                 </div>
 
                 @if (HiddenCustomizablePlacements.length > 0) {
@@ -408,11 +442,11 @@
                 }
               </div>
 
-              <!-- Scrollable Widget Grid Body -->
+              <!-- Scrollable Part Grid Body -->
               <div class="widget-catalog-body">
                 @if (WidgetCatalogLoading) {
                   <div class="widget-catalog-loading">
-                    <mj-loading text="Discovering pluggable widgets..." size="small"></mj-loading>
+                    <mj-loading text="Loading parts..." size="small"></mj-loading>
                   </div>
                 } @else if (FilteredWidgetCatalogItems.length === 0) {
                   <mj-card class="widget-catalog-empty" Level="sunken" Padding="md" Gap="none">
@@ -421,8 +455,8 @@
                         <i class="fa-solid fa-cubes" aria-hidden="true"></i>
                       </div>
                       <div mjRowContent>
-                        <div class="widget-catalog-empty-title">No matching widgets</div>
-                        <div class="widget-catalog-empty-desc">Try switching catalog tabs or clearing your search filter.</div>
+                        <div class="widget-catalog-empty-title">No matching parts</div>
+                        <div class="widget-catalog-empty-desc">Try selecting another application or clearing your search filter.</div>
                       </div>
                     </mj-row>
                   </mj-card>
@@ -436,7 +470,8 @@
                         Padding="sm"
                         Gap="sm"
                         [attr.data-widget-id]="entry.Metadata.WidgetId"
-                        [attr.data-widget-kind]="entry.Metadata.Kind">
+                        [attr.data-widget-kind]="entry.Metadata.Kind"
+                        [attr.data-app-key]="entry.AppKey">
                         <mj-row Density="md" VisualRole="row">
                           <div mjRowLeading class="widget-catalog-card-icon">
                             <i [class]="entry.Metadata.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
@@ -444,14 +479,20 @@
                           <div mjRowContent class="widget-catalog-card-body">
                             <div class="widget-catalog-card-top">
                               <span class="widget-catalog-card-title">{{ entry.Metadata.Title }}</span>
+                            </div>
+                            <div class="widget-catalog-card-meta">
                               <mj-badge
-                                class="widget-catalog-kind-badge"
-                                [Tone]="entry.Metadata.Kind === 'compiled-angular' ? 'info' : 'neutral'"
+                                class="widget-catalog-app-badge"
+                                [Tone]="entry.Metadata.ApplicationID ? 'info' : 'neutral'"
                                 Variant="subtle"
                                 Size="xs"
                                 Pill>
-                                {{ entry.KindLabel }}
+                                <i [class]="entry.AppIcon" aria-hidden="true"></i>
+                                <span>{{ entry.AppLabel }}</span>
                               </mj-badge>
+                              @if (entry.Category) {
+                                <span class="widget-catalog-category-chip">{{ entry.Category }}</span>
+                              }
                             </div>
                             @if (entry.CleanDescription) {
                               <p class="widget-catalog-card-desc">{{ entry.CleanDescription }}</p>

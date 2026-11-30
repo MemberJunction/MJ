@@ -333,6 +333,7 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         if (this.ErrorMessage && !this.showingInputProblem) return;
         if (this.IsCompiledWidget && this.compiledWidgetRef) {
             this.compiledWidgetRef.instance.PropertyContext = this.PropertyContext;
+            this.compiledWidgetRef.instance.WiredEvents = this.WiredEvents;
             this.compiledWidgetRef.changeDetectorRef.detectChanges();
             this.ErrorMessage = null;
             this.cdr.detectChanges();
@@ -402,7 +403,8 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         this.IsAuthorPreview = false;
         this.LastApprovalResult = null;
 
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, compiledClassName);
+        const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseDashboardPart, compiledClassName);
+        if (generation !== this.mountGeneration) return;
         if (!reg?.SubClass) {
             throw new Error(`Compiled widget "${compiledClassName}" is not registered in ClassFactory.`);
         }
@@ -418,8 +420,11 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         await this.prepareWidgetHostContext(discovery?.SettingsSchema);
         if (generation !== this.mountGeneration) return;
 
-        const declaredInputs = discovery?.Properties
-            ? ComponentPartInterface({ properties: [...discovery.Properties], events: [] }).Inputs
+        const declaredInputs = discovery?.Properties || discovery?.Events
+            ? ComponentPartInterface({
+                properties: [...(discovery.Properties ?? [])],
+                events: [...(discovery.Events ?? [])],
+            }).Inputs
             : [];
         const resolution = this.UpdateInputs(declaredInputs);
         const problem = PartInputProblemMessage(resolution);

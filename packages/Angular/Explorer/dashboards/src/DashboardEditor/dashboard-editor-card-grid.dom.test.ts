@@ -591,7 +591,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         const storedAfterReorder = ParseCardGridUserStateJson(userStates[0].UserState);
         expect((storedAfterReorder.overlay.placements['p-pipeline'] as { startNewRow?: boolean }).startNewRow).toBe(true);
 
-        // Open Widget Gallery modal via viewer floating bar event & add widget
+        // Open Part Gallery modal via viewer floating bar event & add part
         viewer.CardGridAddWidgetRequested.emit();
         await flushMicrotasks();
         fixture.detectChanges();
@@ -599,8 +599,21 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         expect(galleryModal).not.toBeNull();
         expect(galleryModal?.getAttribute('role')).toBe('dialog');
         expect(galleryModal?.getAttribute('aria-modal')).toBe('true');
+        expect(galleryModal?.getAttribute('aria-label')).toBe('Part Gallery');
+        expect(Query(fixture, '.gallery-title')?.textContent).toContain('Part Gallery');
         expect(Query(fixture, '.gallery-modal-backdrop')).not.toBeNull();
+        expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
+        expect(QueryAll(fixture, '.gallery-app-pill').length).toBeGreaterThanOrEqual(1);
         expect(QueryAll(fixture, '.gallery-card')).toHaveLength(1);
+
+        // Toggle subtle Advanced Filters button to reveal All Types | Compiled | Runtime
+        Click(fixture, '.gallery-advanced-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, '.gallery-advanced-row')).not.toBeNull();
+        expect(QueryAll(fixture, '.gallery-type-pill')).toHaveLength(3);
+        Click(fixture, '.gallery-advanced-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
 
         Click(fixture, '.gallery-add-btn');
         await flushMicrotasks();
