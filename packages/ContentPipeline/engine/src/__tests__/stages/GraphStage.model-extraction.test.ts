@@ -461,6 +461,66 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
         expect(outcome2.Message?.toLowerCase()).toContain('cost cap');
     });
 
+    it('AC-1B1-4b: does not report StoppedAtCostCap when the final section reaches or exceeds MaxCostPerRunUSD', async () => {
+        let modelCalls = 0;
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                modelCalls++;
+                return {
+                    Concepts: [
+                        {
+                            Name: `Final Section Concept ${req.Section.SectionID}`,
+                            ConceptType: 'Term',
+                            Description: 'Costed extraction on last section',
+                            Specification: 'Spec',
+                            Synonyms: [],
+                            AuthorityTier: null,
+                            Confidence: 0.85,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [],
+                    ModelResolved: true,
+                    CostUSD: 2,
+                };
+            },
+        };
+
+        const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/cost-last-section', 'item-cost-last'));
+        record.SetExtension('Pipeline', 'contentSourceID', 'src-cost-last');
+        record.Propose('Title', 'Final Section Cost Cap Boundary');
+        for (const id of ['s1', 's2', 's3']) {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', id, id));
+            c.Propose('Text', `Section content ${id}`);
+            record.AddChild(c);
+        }
+
+        const tracker = CreateGraphExtractionCostTracker();
+        const outcome = await new GraphStage().Run(
+            record,
+            makeStageContext(store, {
+                ModelExtractor: extractor,
+                GraphCostTracker: tracker,
+                GraphOverlay: {
+                    EnableGraphOverlay: true,
+                    GraphID: 'graph-wave1b',
+                    MaxCostPerRunUSD: 5,
+                },
+            }),
+        );
+
+        expect(outcome.Status).toBe('Complete');
+        expect(modelCalls).toBe(3); // $2 + $2 = $4 < $5 before s3; s3 completes and brings total to $6
+        expect(outcome.Message?.toLowerCase()).not.toContain('stopped at per-source cost cap');
+
+        const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.StoppedAtCostCap).toBe(false);
+        expect(summary.ProcessedSectionCount).toBe(3);
+        expect(summary.PersistedConceptCount).toBe(3);
+        expect(summary.AccumulatedCostUSD).toBeCloseTo(6, 4);
+    });
+
     it('AC-1B1-5: returns Outcome.Skipped with visible reason and writes nothing when unconfigured (including legacy keys) while upstream stages complete', async () => {
         const segmentStage = BasePipelineStage.Resolve(SEGMENT_STAGE)!;
         const graphStage = new GraphStage();

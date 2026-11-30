@@ -466,11 +466,9 @@ export class GraphStage extends BasePipelineStage {
             nextHashes[cacheKey] = section.ContentHash;
             hashesChanged = true;
 
-            if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
-                stoppedAtCostCap = sections.indexOf(section) < sections.length - 1 || rawResult.CostUSD !== undefined;
-                if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD && sections.indexOf(section) < sections.length - 1) {
-                    break;
-                }
+            if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD && sections.indexOf(section) < sections.length - 1) {
+                stoppedAtCostCap = true;
+                break;
             }
         }
 
