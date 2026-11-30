@@ -196,7 +196,7 @@ class CatalogTestDashboardViewerStub {
     @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
     @Output() configChanged = new EventEmitter<DashboardConfigChangedEvent>();
     @Output() CardGridPlacementReordered = new EventEmitter<{ placementId: string; targetIndex: number; orderedIds: string[] }>();
-    @Output() CardGridPlacementResized = new EventEmitter<{ placementId: string; colSpan: number }>();
+    @Output() CardGridPlacementResized = new EventEmitter<{ placementId: string; colSpan: number; rowSpan?: number }>();
     @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
     @Output() CardGridResetRequested = new EventEmitter<void>();
     @Output() CardGridDoneCustomizing = new EventEmitter<void>();

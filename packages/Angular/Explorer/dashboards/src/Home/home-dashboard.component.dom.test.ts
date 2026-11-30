@@ -3210,12 +3210,14 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--base')).toBe('Base: Role — Executives');
       expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: Unmodified');
 
-      // Enter Customize mode and resize one placement -> shows +1 customization + Reset button
+      // Enter Customize mode and 2D resize (colSpan + rowSpan) one placement -> persists both & shows +1 customization + Reset button
       Click(fixture, '.home-card-grid-customize-btn');
       fixture.detectChanges();
-      fixture.componentInstance.ResizeCardGridPlacement('exec-qa', 6);
+      fixture.componentInstance.OnCardGridPlacementResized({ placementId: 'exec-qa', colSpan: 6, rowSpan: 3 });
       fixture.detectChanges();
 
+      expect(fixture.componentInstance.HomeCardGridOverrides.placements['exec-qa']?.colSpan).toBe(6);
+      expect(fixture.componentInstance.HomeCardGridOverrides.placements['exec-qa']?.rowSpan).toBe(3);
       expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: +1 customization');
       expect(Text(fixture, '.home-card-grid-layer-bar .layer-reset-btn')).toContain('Reset to Role Default');
 

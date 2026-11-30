@@ -411,20 +411,26 @@ export function ReorderBasePlacements(
     });
 }
 
-/** Resizes a placement's `colSpan` in Org Default or a specific Role Layout. */
+/** Resizes a placement's `colSpan` (and optional `rowSpan`) in Org Default or a specific Role Layout. */
 export function ResizeBasePlacement(
     cardGrid: CardGridLayoutConfig | null | undefined,
     target: 'global' | 'role',
     roleId: string | null,
     placementId: string,
     colSpan: number,
+    rowSpan?: number,
 ): CardGridLayoutConfig {
     const ensured = EnsureCardGridGlobalLayout(cardGrid);
     const maxCols = resolveLayerColumns(ensured, target, roleId);
-    const clamped = Math.min(Math.max(1, Math.floor(colSpan)), maxCols);
+    const clampedCol = Math.min(Math.max(1, Math.floor(colSpan)), maxCols);
+    const clampedRow = rowSpan !== undefined && Number.isFinite(rowSpan)
+        ? Math.max(1, Math.floor(rowSpan))
+        : undefined;
     return mutateBaseLayerPlacements(ensured, target, roleId, placements =>
         placements.map(p =>
-            p.placementId === placementId ? { ...p, colSpan: clamped } : p,
+            p.placementId === placementId
+                ? { ...p, colSpan: clampedCol, ...(clampedRow !== undefined ? { rowSpan: clampedRow } : {}) }
+                : p,
         ),
     );
 }

@@ -1400,8 +1400,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Resizes an unlocked Core Home Card Grid placement's `colSpan` and persists via `UserInfoEngine`. */
-  public ResizeCardGridPlacement(placementId: string, colSpan: number): void {
+  /** Resizes an unlocked Core Home Card Grid placement's `colSpan` (and optional `rowSpan`) and persists via `UserInfoEngine`. */
+  public ResizeCardGridPlacement(placementId: string, colSpan: number, rowSpan?: number): void {
     const activeConfig = this.HomeCardGridValidation?.Valid
       ? this.resolveCandidateCardGridConfig()
       : BuildDefaultHomeCardGridConfig();
@@ -1410,7 +1410,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.HomeCardGridOverrides,
       placementId,
       colSpan,
-      undefined,
+      rowSpan,
       {
         UserRoleIds: this.EffectiveUserRoleIds,
         Provider: this.ProviderToUse,
@@ -1525,9 +1525,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Applies direct-manipulation edge drag resize from `<mj-dashboard-viewer>`. */
-  public OnCardGridPlacementResized(event: { placementId: string; colSpan: number }): void {
-    this.ResizeCardGridPlacement(event.placementId, event.colSpan);
+  /** Applies direct-manipulation 2D edge/corner drag resize (`colSpan` + optional `rowSpan`) from `<mj-dashboard-viewer>`. */
+  public OnCardGridPlacementResized(event: { placementId: string; colSpan: number; rowSpan?: number }): void {
+    this.ResizeCardGridPlacement(event.placementId, event.colSpan, event.rowSpan);
   }
 
   /** Starts dragging a widget from the Widget Gallery onto the visual canvas. */

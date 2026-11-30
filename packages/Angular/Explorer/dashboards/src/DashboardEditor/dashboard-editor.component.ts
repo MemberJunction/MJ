@@ -803,15 +803,22 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** Handles direct-manipulation card resize from `<mj-dashboard-viewer>`. */
-    public async OnCardGridPlacementResized(event: { placementId: string; colSpan: number }): Promise<void> {
+    /** Handles direct-manipulation 2D card resize (`colSpan` and optional `rowSpan`) from `<mj-dashboard-viewer>`. */
+    public async OnCardGridPlacementResized(event: { placementId: string; colSpan: number; rowSpan?: number }): Promise<void> {
         if (!this.IsCardGridMode || this.IsSaving) return;
         const cardGrid = this.activeCardGridConfig();
         if (!cardGrid) return;
 
         if (this.isEditingAdminBaseLayer()) {
             const target = this.EditTarget === 'role' ? 'role' : 'global';
-            const nextCardGrid = ResizeBasePlacement(cardGrid, target, this.SelectedRoleId, event.placementId, event.colSpan);
+            const nextCardGrid = ResizeBasePlacement(
+                cardGrid,
+                target,
+                this.SelectedRoleId,
+                event.placementId,
+                event.colSpan,
+                event.rowSpan,
+            );
             this.commitBaseCardGridDraft(nextCardGrid);
             return;
         }
@@ -819,7 +826,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         const res = ApplyCardGridPlacementOverride(
             cardGrid,
             this.personalOverrides,
-            { placementId: event.placementId, colSpan: event.colSpan },
+            {
+                placementId: event.placementId,
+                colSpan: event.colSpan,
+                ...(event.rowSpan !== undefined ? { rowSpan: event.rowSpan } : {}),
+            },
             this.currentUserRoleIds(),
         );
         if (res.Applied) {

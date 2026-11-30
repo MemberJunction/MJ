@@ -219,12 +219,22 @@ describe('dashboard-layer-state', () => {
             ]);
         });
 
-        it('ResizeBasePlacement clamps colSpan to valid grid bounds', () => {
-            const resized = ResizeBasePlacement(sampleCardGrid(), 'global', null, 'p-kpi', 99);
-            expect(resized.globalLayout?.placements.find(p => p.placementId === 'p-kpi')?.colSpan).toBe(12);
+        it('ResizeBasePlacement clamps colSpan and persists optional rowSpan while preserving existing rowSpan when omitted', () => {
+            const resized = ResizeBasePlacement(sampleCardGrid(), 'global', null, 'p-kpi', 99, 3);
+            const kpi = resized.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
+            expect(kpi?.colSpan).toBe(12);
+            expect(kpi?.rowSpan).toBe(3);
 
-            const resizedMin = ResizeBasePlacement(sampleCardGrid(), 'role', ROLE_SALES_ID, 'p-pipeline', 0);
+            // Omitting rowSpan preserves existing rowSpan
+            const resizedColOnly = ResizeBasePlacement(resized, 'global', null, 'p-kpi', 8);
+            const kpiAfter = resizedColOnly.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
+            expect(kpiAfter?.colSpan).toBe(8);
+            expect(kpiAfter?.rowSpan).toBe(3);
+
+            // Clamps invalid rowSpan (< 1) to 1 on role layout
+            const resizedMin = ResizeBasePlacement(sampleCardGrid(), 'role', ROLE_SALES_ID, 'p-pipeline', 0, 0);
             expect(resizedMin.roleLayouts?.[0].placements[0].colSpan).toBe(1);
+            expect(resizedMin.roleLayouts?.[0].placements[0].rowSpan).toBe(1);
         });
 
         it('AddWidgetToBaseLayout appends unique placement IDs and respects target role existence', () => {

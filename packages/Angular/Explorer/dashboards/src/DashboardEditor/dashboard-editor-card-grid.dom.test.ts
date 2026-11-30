@@ -229,7 +229,7 @@ function createCardGridViewerDouble() {
         configChanged: new EventEmitter<DashboardConfigChangedEvent>(),
         PanelInteraction: new EventEmitter<PanelInteractionEvent>(),
         CardGridPlacementReordered: new EventEmitter<{ placementId: string; targetIndex: number; orderedIds: string[] }>(),
-        CardGridPlacementResized: new EventEmitter<{ placementId: string; colSpan: number }>(),
+        CardGridPlacementResized: new EventEmitter<{ placementId: string; colSpan: number; rowSpan?: number }>(),
         CardGridAddWidgetRequested: new EventEmitter<void>(),
         CardGridResetRequested: new EventEmitter<void>(),
         CardGridDoneCustomizing: new EventEmitter<void>(),
@@ -497,12 +497,16 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         expect(viewer.IsEditing).toBe(true);
         expect(Query(fixture, '.layer-target-switcher')).toBeNull(); // non-admins don't see admin switcher
 
-        // Resize a card via viewer event -> persists to UserInfoEngine, NOT MJ: Dashboards
-        viewer.CardGridPlacementResized.emit({ placementId: 'p-pipeline', colSpan: 12 });
+        // 2D resize (colSpan + rowSpan) via viewer event -> persists to UserInfoEngine, NOT MJ: Dashboards
+        viewer.CardGridPlacementResized.emit({ placementId: 'p-pipeline', colSpan: 12, rowSpan: 3 });
         await flushMicrotasks();
         fixture.detectChanges();
         expect(settingsStore.SetSetting).toHaveBeenCalled();
         expect(dashboard.Save).not.toHaveBeenCalled();
+        const storageKey = BuildCardGridOverridesStorageKey(dashboard.ID)!;
+        const storedPersonal = JSON.parse(settingsStore.map.get(storageKey) ?? '{}') as CardGridUserOverrides;
+        expect(storedPersonal.placements['p-pipeline']?.colSpan).toBe(12);
+        expect(storedPersonal.placements['p-pipeline']?.rowSpan).toBe(3);
         expect(Text(fixture, '.layer-pill--personal')).toBe('Your Layer: +1 customization');
 
         // Reorder via viewer event
@@ -560,8 +564,8 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
             'Editing Org Default — changes apply to all users without a role layout.',
         );
 
-        // Resize p-kpi in Org Default
-        viewer.CardGridPlacementResized.emit({ placementId: 'p-kpi', colSpan: 8 });
+        // 2D resize (colSpan + rowSpan) p-kpi in Org Default
+        viewer.CardGridPlacementResized.emit({ placementId: 'p-kpi', colSpan: 8, rowSpan: 3 });
         await flushMicrotasks();
         fixture.detectChanges();
 
@@ -580,6 +584,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         const saved = JSON.parse(dashboard.UIConfigDetails) as DashboardConfig;
         const savedKpi = saved.cardGrid?.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
         expect(savedKpi?.colSpan).toBe(8);
+        expect(savedKpi?.rowSpan).toBe(3);
         expect(savedKpi?.locked).toBe(true);
     });
 
@@ -624,10 +629,14 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
             'Editing Role Layout: Executives — overrides Org Default for members of this role.',
         );
 
-        // Change Executives priority to 200 and save
+        // Change Executives priority to 200, 2D resize p-kpi (colSpan + rowSpan), and save
         const priorityInput = Query(fixture, '.layer-priority-input') as HTMLInputElement;
         priorityInput.value = '200';
         priorityInput.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+
+        viewer.CardGridPlacementResized.emit({ placementId: 'p-kpi', colSpan: 12, rowSpan: 2 });
+        await flushMicrotasks();
         fixture.detectChanges();
 
         await editor.SaveDashboard();
@@ -638,6 +647,9 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         expect(execRoleLayout).toBeDefined();
         expect(execRoleLayout?.priority).toBe(200);
         expect(execRoleLayout?.placements).toHaveLength(3); // copied from Org Default
+        const execKpi = execRoleLayout?.placements.find(p => p.placementId === 'p-kpi');
+        expect(execKpi?.colSpan).toBe(12);
+        expect(execKpi?.rowSpan).toBe(2);
 
         // Re-enter edit, switch to Role Layout -> Executives -> Delete Role Layout -> Save
         Click(fixture, '.dashboard-editor-edit');
