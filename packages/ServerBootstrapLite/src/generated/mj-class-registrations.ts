@@ -60,11 +60,6 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-fireworks (1 classes)
-import {
-    FireworksLLM,
-} from '@memberjunction/ai-fireworks';
-
 // @memberjunction/ai-gemini (5 classes)
 import {
     GeminiDecision,
@@ -140,6 +135,11 @@ import {
     ElevenLabsRealtime,
     ElevenRealtime,
 } from '@memberjunction/ai-elevenlabs';
+
+// @memberjunction/ai-fireworks (1 classes)
+import {
+    FireworksLLM,
+} from '@memberjunction/ai-fireworks';
 
 // @memberjunction/ai-inception (2 classes)
 import {
@@ -225,7 +225,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (534 classes)
+// @memberjunction/core-entities (536 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -285,6 +285,7 @@ import {
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyEntity,
@@ -635,6 +636,7 @@ import {
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
@@ -1125,21 +1127,41 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (33 classes)
+// @memberjunction/ai-agents (60 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
+    ActionsStepHandler,
+    AgentActionPolicyHelper,
+    AgentActionsHelper,
+    AgentCompactionHelper,
+    AgentIterationHelper,
+    AgentLimitsHelper,
+    AgentMessagingHelper,
+    AgentPayloadHelper,
+    AgentPromptHelper,
+    AgentRealtimeHelper,
+    AgentRunSetupHelper,
+    AgentSkillsHelper,
+    AgentStepExecutionHelper,
+    AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
+    ClientToolsStepHandler,
     DataSnapshotToolLibrary,
+    DecisionStepHandler,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
     ExcelToolLibrary,
+    FailedStepHandler,
     FlowAgentType,
+    ForEachStepHandler,
     GenericBinaryToolLibrary,
+    HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
     JSONToolLibrary,
@@ -1152,12 +1174,19 @@ import {
     MeetingControlsChannelServer,
     MemoryManagerAgent,
     PDFToolLibrary,
+    PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RetryStepHandler,
     SearchResultSetToolLibrary,
+    SkillStepHandler,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
+    SubAgentStepHandler,
+    SuccessStepHandler,
+    TasksStepHandler,
     TextToolLibrary,
+    WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
 } from '@memberjunction/ai-agents';
@@ -1238,20 +1267,27 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (99 classes)
+// @memberjunction/core-entities-server (106 classes)
 import {
     AgentChannelConversationDriver,
     FieldSuggestionCommentDriver,
     GraphFindPathServerOperation,
+    MJAIAgentActionEntityServer,
+    MJAIAgentCategoryEntityServer,
+    MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
+    MJAIAgentStepTypeEntityServer,
+    MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -1669,7 +1705,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     CloudflareDecision,
     CohereEmbedding,
     CohereReranker,
-    FireworksLLM,
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
@@ -1698,6 +1733,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     ElevenLabsAudioGenerator,
     ElevenLabsRealtime,
     ElevenRealtime,
+    FireworksLLM,
     InceptionDecision,
     InceptionLLM,
     LlamaCppLLM,
@@ -1780,6 +1816,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyEntity,
@@ -1855,11 +1892,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
     MJArtifactTypeEntity,
-    MJArtifactUseEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
     MJArtifactVersionEntity,
     MJArtifactWorkingStateEntity,
@@ -2059,11 +2096,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJInteractionOfferEntity,
     MJJurisdictionEntity,
     MJJurisdictionMemberEntity,
-    MJKnowledgeHubSavedSearchEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJKnowledgeHubSavedSearchEntity,
     MJLibraryEntity,
     MJLibraryItemEntity,
     MJListCategoryEntity,
@@ -2138,6 +2175,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
@@ -2262,12 +2300,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     QueryPermissionProvider,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
-    SavedQueryDocumentBlock,
-    SharedConceptEdgeProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    SavedQueryDocumentBlock,
+    SharedConceptEdgeProvider,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
     MJAIAgentEntityExtended,
@@ -2466,12 +2504,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     RubricEngineBase,
     MJScheduledJobEntityExtended,
     TagEngineBase,
-    AIPromptExtension,
-    TemplateEmbedExtension,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AIPromptExtension,
+    TemplateEmbedExtension,
     TemplateRunServerOperation,
     LLMDecision,
     ParallelExecutionCoordinator,
@@ -2512,17 +2550,37 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VoyageReRanker,
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
+    ActionsStepHandler,
+    AgentActionPolicyHelper,
+    AgentActionsHelper,
+    AgentCompactionHelper,
+    AgentIterationHelper,
+    AgentLimitsHelper,
+    AgentMessagingHelper,
+    AgentPayloadHelper,
+    AgentPromptHelper,
+    AgentRealtimeHelper,
+    AgentRunSetupHelper,
+    AgentSkillsHelper,
+    AgentStepExecutionHelper,
+    AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
+    ClientToolsStepHandler,
     DataSnapshotToolLibrary,
+    DecisionStepHandler,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
     ExcelToolLibrary,
+    FailedStepHandler,
     FlowAgentType,
+    ForEachStepHandler,
     GenericBinaryToolLibrary,
+    HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
     JSONToolLibrary,
@@ -2535,12 +2593,19 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MeetingControlsChannelServer,
     MemoryManagerAgent,
     PDFToolLibrary,
+    PlanStepHandler,
     QueryBuilderAgent,
     RealtimeAgentType,
+    RetryStepHandler,
     SearchResultSetToolLibrary,
+    SkillStepHandler,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
+    SubAgentStepHandler,
+    SuccessStepHandler,
+    TasksStepHandler,
     TextToolLibrary,
+    WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
     AntigravityCliAdapter,
@@ -2598,15 +2663,22 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentChannelConversationDriver,
     FieldSuggestionCommentDriver,
     GraphFindPathServerOperation,
+    MJAIAgentActionEntityServer,
+    MJAIAgentCategoryEntityServer,
+    MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
+    MJAIAgentStepTypeEntityServer,
+    MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
@@ -2636,6 +2708,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
     MJConversationEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
@@ -2672,10 +2748,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
@@ -2840,6 +2912,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ModifyFormContributionAction,
     ModifyInteractiveFormAction,
     MoveListMembersAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MoveObjectAction,
     MutateGovernedArtifactAction,
     OAuthFlowAction,
@@ -2876,10 +2952,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
     SendDocumentForSignatureAction,
@@ -2993,7 +3065,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1296;
+export const CLASS_REGISTRATIONS_COUNT = 1332;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -3006,7 +3078,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-cerebras',
     '@memberjunction/ai-cloudflare',
     '@memberjunction/ai-cohere',
-    '@memberjunction/ai-fireworks',
     '@memberjunction/ai-gemini',
     '@memberjunction/ai-groq',
     '@memberjunction/ai-heygen',
@@ -3019,6 +3090,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-assemblyai',
     '@memberjunction/ai-deepinfra',
     '@memberjunction/ai-elevenlabs',
+    '@memberjunction/ai-fireworks',
     '@memberjunction/ai-inception',
     '@memberjunction/ai-llamacpp',
     '@memberjunction/ai-minimax',

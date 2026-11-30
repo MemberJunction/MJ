@@ -10,8 +10,8 @@
  *
  * The `...PartInterface` functions are pure; `LoadPartInterface` loads what they need through a provider.
  */
-import { EntityInfo, IMetadataProvider, PlatformSQL, RunView } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     MJQueryEntityExtended,
     MJQueryFieldEntity,
@@ -32,6 +32,10 @@ import {
     ROW_SELECTED_EVENT,
     SqlTypeToValueType,
 } from './dashboard-properties';
+import {
+    CachedComponentSpecRecord,
+    ComponentSpecCacheStore,
+} from '../services/component-spec-cache.service';
 
 /** A View part's interface: the view's properties, and `RecordSelected` with the entity's fields. */
 export function ViewPartInterface(view: Pick<MJUserViewEntityExtended, 'PropertiesObject'> | null, entity: EntityInfo | null): DashboardPartInterface {
@@ -108,43 +112,39 @@ export function WebUrlPartInterface(url: string | null | undefined): DashboardPa
 export const COMPONENT_NAME_KEY = 'componentName';
 export const COMPONENT_NAMESPACE_KEY = 'componentNamespace';
 export const COMPONENT_VERSION_KEY = 'componentVersion';
+export const COMPILED_WIDGET_CLASS_KEY = 'compiledWidgetClassName';
 
 /**
  * Loads the registered component a Component part names (`MJ: Components` by name, and namespace and
- * version when given; the highest version otherwise) and parses its specification.
+ * version when given; the highest version otherwise) via {@link ComponentSpecCacheStore} and returns
+ * both the parsed specification and approval metadata.
+ * @throws when the part names no component, none matches, or its specification isn't valid JSON
+ */
+export async function LoadComponentSpecRecord(
+    config: PanelConfig,
+    provider: IMetadataProvider,
+): Promise<CachedComponentSpecRecord> {
+    const name = stringKey(config, COMPONENT_NAME_KEY);
+    if (!name) throw new Error('No component is selected.');
+    return ComponentSpecCacheStore.Instance.GetComponentRecord(
+        {
+            Name: name,
+            Namespace: stringKey(config, COMPONENT_NAMESPACE_KEY),
+            Version: stringKey(config, COMPONENT_VERSION_KEY),
+        },
+        provider,
+    );
+}
+
+/**
+ * Loads the registered component a Component part names (`MJ: Components` by name, and namespace and
+ * version when given; the highest version otherwise) via the keyed in-memory cache and returns
+ * its parsed specification.
  * @throws when the part names no component, none matches, or its specification isn't valid JSON
  */
 export async function LoadComponentSpec(config: PanelConfig, provider: IMetadataProvider): Promise<ComponentSpec> {
-    const name = stringKey(config, COMPONENT_NAME_KEY);
-    if (!name) throw new Error('No component is selected.');
-    const rv = RunView.FromMetadataProvider(provider);
-    const result = await rv.RunView<{ Name: string; Specification: string }>({
-        EntityName: 'MJ: Components',
-        Fields: ['ID', 'Name', 'Specification'],
-        ExtraFilter: componentFilter(name, stringKey(config, COMPONENT_NAMESPACE_KEY), stringKey(config, COMPONENT_VERSION_KEY)),
-        OrderBy: 'VersionSequence DESC',
-        MaxRows: 1,
-        SkipTotalRowCount: true,
-        ResultType: 'simple',
-    }, provider.CurrentUser);
-    if (!result.Success) throw new Error(result.ErrorMessage || `Component "${name}" could not be loaded.`);
-    const row = result.Results[0];
-    if (!row) throw new Error(`Component "${name}" was not found.`);
-    try {
-        return JSON.parse(row.Specification) as ComponentSpec;
-    } catch {
-        throw new Error(`Component "${name}" has an invalid specification.`);
-    }
-}
-
-/** The filter for one component: its name (a Unicode literal on SQL Server), and namespace and version when given. */
-function componentFilter(name: string, namespace: string | null, version: string | null): PlatformSQL {
-    const others = [
-        namespace ? ` AND Namespace = '${EscapeSQLString(namespace)}'` : '',
-        version ? ` AND Version = '${EscapeSQLString(version)}'` : '',
-    ].join('');
-    const literal = EscapeSQLString(name);
-    return { default: `Name = '${literal}'${others}`, sqlserver: `Name = N'${literal}'${others}` };
+    const record = await LoadComponentSpecRecord(config, provider);
+    return record.Spec;
 }
 
 function stringKey(config: PanelConfig, key: string): string | null {

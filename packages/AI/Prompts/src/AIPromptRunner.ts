@@ -4517,14 +4517,19 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = rawResult;
       
       // Also set error message when we have to fall back to raw result. A turn that answered with tool calls has
-      // nothing else to parse: its empty text is the expected result, not a parse failure.
+      // nothing else to parse: its empty text is the expected result, not a parse failure. Likewise, when the model
+      // call itself failed or was cancelled, preserve the model error instead of misreporting it as a parse error.
       const answeredWithToolCalls = (modelResult.data?.choices?.[0]?.message?.toolCalls?.length ?? 0) > 0;
       if (!promptRun.ErrorMessage && !answeredWithToolCalls) {
-        const validationErrors = parsedResult.validationResult?.Errors;
-        if (validationErrors && validationErrors.length > 0) {
-          promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+        if (!modelResult.success) {
+          promptRun.ErrorMessage = modelResult.errorMessage || 'Model execution failed';
         } else {
-          promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
+          const validationErrors = parsedResult.validationResult?.Errors;
+          if (validationErrors && validationErrors.length > 0) {
+            promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+          } else {
+            promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
+          }
         }
       }
     } else if (typeof parsedResult.result === 'string') {
