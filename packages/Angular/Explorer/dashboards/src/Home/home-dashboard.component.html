@@ -253,7 +253,9 @@
                 class="customize-add-widget-btn"
                 [attr.aria-expanded]="WidgetCatalogOpen"
                 (click)="ToggleWidgetCatalog()">
-                <i [class]="WidgetCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+                @if (WidgetCatalogOpen) {
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                }
                 {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Widget' }}
               </button>
               @if (HasCardGridUserOverrides) {
@@ -275,6 +277,7 @@
               [Variant]="IsCardGridCustomizing ? 'primary' : 'flat'"
               Size="sm"
               class="home-card-grid-customize-btn"
+              [class.home-card-grid-customize-btn--active]="IsCardGridCustomizing"
               (click)="ToggleCardGridCustomize()">
               <i [class]="IsCardGridCustomizing ? 'fa-solid fa-check' : 'fa-solid fa-sliders'" aria-hidden="true"></i>
               {{ IsCardGridCustomizing ? 'Done' : 'Customize' }}

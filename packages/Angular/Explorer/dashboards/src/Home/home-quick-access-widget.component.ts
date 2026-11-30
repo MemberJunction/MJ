@@ -107,7 +107,7 @@ export class HomeQuickAccessWidgetComponent extends BaseDashboardPart {
         {
             Title: 'Quick Access',
             Description: 'Launch accessible applications and jump back to recently opened items.',
-            Icon: 'fa-solid fa-grid-2',
+            Icon: 'fa-solid fa-table-cells-large',
             SupportedSurfaces: ['home', 'dashboard'],
             DefaultSizeClass: 'lg',
             DefaultColSpan: 6, // Half of the 12-column Core Home grid

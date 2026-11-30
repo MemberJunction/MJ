@@ -1157,11 +1157,11 @@
   gap: var(--mj-space-2);
 }
 
-.home-card-grid-customize-btn {
+.home-card-grid-customize-btn:not(.home-card-grid-customize-btn--active) {
   color: var(--mj-text-muted);
 }
 
-.home-card-grid-customize-btn:hover {
+.home-card-grid-customize-btn:not(.home-card-grid-customize-btn--active):hover {
   color: var(--mj-text-primary);
 }
 
