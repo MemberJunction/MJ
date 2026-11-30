@@ -215,7 +215,8 @@ export interface QueryApprovalStateOptions {
  * provider instance (its own connection). When the caller's own open transaction holds the query's row,
  * the recording waits for that lock while the caller waits for the recording. A normal recording is a
  * read and one row write, far below five seconds; five seconds is short enough that a run held this way
- * returns promptly.
+ * returns promptly. The gate's recording is foreground (Finding 78), so the wait never includes time
+ * queued behind background recordings.
  */
 export const RECORDING_WAIT_MS = 5000;
 
@@ -288,7 +289,8 @@ export async function GetQueryApprovalStateAsync(
 ): Promise<ApprovalState> {
     let stored: StoredApproval = { Status: query.Status, ApprovedFingerprint: query.ApprovedFingerprint };
     if (options?.RecordMissingFingerprint && query.Status === 'Approved' && IsApprovedFingerprintMissing(query.ApprovedFingerprint) && query.ID) {
-        const recording = CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider);
+        // Foreground (Finding 78): the gate waits for this recording, so it never queues behind background ones.
+        const recording = CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider, { Foreground: true });
         const waitMs = options.RecordingWaitMs ?? RECORDING_WAIT_MS;
         const finished = await settlesWithin(recording, waitMs);
         if (isRunViewProvider(options.Provider)) {
@@ -296,10 +298,10 @@ export async function GetQueryApprovalStateAsync(
             stored = await rereadStoredQueryApprovalAsync(options.Provider, query, options.ContextUser);
         }
         if (!finished && IsApprovedFingerprintMissing(stored.ApprovedFingerprint)) {
-            // Finding 77: never wait on a lock the caller may hold; decide from the row as the caller sees
-            // it. With no fingerprint on record there, the approval cannot be verified, so the gate refuses
-            // with that reason (the recording keeps running and finishes once the lock is released).
-            const message = `The approval of query ${query.ID} cannot be verified: recording its missing fingerprint did not finish within ${waitMs} ms (an open transaction may hold the query's row).`;
+            // Finding 77: never wait without limit (the caller may hold a lock the recording needs); decide
+            // from the row as the caller sees it. With no fingerprint on record there, the approval cannot be
+            // verified, so the gate refuses saying only that the recording did not finish in time.
+            const message = `The approval of query ${query.ID} cannot be verified: recording its missing fingerprint did not finish within ${waitMs} ms.`;
             LogError(message);
             throw new Error(message);
         }

@@ -52,26 +52,52 @@ const FINGERPRINTED_ENTITIES: ReadonlySet<string> = new Set(['mj: queries', 'mj:
 
 @RegisterClass(BaseCanonFingerprintRecorder, 'Server')
 export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder {
-    private static readonly MAX_CONCURRENT_WRITES = 4; // Cap parallel D55 fingerprint writes on cold start so a graph load of many unrecorded rows never exhausts the DB connection pool
+    private static readonly MAX_CONCURRENT_WRITES = 4; // Cap parallel background D55 fingerprint writes on cold start so a graph load of many unrecorded rows never exhausts the DB connection pool
     private static activeWrites = 0;
-    private static readonly writeWaiters: Array<() => void> = [];
+    /** Background recordings waiting for a slot, first in, first out. `Resolve(true)` hands over a slot; `Resolve(false)` starts it outside the cap. */
+    private static readonly writeWaiters: Array<{ Key: string; Resolve: (holdsSlot: boolean) => void }> = [];
 
-    private static async acquireWriteSlot(): Promise<void> {
+    private static keyOf(entityName: string, recordId: string): string {
+        return `${entityName.trim().toLowerCase()}|${recordId.trim().toLowerCase()}`;
+    }
+
+    /**
+     * Waits for a write slot. A foreground recording (a caller waits for it, Finding 78) never waits
+     * and takes no slot; the cap applies to background recordings only.
+     * @returns whether the caller holds a slot it must release
+     */
+    private static async acquireWriteSlot(key: string, foreground: boolean): Promise<boolean> {
+        if (foreground) {
+            return false;
+        }
         if (CanonFingerprintRecorderServer.activeWrites < CanonFingerprintRecorderServer.MAX_CONCURRENT_WRITES) {
             CanonFingerprintRecorderServer.activeWrites++;
-            return;
+            return true;
         }
-        await new Promise<void>((resolve) => {
-            CanonFingerprintRecorderServer.writeWaiters.push(resolve);
+        return new Promise<boolean>((resolve) => {
+            CanonFingerprintRecorderServer.writeWaiters.push({ Key: key, Resolve: resolve });
         });
     }
 
-    private static releaseWriteSlot(): void {
+    private static releaseWriteSlot(holdsSlot: boolean): void {
+        if (!holdsSlot) {
+            return;
+        }
         const next = CanonFingerprintRecorderServer.writeWaiters.shift();
         if (next) {
-            next();
+            next.Resolve(true);
         } else {
             CanonFingerprintRecorderServer.activeWrites = Math.max(0, CanonFingerprintRecorderServer.activeWrites - 1);
+        }
+    }
+
+    /** A caller now waits for a queued background recording of this item: start it now, outside the cap (Finding 78). */
+    public override Prioritize(entityName: string, recordId: string): void {
+        const key = CanonFingerprintRecorderServer.keyOf(entityName, recordId);
+        const index = CanonFingerprintRecorderServer.writeWaiters.findIndex((w) => w.Key === key);
+        if (index >= 0) {
+            const [waiter] = CanonFingerprintRecorderServer.writeWaiters.splice(index, 1);
+            waiter.Resolve(false);
         }
     }
 
@@ -87,7 +113,10 @@ export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder
             LogError(`Canon: cannot record the fingerprint of ${request.EntityName} ${request.RecordID}: ${!systemUser ? 'no system user' : 'no provider can make an independent instance, and recording never writes on a shared one'}.`);
             return false;
         }
-        await CanonFingerprintRecorderServer.acquireWriteSlot();
+        const holdsSlot = await CanonFingerprintRecorderServer.acquireWriteSlot(
+            CanonFingerprintRecorderServer.keyOf(request.EntityName, request.RecordID),
+            request.Foreground === true,
+        );
         let provider: IMetadataProvider | null = null;
         try {
             try {
@@ -128,7 +157,7 @@ export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder
             if (provider && isReleasableInstance(provider)) {
                 await provider.ReleaseIndependentInstance().catch((e: Error) => LogError(`Canon: releasing the recording's provider instance failed: ${e.message}`));
             }
-            CanonFingerprintRecorderServer.releaseWriteSlot();
+            CanonFingerprintRecorderServer.releaseWriteSlot(holdsSlot);
         }
     }
 }

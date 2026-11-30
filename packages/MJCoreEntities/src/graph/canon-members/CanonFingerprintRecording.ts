@@ -22,6 +22,12 @@ export interface CanonFingerprintRecordRequest {
     RecordID: string;
     /** The provider the evaluation ran against; the recorder may use it to load the record. */
     Provider?: IMetadataProvider;
+    /**
+     * True when a caller is waiting for this recording (the run gate, Finding 78). A foreground
+     * recording never queues behind background ones; the recorder's limit on concurrent writes applies
+     * to background recordings only.
+     */
+    Foreground?: boolean;
 }
 
 /**
@@ -35,6 +41,15 @@ export abstract class BaseCanonFingerprintRecorder {
      * @returns true when a fingerprint was written
      */
     public abstract RecordMissingFingerprint(request: CanonFingerprintRecordRequest): Promise<boolean>;
+
+    /**
+     * A caller now waits for the recording of `entityName`/`recordId`, which was started in the
+     * background and may still be queued: start it now, outside the background queue (Finding 78).
+     * The default does nothing (a recorder with no queue).
+     */
+    public Prioritize(_entityName: string, _recordId: string): void {
+        // A recorder without a queue has nothing to move.
+    }
 }
 
 /**
@@ -80,6 +95,7 @@ export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRec
         entityName: string,
         recordId: string | null | undefined,
         provider?: IMetadataProvider,
+        options: { Foreground?: boolean } = {},
     ): Promise<boolean> {
         const trimmedId = recordId?.trim();
         if (!trimmedId) {
@@ -91,9 +107,13 @@ export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRec
         }
         const inFlight = this.inFlight.get(key);
         if (inFlight) {
+            // A background recording of the same item may still be queued: a waiting caller moves it to the front.
+            if (options.Foreground) {
+                this.resolveRecorder()?.Prioritize(entityName, trimmedId);
+            }
             return inFlight;
         }
-        const write = this.startWrite(entityName, trimmedId, provider);
+        const write = this.startWrite(entityName, trimmedId, provider, options.Foreground === true);
         return write ? write : false;
     }
 
@@ -118,6 +138,7 @@ export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRec
         entityName: string,
         recordId: string | null | undefined,
         provider?: IMetadataProvider,
+        foreground = false,
     ): Promise<boolean> | null {
         const trimmedId = recordId?.trim();
         if (!trimmedId) {
@@ -132,7 +153,7 @@ export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRec
             return null;
         }
         const write = recorder
-            .RecordMissingFingerprint({ EntityName: entityName, RecordID: trimmedId, Provider: provider })
+            .RecordMissingFingerprint({ EntityName: entityName, RecordID: trimmedId, Provider: provider, Foreground: foreground })
             .then((written) => {
                 if (written) {
                     this.recorded.add(key);
