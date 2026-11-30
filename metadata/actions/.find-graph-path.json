@@ -234,7 +234,7 @@
             "Type": "Output",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "When ResultCode is AMBIGUOUS_ENDPOINT: the concepts the endpoint fits about equally well, as { Name, RecordID, Description, Score }.",
+            "Description": "When ResultCode is AMBIGUOUS_ENDPOINT: the concepts the endpoint fits about equally well, as { Name, RecordID, GraphName, GraphID, Status, Description, Score }.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -282,7 +282,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "AMBIGUOUS_ENDPOINT",
             "IsSuccess": false,
-            "Description": "From or To names several concepts about equally well; Candidates lists them. Ask which one is meant and call again."
+            "Description": "From or To names several concepts about equally well; Candidates lists them with their graphs. Ask which one is meant and call again with the chosen candidate's concept ID (RecordID) or specify GraphName."
           },
           "primaryKey": {
             "ID": "9FE19E37-70CE-4253-B0A3-2126E17B1D18"

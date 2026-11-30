@@ -25,10 +25,13 @@ export interface GraphFindPathEdge {
     Status: 'Proposed' | 'Approved' | 'Rejected';
 }
 
-/** A concept an ambiguous endpoint fits, for the caller to choose from. */
+/** A concept an ambiguous endpoint fits, for the caller to choose from (includes owning graph and status per D52). */
 export interface GraphFindPathCandidate {
     Name: string;
     RecordID: string;
+    GraphName?: string;
+    GraphID?: string;
+    Status?: 'Approved' | 'Deprecated' | 'Draft' | 'Proposed' | 'Provisional';
     Description: string | null;
     Score: number;
 }

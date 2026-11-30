@@ -270,7 +270,7 @@
             "Type": "Output",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "When ResultCode is AMBIGUOUS_CONCEPT: the concepts the text fits about equally well, as { Name, RecordID, Description, Score }.",
+            "Description": "When ResultCode is AMBIGUOUS_CONCEPT: the concepts the text fits about equally well, as { Name, RecordID, GraphName, GraphID, Status, Description, Score }.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -348,7 +348,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "AMBIGUOUS_CONCEPT",
             "IsSuccess": true,
-            "Description": "The question or a concept seed fits several concepts about equally well. The subgraph covers all of them and Candidates lists them; ask which one is meant, or call again with Seeds set to that concept's name."
+            "Description": "The question or a concept seed fits several concepts about equally well. The subgraph covers all of them and Candidates lists them with their graphs; ask which one is meant, or call again with Seeds set to the chosen candidate's concept ID (RecordID) or specify GraphName."
           },
           "primaryKey": {
             "ID": "1005A06E-94EB-4B47-AC93-E61AD20723DF"

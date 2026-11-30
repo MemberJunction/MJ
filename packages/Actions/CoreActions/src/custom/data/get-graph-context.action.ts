@@ -3,7 +3,6 @@ import { BaseAction } from '@memberjunction/actions';
 import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
-    CanUserReadEntity,
     GraphEngine,
     IsGraphConceptStatusVisible,
     type ConceptMatch,
@@ -107,25 +106,24 @@ export class GetGraphContextAction extends BaseAction {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'ContextUser is required to run Get Graph Context.' };
             }
 
-            // GraphEngine is lazily configured; on a server it loads as the system user, and every node it
-            // returns is checked as ContextUser at the hop it is reached.
+            // GraphEngine is lazily configured; on a server it loads as the system user, and every graph
+            // and node it returns is checked as ContextUser.
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, params.Provider);
 
-            const requestedGraphs = this.resolveRequestedGraphNames(params);
-            if (requestedGraphs.Names.length === 0) {
-                return {
-                    Success: false,
-                    ResultCode: 'GRAPH_NOT_FOUND',
-                    Message: requestedGraphs.Explicit ? 'No active graph names were provided.' : 'No active Canon graph is available.',
-                };
-            }
-            const resolvedGraphs: MJGraphEntity[] = [];
-            for (const name of requestedGraphs.Names) {
-                const resolved = GraphEngine.Instance.GetGraph(name);
-                if (!resolved) {
-                    return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` };
+            const scope = ResolveRequestedGraphScope(params);
+            if (scope.Explicit) {
+                if (scope.Names.length === 0) {
+                    return {
+                        Success: false,
+                        ResultCode: 'GRAPH_NOT_FOUND',
+                        Message: 'No active graph names were provided.',
+                    };
                 }
-                resolvedGraphs.push(resolved);
+                for (const name of scope.Names) {
+                    if (!GraphEngine.Instance.GetGraph(name)) {
+                        return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` };
+                    }
+                }
             }
             const question = GetGraphActionString(params, 'Question');
             const rawSeeds = GetGraphActionParam(params, 'Seeds');
@@ -133,21 +131,34 @@ export class GetGraphContextAction extends BaseAction {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'Either Question or Seeds must be provided to Get Graph Context.' };
             }
 
-            const visibleGraphs: MJGraphEntity[] = [];
-            for (const g of resolvedGraphs) {
-                if (await this.canCallerSeeGraph(g, params.ContextUser, params.Provider)) {
-                    visibleGraphs.push(g);
-                }
-            }
+            const visibleGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(
+                scope.Explicit ? scope.Names : undefined,
+                params.ContextUser,
+                { Provider: params.Provider },
+            );
             if (visibleGraphs.length === 0) {
-                const deniedNames = resolvedGraphs.map((g) => g.Name).join(', ');
                 const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
                 SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
                 SetGraphActionOutput(params, 'PromptText', '');
                 SetGraphActionOutput(params, 'NodeCount', 0);
                 SetGraphActionOutput(params, 'EdgeCount', 0);
-                SetGraphActionOutput(params, 'Resolution', 'NoAccess');
                 SetGraphActionOutput(params, 'Candidates', []);
+                if (!scope.Explicit) {
+                    SetGraphActionOutput(params, 'Resolution', 'NoMatch');
+                    return {
+                        Success: true,
+                        ResultCode: 'NO_MATCH',
+                        Resolution: 'NoMatch',
+                        Subgraph: emptySubgraph,
+                        PromptText: '',
+                        NodeCount: 0,
+                        EdgeCount: 0,
+                        Candidates: [],
+                        Message: 'No matching graph nodes found for the supplied inputs.',
+                    };
+                }
+                const deniedNames = scope.Names.join(', ');
+                SetGraphActionOutput(params, 'Resolution', 'NoAccess');
                 return {
                     Success: true,
                     ResultCode: 'ACCESS_DENIED',
@@ -171,8 +182,8 @@ export class GetGraphContextAction extends BaseAction {
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
             const resolved = await this.resolveSeeds(visibleGraphIds, question, rawSeeds, conceptSearch, params);
             const subgraph = await this.expandVisibleGraphs(visibleGraphs, resolved.Seeds, options, params);
-            const primaryLabel = visibleGraphNames.join(', ');
-            const result = this.buildResult(params, primaryLabel, question, subgraph, resolved);
+            const explicitLabel = scope.Explicit ? scope.Names.join(', ') : undefined;
+            const result = this.buildResult(params, explicitLabel, question, subgraph, resolved);
             await this.logGapAlertBounded(result, this.selectGapAlertGraph(result, visibleGraphs), question, params.ContextUser, params.Provider);
             return result;
         } catch (error: unknown) {
@@ -216,7 +227,7 @@ export class GetGraphContextAction extends BaseAction {
 
     private buildResult(
         params: RunActionParams,
-        graphName: string,
+        explicitGraphLabel: string | undefined,
         question: string | undefined,
         subgraph: GraphSubgraph,
         resolved: ResolvedSeeds,
@@ -244,30 +255,19 @@ export class GetGraphContextAction extends BaseAction {
                 ResultCode: 'AMBIGUOUS_CONCEPT',
                 Message:
                     `${subject} fits several concepts about equally well: ${names}. The context below covers all of them. ` +
-                    `Ask which one is meant, or call again with Seeds set to that concept's name.\n\n${promptText}`,
+                    `Ask which one is meant, or call again with Seeds set to the chosen candidate's concept ID (RecordID) or specify GraphName.\n\n${promptText}`,
             };
         }
         if (resolution === 'NoMatch') {
+            const scopeSuffix = explicitGraphLabel ? ` in '${explicitGraphLabel}'` : '';
             return {
                 ...base,
                 Success: true,
                 ResultCode: 'NO_MATCH',
-                Message: `No matching graph nodes found in '${graphName}' for the supplied inputs.${subgraph.Message ? ` ${subgraph.Message}` : ''}`,
+                Message: `No matching graph nodes found${scopeSuffix} for the supplied inputs.${subgraph.Message ? ` ${subgraph.Message}` : ''}`,
             };
         }
         return { ...base, Success: true, ResultCode: 'SUCCESS', Message: promptText };
-    }
-
-    /**
-     * The graphs to search: the explicitly requested ones, or every active Canon graph when neither
-     * `GraphName` nor `GraphNames` is given (D52 / Finding 53). Call after `EnsureConfigured`.
-     */
-    private resolveRequestedGraphNames(params: RunActionParams): { Explicit: boolean; Names: string[] } {
-        const scope = ResolveRequestedGraphScope(params);
-        if (scope.Explicit) {
-            return scope;
-        }
-        return { Explicit: false, Names: CanonGraphEngine.Instance.ResolveActiveGraphNames(undefined) };
     }
 
     private async expandVisibleGraphs(
@@ -382,35 +382,6 @@ export class GetGraphContextAction extends BaseAction {
         for (const match of chosen) {
             pushSeed({ EntityName: match.Node.EntityName, EntityID: match.Node.EntityID, RecordID: match.Node.RecordID });
         }
-    }
-
-    /**
-     * Checks whether `contextUser` has permission to read the requested graph row so a permission
-     * denial resolves to `NoAccess` / `ACCESS_DENIED` rather than being miscounted as a `NO_MATCH` gap.
-     */
-    private async canCallerSeeGraph(
-        graph: MJGraphEntity,
-        contextUser: UserInfo,
-        actionProvider: IMetadataProvider | undefined,
-    ): Promise<boolean> {
-        const provider = actionProvider ?? Metadata.Provider;
-        const graphsEntity = provider?.EntityByName?.('MJ: Graphs');
-        if (!graphsEntity) {
-            return true;
-        }
-        if (!CanUserReadEntity(graphsEntity, contextUser)) {
-            return false;
-        }
-        if (typeof GraphEngine.Instance.FilterNodesForUser === 'function' && 'RunViews' in provider && typeof provider.RunViews === 'function') {
-            const visible = await GraphEngine.Instance.FilterNodesForUser(
-                [{ EntityName: 'MJ: Graphs', RecordID: graph.ID }],
-                contextUser,
-                undefined,
-                { Provider: provider },
-            );
-            return visible.size > 0;
-        }
-        return true;
     }
 
     /**
