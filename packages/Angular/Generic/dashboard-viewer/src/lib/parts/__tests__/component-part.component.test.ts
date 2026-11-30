@@ -363,7 +363,7 @@ describe('ComponentPartComponent P13 Unified Widget Renderer & Governance', () =
         const provider = CreateFakeProvider({});
         const wiredEvents: string[] = ['DealSelected'];
         const propContext: DashboardPartContext = {
-            Properties: [{ Name: 'selectedRegion', Type: 'string', Scope: 'user' }],
+            Properties: [{ Name: 'selectedRegion', Type: 'string' }],
             Values: { selectedRegion: 'EMEA' },
         };
 

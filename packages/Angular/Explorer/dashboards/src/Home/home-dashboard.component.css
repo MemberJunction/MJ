@@ -1179,7 +1179,7 @@
 .widget-catalog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: 12000; /* Above shell header and floating AI chat FAB (10000) */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1698,7 +1698,7 @@
   }
 
   .widget-catalog-body {
-    padding: var(--mj-space-3) var(--mj-space-4) var(--mj-space-6);
+    padding: var(--mj-space-3) var(--mj-space-4) 88px;
   }
 
   .widget-catalog-close-btn {
