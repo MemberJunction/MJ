@@ -55443,6 +55443,90 @@ export class MJComponentEntity extends BaseEntity<MJComponentEntityType> {
     }
 
     /**
+    * * Field Name: ApplicationID
+    * * Display Name: Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    * * Description: Optional owning MJ: Applications ID for app-categorized Part Gallery grouping and user application-access filtering. NULL indicates a global or custom component.
+    */
+    get ApplicationID(): string | null {
+        return this.Get('ApplicationID');
+    }
+    set ApplicationID(value: string | null) {
+        this.Set('ApplicationID', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Registered ClassFactory key (e.g., BaseDashboardPart @RegisterClass key) instantiated via GetRegistrationAsync when ExecutionMode is Compiled.
+    */
+    get DriverClass(): string | null {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string | null) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: ExecutionMode
+    * * Display Name: Execution Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Runtime
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Compiled
+    *   * Runtime
+    * * Description: Determines how the component is rendered: Runtime for interpreted ComponentSpec (JSX/TSX) or Compiled for native Angular BaseDashboardPart widgets registered in ClassFactory.
+    */
+    get ExecutionMode(): 'Compiled' | 'Runtime' {
+        return this.Get('ExecutionMode');
+    }
+    set ExecutionMode(value: 'Compiled' | 'Runtime') {
+        this.Set('ExecutionMode', value);
+    }
+
+    /**
+    * * Field Name: Icon
+    * * Display Name: Icon
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional Font Awesome icon class (e.g., fa-solid fa-chart-line) displayed for this component in galleries and pickers.
+    */
+    get Icon(): string | null {
+        return this.Get('Icon');
+    }
+    set Icon(value: string | null) {
+        this.Set('Icon', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional domain category label (e.g., Operations, Financials, Analytics) displayed alongside application metadata in galleries.
+    */
+    get Category(): string | null {
+        return this.Get('Category');
+    }
+    set Category(value: string | null) {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: SupportedSurfaces
+    * * Display Name: Supported Surfaces
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional comma-separated list of host surfaces supported by this component (e.g., home,dashboard,tray,companion,desktop-widget).
+    */
+    get SupportedSurfaces(): string | null {
+        return this.Get('SupportedSurfaces');
+    }
+    set SupportedSurfaces(value: string | null) {
+        this.Set('SupportedSurfaces', value);
+    }
+
+    /**
     * * Field Name: SourceRegistry
     * * Display Name: Source Registry
     * * SQL Data Type: nvarchar(255)
@@ -55458,6 +55542,15 @@ export class MJComponentEntity extends BaseEntity<MJComponentEntityType> {
     */
     get ApprovedByUser(): string | null {
         return this.Get('ApprovedByUser');
+    }
+
+    /**
+    * * Field Name: Application
+    * * Display Name: Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Application(): string | null {
+        return this.Get('Application');
     }
 }
 

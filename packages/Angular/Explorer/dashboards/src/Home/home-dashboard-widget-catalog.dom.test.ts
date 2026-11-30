@@ -265,7 +265,27 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         settingsMap: Record<string, string>,
         persistedUserStates: Array<{ ID: string; DashboardID: string; UserID: string; UserState: string | null; Save: ReturnType<typeof vi.fn<() => Promise<boolean>>> }> = [],
     ) {
+        const crmAppId = '11111111-2222-3333-4444-555555555555';
+        const homeAppId = '5D0419BD-21AE-44DD-BC87-DCE0819860F5';
         const runtimeSpecRows = [
+            {
+                ID: 'comp-home-pinned',
+                Name: HOME_PINNED_SHORTCUTS_WIDGET_CLASS,
+                Namespace: 'MJ/Home',
+                Version: '1.0.0',
+                VersionSequence: 1,
+                Title: 'Pinned',
+                Description: 'Pinned dashboards, views, queries, actions, and app shortcuts.',
+                Type: 'Widget',
+                Status: 'Published',
+                ApprovalStatus: 'Approved',
+                ExecutionMode: 'Compiled',
+                ApplicationID: homeAppId,
+                DriverClass: HOME_PINNED_SHORTCUTS_WIDGET_CLASS,
+                Icon: 'fa-solid fa-thumbtack',
+                Category: 'Workspace',
+                SupportedSurfaces: 'home,dashboard',
+            },
             {
                 ID: 'comp-tsx-1',
                 Name: 'RevenuePulseWidget',
@@ -277,6 +297,10 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                 Type: 'Widget',
                 Status: 'Published',
                 ApprovalStatus: 'Approved',
+                ExecutionMode: 'Runtime',
+                ApplicationID: crmAppId,
+                Category: 'Sales',
+                SupportedSurfaces: 'home,dashboard',
                 Specification: JSON.stringify(makeRuntimeSpec()),
             },
             {
@@ -290,6 +314,10 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                 Type: 'Widget',
                 Status: 'Published',
                 ApprovalStatus: 'Approved',
+                ExecutionMode: 'Runtime',
+                ApplicationID: null,
+                Category: 'Support',
+                SupportedSurfaces: 'home,dashboard',
                 Specification: JSON.stringify(makeRuntimeSpec({
                     name: 'SupportQueueWidget',
                     namespace: 'ops',
@@ -315,6 +343,13 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                         FieldByName: (field: string) => (field === 'Name' ? { MaxLength: 100 } : undefined),
                     } as EntityInfo)
                     : undefined,
+        });
+        Object.defineProperty(provider, 'Applications', {
+            value: [
+                { ID: homeAppId, Name: 'Home', Icon: 'fa-solid fa-home', Color: '#2196f3', Status: 'Active' },
+                { ID: crmAppId, Name: 'CRM', Icon: 'fa-solid fa-handshake', Color: '#009688', Status: 'Active' },
+            ],
+            configurable: true,
         });
         Object.assign(provider, {
             GetEntityRecordNames: vi.fn(async (_inputs: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> => []),
@@ -519,77 +554,97 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         return { fixture, setSettingDebouncedSpy, provider };
     }
 
-    it('renders + Add Widget & Widget Catalog Picker with UI primitives, filters, search, kind badges, MJ: Dashboard User States roundtrip reload, and clean removal/reset (zero localStorage)', async () => {
+    it('renders + Add Part & App-Categorized Part Gallery with UI primitives, app pills, collapsed advanced filters, search, MJ: Dashboard User States roundtrip reload, and clean removal/reset (zero localStorage)', async () => {
         const localStorageSetSpy = vi.spyOn(Storage.prototype, 'setItem');
         const localStorageGetSpy = vi.spyOn(Storage.prototype, 'getItem');
         const persistedSettings: Record<string, string> = {};
         const persistedUserStates: Array<{ ID: string; DashboardID: string; UserID: string; UserState: string | null; Save: ReturnType<typeof vi.fn<() => Promise<boolean>>> }> = [];
 
-        // 1. First render: enter Customize mode and open Widget Catalog Picker
+        // 1. First render: enter Customize mode and open Part Gallery
         const firstSession = await renderHomeWithCatalog(persistedSettings, persistedUserStates);
         const f1 = firstSession.fixture;
 
         Click(f1, '.home-card-grid-customize-btn');
         f1.detectChanges();
 
-        const addWidgetBtn = Query(f1, 'button.customize-add-widget-btn') as HTMLButtonElement | null;
-        expect(addWidgetBtn).not.toBeNull();
-        expect(addWidgetBtn?.textContent).toContain('+ Add Widget');
+        const addPartBtn = Query(f1, 'button.customize-add-widget-btn') as HTMLButtonElement | null;
+        expect(addPartBtn).not.toBeNull();
+        expect(addPartBtn?.textContent).toContain('+ Add Part');
 
-        addWidgetBtn?.click();
+        addPartBtn?.click();
         await settle();
         f1.detectChanges();
 
-        // Picker renders as a modal dialog overlay using <mj-surface>, <mj-card>, <mj-row>, and <mj-badge>
+        // Gallery renders as a modal dialog overlay using <mj-surface>, <mj-card>, <mj-row>, and <mj-badge>
         expect(Query(f1, '.widget-catalog-backdrop')).not.toBeNull();
         const pickerSurface = Query(f1, 'mj-surface.widget-catalog-picker');
         expect(pickerSurface).not.toBeNull();
         expect(pickerSurface?.getAttribute('role')).toBe('dialog');
         expect(pickerSurface?.getAttribute('aria-modal')).toBe('true');
+        expect(pickerSurface?.getAttribute('aria-label')).toBe('Part Gallery');
+        expect(Query(f1, '.widget-catalog-title')?.textContent).toContain('Part Gallery');
         expect(Query(f1, '.widget-catalog-close-btn')).not.toBeNull();
         const cards = QueryAll(f1, 'mj-surface.widget-catalog-picker mj-card.widget-catalog-card');
         expect(cards.length).toBeGreaterThanOrEqual(5); // 3 compiled Home widgets + 2 runtime ComponentSpec widgets
         expect(QueryAll(f1, 'mj-surface.widget-catalog-picker mj-row').length).toBeGreaterThanOrEqual(5);
-        expect(QueryAll(f1, 'mj-surface.widget-catalog-picker mj-badge.widget-catalog-kind-badge').length).toBeGreaterThanOrEqual(5);
+        expect(QueryAll(f1, 'mj-surface.widget-catalog-picker mj-badge.widget-catalog-app-badge').length).toBeGreaterThanOrEqual(5);
 
-        // Verify raw Markdown stripped in catalog card description
+        // Verify raw Markdown stripped and clean App badge + Category chip rendered on cards
         const pulseCard = Query(f1, 'mj-card[data-widget-id="crm/RevenuePulseWidget"]');
         expect(pulseCard).not.toBeNull();
         expect(pulseCard?.textContent).toContain('Live pipeline conversion metrics');
         expect(pulseCard?.textContent).not.toContain('**Live**');
-        expect(pulseCard?.querySelector('mj-badge.widget-catalog-kind-badge')?.textContent?.trim()).toBe('TSX');
+        expect(pulseCard?.querySelector('mj-badge.widget-catalog-app-badge')?.textContent?.trim()).toContain('CRM');
+        expect(pulseCard?.querySelector('.widget-catalog-category-chip')?.textContent?.trim()).toBe('Sales');
 
         const queueCard = Query(f1, 'mj-card[data-widget-id="ops/SupportQueueWidget"]');
-        expect(queueCard?.querySelector('mj-badge.widget-catalog-kind-badge')?.textContent?.trim()).toBe('JSX');
+        expect(queueCard?.querySelector('mj-badge.widget-catalog-app-badge')?.textContent?.trim()).toContain('Custom');
 
-        // 2. Test catalog tabs ('All', 'Compiled Widgets', 'Runtime ComponentSpec (JSX / TSX)')
-        const tabs = QueryAll(f1, '.widget-catalog-tab') as HTMLButtonElement[];
-        expect(tabs.map(t => t.textContent?.trim())).toEqual([
-            'All',
-            'Compiled Widgets',
-            'Runtime ComponentSpec (JSX / TSX)',
-        ]);
+        // 2. Test dynamic App filter pills (All, CRM, Home, Custom) — NO Compiled/Runtime primary tabs!
+        const appPills = QueryAll(f1, '.widget-catalog-app-pill') as HTMLButtonElement[];
+        const pillLabels = appPills.map(p => p.querySelector('.widget-catalog-pill-label')?.textContent?.trim());
+        expect(pillLabels).toEqual(['All', 'CRM', 'Home', 'Custom']);
 
-        // Filter to Compiled Widgets -> Angular badges only
-        tabs[1].click();
+        // Filter to Home app pill -> shows only Home parts
+        const homePill = Query(f1, '.widget-catalog-app-pill[data-app-key="home"]') as HTMLButtonElement;
+        homePill.click();
+        f1.detectChanges();
+        const homeOnly = QueryAll(f1, 'mj-card.widget-catalog-card');
+        expect(homeOnly).toHaveLength(1);
+        expect(homeOnly[0].getAttribute('data-widget-id')).toBe(HOME_PINNED_SHORTCUTS_WIDGET_CLASS);
+
+        // Reset to All pill, verify Advanced Filters row is collapsed by default, then open it
+        const allPill = Query(f1, '.widget-catalog-app-pill[data-app-key="__all__"]') as HTMLButtonElement;
+        allPill.click();
+        f1.detectChanges();
+        expect(Query(f1, '.widget-catalog-advanced-row')).toBeNull();
+
+        const advBtn = Query(f1, '.widget-catalog-advanced-btn') as HTMLButtonElement;
+        expect(advBtn).not.toBeNull();
+        advBtn.click();
+        f1.detectChanges();
+        expect(Query(f1, '.widget-catalog-advanced-row')).not.toBeNull();
+
+        // Filter to Compiled via Advanced Filters row and add one compiled part
+        const compiledTypeBtn = Query(f1, '.widget-catalog-type-pill[data-type-filter="compiled-angular"]') as HTMLButtonElement;
+        compiledTypeBtn.click();
         f1.detectChanges();
         const compiledOnly = QueryAll(f1, 'mj-card.widget-catalog-card');
         expect(compiledOnly.length).toBeGreaterThanOrEqual(3);
         expect(compiledOnly.every(c => c.getAttribute('data-widget-kind') === 'compiled-angular')).toBe(true);
-        expect(compiledOnly[0].querySelector('mj-badge.widget-catalog-kind-badge')?.textContent?.trim()).toBe('Angular');
 
-        // Add one compiled Angular widget
         const addCompiledBtn = compiledOnly[0].querySelector('button.widget-catalog-add-btn') as HTMLButtonElement | null;
         expect(addCompiledBtn?.textContent).toContain('Add');
         addCompiledBtn?.click();
         f1.detectChanges();
 
-        // Filter to Runtime ComponentSpec (JSX / TSX) and search by title
-        tabs[2].click();
+        // Filter to Runtime via Advanced Filters row and search by title/app
+        const runtimeTypeBtn = Query(f1, '.widget-catalog-type-pill[data-type-filter="runtime-spec"]') as HTMLButtonElement;
+        runtimeTypeBtn.click();
         f1.detectChanges();
         expect(QueryAll(f1, 'mj-card.widget-catalog-card')).toHaveLength(2);
 
-        TypeInto(f1, 'input.widget-catalog-search-input', 'Revenue');
+        TypeInto(f1, 'input.widget-catalog-search-input', 'CRM');
         f1.detectChanges();
         expect(QueryAll(f1, 'mj-card.widget-catalog-card')).toHaveLength(1);
 

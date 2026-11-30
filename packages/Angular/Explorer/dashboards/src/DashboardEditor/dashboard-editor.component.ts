@@ -88,6 +88,15 @@ import {
     SaveDashboardLastRenderThumbnail,
 } from './dashboard-user-state-storage';
 import type { DashboardLayoutVersion } from './dashboard-user-state-storage';
+import {
+    BuildPartGalleryAppPills,
+    MatchesPartGalleryFilters,
+    PART_GALLERY_APP_ALL,
+    PartGalleryAppPill,
+    ResolvePartGalleryAppIcon,
+    ResolvePartGalleryAppKey,
+    ResolvePartGalleryAppLabel,
+} from '../shared/part-gallery-helpers';
 import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 
 /** The entity of the dashboard records DashboardEngine caches. */
@@ -269,16 +278,20 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** ID of the currently restored/saved personal layout snapshot, if any. */
     public ActiveVersionId: string | null = null;
 
-    // ── Inline Card Grid Widget Gallery State ─────────────────
-    /** True while the Card Grid Widget Gallery drawer is open. */
+    // ── Inline Card Grid Part Gallery State ──────────────────
+    /** True while the Card Grid Part Gallery modal is open. */
     public WidgetGalleryOpen = false;
-    /** True while discovering pluggable widgets for the Widget Gallery. */
+    /** True while discovering pluggable parts for the Part Gallery. */
     public WidgetGalleryLoading = false;
-    /** Search filter text inside the Card Grid Widget Gallery. */
+    /** Search filter text inside the Card Grid Part Gallery. */
     public WidgetGallerySearch = '';
-    /** Kind filter tab inside the Card Grid Widget Gallery. */
+    /** Active owning-application filter pill key (`PART_GALLERY_APP_ALL`, app key, or `PART_GALLERY_APP_CUSTOM`). */
+    public WidgetGalleryAppFilter: string = PART_GALLERY_APP_ALL;
+    /** True when the subtle Advanced Filters secondary row (All Types / Compiled / Runtime) is expanded. */
+    public WidgetGalleryAdvancedOpen = false;
+    /** Execution-type filter inside the collapsed Advanced Filters row. */
     public WidgetGalleryFilter: EditorWidgetGalleryFilter = 'all';
-    /** Discovered pluggable widgets available for the `'dashboard'` surface. */
+    /** Discovered pluggable parts available for the `'dashboard'` surface. */
     public DiscoveredWidgets: WidgetDiscoveryMetadata[] = [];
 
     private _dashboard: MJDashboardEntity | null = null;
@@ -335,15 +348,15 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
         return 'Customize layout';
     }
-    /** Filtered widgets for the inline Card Grid Widget Gallery. */
+    /** Dynamic owning-application filter pills (`All`, each app with real icon + count, plus `Custom`). */
+    public get GalleryAppPills(): PartGalleryAppPill[] {
+        return BuildPartGalleryAppPills(this.DiscoveredWidgets);
+    }
+    /** Filtered parts for the Card Grid Part Gallery. */
     public get FilteredGalleryWidgets(): WidgetDiscoveryMetadata[] {
-        const query = this.WidgetGallerySearch.trim().toLowerCase();
-        return this.DiscoveredWidgets.filter(w => {
-            if (this.WidgetGalleryFilter !== 'all' && w.Kind !== this.WidgetGalleryFilter) return false;
-            if (!query) return true;
-            const hay = `${w.Title} ${w.Name} ${w.Description ?? ''} ${w.Namespace ?? ''}`.toLowerCase();
-            return hay.includes(query);
-        });
+        return this.DiscoveredWidgets.filter(w =>
+            MatchesPartGalleryFilters(w, this.WidgetGalleryAppFilter, this.WidgetGalleryFilter, this.WidgetGallerySearch),
+        );
     }
     /** The part types the part dialog offers: the viewer's part types. */
     public get PartTypes(): MJDashboardPartTypeEntity[] { return this.viewer?.GetPartTypes() ?? NO_PART_TYPES; }
@@ -1161,16 +1174,43 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         return (this.personalOverrides.addedPlacements ?? []).some(p => matchesWidget(p.widgetRef));
     }
 
-    /** Updates the search query in the Card Grid Widget Gallery. */
+    /** Updates the search query in the Card Grid Part Gallery. */
     public OnWidgetGallerySearchChange(query: string): void {
         this.WidgetGallerySearch = query;
         SafeDetectChanges(this.cdr);
     }
 
-    /** Switches the kind filter tab in the Card Grid Widget Gallery. */
+    /** Switches the owning-application filter pill in the Card Grid Part Gallery. */
+    public SetWidgetGalleryAppFilter(appKey: string): void {
+        this.WidgetGalleryAppFilter = appKey;
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Toggles the collapsed-by-default Advanced Filters row in the Card Grid Part Gallery. */
+    public ToggleWidgetGalleryAdvanced(): void {
+        this.WidgetGalleryAdvancedOpen = !this.WidgetGalleryAdvancedOpen;
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Switches the execution-type filter inside the Advanced Filters row. */
     public SetWidgetGalleryFilter(filterKind: EditorWidgetGalleryFilter): void {
         this.WidgetGalleryFilter = filterKind;
         SafeDetectChanges(this.cdr);
+    }
+
+    /** Resolves the display label (`ApplicationName` or `'Custom'`) for a Part Gallery card badge. */
+    public GetGalleryPartAppLabel(widget: WidgetDiscoveryMetadata): string {
+        return ResolvePartGalleryAppLabel(widget);
+    }
+
+    /** Resolves the Font Awesome icon class for a Part Gallery card's application badge. */
+    public GetGalleryPartAppIcon(widget: WidgetDiscoveryMetadata): string {
+        return ResolvePartGalleryAppIcon(widget);
+    }
+
+    /** Resolves the normalized application pill key for a Part Gallery card. */
+    public GetGalleryPartAppKey(widget: WidgetDiscoveryMetadata): string {
+        return ResolvePartGalleryAppKey(widget);
     }
 
     /** Starts dragging a widget card from the Widget Gallery onto the canvas. */

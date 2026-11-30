@@ -45,6 +45,11 @@ import {
   RemoveLayoutVersion,
 } from '../DashboardEditor/dashboard-user-state-storage';
 import type { DashboardLayoutVersion } from '../DashboardEditor/dashboard-user-state-storage';
+import {
+  BuildPartGalleryAppPills,
+  PART_GALLERY_APP_ALL,
+  PartGalleryAppPill,
+} from '../shared/part-gallery-helpers';
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
 import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
@@ -428,10 +433,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public readonly CardGridColSpanPresets: readonly number[] = HOME_CUSTOMIZE_COL_SPAN_PRESETS;
   public readonly CoreHomeScopeId = CORE_HOME_DASHBOARD_SCOPE_ID;
 
-  // Core Home Widget Catalog Picker state
+  // Core Home Part Gallery state
   public WidgetCatalogOpen = false;
   public WidgetCatalogLoading = false;
   public WidgetCatalogFilter: HomeWidgetCatalogFilterKind = 'all';
+  public WidgetCatalogAppFilter: string = PART_GALLERY_APP_ALL;
+  public WidgetCatalogAppPills: PartGalleryAppPill[] = [];
+  public WidgetCatalogAdvancedOpen = false;
   public WidgetCatalogSearchQuery = '';
   public DiscoveredHomeWidgets: WidgetDiscoveryMetadata[] = [];
   public WidgetCatalogItems: HomeWidgetCatalogItem[] = [];
@@ -1395,24 +1403,44 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Switches the active kind filter tab in the Home Widget Catalog Picker. */
+  /** Switches the active owning-application filter pill in the Home Part Gallery. */
+  public SetWidgetCatalogAppFilter(appKey: string): void {
+    this.WidgetCatalogAppFilter = appKey;
+    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
+      this.WidgetCatalogItems,
+      this.WidgetCatalogFilter,
+      this.WidgetCatalogSearchQuery,
+      this.WidgetCatalogAppFilter,
+    );
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Toggles the collapsed-by-default Advanced Filters row (All Types / Compiled / Runtime). */
+  public ToggleWidgetCatalogAdvanced(): void {
+    this.WidgetCatalogAdvancedOpen = !this.WidgetCatalogAdvancedOpen;
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Switches the active execution-type filter in the Home Part Gallery Advanced Filters row. */
   public SetWidgetCatalogFilter(filter: HomeWidgetCatalogFilterKind): void {
     this.WidgetCatalogFilter = filter;
     this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
       this.WidgetCatalogItems,
       this.WidgetCatalogFilter,
       this.WidgetCatalogSearchQuery,
+      this.WidgetCatalogAppFilter,
     );
     SafeDetectChanges(this.cdr);
   }
 
-  /** Updates the live search query in the Home Widget Catalog Picker. */
+  /** Updates the live search query in the Home Part Gallery. */
   public OnWidgetCatalogSearchChange(query: string): void {
     this.WidgetCatalogSearchQuery = query;
     this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
       this.WidgetCatalogItems,
       this.WidgetCatalogFilter,
       this.WidgetCatalogSearchQuery,
+      this.WidgetCatalogAppFilter,
     );
     SafeDetectChanges(this.cdr);
   }
@@ -1877,6 +1905,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   private refreshWidgetCatalogItems(): void {
+    this.WidgetCatalogAppPills = BuildPartGalleryAppPills(this.DiscoveredHomeWidgets);
+    if (
+      this.WidgetCatalogAppFilter !== PART_GALLERY_APP_ALL
+      && !this.WidgetCatalogAppPills.some(pill => pill.Key === this.WidgetCatalogAppFilter)
+    ) {
+      this.WidgetCatalogAppFilter = PART_GALLERY_APP_ALL;
+    }
     this.WidgetCatalogItems = BuildHomeWidgetCatalogItems(
       this.DiscoveredHomeWidgets,
       this.HomeCardGridOverrides,
@@ -1885,6 +1920,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.WidgetCatalogItems,
       this.WidgetCatalogFilter,
       this.WidgetCatalogSearchQuery,
+      this.WidgetCatalogAppFilter,
     );
   }
 

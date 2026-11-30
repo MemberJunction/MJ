@@ -2,6 +2,7 @@ import type { IMetadataProvider } from '@memberjunction/core';
 import { FilterByUUIDs, MJGlobal, NormalizeUUID, OrdinalCompare } from '@memberjunction/global';
 import { BaseDashboardPart } from '../parts/base-dashboard-part';
 import {
+    ComponentEvent,
     ComponentProperty,
     ComponentSpec,
     IsJsonObject,
@@ -14,6 +15,7 @@ import {
 } from '@memberjunction/interactive-component-types';
 import {
     ComponentTypeToValueType,
+    DashboardPartEventInfo,
     DashboardPartInput,
     DashboardPartInputMapping,
     DashboardProperty,
@@ -1127,13 +1129,15 @@ function validatePlacement(
     }
 
     const properties = descriptor.Spec?.properties ?? descriptor.CompiledMetadata?.Properties ?? [];
-    validatePlacementProperties(layerName, placement, properties, context.DashboardProperties ?? [], errors);
+    const events = descriptor.Spec?.events ?? descriptor.CompiledMetadata?.Events ?? [];
+    validatePlacementProperties(layerName, placement, properties, events, context.DashboardProperties ?? [], errors);
 }
 
 function validatePlacementProperties(
     layerName: string,
     placement: CardGridPlacement,
     declaredProperties: readonly ComponentProperty[],
+    declaredEvents: readonly ComponentEvent[],
     dashboardProperties: DashboardProperty[],
     errors: CardGridValidationIssue[],
 ): void {
@@ -1148,12 +1152,20 @@ function validatePlacementProperties(
         ServerSet: false,
     }));
 
+    const partEvents: DashboardPartEventInfo[] = declaredEvents.map(event => ({
+        Name: event.name,
+        Values: (event.parameters ?? []).map(p => ({
+            Name: p.name,
+            Type: ComponentTypeToValueType(p.type),
+        })),
+    }));
+
     const mappings = placement.config?.inputMappings ?? [];
     if (mappings.length > 0) {
         const mappingErrors = ValidatePartMappings(
             placement.title || placement.placementId,
             mappings,
-            { Inputs: partInputs, Events: [] },
+            { Inputs: partInputs, Events: partEvents },
             dashboardProperties,
         );
         for (const msg of mappingErrors) {
