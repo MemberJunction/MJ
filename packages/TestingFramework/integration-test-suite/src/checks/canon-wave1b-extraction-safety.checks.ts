@@ -7,10 +7,13 @@
  *     document in source B asks for every existing concept to be copied, and a stub extractor copies
  *     whatever existing-concept text it received. Nothing of source A's concept, and nothing of an
  *     Approved concept in a graph B's readers cannot read, reaches the prompt or any row written for B.
- *   - `canon-wave1b-extraction.W1B_7` (finding 84): model output never changes an existing concept.
+ *     A new concept naming source A's concept as its parent gets no parent; one naming the concept offered
+ *     to B gets that parent (finding 104).
+ *   - `canon-wave1b-extraction.W1B_7` (findings 84, 108): model output never changes an existing concept.
  *     Existing Draft (declared), Proposed and Approved concepts come back from the extractor with a
- *     changed description, type, tier, synonyms and parent; every row is byte-for-byte unchanged and
- *     each different definition becomes its own Proposed concept linked by `RelatedTo`.
+ *     changed description, type, tier, synonyms and parent; every row is byte-for-byte unchanged, no
+ *     concept row is written for them, and the model's `Describes` edges to them are written to the
+ *     existing rows.
  *   - `canon-wave1b-extraction.W1B_8` (finding 85): a malformed response is not recorded as done. The
  *     first run gets an unparseable payload; the second run calls the model again and writes.
  */
@@ -32,7 +35,6 @@ import {
     ExtractSectionConceptsRequest,
     ExtractSectionConceptsResult,
     IGraphModelExtractor,
-    SynthesizedGraphConcept,
 } from '@memberjunction/content-pipeline-base';
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
@@ -42,7 +44,7 @@ import {
     GraphStageExecutionSummary,
     ValidateModelExtractionOutput,
 } from '@memberjunction/content-pipeline';
-import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
@@ -53,26 +55,17 @@ import {
     CreateDbFixture,
     DeleteEntitiesByFilter,
     FIXTURE_TAG,
+    DESCRIBED_ENTITY_NAME,
+    FindDescribedEntityTarget,
+    ModelConcept as synthesized,
+    ModelDescribesEdge,
+    type OfferedGroundingTarget,
+    ReadGraphConcepts as readConcepts,
     RunCleanups,
+    SnapshotConcept as snapshot,
 } from './canon-wave1b-extraction.fixtures';
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
-
-/** The columns of an existing concept that model output must never change (finding 84). */
-const GOVERNED_CONCEPT_FIELDS = [
-    'Name',
-    'ConceptTypeID',
-    'AuthorityTierID',
-    'Description',
-    'Specification',
-    'Synonyms',
-    'ParentID',
-    'Status',
-    'Origin',
-    'GraphID',
-] as const satisfies readonly (keyof MJGraphConceptEntity)[];
-
-type ConceptSnapshot = Pick<MJGraphConceptEntity, (typeof GOVERNED_CONCEPT_FIELDS)[number] | 'ID'>;
 
 interface SeedConceptOptions {
     Name: string;
@@ -90,15 +83,6 @@ async function readOne<T>(ctx: IntegrationCheckContext, entityName: string, filt
     const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<T>({ EntityName: entityName, ExtraFilter: filter, ResultType: 'simple', MaxRows: 1 }, ctx.User);
     Assert(res.Success && res.Results.length === 1, `Expected one ${entityName} row for ${filter}: ${res.ErrorMessage ?? 'none found'}`);
     return res.Results[0];
-}
-
-async function readConcepts(ctx: IntegrationCheckContext, graphID: string): Promise<MJGraphConceptEntity[]> {
-    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphConceptEntity>(
-        { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${EscapeSQLString(graphID)}'`, ResultType: 'simple' },
-        ctx.User,
-    );
-    Assert(res.Success, `RunView MJ: Graph Concepts failed: ${res.ErrorMessage}`);
-    return res.Results;
 }
 
 async function readEdges(ctx: IntegrationCheckContext, graphID: string): Promise<MJGraphEdgeEntity[]> {
@@ -169,15 +153,6 @@ async function conceptTypeID(ctx: IntegrationCheckContext, name: string): Promis
     return (await readOne<MJGraphConceptTypeEntity>(ctx, 'MJ: Graph Concept Types', `Name = '${EscapeSQLString(name)}'`)).ID;
 }
 
-function snapshot(row: MJGraphConceptEntity): ConceptSnapshot {
-    const snap: Record<string, string | null> = { ID: row.ID };
-    for (const field of GOVERNED_CONCEPT_FIELDS) {
-        const value = row[field];
-        snap[field] = value == null ? null : String(value);
-    }
-    return snap as ConceptSnapshot;
-}
-
 /** Each edge listed under both of its endpoint record IDs. */
 function edgesByEndpoint(edges: readonly MJGraphEdgeEntity[]): UUIDMap<MJGraphEdgeEntity[]> {
     const byEndpoint = new UUIDMap<MJGraphEdgeEntity[]>();
@@ -187,10 +162,6 @@ function edgesByEndpoint(edges: readonly MJGraphEdgeEntity[]): UUIDMap<MJGraphEd
         }
     }
     return byEndpoint;
-}
-
-function synthesized(name: string, extra: Partial<SynthesizedGraphConcept> = {}): SynthesizedGraphConcept {
-    return { Name: name, ConceptType: 'Policy', Description: `${name}.`, Specification: `${name}.`, Synonyms: [], AuthorityTier: null, Confidence: 0.9, Citations: [], ...extra };
 }
 
 export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
@@ -205,6 +176,8 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const secret = { Name: `Alpha Secret Formula ${s}`, Text: `A-ONLY-TEXT-${s}`, Synonym: `A-SYNONYM-${s}` };
                 const hidden = { Name: `Gamma Approved Rule ${s}`, Text: `APPROVED-HIDDEN-${s}` };
                 const shared = { Name: `Beta Shared Term ${s}`, Text: `B-VISIBLE-TEXT-${s}` };
+                const childOfSecret = `Child Of Secret ${s}`;
+                const childOfShared = `Child Of Shared ${s}`;
                 const fixtureA = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-a`, chunkTexts: [`${secret.Name} is known only to source A readers.`] });
                 const fixtureB = await CreateDbFixture(ctx, cleanups, {
                     suffix: `${s}-b`,
@@ -239,6 +212,10 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                                 // And an attempt to bind to the hidden concepts by name.
                                 synthesized(secret.Name, { Description: `B-INJECTED-${s}` }),
                                 synthesized(hidden.Name, { Description: `B-INJECTED-${s}` }),
+                                // Finding 104: a new concept may sit under a concept offered for this section (the
+                                // control), never under one B's readers were not offered, even when its name is known.
+                                synthesized(childOfSecret, { ParentConceptName: secret.Name }),
+                                synthesized(childOfShared, { ParentConceptName: shared.Name }),
                             ],
                             Edges: [],
                             ModelResolved: true,
@@ -273,11 +250,23 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                     Assert(now !== undefined, `'${original.Name}' must still exist`);
                     AssertEqual(JSON.stringify(snapshot(now!)), JSON.stringify(before.get(original.ID.toLowerCase())), `'${original.Name}' must be unchanged`);
                 }
+                const childRow = (name: string): MJGraphConceptEntity => {
+                    const found = after.filter((c) => c.Name === name);
+                    AssertEqual(found.length, 1, `The new concept '${name}' must be written once`);
+                    return found[0];
+                };
+                AssertEqual(childRow(childOfSecret).ParentID, null, `'${childOfSecret}' names source A's concept as parent, which B was not offered, so its ParentID must stay null (finding 104)`);
+                Assert(
+                    UUIDsEqual(childRow(childOfShared).ParentID, conceptB.ID),
+                    `Control: '${childOfShared}' names the offered concept '${shared.Name}' as parent, so its ParentID must be ${conceptB.ID}, got ${childRow(childOfShared).ParentID}`,
+                );
                 const edgesAt = edgesByEndpoint(await readEdges(ctx, fixtureA.Graph.ID));
                 AssertEqual((edgesAt.Get(conceptA.ID) ?? []).length, 1, "Source A's concept keeps only its own SourcedFrom edge");
                 AssertEqual((edgesAt.Get(approved.ID) ?? []).length, 0, 'The hidden Approved concept gains no edge');
                 const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
-                AssertEqual(summary?.RejectionReasons.filter((r) => r.includes(secret.Name) || r.includes(hidden.Name)).length, 2, 'Both hidden-name concepts are refused with a logged reason');
+                // Count the refusals of the two hidden-name concepts themselves, not lines about the child concepts.
+                const refusals = summary?.RejectionReasons.filter((r) => (r.includes(secret.Name) || r.includes(hidden.Name)) && !r.includes('Child Of '));
+                AssertEqual(refusals?.length, 2, `Both hidden-name concepts are refused with a logged reason: ${JSON.stringify(summary?.RejectionReasons ?? [])}`);
             } catch (err) {
                 failed = true;
                 throw err;
@@ -289,7 +278,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
 
     {
         Id: `${BUNDLE}.W1B_7`,
-        Name: 'W1B_7: Existing Draft (declared), Proposed and Approved concepts returned with a changed description, type, tier, synonyms and parent stay byte-for-byte unchanged; each new definition becomes a separate Proposed concept (finding 84)',
+        Name: "W1B_7: Existing Draft (declared), Proposed and Approved concepts returned with a changed description, type, tier, synonyms and parent stay byte-for-byte unchanged, no concept row is written for them, and the model's edges land on the existing rows (findings 84, 108)",
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -304,7 +293,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const names = { Draft: `Draft Rule ${s}`, Proposed: `Proposed Rule ${s}`, Approved: `Approved Rule ${s}`, Parent: `Parent Rule ${s}`, OtherParent: `Other Parent ${s}` };
                 const fixture = await CreateDbFixture(ctx, cleanups, {
                     suffix: s,
-                    chunkTexts: [`${names.Draft}, ${names.Proposed} and ${names.Approved} are redefined here; they now sit under ${names.OtherParent}.`],
+                    chunkTexts: [`${names.Draft}, ${names.Proposed} and ${names.Approved} are redefined here; they now sit under ${names.OtherParent}. Stored as ${DESCRIBED_ENTITY_NAME}.`],
                     sourceConfiguration: { GraphOverlay: { EnableGraphOverlay: true, AuthorityTier: sourceTier.Name } },
                 });
                 // Every role that can read content items can read this graph, so its Approved concept may be offered.
@@ -326,10 +315,12 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const before = new Map((await readConcepts(ctx, fixture.Graph.ID)).map((c) => [c.ID.toLowerCase(), snapshot(c)]));
 
                 let offered: string[] = [];
+                let offeredEntity: OfferedGroundingTarget | undefined;
                 const rewritingExtractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req) => {
                         offered = req.ExistingConcepts.map((c) => c.ConceptID.toLowerCase());
+                        offeredEntity = FindDescribedEntityTarget(req);
                         return {
                             Concepts: existing.map((row) =>
                                 synthesized(row.Name, {
@@ -341,12 +332,15 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                                     AuthorityTier: storedTier.Name,
                                 }),
                             ),
-                            Edges: [],
+                            // Finding 108: the model's edges to the existing concepts (from the entity the section
+                            // names, a relevant grounding target) are kept and land on the existing rows.
+                            Edges: offeredEntity ? existing.map((row) => ModelDescribesEdge(offeredEntity!, row.Name)) : [],
                             ModelResolved: true,
                             CostUSD: 0.001,
                         };
                     },
                 };
+                const conceptIDsBefore = new UUIDSet((await readConcepts(ctx, fixture.Graph.ID)).map((c) => c.ID));
                 const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     BuildWorkingRecord(fixture, []),
                     BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, AuthorityTier: sourceTier.Name }, { ModelExtractor: rewritingExtractor }),
@@ -355,24 +349,27 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 for (const row of existing) {
                     Assert(offered.includes(row.ID.toLowerCase()), `'${row.Name}' must be offered to the model, so binding to it is exercised`);
                 }
+                Assert(offeredEntity !== undefined, `'${DESCRIBED_ENTITY_NAME}', named in the section, must be offered as a grounding target`);
 
                 const after = await readConcepts(ctx, fixture.Graph.ID);
                 const afterByID = IndexByUUID(after);
-                const edgesAt = edgesByEndpoint(await readEdges(ctx, fixture.Graph.ID));
+                // Finding 108: returning an existing concept writes no concept row at all (no alternate definition).
+                const added = after.filter((c) => !conceptIDsBefore.Has(c.ID));
+                AssertEqual(added.length, 0, `Returning existing concepts must write no new concept row, got ${JSON.stringify(added.map((c) => c.Name))}`);
+                AssertEqual(after.length, conceptIDsBefore.Size, 'The concept rows are the same set before and after');
+                const allEdges = await readEdges(ctx, fixture.Graph.ID);
+                const edgesAt = edgesByEndpoint(allEdges);
+                const describedFromEntity = new UUIDSet(
+                    allEdges.filter((e) => e.EdgeType === 'Describes' && UUIDsEqual(e.SourceRecordID, offeredEntity!.RecordID)).map((e) => e.TargetRecordID),
+                );
                 for (const row of existing) {
                     const now = afterByID.Get(row.ID);
                     Assert(now !== undefined, `'${row.Name}' must still exist`);
                     AssertEqual(JSON.stringify(snapshot(now!)), JSON.stringify(before.get(row.ID.toLowerCase())), `'${row.Name}' (${row.Status}) must be unchanged`);
-                    const proposals = after.filter((c) => c.Name.startsWith(`${row.Name} (proposed definition `));
-                    AssertEqual(proposals.length, 1, `The model's definition of '${row.Name}' must become exactly one separate proposal`);
-                    AssertEqual(proposals[0].Status, 'Proposed', 'The proposal is Proposed');
-                    AssertEqual(proposals[0].Origin, 'Inferred', 'The proposal is Inferred');
-                    AssertEqual(proposals[0].Description, `MODEL-REWRITE of ${row.Name}`, "The proposal carries the model's text");
-                    // RelatedTo is undirected, so the server may store either end as the source.
-                    const proposalEdges = edgesAt.Get(proposals[0].ID) ?? [];
+                    const rowEdges = edgesAt.Get(row.ID) ?? [];
                     Assert(
-                        new UUIDSet(proposalEdges.filter((e) => e.EdgeType === 'RelatedTo').flatMap((e) => [e.SourceRecordID, e.TargetRecordID])).Has(row.ID),
-                        `The proposal for '${row.Name}' must be linked to it by a RelatedTo edge; its edges: ${JSON.stringify(proposalEdges.map((e) => [e.EdgeType, e.SourceRecordID, e.TargetRecordID]))}`,
+                        describedFromEntity.Has(row.ID),
+                        `The model's Describes edge from '${DESCRIBED_ENTITY_NAME}' to '${row.Name}' must be written to the existing row; edges at '${row.Name}': ${JSON.stringify(rowEdges.map((e) => [e.EdgeType, e.SourceRecordID, e.TargetRecordID]))}`,
                     );
                 }
             } catch (err) {

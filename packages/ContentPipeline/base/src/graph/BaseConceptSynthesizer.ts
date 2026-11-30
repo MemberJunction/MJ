@@ -12,6 +12,7 @@
 
 import { MJGlobal } from '@memberjunction/global';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { TransientStageError } from '../Stage.types.js';
 import type {
     GraphAuthorityTier,
     GraphAuthorityTierDescriptor,
@@ -204,6 +205,24 @@ export class GraphModelExtractionError extends Error {
     constructor(message: string, options: GraphModelExtractionErrorOptions = {}) {
         super(message);
         this.name = 'GraphModelExtractionError';
+        this.CostUSD = options.CostUSD;
+        this.PromptRunID = options.PromptRunID ?? null;
+    }
+}
+
+/**
+ * Thrown instead of {@link GraphModelExtractionError} when the model call failed for a reason that may
+ * pass on a later attempt: a rate limit, an unavailable or failing provider, a network error or timeout,
+ * or a cancellation (finding 111). It is a {@link TransientStageError}, so the pipeline retries the item
+ * rather than failing it for good, and it carries the call's spend the same way.
+ */
+export class TransientGraphModelExtractionError extends TransientStageError {
+    public readonly CostUSD: number | null | undefined;
+    public readonly PromptRunID: string | null;
+
+    constructor(message: string, options: GraphModelExtractionErrorOptions = {}) {
+        super(message);
+        this.name = 'TransientGraphModelExtractionError';
         this.CostUSD = options.CostUSD;
         this.PromptRunID = options.PromptRunID ?? null;
     }

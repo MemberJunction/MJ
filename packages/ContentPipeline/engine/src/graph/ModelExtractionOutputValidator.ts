@@ -209,6 +209,8 @@ export function ValidateModelExtractionOutput(
         validatedConcepts.push(result);
     }
 
+    const conceptsWithBoundParents = bindParentNames(validatedConcepts, existingByNormalizedName, acceptedConceptNames, notices);
+
     const rawEdges = pickArray(parsed.edges, parsed.Edges);
     const validatedEdges: SynthesizedGraphEdge[] = [];
 
@@ -230,13 +232,42 @@ export function ValidateModelExtractionOutput(
     }
 
     return {
-        Concepts: validatedConcepts,
+        Concepts: conceptsWithBoundParents,
         Edges: validatedEdges,
         Rejected: rejected,
         PayloadParsed: true,
         EntryCount: rawConcepts.length + rawEdges.length,
         Notices: notices,
     };
+}
+
+/**
+ * Finding 104: a parent name from the model may name only an existing concept offered for this section
+ * (`ExistingConcepts`, which holds only what every reader of the section may read) or a concept in the
+ * same answer. Anything else is dropped with a notice, so a document cannot attach its concept to one
+ * its readers cannot see. A parent naming an offered concept is set to that concept's stored name.
+ */
+function bindParentNames(
+    concepts: readonly SynthesizedGraphConcept[],
+    existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
+    answerConceptNames: ReadonlySet<string>,
+    notices: string[],
+): SynthesizedGraphConcept[] {
+    return concepts.map((concept) => {
+        if (!concept.ParentConceptName) {
+            return concept;
+        }
+        const key = normalizeLabel(concept.ParentConceptName);
+        const offered = existingLookup.get(key);
+        if (offered) {
+            return normalizeLabel(offered.Name) === normalizeLabel(concept.Name) ? { ...concept, ParentConceptName: null } : { ...concept, ParentConceptName: offered.Name };
+        }
+        if (answerConceptNames.has(key)) {
+            return concept;
+        }
+        notices.push(`Concept '${concept.Name}': parent '${clip(concept.ParentConceptName)}' is neither an offered concept nor in this answer; no parent recorded`);
+        return { ...concept, ParentConceptName: null };
+    });
 }
 
 function parsePayload(rawOutput: ExtractionRawValue): RawModelPayload | null {
@@ -550,9 +581,14 @@ function resolveEdgeEndpoint(
     };
 }
 
+/**
+ * True when `entityName` may sit at this end of an edge. An empty list means the edge type has no
+ * `MJ: Graph Edge Type Endpoints` rows for that side, which leaves it unrestricted, exactly as
+ * `GraphEdgeEndpointAllows` (MJCoreEntities `GraphEngine`) and `MJGraphEdgeEntityServer` judge it on save.
+ */
 function entityAllowedInEndpointList(allowed: readonly string[], entityName: string): boolean {
     if (allowed.length === 0) {
-        return false;
+        return true;
     }
     const target = normalizeLabel(entityName);
     return allowed.some((candidate) => normalizeLabel(candidate) === target);

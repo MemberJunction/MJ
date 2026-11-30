@@ -14,10 +14,19 @@ import {
     MJContentSourceEntity,
     MJContentSourceTypeEntity,
     MJContentTypeEntity,
+    MJGraphConceptEntity,
     MJGraphEntity,
 } from '@memberjunction/core-entities';
-import { ClassifiedTag, StageContext, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
-import { EntityGraphOverlayStore, TAG_STAGE } from '@memberjunction/content-pipeline';
+import {
+    ClassifiedTag,
+    ExtractSectionConceptsRequest,
+    StageContext,
+    SynthesizedGraphConcept,
+    SynthesizedGraphEdge,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import { EntityGraphOverlayStore, EXTRACTION_SECTION_ALIAS, TAG_STAGE } from '@memberjunction/content-pipeline';
 import { EscapeSQLString } from '@memberjunction/global';
 import { Assert } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
@@ -237,6 +246,93 @@ export async function CreateDbFixture(
     }
 
     return { Graph: graph, Source: source, Item: item, Chunks: chunks };
+}
+
+/** The columns of an existing concept that model output must never change (finding 84). */
+export const GOVERNED_CONCEPT_FIELDS = [
+    'Name',
+    'ConceptTypeID',
+    'AuthorityTierID',
+    'Description',
+    'Specification',
+    'Synonyms',
+    'ParentID',
+    'Status',
+    'Origin',
+    'GraphID',
+] as const satisfies readonly (keyof MJGraphConceptEntity)[];
+
+export type ConceptSnapshot = Pick<MJGraphConceptEntity, (typeof GOVERNED_CONCEPT_FIELDS)[number] | 'ID'>;
+
+/** Every concept row of a graph. */
+export async function ReadGraphConcepts(ctx: IntegrationCheckContext, graphID: string): Promise<MJGraphConceptEntity[]> {
+    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphConceptEntity>(
+        { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${EscapeSQLString(graphID)}'`, ResultType: 'simple' },
+        ctx.User,
+    );
+    Assert(res.Success, `RunView MJ: Graph Concepts failed: ${res.ErrorMessage}`);
+    return res.Results;
+}
+
+/** A concept's ID and governed columns, each as a string or null, for byte-for-byte comparison. */
+export function SnapshotConcept(row: MJGraphConceptEntity): ConceptSnapshot {
+    const snap: Record<string, string | null> = { ID: row.ID };
+    for (const field of GOVERNED_CONCEPT_FIELDS) {
+        const value = row[field];
+        snap[field] = value == null ? null : String(value);
+    }
+    return snap as ConceptSnapshot;
+}
+
+/**
+ * An entity the checks name in a section so it becomes a relevant grounding target (finding 105: only
+ * targets the section mentions are offered; the entity catalog is open to every user).
+ */
+export const DESCRIBED_ENTITY_NAME = 'MJ: Content Items';
+
+export type OfferedGroundingTarget = ExtractSectionConceptsRequest['GroundingTargets'][number];
+
+/** The {@link DESCRIBED_ENTITY_NAME} grounding target offered for a section, if it was offered. */
+export function FindDescribedEntityTarget(req: ExtractSectionConceptsRequest): OfferedGroundingTarget | undefined {
+    return req.GroundingTargets.find((t) => t.Name === DESCRIBED_ENTITY_NAME);
+}
+
+/** A hand-written model `Describes` edge (entity -> concept, the direction its endpoint rows allow). */
+export function ModelDescribesEdge(target: OfferedGroundingTarget, conceptName: string, reversed = false): SynthesizedGraphEdge {
+    const entityEnd = { EntityName: target.EntityName, RecordID: target.RecordID };
+    const conceptEnd = { EntityName: 'MJ: Graph Concepts', RecordID: `concept:${conceptName}` };
+    const [from, to] = reversed ? [conceptEnd, entityEnd] : [entityEnd, conceptEnd];
+    return {
+        EdgeTypeName: 'Describes',
+        SourceEntityName: from.EntityName,
+        SourceRecordID: from.RecordID,
+        TargetEntityName: to.EntityName,
+        TargetRecordID: to.RecordID,
+        Weight: 0.85,
+        Confidence: 0.85,
+        Origin: 'Inferred',
+        Description: `${reversed ? 'Reversed ' : ''}Describes edge between ${target.Name} and ${conceptName}`,
+    };
+}
+
+/** A hand-written model concept (a stub extractor's output, never a recorded model response). */
+export function ModelConcept(name: string, extra: Partial<SynthesizedGraphConcept> = {}): SynthesizedGraphConcept {
+    return { Name: name, ConceptType: 'Policy', Description: `${name}.`, Specification: `${name}.`, Synonyms: [], AuthorityTier: null, Confidence: 0.9, Citations: [], ...extra };
+}
+
+/** A hand-written model `SourcedFrom` edge from a concept to the section being extracted (its provenance). */
+export function ModelSourcedFromSection(conceptName: string): SynthesizedGraphEdge {
+    return {
+        EdgeTypeName: 'SourcedFrom',
+        SourceEntityName: 'MJ: Graph Concepts',
+        SourceRecordID: `concept:${conceptName}`,
+        TargetEntityName: 'MJ: Content Item Chunks',
+        TargetRecordID: EXTRACTION_SECTION_ALIAS,
+        Weight: 1,
+        Confidence: 0.9,
+        Origin: 'Inferred',
+        Description: `${conceptName} is sourced from this section`,
+    };
 }
 
 export function BuildWorkingRecord(fixture: DbFixture, tags: readonly string[]): WorkingRecord {

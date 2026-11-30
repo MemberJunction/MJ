@@ -29,6 +29,7 @@ import {
     GraphModelExtractionError,
     IGraphModelExtractor,
     ModelResolutionCheckResult,
+    TransientGraphModelExtractionError,
 } from '@memberjunction/content-pipeline-base';
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
@@ -73,7 +74,12 @@ export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
  * inputs always render the same prompt.
  */
 export function NeutralizeDataBlockMarkers(text: string): string {
-    return text.replace(/<{3,}/g, '<<').replace(/>{3,}/g, '>>');
+    // Runs of three or more angle brackets, and the marker words themselves (finding 115), so a value can
+    // neither close its block nor read like a block marker (`<<END_UNTRUSTED_DOCUMENT_SECTION>>`).
+    return text
+        .replace(/<{3,}/g, '<<')
+        .replace(/>{3,}/g, '>>')
+        .replace(/(BEGIN|END)_UNTRUSTED/gi, (_match: string, word: string) => `${word}-UNTRUSTED`);
 }
 
 /**
@@ -186,10 +192,13 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
                     UnavailableReason: msg,
                 };
             }
-            throw new GraphModelExtractionError(`Graph concept extraction prompt failed: ${msg}`, {
-                ...spend,
-                PromptRunID: promptRunID,
-            });
+            const failure = `Graph concept extraction prompt failed: ${msg}`;
+            // Finding 111: a rate limit, an unavailable provider, a network error or a cancellation may pass
+            // later, so the item is retried rather than failed for good.
+            if (IsTransientModelError(runResult.chatResult?.errorInfo?.errorType)) {
+                throw new TransientGraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
+            }
+            throw new GraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
         }
 
         const costUSD = ExtractPromptRunCostUSD(runResult.promptRun);
@@ -309,11 +318,15 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
 
 /**
  * Spend in USD recorded on a prompt run: `TotalCost` (which includes child runs such as a JSON repair),
- * else the run's own `Cost`. Returns `null` when neither is a valid number — an unknown cost is never
- * reported as zero (finding 86).
+ * else the run's own `Cost`. The server writes `TotalCost = 0` for a run it could not price, so
+ * `TotalCost` counts only when the run has a `Cost` or a `DescendantCost` (the same test as
+ * `LLMDecision` and `BasePromptBackedReranker`). Returns `null` when the cost is unknown — an unknown
+ * cost is never reported as zero (findings 86 and 106).
  */
-export function ExtractPromptRunCostUSD(promptRun: MJAIPromptRunEntity | undefined): number | null {
-    if (!promptRun) {
+export function ExtractPromptRunCostUSD(
+    promptRun: Pick<MJAIPromptRunEntity, 'TotalCost' | 'Cost' | 'DescendantCost'> | undefined,
+): number | null {
+    if (!promptRun || (promptRun.Cost == null && promptRun.DescendantCost == null)) {
         return null;
     }
     for (const cost of [promptRun.TotalCost, promptRun.Cost]) {
@@ -322,6 +335,23 @@ export function ExtractPromptRunCostUSD(promptRun: MJAIPromptRunEntity | undefin
         }
     }
     return null;
+}
+
+/** The error type a failed model call reports (derived from the runner's result, so it tracks the AI package's union). */
+type ModelErrorType = NonNullable<AIPromptRunResult['chatResult']['errorInfo']>['errorType'];
+
+/** AI error types that may pass on a later attempt (finding 111). */
+const TRANSIENT_MODEL_ERROR_TYPES: ReadonlySet<ModelErrorType> = new Set<ModelErrorType>([
+    'RateLimit',
+    'ServiceUnavailable',
+    'InternalServerError',
+    'NetworkError',
+    'Cancelled',
+]);
+
+/** True when a failed model call's error type may pass on a later attempt. */
+export function IsTransientModelError(errorType: ModelErrorType | undefined): boolean {
+    return errorType !== undefined && TRANSIENT_MODEL_ERROR_TYPES.has(errorType);
 }
 
 /** True only for the runner's "no suitable model found" failure: the one case that means no model is configured. */

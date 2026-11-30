@@ -15,9 +15,8 @@
  *   - `semantic-graph.SG7` — Executable Canon `EvaluateWorkflowCanonHealth` telemetry across `Dormant`, `UsageDecay` vs. seasonal slowdown, `ExceptionSpike`, `OutcomeDrift`, and `ShadowBypassed`
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { RunView } from '@memberjunction/core';
+import { NormalizeUUID } from '@memberjunction/global';
 import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
@@ -72,6 +71,7 @@ import {
     NamedCheck,
     SkipCheck,
 } from '@memberjunction/testing-integration';
+import { Sg5Replay } from './sg5-replay-fixture';
 
 interface CatalogQueryProvider {
     PlatformKey?: string;
@@ -598,34 +598,6 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
     }
 }
 
-interface RecordedSg5Fixture {
-    readonly model: string;
-    readonly effortLevel: string;
-    readonly recordedAt: string;
-    readonly sections: Readonly<Record<string, { readonly rawText: string }>>;
-}
-
-function locateSg5FixturePath(): string {
-    let dir = process.cwd();
-    const rel = join(
-        'packages',
-        'TestingFramework',
-        'integration-test-suite',
-        'src',
-        'checks',
-        'fixtures',
-        'sg5-gemini4-hydrogen-replay.json',
-    );
-    for (let i = 0; i < 10; i++) {
-        const candidate = join(dir, rel);
-        if (existsSync(candidate)) {
-            return candidate;
-        }
-        dir = join(dir, '..');
-    }
-    throw new Error(`Could not locate SG5 recorded Gemini fixture at ${rel}`);
-}
-
 async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): Promise<void> {
     const stage = BasePipelineStage.Resolve(GRAPH_STAGE);
     Assert(stage instanceof GraphStage, 'BasePipelineStage.Resolve("Graph") must return GraphStage');
@@ -646,7 +618,9 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     store.GroundingTargets = [
         {
             EntityName: 'MJ: Entities',
-            RecordID: contentSourcesMeta!.ID,
+            // Normalized so the prompt is the same on every platform (PostgreSQL returns lower case); the
+            // replay's rendered-prompt hash check depends on that (finding 112).
+            RecordID: NormalizeUUID(contentSourcesMeta!.ID),
             Name: 'Content Source Retention Policy',
             Description: contentSourcesMeta!.Description,
             SynonymsOrKeywords: ['Dues Grace Period Policy'],
@@ -685,16 +659,13 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
 
     // D59 labelled replay of real recorded Gemini 4 Hydrogen (low effort) model output committed in
     // fixtures/sg5-gemini4-hydrogen-replay.json (proves GraphStage code around the model, not extraction quality).
-    const recordedFixture = JSON.parse(readFileSync(locateSg5FixturePath(), 'utf8')) as RecordedSg5Fixture;
+    // Sg5Replay fails the check when today's template or rendered prompt is not what the model answered (finding 112).
+    const replay = await Sg5Replay.Load(ctx.Provider, ctx.User);
     const replayExtractor: IGraphModelExtractor = {
         CanResolveModel: async () => ({ Resolved: true }),
         ExtractSection: async (req: ExtractSectionConceptsRequest) => {
-            const recorded = recordedFixture.sections[req.Section.SectionID];
-            Assert(
-                recorded !== undefined,
-                `Missing recorded Gemini response for section '${req.Section.SectionID}' in ${recordedFixture.model} fixture`,
-            );
-            const validated = ValidateModelExtractionOutput(recorded.rawText, {
+            const recorded = await replay.SectionFor(req);
+            const validated = ValidateModelExtractionOutput(recorded.RawText, {
                 GraphID: req.GraphID,
                 ContentItemID: req.Section.ContentItemID,
                 ContentSourceID: req.Section.ContentSourceID,
@@ -714,7 +685,7 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
                 Concepts: validated.Concepts,
                 Edges: validated.Edges,
                 ModelResolved: true,
-                CostUSD: 0.001,
+                CostUSD: recorded.CostUSD,
                 RejectedEntryCount: validated.Rejected.length,
             };
         },

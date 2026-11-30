@@ -212,6 +212,46 @@ describe('ValidateModelExtractionOutput', () => {
         expect(result.Concepts[0].ParentConceptName).toBeNull();
     });
 
+    it('treats an edge type with no endpoint rows as unrestricted, like GraphEdgeEndpointAllows, and still enforces listed ones', () => {
+        const rules = [
+            { EdgeTypeName: 'SourcedFrom', IsDirected: true, AllowedSources: [], AllowedTargets: [] },
+            { EdgeTypeName: 'Measures', IsDirected: true, AllowedSources: ['MJ: Queries'], AllowedTargets: [GRAPH_CONCEPTS_ENTITY_NAME] },
+        ];
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [{ name: 'Grace Period' }],
+                edges: [
+                    { edgeTypeName: 'SourcedFrom', sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME, sourceName: 'Grace Period', targetEntityName: 'MJ: Content Item Chunks', targetRecordId: EXTRACTION_SECTION_ALIAS },
+                    { edgeTypeName: 'Measures', sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME, sourceName: 'Grace Period', targetEntityName: 'MJ: Queries', targetRecordId: 'qry-ndr' },
+                ],
+            },
+            baseContext({ EdgeTypeRules: rules, SectionAlias: EXTRACTION_SECTION_ALIAS, ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS }),
+        );
+        expect(result.Edges.map((e) => e.EdgeTypeName)).toEqual(['SourcedFrom']);
+        expect(result.Edges[0].TargetRecordID).toBe('chunk-1');
+        expect(result.Rejected.map((r) => r.Reason)).toEqual([`'${GRAPH_CONCEPTS_ENTITY_NAME}' is not an allowed Source for 'Measures'`]);
+    });
+
+    it('keeps a parent only when it is an offered concept or a concept of the same answer (finding 104)', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    { name: 'Child Of Offered', parentConceptName: 'ndr' }, // a synonym of the offered concept
+                    { name: 'Child Of Answer', parentConceptName: 'Answer Parent' },
+                    { name: 'Answer Parent' },
+                    { name: 'Child Of Unknown', parentConceptName: 'Alpha Secret Formula' }, // not offered: another source's concept
+                ],
+                edges: [],
+            },
+            baseContext(),
+        );
+        const parentOf = new Map(result.Concepts.map((c) => [c.Name, c.ParentConceptName]));
+        expect(parentOf.get('Child Of Offered')).toBe('Net Dollar Retention');
+        expect(parentOf.get('Child Of Answer')).toBe('Answer Parent');
+        expect(parentOf.get('Child Of Unknown')).toBeNull();
+        expect(result.Notices.some((n) => n.includes('Alpha Secret Formula'))).toBe(true);
+    });
+
     it('production prompt -> validator path exposes opaque section/item aliases and validates SourcedFrom, Mentions, and Contradicts edges without leaking real IDs', () => {
         const templatePath = resolve(
             REPO_ROOT,

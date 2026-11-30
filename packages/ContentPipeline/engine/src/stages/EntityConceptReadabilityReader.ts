@@ -2,7 +2,8 @@
  * @fileoverview Database side of the finding-82 rule: which existing concepts every reader of a content
  * item may already read. Reads the facts `GraphConceptProvenancePolicy` reads (each concept's
  * `SourcedFrom` targets, their chunks, items and source records) plus the graph's grants, then applies
- * {@link IsConceptReadableByEveryItemReader}. Any failed or over-large read leaves every concept out.
+ * {@link IsConceptReadableByEveryItemReader}. Reads are paged to the end; a failed read throws, so the
+ * section fails instead of being extracted without the concepts it should have been offered (finding 109).
  *
  * @module @memberjunction/content-pipeline
  */
@@ -29,8 +30,11 @@ const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const CONTENT_ITEMS_ENTITY = 'MJ: Content Items';
 const CONTENT_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
 
-/** Upper bound on rows one read may return; past it the reader fails closed, like the provenance policy. */
-const MAX_READABILITY_ROWS = 5000; // Same bound GraphConceptProvenancePolicy uses
+/** Rows read per page. Reads are paged to the end, so no row limit decides what is offered (finding 109, D38). */
+const READABILITY_PAGE_SIZE = 5000; // One round trip covers an ordinary concept; larger ones take more pages
+
+/** IDs per `IN (...)`-style filter, so a concept with many sources never builds one huge filter. */
+const READABILITY_ID_BATCH_SIZE = 300; // Keeps each filter well under SQL Server and PostgreSQL statement limits
 
 /** Graph permission levels that include `Read` (see `GRAPH_PERMISSION_LEVEL_ACTIONS`). */
 const GRAPH_READ_LEVELS: ReadonlySet<MJGraphPermissionEntity['PermissionLevel']> = new Set(['Read', 'Use', 'Approve']);
@@ -42,59 +46,98 @@ type ItemRow = Pick<MJContentItemEntity, 'ID' | 'ContentSourceID' | 'EntityRecor
 type RecordDocRow = Pick<MJEntityRecordDocumentEntity, 'ID' | 'EntityID' | 'RecordID'>;
 type GraphPermissionRow = Pick<MJGraphPermissionEntity, 'UserID' | 'RoleID' | 'PermissionLevel'>;
 
-/** One bounded read; `null` when it fails or returns more than {@link MAX_READABILITY_ROWS} rows. */
-async function readRows<T>(
+/**
+ * A read the readability rule needs failed. The concepts cannot be judged, so the caller fails the
+ * section (Retry, no hash saved) instead of extracting it without them (finding 109).
+ */
+export class ConceptReadabilityReadError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'ConceptReadabilityReadError';
+    }
+}
+
+/** Answers that hold for every section of one item, read once per item (finding 114). */
+export interface ConceptReadabilityMemo {
+    GraphReadableByEveryContentReader?: boolean;
+}
+
+/** Every row matching `filter`, read in pages ordered by `ID`. Throws {@link ConceptReadabilityReadError} on a failed read. */
+async function readAllRows<T>(
     provider: IMetadataProvider,
     contextUser: UserInfo,
     entityName: string,
     fields: string[],
     filter: string,
-): Promise<T[] | null> {
+): Promise<T[]> {
     const rv = RunView.FromMetadataProvider(provider);
-    const result = await rv.RunView<T>(
-        { EntityName: entityName, Fields: fields, ExtraFilter: filter, MaxRows: MAX_READABILITY_ROWS + 1, ResultType: 'simple' },
-        contextUser,
-    );
-    if (!result.Success) {
-        LogError(`Graph prompt readability: reading ${entityName} failed: ${result.ErrorMessage}`);
-        return null;
+    const rows: T[] = [];
+    for (let startRow = 0; ; startRow += READABILITY_PAGE_SIZE) {
+        const result = await rv.RunView<T>(
+            { EntityName: entityName, Fields: fields, ExtraFilter: filter, OrderBy: 'ID', StartRow: startRow, MaxRows: READABILITY_PAGE_SIZE, ResultType: 'simple' },
+            contextUser,
+        );
+        if (!result.Success) {
+            const message = `Graph prompt readability: reading ${entityName} failed: ${result.ErrorMessage}`;
+            LogError(message);
+            throw new ConceptReadabilityReadError(message);
+        }
+        const page = result.Results ?? [];
+        rows.push(...page);
+        if (page.length < READABILITY_PAGE_SIZE) {
+            return rows;
+        }
     }
-    const rows = result.Results ?? [];
-    if (rows.length > MAX_READABILITY_ROWS) {
-        LogError(`Graph prompt readability: ${entityName} returned more than ${MAX_READABILITY_ROWS} rows; leaving the concepts out.`);
-        return null;
+}
+
+/** Every row whose `field` is one of `ids` (and that matches `extraFilter`), in ID batches and pages. */
+async function readRowsByIDs<T>(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    entityName: string,
+    fields: string[],
+    field: string,
+    ids: readonly string[],
+    extraFilter?: string,
+): Promise<T[]> {
+    const unique = [...new UUIDSet(ids)];
+    const rows: T[] = [];
+    for (let i = 0; i < unique.length; i += READABILITY_ID_BATCH_SIZE) {
+        const idFilter = WhereAnyOf(field, unique.slice(i, i + READABILITY_ID_BATCH_SIZE));
+        rows.push(...(await readAllRows<T>(provider, contextUser, entityName, fields, extraFilter ? `${extraFilter} AND (${idFilter})` : idFilter)));
     }
     return rows;
+}
+
+/** Roles with an Allow `CanRead` row on `MJ: Content Items`: the roles through which anyone reads content. */
+export function ContentReaderRoleIDs(provider: IMetadataProvider): string[] {
+    const itemsEntity = provider.EntityByName(CONTENT_ITEMS_ENTITY);
+    return [...new UUIDSet((itemsEntity?.Permissions ?? []).filter((p) => !p.IsDeny && p.CanRead && p.RoleID).map((p) => p.RoleID))];
 }
 
 /**
  * True when every reader of a content item can read the graph, judged by `MJ: Graph Permissions` the
  * way `GraphPermissionProvider` judges it. Reading an item needs a role with an Allow `CanRead` row on
  * `MJ: Content Items`, so it holds when every such role has a Read, Use or Approve grant on the graph
- * and no user has a direct `'None'` row (which beats any role grant). `false` when it cannot be shown.
+ * and no user has a direct `'None'` row (which beats any role grant). `false` when no role reads
+ * content; throws {@link ConceptReadabilityReadError} when the grants cannot be read.
  */
 export async function IsGraphReadableByEveryContentReader(
     graphID: string,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<boolean> {
-    const itemsEntity = provider.EntityByName(CONTENT_ITEMS_ENTITY);
-    const readerRoleIDs = (itemsEntity?.Permissions ?? [])
-        .filter((p) => !p.IsDeny && p.CanRead && p.RoleID)
-        .map((p) => p.RoleID);
+    const readerRoleIDs = ContentReaderRoleIDs(provider);
     if (readerRoleIDs.length === 0) {
         return false;
     }
-    const grants = await readRows<GraphPermissionRow>(
+    const grants = await readAllRows<GraphPermissionRow>(
         provider,
         contextUser,
         'MJ: Graph Permissions',
         ['UserID', 'RoleID', 'PermissionLevel'],
         WhereEqual({ GraphID: graphID }),
     );
-    if (!grants) {
-        return false;
-    }
     if (grants.some((g) => g.UserID && g.PermissionLevel === 'None')) {
         return false;
     }
@@ -102,27 +145,19 @@ export async function IsGraphReadableByEveryContentReader(
     return readerRoleIDs.every((roleID) => grantedRoleIDs.Has(roleID));
 }
 
-/** Audience refs for the given item IDs; `null` on a failed read. Items that cannot be read are absent. */
+/** Audience refs for the given item IDs. Items that cannot be read are absent; a failed read throws. */
 async function loadItemAudiences(
     itemIDs: readonly string[],
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<UUIDMap<ContentItemAudienceRef> | null> {
+): Promise<UUIDMap<ContentItemAudienceRef>> {
     const audiences = new UUIDMap<ContentItemAudienceRef>();
     if (itemIDs.length === 0) {
         return audiences;
     }
-    const items = await readRows<ItemRow>(provider, contextUser, CONTENT_ITEMS_ENTITY, ['ID', 'ContentSourceID', 'EntityRecordDocumentID'], WhereAnyOf('ID', [...new Set(itemIDs)]));
-    if (!items) {
-        return null;
-    }
+    const items = await readRowsByIDs<ItemRow>(provider, contextUser, CONTENT_ITEMS_ENTITY, ['ID', 'ContentSourceID', 'EntityRecordDocumentID'], 'ID', itemIDs);
     const docIDs = items.map((i) => i.EntityRecordDocumentID).filter((id): id is string => !!id);
-    const docs = docIDs.length > 0
-        ? await readRows<RecordDocRow>(provider, contextUser, 'MJ: Entity Record Documents', ['ID', 'EntityID', 'RecordID'], WhereAnyOf('ID', [...new Set(docIDs)]))
-        : [];
-    if (!docs) {
-        return null;
-    }
+    const docs = docIDs.length > 0 ? await readRowsByIDs<RecordDocRow>(provider, contextUser, 'MJ: Entity Record Documents', ['ID', 'EntityID', 'RecordID'], 'ID', docIDs) : [];
     const docKeyByID = new UUIDMap<string>();
     for (const doc of docs) {
         docKeyByID.Set(doc.ID, `${doc.EntityID.trim().toLowerCase()}|${doc.RecordID.trim().toLowerCase()}`);
@@ -140,42 +175,37 @@ async function loadItemAudiences(
     return audiences;
 }
 
-/** Each concept's `SourcedFrom` source items; `null` on a failed read. */
+/** Each concept's `SourcedFrom` source items. A failed read throws. */
 async function loadConceptSourceItems(
     conceptIDs: readonly string[],
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ SourcesByConcept: UUIDMap<{ ItemIDs: string[]; Unresolved: number }>; ItemIDs: string[] } | null> {
+): Promise<{ SourcesByConcept: UUIDMap<{ ItemIDs: string[]; Unresolved: number }>; ItemIDs: string[] }> {
     const conceptsEntity = provider.EntityByName(GRAPH_CONCEPTS_ENTITY);
     const chunksEntity = provider.EntityByName(CONTENT_CHUNKS_ENTITY);
     const itemsEntity = provider.EntityByName(CONTENT_ITEMS_ENTITY);
     if (!conceptsEntity || !chunksEntity || !itemsEntity) {
-        LogError('Graph prompt readability: graph concept, chunk or item entity metadata is missing.');
-        return null;
+        const message = 'Graph prompt readability: graph concept, chunk or item entity metadata is missing.';
+        LogError(message);
+        throw new ConceptReadabilityReadError(message);
     }
-    const edges = await readRows<SourcedFromRow>(
+    const edges = await readRowsByIDs<SourcedFromRow>(
         provider,
         contextUser,
         'MJ: Graph Edges',
         ['SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
-        `${WhereEqual({ SourceEntityID: conceptsEntity.ID, EdgeType: 'SourcedFrom' })} AND (${WhereAnyOf('SourceRecordID', [...conceptIDs])})`,
+        'SourceRecordID',
+        conceptIDs,
+        WhereEqual({ SourceEntityID: conceptsEntity.ID, EdgeType: 'SourcedFrom' }),
     );
-    if (!edges) {
-        return null;
-    }
     const chunkIDs = edges.filter((e) => UUIDsEqual(e.TargetEntityID, chunksEntity.ID)).map((e) => e.TargetRecordID);
-    const chunks = chunkIDs.length > 0
-        ? await readRows<ChunkRow>(provider, contextUser, CONTENT_CHUNKS_ENTITY, ['ID', 'ContentItemID'], WhereAnyOf('ID', [...new Set(chunkIDs)]))
-        : [];
-    if (!chunks) {
-        return null;
-    }
+    const chunks = chunkIDs.length > 0 ? await readRowsByIDs<ChunkRow>(provider, contextUser, CONTENT_CHUNKS_ENTITY, ['ID', 'ContentItemID'], 'ID', chunkIDs) : [];
     const itemIDByChunkID = new UUIDMap<string>();
     for (const chunk of chunks) {
         itemIDByChunkID.Set(chunk.ID, chunk.ContentItemID);
     }
     const sourcesByConcept = new UUIDMap<{ ItemIDs: string[]; Unresolved: number }>();
-    const allItemIDs: string[] = [];
+    const allItemIDs = new UUIDSet();
     for (const edge of edges) {
         const sources = sourcesByConcept.Get(edge.SourceRecordID) ?? { ItemIDs: [], Unresolved: 0 };
         const itemID = UUIDsEqual(edge.TargetEntityID, chunksEntity.ID)
@@ -185,19 +215,23 @@ async function loadConceptSourceItems(
               : undefined;
         if (itemID) {
             sources.ItemIDs.push(itemID);
-            allItemIDs.push(itemID);
+            allItemIDs.Add(itemID);
         } else {
             sources.Unresolved++;
         }
         sourcesByConcept.Set(edge.SourceRecordID, sources);
     }
-    return { SourcesByConcept: sourcesByConcept, ItemIDs: allItemIDs };
+    return { SourcesByConcept: sourcesByConcept, ItemIDs: [...allItemIDs] };
 }
 
 /**
  * Of `concepts` (all from `graphID`), the ones every reader of `contentItemID` may already read, with
  * `Description` and `Specification` loaded from the row. A concept whose row is not in `graphID` is
- * left out. Returns `[]` when any read fails.
+ * left out. Every read is paged to the end (finding 109): a concept with many sources is judged on all
+ * of them. A failed read, or a section item that cannot be read, throws
+ * {@link ConceptReadabilityReadError}, so the caller fails the section rather than extract it without
+ * the concepts it should have been offered. `memo` carries the graph-permission answer between the
+ * sections of one item (finding 114).
  */
 export async function LoadConceptsReadableByItemReaders(
     graphID: string,
@@ -206,25 +240,22 @@ export async function LoadConceptsReadableByItemReaders(
     concepts: readonly ExistingGraphConceptSeed[],
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    memo: ConceptReadabilityMemo = {},
 ): Promise<ExistingGraphConceptSeed[]> {
     if (concepts.length === 0) {
         return [];
     }
     const conceptIDs = concepts.map((c) => c.ConceptID);
     const [rows, sources] = await Promise.all([
-        readRows<ConceptRow>(provider, contextUser, GRAPH_CONCEPTS_ENTITY, ['ID', 'GraphID', 'Status', 'Origin', 'Description', 'Specification'], WhereAnyOf('ID', conceptIDs)),
+        readRowsByIDs<ConceptRow>(provider, contextUser, GRAPH_CONCEPTS_ENTITY, ['ID', 'GraphID', 'Status', 'Origin', 'Description', 'Specification'], 'ID', conceptIDs),
         loadConceptSourceItems(conceptIDs, contextUser, provider),
     ]);
-    if (!rows || !sources) {
-        return [];
-    }
     const audiences = await loadItemAudiences([contentItemID, ...sources.ItemIDs], contextUser, provider);
-    const sectionItem = audiences?.Get(contentItemID);
-    if (!audiences || !sectionItem) {
-        if (audiences) {
-            LogError(`Graph prompt readability: content item '${contentItemID}' could not be read; offering no existing concepts.`);
-        }
-        return [];
+    const sectionItem = audiences.Get(contentItemID);
+    if (!sectionItem) {
+        const message = `Graph prompt readability: content item '${contentItemID}' could not be read, so its readers cannot be judged.`;
+        LogError(message);
+        throw new ConceptReadabilityReadError(message);
     }
 
     const rowByID = new UUIDMap<ConceptRow>();
@@ -232,7 +263,10 @@ export async function LoadConceptsReadableByItemReaders(
         rowByID.Set(row.ID, row);
     }
     const needsGraphCheck = rows.some((r) => (r.Status === 'Approved' && isCanonGraph) || !sources.SourcesByConcept.Has(r.ID));
-    const graphReadable = needsGraphCheck ? await IsGraphReadableByEveryContentReader(graphID, contextUser, provider) : false;
+    if (needsGraphCheck && memo.GraphReadableByEveryContentReader === undefined) {
+        memo.GraphReadableByEveryContentReader = await IsGraphReadableByEveryContentReader(graphID, contextUser, provider);
+    }
+    const graphReadable = memo.GraphReadableByEveryContentReader ?? false;
 
     const readable: ExistingGraphConceptSeed[] = [];
     for (const concept of concepts) {

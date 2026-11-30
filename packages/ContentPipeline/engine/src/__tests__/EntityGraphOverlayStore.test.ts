@@ -179,9 +179,28 @@ describe('EntityGraphOverlayStore.UpsertEdges — the edge-type contract is chec
     it('does not insert an edge the graph already has (finding 92)', async () => {
         const saves: SaveRecord[] = [];
         const store = new EntityGraphOverlayStore();
-        const written = await store.UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, makeProvider(saves, MEASURES_ENDPOINTS, [{ ID: 'existing-edge' }]));
+        const existingRow = { GraphID: GRAPH_ID, EdgeTypeID: EDGE_TYPE_IDS.SourcedFrom, SourceEntityID: ENTITY_IDS.Concepts, SourceRecordID: CONCEPT_ID.toLowerCase(), TargetEntityID: ENTITY_IDS.Items, TargetRecordID: CONTENT_ITEM_ID };
+        const written = await store.UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, makeProvider(saves, MEASURES_ENDPOINTS, [existingRow]));
         expect(written).toBe(0);
         expect(saves).toEqual([]);
+    });
+
+    it('checks every candidate edge for an existing row in one read, and writes the ones the graph lacks (finding 114)', async () => {
+        const saves: SaveRecord[] = [];
+        const edgeReads: RunViewParams[] = [];
+        const provider = makeProvider(saves, [], [{ GraphID: GRAPH_ID, EdgeTypeID: EDGE_TYPE_IDS.Measures, SourceEntityID: ENTITY_IDS.Queries, SourceRecordID: QUERY_ID, TargetEntityID: ENTITY_IDS.Concepts, TargetRecordID: CONCEPT_ID }]);
+        const runView = provider.RunView.bind(provider);
+        Object.assign(provider, {
+            RunView: async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    edgeReads.push(params);
+                }
+                return runView(params);
+            },
+        });
+        const written = await new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [measures(false), sourcedFrom(), measures(true)], 'Proposed', runUser, provider);
+        expect(edgeReads).toHaveLength(1);
+        expect(written).toBe(2); // the existing Measures edge is skipped; SourcedFrom and the reverse Measures are new
     });
 
     it('writes a repeated edge only once within one call (finding 92)', async () => {
@@ -336,6 +355,40 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
             new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(CONCEPT_ID), 'Proposed', runUser, makeConceptProvider(saves, existing)),
         ).rejects.toThrow('belongs to graph');
         expect(saves).toEqual([]);
+    });
+
+    it('binds a new concept only to the parent ID it is given, never to a graph concept found by name (finding 104)', async () => {
+        const saves: ConceptSaveRecord[] = [];
+        const created: RecordingConcept[] = [];
+        const hiddenID = '9C1E2F00-0000-4000-8000-0000000000B1';
+        const parentID = '9C1E2F00-0000-4000-8000-0000000000B2';
+        const provider = makeConceptProvider(saves);
+        const baseRunView = provider.RunView.bind(provider);
+        Object.assign(provider, {
+            RunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graph Concepts'
+                    ? viewResult([{ ID: hiddenID, Name: 'Secret Merger Plan', ConceptType: 'Policy', ConceptTypeID: null, Synonyms: null, AuthorityTier: null, AuthorityTierID: null, Status: 'Approved' }])
+                    : baseRunView(params),
+            GetEntityObject: async (_entityName: string, user: UserInfo): Promise<MJGraphConceptEntity> => {
+                const concept = new RecordingConcept(user, saves, new Map());
+                created.push(concept);
+                return concept as unknown as MJGraphConceptEntity;
+            },
+        });
+        const store = new EntityGraphOverlayStore();
+        expect((await store.LoadExistingConcepts(GRAPH_ID, runUser, provider)).map((c) => c.ConceptID)).toEqual([hiddenID]);
+        await store.UpsertConcept(GRAPH_ID, { ...synthesizedConcept(), ParentConceptName: 'Secret Merger Plan' }, 'Proposed', runUser, provider);
+        expect(created[0].ParentID).toBeNull();
+        await store.UpsertConcept(GRAPH_ID, { ...synthesizedConcept(), Name: 'Child', ParentConceptName: 'Offered Parent' }, 'Proposed', runUser, provider, parentID);
+        expect(created[1].ParentID).toBe(parentID);
+    });
+
+    it('throws on a failed read of the existing concepts or the section hashes instead of returning nothing (finding 109)', async () => {
+        const provider = makeConceptProvider([]);
+        Object.assign(provider, { RunView: async (): Promise<RunViewResult> => ({ ...viewResult([]), Success: false, ErrorMessage: 'db down' }) });
+        const store = new EntityGraphOverlayStore();
+        await expect(store.LoadExistingConcepts(GRAPH_ID, runUser, provider)).rejects.toThrow('db down');
+        await expect(store.LoadExtractionSectionHashes(CONTENT_ITEM_ID, GRAPH_ID, runUser, provider)).rejects.toThrow('db down');
     });
 
     it('fails closed when ExistingConceptID is provided but cannot be loaded', async () => {

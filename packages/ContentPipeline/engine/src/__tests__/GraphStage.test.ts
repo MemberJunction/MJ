@@ -479,10 +479,9 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(outcome.Status).toBe('Complete');
         const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
         expect(summary).toBeDefined();
-        // The existing row is bound to, never rewritten; the model's text (the row has none) is a separate proposal (finding 84).
-        expect(store.SavedConcepts.length).toBe(2);
+        // The existing row is bound to, never rewritten, and no other concept row is written for it (findings 84 and 108).
+        expect(store.SavedConcepts.length).toBe(1);
         expect(store.SavedConcepts[0].ID).toBe('EXISTING-CONCEPT-ARR');
-        expect(store.SavedConcepts[1].Concept.Name).toMatch(/^Net Retention Rate \(proposed definition [0-9a-f]{8}\)$/);
         expect(store.SavedConcepts.every((c) => c.Status === 'Proposed')).toBe(true);
         expect(summary!.ProcessedSectionCount).toBe(1);
     });
@@ -604,7 +603,8 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const synth = summary.SynthesizedResults[0];
         expect(synth.Concept.Name).toBe('Annual Dues Assessment');
         expect(synth.Concept.ConceptTypeID).toBe('B2F6C8D1-5E22-4A3B-9D81-200000000006');
-        expect(synth.Concept.ParentConceptName).toBe('Membership Governance');
+        // 'Membership Governance' was neither offered for the section nor returned in the answer, so it is not a parent (finding 104).
+        expect(synth.Concept.ParentConceptName).toBeNull();
 
         const edgeTypes = synth.Edges.map((e) => e.EdgeTypeName);
         expect(edgeTypes).toContain('Measures'); // MJ: Queries included in schema-and-queries mode
@@ -685,15 +685,13 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
 
         expect(outcome.Status).toBe('Complete');
         const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
-        // The existing row is only bound to; the model's text (the row has none) becomes a separate
-        // Proposed concept linked back to it (finding 84).
-        expect(summary.SynthesizedResults).toHaveLength(2);
+        // The existing row is only bound to: the model's edge is attached to it and no concept row is
+        // written (findings 84 and 108).
+        expect(summary.SynthesizedResults).toHaveLength(1);
         expect(summary.SynthesizedResults[0].ConceptID).toBe('EXISTING-DEPRECATED-POLICY');
         expect(summary.SynthesizedResults[0].Status).toBe('Deprecated');
         expect(summary.SynthesizedResults[0].EdgeStatus).toBe('Proposed');
-        expect(summary.SynthesizedResults[1].Status).toBe('Proposed');
-        expect(summary.SynthesizedResults[1].Concept.Name).toMatch(/^Legacy Paper Check Policy \(proposed definition [0-9a-f]{8}\)$/);
-        expect(summary.SynthesizedResults[1].Edges.map((e) => e.EdgeTypeName).sort()).toEqual(['RelatedTo', 'SourcedFrom']);
+        expect(summary.SynthesizedResults[0].Edges.map((e) => e.EdgeTypeName)).toEqual(['SourcedFrom']);
         expect(store.SavedConcepts.filter((c) => c.ID === 'EXISTING-DEPRECATED-POLICY').every((c) => c.Concept.Name === 'Legacy Paper Check Policy')).toBe(true);
         expect(store.SavedEdges.length).toBeGreaterThan(0);
         expect(store.SavedEdges.every((e) => e.Status === 'Proposed')).toBe(true);

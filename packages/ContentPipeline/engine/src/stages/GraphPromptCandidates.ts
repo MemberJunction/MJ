@@ -16,7 +16,7 @@
 
 import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import type { ExistingGraphConceptSeed, StageContext } from '@memberjunction/content-pipeline-base';
+import type { ExistingGraphConceptSeed, SchemaGroundingTarget, StageContext } from '@memberjunction/content-pipeline-base';
 
 /** Default most existing concepts offered to the model for one section. */
 export const DEFAULT_MAX_PROMPT_CONCEPT_CANDIDATES = 40; // Keeps the prompt bounded on a graph of any size
@@ -62,28 +62,33 @@ function phraseOccurs(phrase: string, index: ReadonlySet<string>, paddedText: st
     return paddedText.includes(` ${phrase} `);
 }
 
-/**
- * The existing concepts relevant to a section: those whose name or a synonym occurs as a whole
- * phrase in `sectionText`. Ranked by a name match (2) plus each matching synonym (1), then by name,
- * and cut to `limit`. Runs in time linear in the section length plus the number of names, so it
- * works on a graph with many thousands of concepts.
- */
-export function SelectRelevantConcepts(
-    sectionText: string,
-    concepts: readonly ExistingGraphConceptSeed[],
-    limit: number,
-): ExistingGraphConceptSeed[] {
-    if (limit <= 0 || concepts.length === 0) {
-        return [];
-    }
+/** Tests whole-phrase occurrence of a name in one section's text; built once per section. */
+export type PhraseMatcher = (name: string) => boolean;
+
+/** A {@link PhraseMatcher} over `sectionText` (normalized with {@link NormalizeForLexicalMatch}). */
+export function CreatePhraseMatcher(sectionText: string): PhraseMatcher {
     const normalizedText = NormalizeForLexicalMatch(sectionText);
     const index = buildPhraseIndex(normalizedText);
     const paddedText = ` ${normalizedText} `;
+    return (name: string): boolean => phraseOccurs(NormalizeForLexicalMatch(name), index, paddedText);
+}
+
+/**
+ * Every existing concept relevant to a section: those whose name or a synonym occurs as a whole phrase
+ * in `sectionText`, ranked by a name match (2) plus each matching synonym (1), then by name. Runs in time
+ * linear in the section length plus the number of names, so it works on a graph with many thousands of
+ * concepts.
+ */
+export function RankRelevantConcepts(sectionText: string, concepts: readonly ExistingGraphConceptSeed[]): ExistingGraphConceptSeed[] {
+    if (concepts.length === 0) {
+        return [];
+    }
+    const matches = CreatePhraseMatcher(sectionText);
     const scored: Array<{ Concept: ExistingGraphConceptSeed; Score: number }> = [];
     for (const concept of concepts) {
-        let score = phraseOccurs(NormalizeForLexicalMatch(concept.Name), index, paddedText) ? 2 : 0;
+        let score = matches(concept.Name) ? 2 : 0;
         for (const synonym of concept.Synonyms ?? []) {
-            if (phraseOccurs(NormalizeForLexicalMatch(synonym), index, paddedText)) {
+            if (matches(synonym)) {
                 score++;
             }
         }
@@ -92,14 +97,68 @@ export function SelectRelevantConcepts(
         }
     }
     scored.sort((a, b) => b.Score - a.Score || a.Concept.Name.localeCompare(b.Concept.Name));
-    return scored.slice(0, limit).map((s) => s.Concept);
+    return scored.map((s) => s.Concept);
+}
+
+/** {@link RankRelevantConcepts}, cut to `limit`. */
+export function SelectRelevantConcepts(
+    sectionText: string,
+    concepts: readonly ExistingGraphConceptSeed[],
+    limit: number,
+): ExistingGraphConceptSeed[] {
+    return limit <= 0 ? [] : RankRelevantConcepts(sectionText, concepts).slice(0, limit);
+}
+
+/** Default most grounding targets offered to the model for one section (finding 105). */
+export const DEFAULT_MAX_PROMPT_GROUNDING_TARGETS = 25; // Bounds the prompt however large the catalog grows
+
+/** `StageContext.Configuration` key that overrides {@link DEFAULT_MAX_PROMPT_GROUNDING_TARGETS}. */
+export const PROMPT_GROUNDING_TARGET_CAP_KEY = 'MaxPromptGroundingTargets';
+
+/** Names a grounding target may be mentioned by: its name, the name without an `MJ: ` prefix, its keywords. */
+function groundingTargetNames(target: SchemaGroundingTarget): string[] {
+    const names = [target.Name, ...(target.SynonymsOrKeywords ?? [])];
+    if (target.Name.startsWith('MJ: ')) {
+        names.push(target.Name.slice('MJ: '.length));
+    }
+    return names;
+}
+
+/**
+ * The grounding targets relevant to one section (finding 105): those whose name, unprefixed name or a
+ * keyword occurs as a whole phrase in `sectionText`, ranked by a name match (2) plus each other match (1),
+ * then by name, and cut to `limit`. `DroppedCount` is how many relevant targets the cut left out.
+ */
+export function SelectRelevantGroundingTargets(
+    sectionText: string,
+    targets: readonly SchemaGroundingTarget[],
+    limit: number,
+): { Selected: SchemaGroundingTarget[]; DroppedCount: number } {
+    if (targets.length === 0) {
+        return { Selected: [], DroppedCount: 0 };
+    }
+    const matches = CreatePhraseMatcher(sectionText);
+    const scored: Array<{ Target: SchemaGroundingTarget; Score: number }> = [];
+    for (const target of targets) {
+        const [name, ...others] = groundingTargetNames(target);
+        const score = (matches(name) ? 2 : 0) + others.filter((n) => matches(n)).length;
+        if (score > 0) {
+            scored.push({ Target: target, Score: score });
+        }
+    }
+    scored.sort((a, b) => b.Score - a.Score || a.Target.Name.localeCompare(b.Target.Name));
+    const kept = Math.max(0, limit);
+    return { Selected: scored.slice(0, kept).map((s) => s.Target), DroppedCount: Math.max(0, scored.length - kept) };
 }
 
 /** Reads the configured candidate cap, falling back to {@link DEFAULT_MAX_PROMPT_CONCEPT_CANDIDATES}. */
 export function ResolvePromptConceptCandidateCap(configuredValue: StageContext['Configuration'][string]): number {
-    return typeof configuredValue === 'number' && Number.isInteger(configuredValue) && configuredValue >= 0
-        ? configuredValue
-        : DEFAULT_MAX_PROMPT_CONCEPT_CANDIDATES;
+    return ResolvePromptCap(configuredValue, DEFAULT_MAX_PROMPT_CONCEPT_CANDIDATES);
+}
+
+/** A configured non-negative integer cap, else `fallback`. */
+export function ResolvePromptCap(configuredValue: StageContext['Configuration'][string], fallback: number): number {
+    return typeof configuredValue === 'number' && Number.isInteger(configuredValue) && configuredValue >= 0 ? configuredValue : fallback;
 }
 
 /**

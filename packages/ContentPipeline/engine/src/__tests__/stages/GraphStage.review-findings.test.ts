@@ -1,11 +1,12 @@
 /**
- * GraphStage findings 82, 83, 84, 85, 86, 91, 92, 94 (canon wave 1b review of slice 1b.1).
+ * GraphStage findings 82, 83, 84/108, 85, 86, 91, 92, 94 (canon wave 1b review of slice 1b.1).
+ * Findings 104 to 115 are in GraphStage.review-findings-2.test.ts.
  *
  * Each test drives `GraphStage` (or the helper it relies on) through an in-memory store and a stub
  * extractor; no database. The database versions of 82, 84 and 85 are IT201's W1B_6..W1B_8.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { type RunViewResult } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import {
@@ -21,7 +22,8 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
-import { GRAPH_STAGE, GraphStage, GraphStageExecutionSummary, IGraphOverlayStore } from '../../stages/GraphStage.js';
+import { GraphStage, IGraphOverlayStore } from '../../stages/GraphStage.js';
+import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed, summaryOf } from './graph-stage-test-helpers.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import {
     IsConceptReadableByEveryItemReader,
@@ -29,133 +31,12 @@ import {
     type ConceptProvenance,
     type ContentItemAudienceRef,
 } from '../../stages/GraphPromptCandidates.js';
-import { AlternateDefinitionConceptName, ConceptDefinitionDiffers } from '../../stages/GraphStageConceptWriter.js';
 import {
     ComputeSectionContentHash,
     LoadChunksForGraphRecord,
     LoadTagsForGraphRecord,
     ResolveExtractionPromptFingerprint,
 } from '../../graph/GraphStageSectionLoader.js';
-
-const GRAPH_ID = 'graph-findings';
-
-class FindingsStore implements IGraphOverlayStore {
-    public ExistingConcepts: ExistingGraphConceptSeed[] = [];
-    /** IDs FilterConceptsReadableByItemReaders lets through; `null` = all. */
-    public ReadableIDs: Set<string> | null = null;
-    public FilterCalls: string[][] = [];
-    public ConceptTypes: GraphConceptTypeDescriptor[] = [
-        { ID: 'ct-policy', Name: 'Policy', Rank: 10 },
-        { ID: 'ct-term', Name: 'Term', Rank: 60 },
-    ];
-    public Hashes = new Map<string, Record<string, string>>();
-    public SavedConcepts: Array<{ ID: string; Concept: SynthesizedGraphConcept }> = [];
-    public SavedEdges: Array<{ ConceptID: string; Edge: SynthesizedGraphEdge }> = [];
-    private seq = 0;
-
-    public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
-        return this.ExistingConcepts;
-    }
-    public async FilterConceptsReadableByItemReaders(
-        _graphID: string,
-        _isCanon: boolean,
-        _itemID: string,
-        concepts: readonly ExistingGraphConceptSeed[],
-    ): Promise<ExistingGraphConceptSeed[]> {
-        this.FilterCalls.push(concepts.map((c) => c.ConceptID));
-        return concepts.filter((c) => this.ReadableIDs === null || this.ReadableIDs.has(c.ConceptID));
-    }
-    public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
-        return this.ConceptTypes;
-    }
-    public async LoadExtractionSectionHashes(itemID: string, graphID: string): Promise<Record<string, string>> {
-        return { ...(this.Hashes.get(`${itemID}::${graphID}`) ?? {}) };
-    }
-    public async SaveExtractionSectionHashes(itemID: string, graphID: string, hashes: Readonly<Record<string, string>>): Promise<void> {
-        this.Hashes.set(`${itemID}::${graphID}`, { ...hashes });
-    }
-    public async UpsertConcept(_graphID: string, concept: SynthesizedGraphConcept): Promise<string> {
-        const id = concept.ExistingConceptID ?? `new-${++this.seq}`;
-        this.SavedConcepts.push({ ID: id, Concept: concept });
-        return id;
-    }
-    public async UpsertEdges(_graphID: string, conceptID: string, edges: readonly SynthesizedGraphEdge[]): Promise<number> {
-        edges.forEach((edge) => this.SavedEdges.push({ ConceptID: conceptID, Edge: edge }));
-        return edges.length;
-    }
-}
-
-type RunViewHandler = (params: RunViewParams) => RunViewResult;
-
-function ok<T>(rows: T[]): RunViewResult<T> {
-    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' };
-}
-
-function makeContext(
-    store: IGraphOverlayStore,
-    config: StageContext['Configuration'] = {},
-    overrides: Partial<StageContext> = {},
-    runView: RunViewHandler = () => ok([]),
-): StageContext {
-    const user = new UserInfo(undefined, { ID: 'user-1', Name: 'Test', Email: 'test@example.com' });
-    const provider: Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> & Pick<IRunViewProvider, 'RunView'> = {
-        Entities: [],
-        Applications: [],
-        CurrentUser: user,
-        RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => runView(params) as RunViewResult<T>,
-    };
-    return {
-        ContextUser: user,
-        Provider: provider as IMetadataProvider,
-        Configuration: {
-            GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID, ConceptTaxonomyMode: 'auto-grow', GroundingMode: 'none', ...((config.GraphOverlay as StageContext['Configuration'] | undefined) ?? {}) },
-            GraphOverlayStore: store,
-            ...Object.fromEntries(Object.entries(config).filter(([k]) => k !== 'GraphOverlay')),
-        },
-        IsTest: false,
-        Signal: new AbortController().signal,
-        ReportProgress: () => {},
-        Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
-        ResolveAccess: async () => null,
-        ...overrides,
-    };
-}
-
-function makeRecord(itemID: string, sectionTexts: readonly string[]): WorkingRecord {
-    const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://test.mj/${itemID}`, itemID));
-    rec.Propose('Title', `Doc ${itemID}`);
-    rec.SetExtension('Pipeline', 'contentSourceID', 'source-findings');
-    sectionTexts.forEach((text, i) => {
-        const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `${itemID}-c${i}`, `${itemID}-c${i}`));
-        chunk.Propose('Text', text);
-        rec.AddChild(chunk);
-    });
-    return rec;
-}
-
-function concept(name: string, overrides: Partial<SynthesizedGraphConcept> = {}): SynthesizedGraphConcept {
-    return { Name: name, ConceptType: 'Policy', Description: `${name} description.`, Specification: `${name} spec.`, Synonyms: [], AuthorityTier: null, Confidence: 0.9, Citations: [], ...overrides };
-}
-
-function extractorReturning(
-    respond: (req: ExtractSectionConceptsRequest, callIndex: number) => ExtractSectionConceptsResult | Promise<ExtractSectionConceptsResult>,
-): IGraphModelExtractor & { Requests: ExtractSectionConceptsRequest[] } {
-    const requests: ExtractSectionConceptsRequest[] = [];
-    return {
-        Requests: requests,
-        CanResolveModel: async () => ({ Resolved: true }),
-        ExtractSection: async (req) => {
-            requests.push(req);
-            return respond(req, requests.length - 1);
-        },
-    };
-}
-
-const summaryOf = (rec: WorkingRecord): GraphStageExecutionSummary => rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
-
-function seed(id: string, name: string, extra: Partial<ExistingGraphConceptSeed> = {}): ExistingGraphConceptSeed {
-    return { ConceptID: id, Name: name, ConceptType: 'Policy', Status: 'Proposed', Synonyms: [], ...extra };
-}
 
 describe('finding 83: only relevant candidates, capped, on a large graph', () => {
     it('SelectRelevantConcepts picks names and synonyms that occur in the text, ranks them, and caps the list', () => {
@@ -242,38 +123,33 @@ describe('finding 82: only concepts every reader of the section may read reach t
     });
 });
 
-describe('finding 84: model output never changes an existing concept', () => {
-    it('binds to the existing row unchanged and turns a different definition into a deterministic separate proposal', async () => {
+describe('findings 84 and 108: model output never changes an existing concept and adds no concept row for it', () => {
+    it('binds to the existing row unchanged, attaches the model edges to it, and writes no other concept for a reworded definition', async () => {
         const store = new FindingsStore();
         store.ExistingConcepts = [seed('existing-grace', 'Grace Period', { Description: 'Stored 60 days.', Specification: 'Stored spec.', ConceptType: 'Policy' })];
-        const extractor = extractorReturning(() => ({
+        const extractor = extractorReturning((req) => ({
             Concepts: [concept('Grace Period', { Description: 'Model says 90 days.', ConceptType: 'Term' })],
-            Edges: [],
+            Edges: [
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Grace Period',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 1,
+                    Description: 'from the section',
+                },
+            ],
             ModelResolved: true,
             CostUSD: 0.001,
         }));
         const rec = makeRecord('item-84', ['The Grace Period is 90 days.']);
         await new GraphStage().Run(rec, makeContext(store, { ModelExtractor: extractor }));
-        const bound = store.SavedConcepts.find((c) => c.ID === 'existing-grace')!;
-        expect(bound.Concept.ExistingConceptID).toBe('existing-grace');
-        const proposal = store.SavedConcepts.find((c) => c.ID !== 'existing-grace')!;
-        expect(proposal.Concept.ExistingConceptID).toBeUndefined();
-        expect(proposal.Concept.Name).toBe(AlternateDefinitionConceptName('Grace Period', bound.Concept));
-        expect(proposal.Concept.Description).toBe('Model says 90 days.');
-        const proposalEdges = store.SavedEdges.filter((e) => e.ConceptID === proposal.ID).map((e) => `${e.Edge.EdgeTypeName}->${e.Edge.TargetRecordID}`);
-        expect(proposalEdges.sort()).toEqual(['RelatedTo->existing-grace', 'SourcedFrom->item-84-c0']);
-    });
-
-    it('creates no proposal when the definition matches, and names a proposal the same way every time', () => {
-        const existing = seed('e', 'Grace Period', { Description: 'Stored  60 days.', Specification: 'Spec.', ConceptType: 'Policy' });
-        expect(ConceptDefinitionDiffers(concept('Grace Period', { Description: 'stored 60 days.', Specification: 'spec.' }), existing)).toBe(false);
-        expect(ConceptDefinitionDiffers(concept('Grace Period', { Description: '', Specification: 'Grace Period' }), existing)).toBe(false);
-        expect(ConceptDefinitionDiffers(concept('Grace Period', { Description: 'Different.', Specification: 'Spec.' }), existing)).toBe(true);
-        expect(ConceptDefinitionDiffers(concept('Grace Period', { Description: 'Stored 60 days.', Specification: 'Spec.', AuthorityTier: 'Bylaws' }), existing)).toBe(true);
-        const a = AlternateDefinitionConceptName('Grace Period', concept('Grace Period', { Description: 'x' }));
-        expect(a).toBe(AlternateDefinitionConceptName('Grace Period', concept('Grace Period', { Description: 'x' })));
-        expect(a).not.toBe(AlternateDefinitionConceptName('Grace Period', concept('Grace Period', { Description: 'y' })));
-        expect(AlternateDefinitionConceptName('N'.repeat(400), concept('N')).length).toBeLessThanOrEqual(250);
+        expect(store.SavedConcepts.map((c) => c.ID)).toEqual(['existing-grace']);
+        expect(store.SavedConcepts[0].Concept.ExistingConceptID).toBe('existing-grace');
+        expect(store.SavedEdges.map((e) => `${e.ConceptID}:${e.Edge.EdgeTypeName}->${e.Edge.TargetRecordID}`)).toEqual(['existing-grace:SourcedFrom->item-84-c0']);
+        expect(summaryOf(rec).PersistedConceptCount).toBe(0);
     });
 });
 
@@ -319,7 +195,8 @@ describe('finding 86: an unknown cost is never counted as zero', () => {
         const rec = makeRecord('item-86', ['one', 'two', 'three']);
         const outcome = await new GraphStage().Run(rec, makeContext(store, { ModelExtractor: extractor, GraphCostTracker: tracker }));
         expect(extractor.Requests).toHaveLength(1);
-        expect(outcome.Status).toBe('Complete');
+        // Two sections were left, so the item is retried later rather than reported done (finding 110).
+        expect(outcome.Status).toBe('Retry');
         expect(outcome.Message ?? '').toContain('could not be enforced');
         expect(summaryOf(rec).CostUnknown).toBe(true);
         expect(tracker.IsCostUnknown?.('source-findings')).toBe(true);

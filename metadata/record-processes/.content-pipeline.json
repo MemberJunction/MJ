@@ -230,7 +230,7 @@
       "Status": "Active",
       "WorkType": "Pipeline Stage",
       "ScopeType": "Filter",
-      "ScopeFilter": "(SegmentationStatus = 'Completed') AND (DeleteStatus IS NULL)",
+      "ScopeFilter": "(SegmentationStatus = 'Complete') AND (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())",
       "OnChangeEnabled": false,
       "ScheduleEnabled": false,
       "OnDemandEnabled": true,

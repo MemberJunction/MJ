@@ -11,6 +11,8 @@ import type { AIPromptParams, MJAIPromptEntityExtended } from '@memberjunction/a
 import {
     FinalizeGraphOverlayConfig,
     GraphModelExtractionError,
+    TransientGraphModelExtractionError,
+    TransientStageError,
     type ContentSourceGraphOverlayConfig,
     type ExtractSectionConceptsRequest,
 } from '@memberjunction/content-pipeline-base';
@@ -20,6 +22,7 @@ interface FakePromptRun {
     ID: string;
     TotalCost: number | null;
     Cost: number | null;
+    DescendantCost?: number | null;
 }
 
 /** The fields of an `AIPromptRunResult` the extractor reads. */
@@ -29,6 +32,8 @@ interface FakeRunResult {
     rawResult?: string;
     errorMessage?: string;
     promptRun?: FakePromptRun;
+    /** The chat result's error classification, as the runner reports it. */
+    chatResult?: { errorInfo?: { errorType: 'RateLimit' | 'ServiceUnavailable' | 'InternalServerError' | 'NetworkError' | 'Cancelled' | 'Authentication' } };
 }
 
 interface FakePrompt {
@@ -130,7 +135,7 @@ const GOOD_PAYLOAD = {
     ],
 };
 
-function succeeded(cost: Pick<FakePromptRun, 'TotalCost' | 'Cost'>, payload: Pick<FakeRunResult, 'result' | 'rawResult'> = { result: GOOD_PAYLOAD }): FakeRunResult {
+function succeeded(cost: Pick<FakePromptRun, 'TotalCost' | 'Cost' | 'DescendantCost'>, payload: Pick<FakeRunResult, 'result' | 'rawResult'> = { result: GOOD_PAYLOAD }): FakeRunResult {
     return { success: true, ...payload, promptRun: { ID: 'run-1', ...cost } };
 }
 
@@ -186,6 +191,17 @@ describe('ManagedPromptConceptSynthesizer', () => {
 
             mocks.execute.mockResolvedValueOnce(succeeded({ TotalCost: null, Cost: 0.004 }));
             expect((await synthesizer.ExtractSection(request())).CostUSD).toBe(0.004);
+        });
+
+        it('treats TotalCost 0 with no Cost or DescendantCost as unknown (the server writes 0 for a run it could not price; finding 106)', async () => {
+            mocks.execute.mockResolvedValueOnce(succeeded({ TotalCost: 0, Cost: null, DescendantCost: null }));
+            expect((await new ManagedPromptConceptSynthesizer().ExtractSection(request())).CostUSD).toBeNull();
+            // A run priced only through its children (a JSON repair) counts its TotalCost.
+            mocks.execute.mockResolvedValueOnce(succeeded({ TotalCost: 0.003, Cost: null, DescendantCost: 0.003 }));
+            expect((await new ManagedPromptConceptSynthesizer().ExtractSection(request())).CostUSD).toBe(0.003);
+            // A priced run that genuinely cost nothing is 0, not unknown.
+            mocks.execute.mockResolvedValueOnce(succeeded({ TotalCost: 0, Cost: 0, DescendantCost: null }));
+            expect((await new ManagedPromptConceptSynthesizer().ExtractSection(request())).CostUSD).toBe(0);
         });
 
         it('reports an unknown cost as null, never as 0 (finding 86)', async () => {
@@ -249,6 +265,32 @@ describe('ManagedPromptConceptSynthesizer', () => {
             const keyFailure = await synthesizer.ExtractSection(request()).catch((e: Error) => e);
             expect(keyFailure).toBeInstanceOf(GraphModelExtractionError);
             expect((keyFailure as GraphModelExtractionError).CostUSD).toBeNull();
+        });
+
+        it('throws the pipeline\'s retryable error for a rate limit, an unavailable provider, a network error or a cancellation (finding 111)', async () => {
+            const synthesizer = new ManagedPromptConceptSynthesizer();
+            for (const errorType of ['RateLimit', 'ServiceUnavailable', 'InternalServerError', 'NetworkError', 'Cancelled'] as const) {
+                mocks.execute.mockResolvedValueOnce({
+                    success: false,
+                    errorMessage: `provider said ${errorType}`,
+                    promptRun: { ID: `run-${errorType}`, TotalCost: 0.001, Cost: 0.001 },
+                    chatResult: { errorInfo: { errorType } },
+                });
+                const failure = await synthesizer.ExtractSection(request()).catch((e: Error) => e);
+                expect(failure, errorType).toBeInstanceOf(TransientStageError);
+                expect(failure, errorType).toBeInstanceOf(TransientGraphModelExtractionError);
+                expect((failure as TransientGraphModelExtractionError).CostUSD).toBe(0.001);
+            }
+            // An authentication failure will not pass later: it stays a plain failure.
+            mocks.execute.mockResolvedValueOnce({
+                success: false,
+                errorMessage: 'unauthorized',
+                promptRun: { ID: 'run-auth', TotalCost: null, Cost: null },
+                chatResult: { errorInfo: { errorType: 'Authentication' } },
+            });
+            const auth = await synthesizer.ExtractSection(request()).catch((e: Error) => e);
+            expect(auth).toBeInstanceOf(GraphModelExtractionError);
+            expect(auth).not.toBeInstanceOf(TransientStageError);
         });
 
         it('flags an unparseable response as a failed extraction with its reason (finding 85)', async () => {

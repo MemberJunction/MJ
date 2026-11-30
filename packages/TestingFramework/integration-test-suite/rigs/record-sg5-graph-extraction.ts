@@ -27,6 +27,14 @@
  *   npx tsx packages/TestingFramework/integration-test-suite/rigs/record-sg5-graph-extraction.ts --configuration "Canon Extraction Draft"
  *   ... --configuration "Canon Extraction Strong" --out <path>   # the high tier, written elsewhere
  *
+ * The AI configurations named here ("Canon Extraction Draft", "Canon Extraction Strong") are the model tiers
+ * of D57. They ship as metadata in slice 1b.2 (`metadata/ai-configurations/`); until that slice is on the
+ * branch they exist only in a database where they were created by hand, and the rig cannot run elsewhere.
+ *
+ * SG5 checks the fixture before replaying it (finding 112, `src/checks/sg5-replay-fixture.ts`): the template
+ * file must hash to `templateSha256` and the prompt rendered today must hash to each section's
+ * `renderedPromptSha256`. Any change to the template or to the extractor's prompt data means re-recording.
+ *
  * Exit code: 0 = fixture written, 1 = refused (reason printed), 2 = bootstrap error.
  */
 import { createHash } from 'node:crypto';
@@ -172,7 +180,7 @@ function buildSg5Inputs(provider: IMetadataProvider): { Store: Sg5OverlayStore; 
     store.GroundingTargets = [
         {
             EntityName: 'MJ: Entities',
-            RecordID: contentSourcesMeta.ID,
+            RecordID: NormalizeUUID(contentSourcesMeta.ID), // as SG5: the same prompt on every platform
             Name: 'Content Source Retention Policy',
             Description: contentSourcesMeta.Description,
             SynonymsOrKeywords: ['Dues Grace Period Policy'],
