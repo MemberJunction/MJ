@@ -13,6 +13,7 @@ import type {
     GraphAuthorityTier,
     GraphConceptType,
     SchemaGroundingTarget,
+    StageOutcomeStatus,
     SynthesizedGraphEdge,
     ExistingGraphConceptSeed,
 } from '@memberjunction/content-pipeline-base';
@@ -122,6 +123,8 @@ export interface CandidateDocumentExtraction {
     readonly Concepts: readonly ExtractedConcept[];
     readonly Edges: readonly ExtractedEdge[];
     readonly SameAsLinks?: readonly GoldSameAsLink[];
+    /** Outcome status reported by GraphStage during real-pipeline extraction (e.g. `'Complete'` or `'Skipped'`). */
+    readonly GraphStageStatus?: StageOutcomeStatus;
 }
 
 /** Candidate extraction run over a full corpus. */

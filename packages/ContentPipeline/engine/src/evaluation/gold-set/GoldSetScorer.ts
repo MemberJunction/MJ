@@ -15,13 +15,6 @@
  */
 
 import {
-    ClusterContentIntoConceptSeeds,
-    type ContentChunkSeedInput,
-    type GraphAuthorityTierDescriptor,
-    type GraphConceptTypeDescriptor,
-} from '@memberjunction/content-pipeline-base';
-import { DeterministicConceptSynthesizer } from '../../ManagedPromptConceptSynthesizer.js';
-import {
     EquivalenceResolver,
     IsSameAsEdgeType,
     NormalizeConceptSurfaceLabel,
@@ -68,26 +61,6 @@ const UNDIRECTED_NORMALIZED_EDGE_TYPES: ReadonlySet<string> = new Set([
     NormalizeEdgeTypeLabel('SharesConceptWith'),
     NormalizeEdgeTypeLabel('Same As'),
 ]);
-
-/** Default concept type descriptors matching seeded `MJ: Graph Concept Types` ranks for deterministic extraction. */
-const DEFAULT_CONCEPT_TYPE_DESCRIPTORS: readonly GraphConceptTypeDescriptor[] = [
-    { ID: 'gct-policy', Name: 'Policy', Rank: 10 },
-    { ID: 'gct-metric', Name: 'Metric', Rank: 20 },
-    { ID: 'gct-process', Name: 'Process', Rank: 30 },
-    { ID: 'gct-role', Name: 'Role', Rank: 40 },
-    { ID: 'gct-domain', Name: 'Domain', Rank: 50 },
-    { ID: 'gct-term', Name: 'Term', Rank: 60 },
-];
-
-/** Default authority tier descriptors matching seeded `MJ: Graph Authority Tiers` ranks for deterministic extraction. */
-const DEFAULT_AUTHORITY_TIER_DESCRIPTORS: readonly GraphAuthorityTierDescriptor[] = [
-    { ID: 'gat-bylaws', Name: 'Bylaws', Rank: 100 },
-    { ID: 'gat-board', Name: 'BoardPolicy', Rank: 80 },
-    { ID: 'gat-sop', Name: 'ExecutiveSOP', Rank: 60 },
-    { ID: 'gat-dept', Name: 'DepartmentPractice', Rank: 40 },
-    { ID: 'gat-ref', Name: 'Reference', Rank: 20 },
-    { ID: 'gat-inferred', Name: 'Inferred', Rank: 10 },
-];
 
 /** Rounds a floating-point metric deterministically to 4 decimal places. */
 function roundMetric(value: number): number {
@@ -281,127 +254,6 @@ export function CompareAgainstBaseline(
         RegressedDocuments: regressedDocuments,
         UnchangedDocuments: unchangedDocuments,
     };
-}
-
-/**
- * Runs MJ's rule-based deterministic concept synthesizer (`ClusterContentIntoConceptSeeds` +
- * `DeterministicConceptSynthesizer`) over pre-chunked document fixtures.
- *
- * NOTE: This helper operates on pre-supplied `fixture.Chunks` directly (skipping `Segment` and `Tag`)
- * and is intended for deterministic synthesizer unit tests; for end-to-end extraction baselines over
- * raw documents, run the real `Segment`, `Tag`, and `Graph` stages.
- */
-export function RunWave0DeterministicExtraction(corpus: GoldSetCorpus): CandidateExtractionSet {
-    const synthesizer = new DeterministicConceptSynthesizer();
-    const documents: CandidateDocumentExtraction[] = [];
-
-    for (const fixture of corpus.Documents) {
-        documents.push(extractSingleFixtureDeterministically(fixture, synthesizer));
-    }
-
-    return {
-        ExtractorName: 'Wave0-DeterministicConceptSynthesizer',
-        Documents: documents,
-        GlobalSameAsLinks: [],
-    };
-}
-
-function extractSingleFixtureDeterministically(
-    fixture: GoldDocumentFixture,
-    synthesizer: DeterministicConceptSynthesizer,
-): CandidateDocumentExtraction {
-    const chunks: ContentChunkSeedInput[] = fixture.Chunks.map((chunk) => ({
-        ChunkID: chunk.ChunkID,
-        ContentItemID: fixture.DocumentID,
-        ContentSourceID: fixture.ContentSourceID,
-        ContentItemTitle: fixture.Title,
-        HeadingPath: chunk.HeadingPath,
-        Text: chunk.Text,
-        Tags: chunk.Tags,
-        AuthorityTier: chunk.AuthorityTier,
-        Sequence: chunk.Sequence,
-    }));
-
-    const clustering = ClusterContentIntoConceptSeeds(chunks, fixture.ExistingConcepts ?? [], {
-        taxonomyMode: 'propose-only',
-        conceptMatchThreshold: 0.82,
-        groundingTargets: fixture.GroundingTargets ?? [],
-        conceptTypes: DEFAULT_CONCEPT_TYPE_DESCRIPTORS,
-        authorityTiers: DEFAULT_AUTHORITY_TIER_DESCRIPTORS,
-    });
-
-    const targetNameByID = new Map<string, string>();
-    for (const target of fixture.GroundingTargets ?? []) {
-        targetNameByID.set(target.RecordID, target.Name);
-    }
-    const existingNameByID = new Map<string, string>();
-    for (const existing of fixture.ExistingConcepts ?? []) {
-        existingNameByID.set(existing.ConceptID, existing.Name);
-    }
-
-    const concepts: ExtractedConcept[] = [];
-    const edges: ExtractedEdge[] = [];
-
-    for (const cluster of clustering.Clusters) {
-        const result = synthesizer.SynthesizeDeterministically({
-            GraphID: 'gold-set-wave0-eval',
-            OverlayConfig: {
-                EnableGraphOverlay: true,
-                GraphID: 'gold-set-wave0-eval',
-                TargetGraphType: 'Canon',
-                IsCanon: true,
-                ConceptTaxonomyMode: 'propose-only',
-                AuthorityTier: fixture.AuthorityTier,
-                AuthorityTierID: null,
-                GroundingMode: 'full-canon',
-                ConceptMatchThreshold: 0.82,
-                MaxNewConceptsPerRun: null,
-                SynthesizerKey: 'Deterministic',
-            },
-            SeedCluster: cluster,
-            AuthorityTiers: DEFAULT_AUTHORITY_TIER_DESCRIPTORS,
-            Signal: new AbortController().signal,
-            ReportProgress: () => {},
-        });
-
-        if (result.Concept) {
-            concepts.push({
-                Name: result.Concept.Name,
-                ConceptType: result.Concept.ConceptType,
-                Synonyms: result.Concept.Synonyms,
-                Status: 'Proposed',
-                Origin: 'Inferred',
-            });
-        }
-
-        for (const edge of result.Edges) {
-            edges.push({
-                SourceName: resolveSynthesizedRecordName(edge.SourceRecordID, targetNameByID, existingNameByID),
-                EdgeTypeName: edge.EdgeTypeName,
-                TargetName: resolveSynthesizedRecordName(edge.TargetRecordID, targetNameByID, existingNameByID),
-                Status: 'Proposed',
-                Origin: edge.Origin ?? 'Inferred',
-            });
-        }
-    }
-
-    return {
-        DocumentID: fixture.DocumentID,
-        Concepts: concepts,
-        Edges: edges,
-        SameAsLinks: [],
-    };
-}
-
-function resolveSynthesizedRecordName(
-    recordID: string,
-    targetNameByID: ReadonlyMap<string, string>,
-    existingNameByID: ReadonlyMap<string, string>,
-): string {
-    if (recordID.startsWith('concept:')) {
-        return recordID.slice('concept:'.length);
-    }
-    return targetNameByID.get(recordID) ?? existingNameByID.get(recordID) ?? recordID;
 }
 
 interface CandidateResolutionContext {

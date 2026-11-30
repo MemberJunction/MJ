@@ -1,330 +1,287 @@
 /**
- * @fileoverview Default {@link BaseConceptSynthesizer} implementation (`Deterministic` / `ManagedPrompt`).
+ * @fileoverview Model-backed {@link BaseConceptSynthesizer} & {@link IGraphModelExtractor} implementation
+ * (`ManagedPrompt`). Executes MJ's `Graph Concept Extraction` managed prompt via `AIPromptRunner`
+ * and validates untrusted model output strictly through {@link ValidateModelExtractionOutput}.
  *
- * Synthesizes `MJ: Graph Concepts` and `MJ: Graph Edges` from a {@link ConceptSeedCluster},
- * combining deterministic authority-ranked specification assembly, schema-grounding alignment,
- * and cross-chunk contradiction edge generation.
+ * Per canon rulings D56 and D58, rule-based deterministic synthesis has been removed: when no AI
+ * model or AI configuration can be resolved, {@link CanResolveModel} reports `{ Resolved: false }` so
+ * `GraphStage` returns `Outcome.Skipped` cleanly without writing any concepts or edges.
  *
  * @module @memberjunction/content-pipeline
  */
 
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIEngine } from '@memberjunction/aiengine';
+import { MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import {
     BaseConceptSynthesizer,
-    ConceptChunkCitation,
-    ConceptSeedCluster,
-    GetAuthorityTierRank,
+    ExtractSectionConceptsRequest,
+    ExtractSectionConceptsResult,
+    GraphExtractionEdgeTypeRule,
+    IGraphModelExtractor,
+    ModelResolutionCheckResult,
     SynthesizeConceptRequest,
     SynthesizeConceptResult,
-    SynthesizedGraphConcept,
-    SynthesizedGraphEdge,
-    UNRANKED_AUTHORITY_LABEL,
 } from '@memberjunction/content-pipeline-base';
+import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
+    type ExtractionRawRecord,
+    type ExtractionRawValue,
+    ValidateModelExtractionOutput,
+} from './graph/ModelExtractionOutputValidator.js';
 
-/** Primary registration key for the deterministic concept synthesizer. */
-export const DETERMINISTIC_CONCEPT_SYNTHESIZER = 'Deterministic';
-
-/** Backward-compatible registration alias for the concept synthesizer. */
+/** Registration key for the model-backed concept extractor (`ManagedPrompt`). */
 export const MANAGED_PROMPT_CONCEPT_SYNTHESIZER = 'ManagedPrompt';
 
-/**
- * Default {@link BaseConceptSynthesizer} registered under `'Deterministic'`.
- *
- * Produces a complete, deterministic {@link SynthesizeConceptResult} from the cluster's
- * supporting chunks, tags, authority tiers, threshold conflicts, and schema grounding matches.
- */
-@RegisterClass(BaseConceptSynthesizer, DETERMINISTIC_CONCEPT_SYNTHESIZER)
-export class DeterministicConceptSynthesizer extends BaseConceptSynthesizer {
-    public readonly Key: string = DETERMINISTIC_CONCEPT_SYNTHESIZER;
+/** Legacy registration key retained solely for config migration / detection; never emits deterministic output. */
+export const LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER = 'Deterministic';
 
-    public async SynthesizeCluster(request: SynthesizeConceptRequest): Promise<SynthesizeConceptResult> {
-        return this.SynthesizeDeterministically(request);
+/** Deterministic sampling temperature for reproducible extraction across identical inputs. */
+const EXTRACTION_TEMPERATURE = 0.0; // Minimizes stochastic variance in structured concept extraction
+
+/** Canonical MJ edge-type contracts advertised to the extraction prompt when metadata rules are omitted. */
+export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
+    { EdgeTypeName: 'SourcedFrom', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks'] },
+    { EdgeTypeName: 'Mentions', IsDirected: true, AllowedSources: ['MJ: Content Items'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'BroaderThan', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'NarrowerThan', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Describes', IsDirected: true, AllowedSources: ['MJ: Entities'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Defines', IsDirected: true, AllowedSources: ['MJ: Entity Alternate Base Views'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Measures', IsDirected: true, AllowedSources: ['MJ: Queries'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Implements', IsDirected: true, AllowedSources: ['MJ: Actions', 'MJ: AI Skills'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Governs', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Contradicts', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks', 'MJ: Graph Concepts'] },
+    { EdgeTypeName: 'RelatedTo', IsDirected: false, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
+];
+
+/**
+ * Default {@link BaseConceptSynthesizer} registered under `'ManagedPrompt'`.
+ *
+ * Uses `AIEngine` + `AIPromptRunner` to run the `'Graph Concept Extraction'` prompt against
+ * delimited untrusted document sections and weak metadata hints, with strict JSON validation.
+ */
+@RegisterClass(BaseConceptSynthesizer, MANAGED_PROMPT_CONCEPT_SYNTHESIZER)
+export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer implements IGraphModelExtractor {
+    public readonly Key: string = MANAGED_PROMPT_CONCEPT_SYNTHESIZER;
+
+    /**
+     * Checks whether the extraction prompt and an active AI configuration or prompt model can be resolved.
+     * Never throws for missing configuration; returns `{ Resolved: false, Reason }` so `GraphStage` skips cleanly.
+     */
+    public async CanResolveModel(
+        request: Pick<ExtractSectionConceptsRequest, 'OverlayConfig' | 'ContextUser' | 'Provider'>,
+    ): Promise<ModelResolutionCheckResult> {
+        const engine = AIEngine.Instance;
+        try {
+            await engine.Config(false, request.ContextUser, request.Provider);
+        } catch (error) {
+            return {
+                Resolved: false,
+                Reason: `AI Engine could not initialize: ${error instanceof Error ? error.message : String(error)}`,
+            };
+        }
+
+        const prompt = this.findPromptByName(engine, request.OverlayConfig.ExtractionPromptName);
+        if (!prompt || prompt.Status !== 'Active') {
+            return {
+                Resolved: false,
+                Reason: `AI Prompt '${request.OverlayConfig.ExtractionPromptName}' is not available or inactive`,
+            };
+        }
+
+        const configID = request.OverlayConfig.AIConfigurationID;
+        if (configID) {
+            const config = engine.Configurations.find((c) => UUIDsEqual(c.ID, configID) && c.Status === 'Active');
+            if (!config) {
+                return {
+                    Resolved: false,
+                    Reason: `Configured AI Configuration '${configID}' does not exist or is inactive`,
+                };
+            }
+            return { Resolved: true };
+        }
+
+        const promptModels = (engine.PromptModelsByPromptID.get(prompt.ID) ?? []).filter(
+            (pm) => pm.Status === 'Active',
+        );
+        if (promptModels.length === 0) {
+            return {
+                Resolved: false,
+                Reason: `No AIConfigurationID or active prompt models configured for '${request.OverlayConfig.ExtractionPromptName}'`,
+            };
+        }
+
+        return { Resolved: true };
     }
 
     /**
-     * Deterministic synthesis of a concept and its outbound/inbound graph edges from a seed cluster.
-     * Requires only the cluster/overlay inputs and does not touch `ContextUser` or `Provider`.
+     * Extracts concepts and edges from a single delimited section using MJ's managed prompt runner.
+     * Validates untrusted JSON strictly and guarantees no document tags enter concept `Synonyms`.
      */
-    public SynthesizeDeterministically(
-        request: Pick<SynthesizeConceptRequest, 'GraphID' | 'OverlayConfig' | 'SeedCluster' | 'AuthorityTiers' | 'Signal' | 'ReportProgress'>,
-    ): SynthesizeConceptResult {
-        const { SeedCluster: cluster, OverlayConfig } = request;
+    public async ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> {
+        const resolution = await this.CanResolveModel(request);
+        if (!resolution.Resolved) {
+            return {
+                Concepts: [],
+                Edges: [],
+                ModelResolved: false,
+                UnavailableReason: resolution.Reason,
+            };
+        }
 
-        // Chunks are already sorted highest authority first, but guarantee deterministic ordering
-        const sortedChunks = [...cluster.Chunks].sort((a, b) => {
-            const tiers = request.AuthorityTiers ?? [];
-            const tierDiff =
-                GetAuthorityTierRank(b.AuthorityTierID ?? b.AuthorityTier, tiers) -
-                GetAuthorityTierRank(a.AuthorityTierID ?? a.AuthorityTier, tiers);
-            if (tierDiff !== 0) {
-                return tierDiff;
+        const engine = AIEngine.Instance;
+        const prompt = this.findPromptByName(engine, request.OverlayConfig.ExtractionPromptName);
+        if (!prompt) {
+            return {
+                Concepts: [],
+                Edges: [],
+                ModelResolved: false,
+                UnavailableReason: `AI Prompt '${request.OverlayConfig.ExtractionPromptName}' not found`,
+            };
+        }
+
+        const params = this.BuildPromptParams(prompt, request);
+        const runner = new AIPromptRunner();
+        const runResult: AIPromptRunResult<ExtractionRawRecord> = await runner.ExecutePrompt<ExtractionRawRecord>(params);
+        const costUSD = extractPromptRunCostUSD(runResult.promptRun);
+        const promptRunID = runResult.promptRun?.ID ?? null;
+
+        if (!runResult.success) {
+            const msg = runResult.errorMessage ?? 'Model execution failed without error details';
+            if (isUnresolvableModelError(msg)) {
+                return {
+                    Concepts: [],
+                    Edges: [],
+                    PromptRunID: promptRunID,
+                    CostUSD: costUSD,
+                    ModelResolved: false,
+                    UnavailableReason: msg,
+                };
             }
-            return (a.Sequence ?? 0) - (b.Sequence ?? 0);
+            throw new Error(`Graph concept extraction prompt failed: ${msg}`);
+        }
+
+        // Pass rawResult directly as a string when result is null so ValidateModelExtractionOutput can unwrap markdown fences.
+        const rawPayload: ExtractionRawValue = runResult.result ?? runResult.rawResult ?? null;
+        const validated = ValidateModelExtractionOutput(rawPayload, {
+            GraphID: request.GraphID,
+            ContentItemID: request.Section.ContentItemID,
+            ContentSourceID: request.Section.ContentSourceID,
+            SectionID: request.Section.SectionID,
+            SectionAlias: EXTRACTION_SECTION_ALIAS,
+            ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+            HeadingPath: request.Section.Hints.HeadingPath,
+            AuthorityTier: request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier,
+            AuthorityTierID: request.OverlayConfig.AuthorityTierID,
+            DocumentTags: request.Section.Hints.Tags,
+            ExistingConcepts: request.ExistingConcepts,
+            ConceptTypes: request.ConceptTypes,
+            GroundingTargets: request.GroundingTargets,
+            EdgeTypeRules: request.EdgeTypeRules,
         });
-
-        const citations: ConceptChunkCitation[] = sortedChunks.slice(0, 8).map((chunk) => ({
-            ChunkID: chunk.ChunkID,
-            ContentItemID: chunk.ContentItemID,
-            HeadingPath: chunk.HeadingPath ?? null,
-            AuthorityTier: chunk.AuthorityTier ?? OverlayConfig.AuthorityTier,
-            Excerpt: this.buildExcerpt(chunk.Text, 240),
-        }));
-
-        const existingMatch = cluster.MatchedExistingConcept;
-        const parentConceptName = this.extractParentConceptName(sortedChunks);
-        const description = this.buildDescription(cluster, sortedChunks);
-        const specification = this.buildSpecification(cluster, sortedChunks);
-        const confidence = existingMatch
-            ? Math.max(0.75, cluster.ExistingConceptMatchScore)
-            : Math.min(0.95, 0.6 + Math.min(0.35, sortedChunks.length * 0.1));
-
-        const conceptName = existingMatch ? existingMatch.Name : cluster.ConceptName;
-        const conceptRecordPlaceholder = existingMatch?.ConceptID ?? `concept:${conceptName}`;
-
-        const resolvedConceptTypeID = existingMatch?.ConceptTypeID ?? cluster.InferredConceptTypeID ?? null;
-        const resolvedAuthorityTierID = existingMatch?.AuthorityTierID ?? cluster.HighestAuthorityTierID ?? null;
-        const concept: SynthesizedGraphConcept = {
-            ExistingConceptID: existingMatch?.ConceptID,
-            ...(existingMatch?.Status ? { ExistingStatus: existingMatch.Status } : {}),
-            Name: conceptName,
-            ConceptType: existingMatch ? existingMatch.ConceptType : cluster.InferredConceptType,
-            ...(resolvedConceptTypeID ? { ConceptTypeID: resolvedConceptTypeID } : {}),
-            Description: description,
-            Specification: specification,
-            Synonyms: this.mergeSynonyms(cluster.AssociatedTags, existingMatch?.Synonyms ?? [], conceptName),
-            ParentConceptName: parentConceptName,
-            AuthorityTier: cluster.HighestAuthorityTier,
-            ...(resolvedAuthorityTierID ? { AuthorityTierID: resolvedAuthorityTierID } : {}),
-            Confidence: Number(confidence.toFixed(4)),
-            Citations: citations,
-        };
-
-        const edges: SynthesizedGraphEdge[] = [];
-
-        // 1. Provenance edges: Graph Concept -> Content Item Chunks (SourcedFrom) & Content Items -> Graph Concept (Mentions)
-        const seenItems = new Set<string>();
-        for (const chunk of sortedChunks) {
-            edges.push({
-                EdgeTypeName: 'SourcedFrom',
-                SourceEntityName: 'MJ: Graph Concepts',
-                SourceRecordID: conceptRecordPlaceholder,
-                TargetEntityName: 'MJ: Content Item Chunks',
-                TargetRecordID: chunk.ChunkID,
-                Weight: 1.0,
-                Confidence: 1.0,
-                Origin: 'Inferred',
-                Description: `Concept '${conceptName}' is sourced from chunk '${chunk.ChunkID}'.`,
-                Attributes: {
-                    contentItemID: chunk.ContentItemID,
-                    contentSourceID: chunk.ContentSourceID,
-                    authorityTier: chunk.AuthorityTier ?? OverlayConfig.AuthorityTier,
-                    headingPath: chunk.HeadingPath ?? null,
-                },
-            });
-
-            if (!seenItems.has(chunk.ContentItemID)) {
-                seenItems.add(chunk.ContentItemID);
-                edges.push({
-                    EdgeTypeName: 'Mentions',
-                    SourceEntityName: 'MJ: Content Items',
-                    SourceRecordID: chunk.ContentItemID,
-                    TargetEntityName: 'MJ: Graph Concepts',
-                    TargetRecordID: conceptRecordPlaceholder,
-                    Weight: Number(Math.min(1, confidence).toFixed(4)),
-                    Confidence: Number(Math.min(1, confidence).toFixed(4)),
-                    Origin: 'Inferred',
-                    Description: `Content item '${chunk.ContentItemID}' mentions concept '${conceptName}'.`,
-                    Attributes: {
-                        contentSourceID: chunk.ContentSourceID,
-                        authorityTier: chunk.AuthorityTier ?? OverlayConfig.AuthorityTier,
-                    },
-                });
-            }
-        }
-
-        // 2. Hierarchy edge: Parent Concept -> This Concept (BroaderThan)
-        if (parentConceptName) {
-            edges.push({
-                EdgeTypeName: 'BroaderThan',
-                SourceEntityName: 'MJ: Graph Concepts',
-                SourceRecordID: `concept:${parentConceptName}`,
-                TargetEntityName: 'MJ: Graph Concepts',
-                TargetRecordID: conceptRecordPlaceholder,
-                Weight: 0.9,
-                Confidence: 0.85,
-                Origin: 'Inferred',
-                Description: `Parent concept '${parentConceptName}' is broader than '${conceptName}'.`,
-            });
-        }
-
-        // 3. Schema & Operational Grounding edges (when GroundingMode !== 'none').
-        // Describes, Defines, Measures and Implements run ARTIFACT -> CONCEPT: the entity, view, query,
-        // skill or action is the source and the concept the target. That is the direction the
-        // `MJ: Graph Edge Type Endpoints` rows enforce and the one `CanonGraphEngine.ExplainEntity`
-        // classifies (an entity `Describes` a concept; a query `Measures` it).
-        if (OverlayConfig.GroundingMode !== 'none' && cluster.GroundingMatches.length > 0) {
-            for (const match of cluster.GroundingMatches) {
-                const isOperational =
-                    match.Target.EntityName === 'MJ: AI Skills' || match.Target.EntityName === 'MJ: Actions';
-                if (OverlayConfig.GroundingMode === 'schema-and-queries' && isOperational) {
-                    continue;
-                }
-                edges.push({
-                    EdgeTypeName: match.SuggestedEdgeType,
-                    SourceEntityName: match.Target.EntityName,
-                    SourceRecordID: match.Target.RecordID,
-                    TargetEntityName: 'MJ: Graph Concepts',
-                    TargetRecordID: conceptRecordPlaceholder,
-                    Weight: Number(Math.min(1, match.MatchScore).toFixed(4)),
-                    Confidence: Number(Math.min(1, match.MatchScore).toFixed(4)),
-                    Origin: 'Inferred',
-                    Description: `${match.Target.EntityName} '${match.Target.Name}' ${match.SuggestedEdgeType.toLowerCase()} concept '${conceptName}'.`,
-                    Attributes: {
-                        targetName: match.Target.Name,
-                        matchScore: match.MatchScore,
-                    },
-                });
-            }
-        }
-
-        // 4. Contradiction detection edges across chunks of differing authority tiers
-        if (cluster.PotentialConflicts.length > 0) {
-            for (const conflict of cluster.PotentialConflicts) {
-                edges.push({
-                    EdgeTypeName: 'Contradicts',
-                    SourceEntityName: 'MJ: Content Item Chunks',
-                    SourceRecordID: conflict.LowerAuthorityChunkID,
-                    TargetEntityName: 'MJ: Content Item Chunks',
-                    TargetRecordID: conflict.HigherAuthorityChunkID,
-                    Weight: 1.0,
-                    Confidence: 0.75,
-                    Origin: 'Inferred',
-                    Description: conflict.Reason,
-                    Attributes: {
-                        higherAuthorityChunkID: conflict.HigherAuthorityChunkID,
-                        higherAuthorityTier: conflict.HigherAuthorityTier,
-                        lowerAuthorityChunkID: conflict.LowerAuthorityChunkID,
-                        lowerAuthorityTier: conflict.LowerAuthorityTier,
-                        reason: conflict.Reason,
-                    },
-                });
-            }
-        }
 
         return {
-            Concept: concept,
-            Edges: edges,
-            PromptRunID: null,
+            Concepts: validated.Concepts,
+            Edges: validated.Edges,
+            PromptRunID: promptRunID,
+            CostUSD: costUSD,
+            ModelResolved: true,
+            RejectedEntryCount: validated.Rejected.length,
         };
     }
 
-    private buildExcerpt(text: string, maxLength: number): string {
-        const normalized = text.replace(/\s+/g, ' ').trim();
-        if (normalized.length <= maxLength) {
-            return normalized;
-        }
-        return `${normalized.slice(0, maxLength - 3).trimEnd()}...`;
+    /**
+     * Legacy cluster interface retained only for abstract base compatibility; rule-based synthesis
+     * is disabled so this method always returns an empty result.
+     */
+    public async SynthesizeCluster(_request: SynthesizeConceptRequest): Promise<SynthesizeConceptResult> {
+        return { Concept: null, Edges: [] };
     }
 
-    private buildDescription(
-        cluster: ConceptSeedCluster,
-        sortedChunks: ConceptSeedCluster['Chunks'],
-    ): string {
-        if (
-            cluster.MatchedExistingConcept?.Description &&
-            cluster.MatchedExistingConcept.Description.trim().length > 0
-        ) {
-            return cluster.MatchedExistingConcept.Description;
-        }
-        const primaryChunk = sortedChunks[0];
-        if (!primaryChunk) {
-            return `${cluster.ConceptName} (${cluster.InferredConceptType}) synthesized from content pipeline.`;
-        }
-        const cleanText = primaryChunk.Text.replace(/\s+/g, ' ').trim();
-        const sentences = cleanText.split(/(?<=[.!?]) /).filter((s) => s.trim().length > 0);
-        const summary = sentences.slice(0, 2).join(' ');
-        return this.buildExcerpt(summary || cleanText, 320);
+    private findPromptByName(engine: AIEngine, name: string): MJAIPromptEntityExtended | undefined {
+        const target = name.trim().toLowerCase();
+        return engine.Prompts.find((p) => p.Name.trim().toLowerCase() === target);
     }
 
-    private buildSpecification(
-        cluster: ConceptSeedCluster,
-        sortedChunks: ConceptSeedCluster['Chunks'],
-    ): string {
-        const sections: string[] = [];
-
-        if (
-            cluster.MatchedExistingConcept?.Specification &&
-            cluster.MatchedExistingConcept.Specification.trim().length > 0
-        ) {
-            sections.push(cluster.MatchedExistingConcept.Specification.trim());
+    /**
+     * Builds the strongly-typed {@link AIPromptParams} sent to `AIPromptRunner` for one section.
+     * Exposes opaque provenance handles (`CurrentSectionRef`, `CurrentContentItemRef`) without leaking
+     * internal database IDs into the prompt.
+     */
+    public BuildPromptParams(prompt: MJAIPromptEntityExtended, request: ExtractSectionConceptsRequest): AIPromptParams {
+        const params = new AIPromptParams();
+        params.prompt = prompt;
+        params.contextUser = request.ContextUser;
+        params.provider = request.Provider;
+        if (request.OverlayConfig.AIConfigurationID) {
+            params.configurationId = request.OverlayConfig.AIConfigurationID;
         }
+        params.attemptJSONRepair = true;
+        params.skipValidation = false;
+        params.additionalParameters = { temperature: EXTRACTION_TEMPERATURE };
+        params.cancellationToken = request.Signal;
 
-        sections.push(
-            `### Authority & Provenance\n` +
-                `- **Highest Authority Tier**: \`${cluster.HighestAuthorityTier ?? UNRANKED_AUTHORITY_LABEL}\`\n` +
-                `- **Concept Type**: \`${cluster.InferredConceptType}\`\n` +
-                `- **Supporting Chunks**: ${sortedChunks.length}`,
-        );
+        const allowedEdgeTypes =
+            request.EdgeTypeRules.length > 0 ? request.EdgeTypeRules : KNOWN_GRAPH_EDGE_TYPES;
 
-        const topPassages = sortedChunks.slice(0, 3).map((chunk, idx) => {
-            const headingLabel = chunk.HeadingPath ? ` (${chunk.HeadingPath})` : '';
-            const tierLabel = chunk.AuthorityTier ?? cluster.HighestAuthorityTier ?? UNRANKED_AUTHORITY_LABEL;
-            return `${idx + 1}. **[${tierLabel}]${headingLabel}**: ${this.buildExcerpt(chunk.Text, 300)}`;
-        });
+        params.data = {
+            Title: request.Section.Hints.Title,
+            HeadingPath: request.Section.Hints.HeadingPath ?? '(none)',
+            TagsJson: JSON.stringify(request.Section.Hints.Tags),
+            URL: request.Section.Hints.URL ?? '(none)',
+            FileType: request.Section.Hints.FileType ?? '(unknown)',
+            AuthorityTier: request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier ?? 'Unranked',
+            CurrentSectionRef: EXTRACTION_SECTION_ALIAS,
+            CurrentContentItemRef: EXTRACTION_CONTENT_ITEM_ALIAS,
+            ConceptTypesJson: JSON.stringify(request.ConceptTypes.map((ct) => ct.Name)),
+            AllowedEdgeTypesJson: JSON.stringify(allowedEdgeTypes),
+            ExistingConceptsJson: JSON.stringify(
+                request.ExistingConcepts.map((c) => ({
+                    Name: c.Name,
+                    ConceptType: c.ConceptType,
+                    Synonyms: c.Synonyms ?? [],
+                    ...(c.AuthorityTier ? { AuthorityTier: c.AuthorityTier } : {}),
+                    ...(c.Description ? { Description: c.Description } : {}),
+                    ...(c.Specification ? { Specification: c.Specification } : {}),
+                })),
+            ),
+            GroundingTargetsJson: JSON.stringify(
+                request.GroundingTargets.map((t) => ({
+                    EntityName: t.EntityName,
+                    RecordID: t.RecordID,
+                    Name: t.Name,
+                    ...(t.Description ? { Description: t.Description } : {}),
+                    ...(t.SynonymsOrKeywords && t.SynonymsOrKeywords.length > 0 ? { Keywords: t.SynonymsOrKeywords } : {}),
+                })),
+            ),
+            SectionText: request.Section.Text,
+        };
 
-        if (topPassages.length > 0) {
-            sections.push(`### Authoritative Excerpts\n${topPassages.join('\n')}`);
-        }
-
-        if (cluster.PotentialConflicts.length > 0) {
-            const conflictLines = cluster.PotentialConflicts.map((c) => `- **Conflict**: ${c.Reason}`);
-            sections.push(`### Detected Authority Conflicts\n${conflictLines.join('\n')}`);
-        }
-
-        return sections.join('\n\n');
-    }
-
-    private mergeSynonyms(
-        associatedTags: readonly string[],
-        existingSynonyms: readonly string[],
-        canonicalName: string,
-    ): string[] {
-        const canonicalLower = canonicalName.trim().toLowerCase();
-        const seen = new Set<string>([canonicalLower]);
-        const merged: string[] = [];
-        for (const syn of [...existingSynonyms, ...associatedTags]) {
-            const trimmed = syn.trim();
-            const key = trimmed.toLowerCase();
-            if (trimmed.length > 0 && !seen.has(key)) {
-                seen.add(key);
-                merged.push(trimmed);
-            }
-        }
-        return merged;
-    }
-
-    private extractParentConceptName(sortedChunks: ConceptSeedCluster['Chunks']): string | null {
-        for (const chunk of sortedChunks) {
-            if (!chunk.HeadingPath) {
-                continue;
-            }
-            const parts = chunk.HeadingPath
-                .split(/(?:>|\/|»|::|—|--)/)
-                .map((p) => p.replace(/^#+\s*/, '').trim())
-                .filter((p) => p.length > 0);
-            if (parts.length >= 2) {
-                return parts[parts.length - 2];
-            }
-        }
-        return null;
+        return params;
     }
 }
 
-/**
- * Backward-compatible alias registered under `'ManagedPrompt'` so existing configurations
- * with `SynthesizerKey: 'ManagedPrompt'` continue to resolve.
- */
-@RegisterClass(BaseConceptSynthesizer, MANAGED_PROMPT_CONCEPT_SYNTHESIZER)
-export class ManagedPromptConceptSynthesizer extends DeterministicConceptSynthesizer {
-    public override readonly Key = MANAGED_PROMPT_CONCEPT_SYNTHESIZER;
+function extractPromptRunCostUSD(promptRun: MJAIPromptRunEntity | undefined): number {
+    if (!promptRun) {
+        return 0;
+    }
+    const cost = promptRun.TotalCost;
+    return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : 0;
+}
+
+function isUnresolvableModelError(message: string): boolean {
+    const lower = message.toLowerCase();
+    return (
+        lower.includes('no model') ||
+        lower.includes('no suitable model') ||
+        lower.includes('no runnable model') ||
+        lower.includes('unable to select') ||
+        lower.includes('could not select') ||
+        lower.includes('api key') ||
+        lower.includes('no active') ||
+        lower.includes('configuration')
+    );
 }

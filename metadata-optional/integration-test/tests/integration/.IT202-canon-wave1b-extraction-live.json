@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity",
+    "Description": "Live-model counterpart to IT162 SG5 (D59): runs the exact SG5 two-chunk fixture through ManagedPromptConceptSynthesizer.BuildPromptParams, the Graph Concept Extraction prompt template, live Gemini 4 Hydrogen, ValidateModelExtractionOutput, and GraphStage, asserting Proposed status, Bylaws authority tier, Membership Governance parent, provenance (SourcedFrom, Mentions), grounding (Describes), BroaderThan, and Contradicts edges.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "SG5_LIVE completes against live Gemini 4 Hydrogen with 1 Proposed Bylaws concept and all 5 required edge types."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1b-extraction-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9D181A60-134A-4ADD-913F-EE05FA84782C"
+  }
+}

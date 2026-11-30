@@ -187,8 +187,14 @@ export interface ContentSourceGraphOverlayConfig {
     ConceptMatchThreshold?: number;
     /** Maximum new `GraphConcept`s that may be proposed/created in a single pipeline run. `null` = unlimited. */
     MaxNewConceptsPerRun?: number | null;
-    /** Registration key of the `BaseConceptSynthesizer` implementation to use. Defaults to `'Deterministic'`. */
+    /** Registration key of the `BaseConceptSynthesizer` implementation to use. Defaults to `'ManagedPrompt'`. */
     SynthesizerKey?: string;
+    /** Per-source / per-run USD spend ceiling for model extraction calls. Defaults to {@link DEFAULT_GRAPH_OVERLAY_MAX_COST_USD}. */
+    MaxCostPerRunUSD?: number;
+    /** Optional `MJ: AI Configurations` ID passed to `AIPromptRunner` for model selection. */
+    AIConfigurationID?: string | null;
+    /** Optional `MJ: AI Prompts` name overriding {@link DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME}. */
+    ExtractionPromptName?: string;
 }
 
 /** Fully-resolved Graph Overlay settings. */
@@ -207,7 +213,29 @@ export interface ResolvedGraphOverlayConfig {
     readonly ConceptMatchThreshold: number;
     readonly MaxNewConceptsPerRun: number | null;
     readonly SynthesizerKey: string;
+    /** Per-source / per-run USD spend cap before stopping further model extraction calls. */
+    readonly MaxCostPerRunUSD: number;
+    /** Optional `MJ: AI Configurations` ID used when resolving the extraction model. */
+    readonly AIConfigurationID: string | null;
+    /** Prompt name resolved via `AIEngine` for section concept extraction. */
+    readonly ExtractionPromptName: string;
 }
+
+/**
+ * Default per-source / per-run USD spend ceiling for model-backed GraphStage extraction.
+ * Caps unattended ingestion runs over large corpora before runaway prompt spend occurs while
+ * permitting roughly several hundred to a few thousand sections depending on model pricing.
+ */
+export const DEFAULT_GRAPH_OVERLAY_MAX_COST_USD = 5.0; // Safety budget ceiling per content source run
+
+/** Default `MJ: AI Prompts` record name used for structured concept and edge extraction. */
+export const DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME = 'Graph Concept Extraction';
+
+/** Default `BaseConceptSynthesizer` registration key (model-backed ManagedPrompt). */
+export const DEFAULT_GRAPH_SYNTHESIZER_KEY = 'ManagedPrompt';
+
+/** Default minimum similarity score required to match a candidate against an existing concept. */
+const DEFAULT_CONCEPT_MATCH_THRESHOLD = 0.82; // High precision threshold avoiding spurious concept merges
 
 /** Metadata used to fill in what a source's configuration leaves unset. */
 export interface GraphOverlayMetadata {
@@ -303,9 +331,12 @@ export function FinalizeGraphOverlayConfig(
         AuthorityTier: tier.Name,
         AuthorityTierID: tier.ID,
         GroundingMode: merged.GroundingMode ?? graphType?.DefaultGroundingMode ?? 'none',
-        ConceptMatchThreshold: merged.ConceptMatchThreshold ?? 0.82,
+        ConceptMatchThreshold: merged.ConceptMatchThreshold ?? DEFAULT_CONCEPT_MATCH_THRESHOLD,
         MaxNewConceptsPerRun: merged.MaxNewConceptsPerRun ?? null,
-        SynthesizerKey: merged.SynthesizerKey ?? 'Deterministic',
+        SynthesizerKey: merged.SynthesizerKey ?? DEFAULT_GRAPH_SYNTHESIZER_KEY,
+        MaxCostPerRunUSD: merged.MaxCostPerRunUSD ?? DEFAULT_GRAPH_OVERLAY_MAX_COST_USD,
+        AIConfigurationID: merged.AIConfigurationID ?? null,
+        ExtractionPromptName: merged.ExtractionPromptName ?? DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME,
     };
 }
 
@@ -358,6 +389,7 @@ function readOverlayLayer(cfg: Readonly<Record<string, unknown>>): Record<string
         EnableGraphOverlay: overlay.EnableGraphOverlay ?? overlay.Enabled,
         AuthorityTier: overlay.AuthorityTier ?? overlay.DefaultAuthorityTier,
         AuthorityTierID: overlay.AuthorityTierID ?? overlay.DefaultAuthorityTierID,
+        MaxCostPerRunUSD: overlay.MaxCostPerRunUSD ?? overlay.CostCapUSD,
     };
 }
 
@@ -374,6 +406,10 @@ function mergeOverlayLayer(merged: ContentSourceGraphOverlayConfig, overlay: Rec
     if (overlay.MaxNewConceptsPerRun === null) merged.MaxNewConceptsPerRun = null;
     else if (isNonNegativeNumber(overlay.MaxNewConceptsPerRun)) merged.MaxNewConceptsPerRun = overlay.MaxNewConceptsPerRun;
     if (isNonEmptyString(overlay.SynthesizerKey)) merged.SynthesizerKey = overlay.SynthesizerKey.trim();
+    if (isNonNegativeNumber(overlay.MaxCostPerRunUSD)) merged.MaxCostPerRunUSD = overlay.MaxCostPerRunUSD;
+    if (overlay.AIConfigurationID === null) merged.AIConfigurationID = null;
+    else if (isNonEmptyString(overlay.AIConfigurationID)) merged.AIConfigurationID = overlay.AIConfigurationID.trim();
+    if (isNonEmptyString(overlay.ExtractionPromptName)) merged.ExtractionPromptName = overlay.ExtractionPromptName.trim();
 }
 
 function isNonEmptyString(val: unknown): val is string {

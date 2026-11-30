@@ -15,6 +15,7 @@ import {
     type GraphEdgeEndpointRule,
     NormalizeGraphEdgeTypeName,
     MJActionEntity,
+    MJContentItemAttributeEntity,
     MJEntityAlternateBaseViewEntity,
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
@@ -25,7 +26,7 @@ import {
     MJGraphTypeEntity,
     MJQueryEntity,
 } from '@memberjunction/core-entities';
-import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     FindAuthorityTier,
@@ -33,6 +34,7 @@ import {
     GraphAuthorityTierDescriptor,
     GraphConceptType,
     GraphConceptTypeDescriptor,
+    GraphExtractionEdgeTypeRule,
     GraphTypeDescriptor,
     GroundingModeFromGraphTypeValue,
     ResolvedGraphOverlayConfig,
@@ -52,6 +54,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private conceptTypesCache: GraphConceptTypeDescriptor[] | null = null;
     private authorityTiersCache: GraphAuthorityTierDescriptor[] | null = null;
     private edgeTypesByNameCache = new Map<string, string>();
+    private edgeTypeMetaCache: Array<{ ID: string; Name: string; IsDirected: boolean }> = [];
     private edgeTypeEndpoints: GraphEdgeEndpointRule[] = [];
     private edgeTypesLoaded = false;
     private conceptIDByNameCache = new Map<string, string>();
@@ -313,9 +316,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             }
         }
 
-        if (loadedExisting && (entity.Status === 'Approved' || entity.Status === 'Deprecated')) {
-            // Preserve human-governed Approved and Deprecated concepts in place: pipeline re-runs may link
-            // new edges to an existing Approved concept ID, but must never overwrite its definition or status
+        if (loadedExisting && (entity.Status === 'Approved' || entity.Status === 'Deprecated' || entity.Status === 'Provisional')) {
+            // Preserve human-governed Approved, Provisional, and Deprecated concepts in place: pipeline re-runs may link
+            // new edges to an existing governed concept ID, but must never overwrite its definition or status
             // without a Graph: Approve Edges steward.
             this.conceptIDByNameCache.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
             return entity.ID;
@@ -382,8 +385,8 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             }
             const { EdgeTypeID: edgeTypeID, SourceEntityID: sourceEntityID, TargetEntityID: targetEntityID } = contract;
 
-            const sourceRecordID = this.resolveEndpointRecordID(graphID, conceptID, edge.SourceRecordID);
-            const targetRecordID = this.resolveEndpointRecordID(graphID, conceptID, edge.TargetRecordID);
+            const sourceRecordID = this.resolveEndpointRecordID(graphID, edge.SourceRecordID);
+            const targetRecordID = this.resolveEndpointRecordID(graphID, edge.TargetRecordID);
             if (!sourceRecordID || !targetRecordID) {
                 continue;
             }
@@ -509,6 +512,110 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return FindAuthorityTier(concept.AuthorityTier, tiers)?.ID ?? null;
     }
 
+    /** Load `MJ: Graph Edge Types` and `MJ: Graph Edge Type Endpoints` rules for validation and prompt hints. */
+    public async LoadEdgeTypeRules(
+        graphID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<GraphExtractionEdgeTypeRule[]> {
+        await this.ensureEdgeTypesLoaded(graphID, contextUser, provider);
+        const rules: GraphExtractionEdgeTypeRule[] = [];
+        for (const meta of this.edgeTypeMetaCache) {
+            const allowedSources = this.collectAllowedEndpointNames(meta.ID, 'Source', provider);
+            const allowedTargets = this.collectAllowedEndpointNames(meta.ID, 'Target', provider);
+            rules.push({
+                EdgeTypeName: meta.Name,
+                IsDirected: meta.IsDirected,
+                AllowedSources: allowedSources,
+                AllowedTargets: allowedTargets,
+            });
+        }
+        return rules;
+    }
+
+    /**
+     * Reads previously processed section content hashes for `(contentItemID, graphID)` from
+     * `MJ: Content Item Attributes` without requiring any schema changes.
+     */
+    public async LoadExtractionSectionHashes(
+        contentItemID: string,
+        graphID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<Record<string, string>> {
+        if (!contentItemID || !graphID) {
+            return {};
+        }
+        const attrName = buildGraphHashAttributeName(graphID);
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJContentItemAttributeEntity>(
+            {
+                EntityName: 'MJ: Content Item Attributes',
+                ExtraFilter: WhereEqual({ ContentItemID: contentItemID, Name: attrName }),
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+            return {};
+        }
+        const rawValue = res.Results[0]?.Value;
+        const parsed = rawValue ? SafeJSONParse<Record<string, string | number | boolean | null>>(rawValue) : null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return {};
+        }
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim().length > 0) {
+                clean[k] = v;
+            }
+        }
+        return clean;
+    }
+
+    /**
+     * Persists section content hashes for `(contentItemID, graphID)` into `MJ: Content Item Attributes`
+     * so subsequent runs over unchanged content detect matching hashes and skip model calls.
+     */
+    public async SaveExtractionSectionHashes(
+        contentItemID: string,
+        graphID: string,
+        hashes: Readonly<Record<string, string>>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (!contentItemID || !graphID) {
+            return;
+        }
+        const attrName = buildGraphHashAttributeName(graphID);
+        const rv = RunView.FromMetadataProvider(provider);
+        const existingRes = await rv.RunView<MJContentItemAttributeEntity>(
+            {
+                EntityName: 'MJ: Content Item Attributes',
+                ExtraFilter: WhereEqual({ ContentItemID: contentItemID, Name: attrName }),
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+
+        let entity: MJContentItemAttributeEntity;
+        if (existingRes.Success && Array.isArray(existingRes.Results) && existingRes.Results.length > 0) {
+            entity = existingRes.Results[0];
+        } else {
+            entity = await provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', contextUser);
+            entity.NewRecord();
+            entity.ContentItemID = contentItemID;
+            entity.Name = attrName;
+        }
+        entity.Value = JSON.stringify(hashes);
+        const saved = await entity.Save();
+        if (!saved) {
+            LogError(
+                `EntityGraphOverlayStore.SaveExtractionSectionHashes failed for ContentItem '${contentItemID}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    }
+
     private async ensureEdgeTypesLoaded(
         graphID: string,
         contextUser: UserInfo,
@@ -520,7 +627,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         const rv = RunView.FromMetadataProvider(provider);
         const [types, endpoints] = await rv.RunViews(
             [
-                { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name', 'GraphID'], ResultType: 'simple' },
+                { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name', 'GraphID', 'IsDirected'], ResultType: 'simple' },
                 { EntityName: 'MJ: Graph Edge Type Endpoints', Fields: ['EdgeTypeID', 'Side', 'EntityID'], ResultType: 'simple' },
             ],
             contextUser,
@@ -530,9 +637,15 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             LogError(`EntityGraphOverlayStore.ensureEdgeTypesLoaded failed: ${types?.ErrorMessage || 'no result'}`);
             return;
         }
-        for (const row of (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID'>>) {
+        this.edgeTypeMetaCache = [];
+        for (const row of (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>>) {
             if (!row.GraphID || UUIDsEqual(row.GraphID, graphID)) {
                 this.edgeTypesByNameCache.set(NormalizeGraphEdgeTypeName(row.Name), row.ID);
+                this.edgeTypeMetaCache.push({
+                    ID: row.ID,
+                    Name: row.Name,
+                    IsDirected: row.IsDirected !== false,
+                });
             }
         }
         if (!endpoints?.Success) {
@@ -545,15 +658,40 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         this.edgeTypesLoaded = true;
     }
 
+    private collectAllowedEndpointNames(
+        edgeTypeID: string,
+        side: 'Source' | 'Target',
+        provider: IMetadataProvider,
+    ): string[] {
+        const entityByID = IndexByUUID(provider.Entities, (e) => e.ID);
+        const names: string[] = [];
+        const seen = new Set<string>();
+        for (const ep of this.edgeTypeEndpoints) {
+            if (!UUIDsEqual(ep.EdgeTypeID, edgeTypeID) || ep.Side !== side) {
+                continue;
+            }
+            const entity = entityByID.Get(ep.EntityID);
+            if (entity && !seen.has(entity.Name)) {
+                seen.add(entity.Name);
+                names.push(entity.Name);
+            }
+        }
+        return names;
+    }
+
     private resolveEdgeTypeID(edgeTypeName: string): string | null {
         return this.edgeTypesByNameCache.get(NormalizeGraphEdgeTypeName(edgeTypeName)) ?? null;
     }
 
-    private resolveEndpointRecordID(graphID: string, currentConceptID: string, rawID: string): string | null {
+    private resolveEndpointRecordID(graphID: string, rawID: string): string | null {
         if (!rawID.startsWith('concept:')) {
             return rawID;
         }
         const conceptName = rawID.slice('concept:'.length).trim().toLowerCase();
-        return this.conceptIDByNameCache.get(`${graphID.toLowerCase()}::${conceptName}`) ?? currentConceptID;
+        return this.conceptIDByNameCache.get(`${graphID.toLowerCase()}::${conceptName}`) ?? null;
     }
+}
+
+function buildGraphHashAttributeName(graphID: string): string {
+    return `GraphHash:${graphID.trim().toLowerCase()}`;
 }

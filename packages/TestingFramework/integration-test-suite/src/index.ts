@@ -306,6 +306,8 @@ export * from './checks/canon-wave1-u1.checks';
 export * from './checks/canon-wave1-push.checks';
 export * from './checks/canon-wave1-lookups.checks';
 export * from './checks/canon-wave1-memory.checks';
+export * from './checks/canon-wave1b-extraction.checks';
+export * from './checks/canon-wave1b-extraction-live.checks';
 export * from './checks/canon-answer-eval-live.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

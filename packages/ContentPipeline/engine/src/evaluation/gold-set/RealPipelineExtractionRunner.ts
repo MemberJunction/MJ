@@ -4,11 +4,11 @@
  * Runs raw Markdown documents through the REAL three-stage ContentPipeline chain:
  *   1. {@link SegmentStage} (`Structural` segmenter from `@memberjunction/ai-segmentation`)
  *   2. {@link TagStage} (`DeterministicMarkdownKeyword` classifier extending {@link BaseContentClassifier})
- *   3. {@link GraphStage} (`Deterministic` concept synthesizer over an in-memory {@link IGraphOverlayStore})
+ *   3. {@link GraphStage} (model-backed `IGraphModelExtractor` over an in-memory {@link IGraphOverlayStore},
+ *      or cleanly skipping via D58 when no model/AI configuration is provided)
  *
- * Unlike {@link RunWave0DeterministicExtraction} (which feeds pre-chunked unit-test fixtures directly
- * into the synthesizer), this runner ingests actual repository Markdown files with zero pre-chunking
- * and zero LLM calls so Wave 0 extraction baselines measure the real pipeline end-to-end.
+ * Unlike synthetic pre-chunked unit-test fixtures, this runner ingests actual repository Markdown
+ * files with zero pre-chunking so Wave 1b+ extraction evaluations measure the real pipeline end-to-end.
  *
  * @module @memberjunction/content-pipeline
  */
@@ -27,14 +27,15 @@ import {
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
     GraphTypeDescriptor,
+    IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
+    StageOutcomeStatus,
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
-import { DETERMINISTIC_CONCEPT_SYNTHESIZER } from '../../ManagedPromptConceptSynthesizer.js';
 import {
     GRAPH_STAGE,
     GraphStage,
@@ -121,6 +122,12 @@ export interface RealPipelineRunOptions {
     readonly Provider?: IMetadataProvider;
     /** Optional context user forwarded into StageContext. */
     readonly ContextUser?: UserInfo;
+    /** Optional model-backed or deterministic replay extractor injected into `GraphStage`. */
+    readonly ModelExtractor?: IGraphModelExtractor;
+    /** Optional `MJ: AI Configurations` ID forwarded into `GraphOverlay.AIConfigurationID`. */
+    readonly AIConfigurationID?: string | null;
+    /** Optional extractor label stamped on the returned {@link CandidateExtractionSet}. */
+    readonly ExtractorName?: string;
 }
 
 /**
@@ -244,12 +251,19 @@ export async function RunRealPipelineExtraction(
             graphStage,
             contextUser,
             provider,
+            options,
         );
         documents.push(extracted);
     }
 
     return {
-        ExtractorName: 'Wave0-RealPipeline-Segment-Tag-Graph',
+        ExtractorName:
+            options.ExtractorName ??
+            (options.ModelExtractor
+                ? 'Wave1b-ModelExtractor'
+                : options.AIConfigurationID
+                  ? 'Wave1b-ManagedPrompt'
+                  : 'Wave1b-UnconfiguredSkip'),
         Documents: documents,
         GlobalSameAsLinks: [],
     };
@@ -273,6 +287,7 @@ async function runThreeStagesForDocument(
     graphStage: GraphStage,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    options: RealPipelineRunOptions,
 ): Promise<CandidateDocumentExtraction> {
     const store = new RealPipelineEvalOverlayStore(
         doc.ExistingConcepts ?? [],
@@ -301,9 +316,10 @@ async function runThreeStagesForDocument(
                 AuthorityTier: doc.AuthorityTier,
                 GroundingMode: 'full-canon',
                 ConceptMatchThreshold: 0.82,
-                SynthesizerKey: DETERMINISTIC_CONCEPT_SYNTHESIZER,
+                ...(options.AIConfigurationID ? { AIConfigurationID: options.AIConfigurationID } : {}),
             },
             GraphOverlayStore: store,
+            ...(options.ModelExtractor ? { ModelExtractor: options.ModelExtractor } : {}),
         },
         IsTest: true,
         Signal: new AbortController().signal,
@@ -331,15 +347,22 @@ async function runThreeStagesForDocument(
     }
 
     const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
-    return convertGraphSummaryToCandidate(doc, summary);
+    return convertGraphSummaryToCandidate(doc, summary, graphOutcome.Status);
 }
 
 function convertGraphSummaryToCandidate(
     doc: RealPipelineGoldDocument,
     summary: GraphStageExecutionSummary | undefined,
+    graphStageStatus: StageOutcomeStatus,
 ): CandidateDocumentExtraction {
     if (!summary) {
-        return { DocumentID: doc.DocumentID, Concepts: [], Edges: [], SameAsLinks: [] };
+        return {
+            DocumentID: doc.DocumentID,
+            Concepts: [],
+            Edges: [],
+            SameAsLinks: [],
+            GraphStageStatus: graphStageStatus,
+        };
     }
 
     const targetNameByID = new Map<string, string>();
@@ -378,6 +401,7 @@ function convertGraphSummaryToCandidate(
         Concepts: concepts,
         Edges: edges,
         SameAsLinks: [],
+        GraphStageStatus: graphStageStatus,
     };
 }
 

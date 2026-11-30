@@ -2,7 +2,7 @@
  * @fileoverview Integration check bundle `'semantic-graph'` (IT162) — verifies the Semantic Graph
  * substrate (`MJ: Graphs`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`,
  * `MJ: Graph Edge Providers`, `MJ: Graph Edges`, `MJ: Graph Concepts`, and `MJ: Content Sources.GraphID`),
- * the Content Pipeline `GraphStage` overlay (`ClusterContentIntoConceptSeeds` + `ManagedPromptConceptSynthesizer`),
+ * the Content Pipeline `GraphStage` overlay (model-backed `ManagedPromptConceptSynthesizer` / `IGraphModelExtractor`),
  * and Executable Canon deterministic `TaskGraph` DAG similarity & workflow health telemetry.
  *
  * Registered check IDs:
@@ -10,11 +10,13 @@
  *   - `semantic-graph.SG2` — Physical catalog PK, UQ, FK, and CHECK constraints on all 6 Graph tables + `FK_ContentSource_Graph`
  *   - `semantic-graph.SG3` — Live `RunView` (`simple` and `count_only`) across all 6 Semantic Graph base views and `MJ: Content Sources`
  *   - `semantic-graph.SG4` — (`RequiresMutation: true`) Live DB entity CRUD (`MJGraphEntity`, `MJGraphConceptEntity`, `MJGraphEdgeTypeEntity`, `MJGraphEdgeEntity`), virtual view columns, and self-loop/self-parent CHECK enforcement
- *   - `semantic-graph.SG5` — Content Pipeline `GraphStage` end-to-end execution with live `ctx.Provider.Entities` schema grounding and cross-source authority conflict detection
+ *   - `semantic-graph.SG5` — Labelled replay of recorded model output (D59) proving Content Pipeline `GraphStage` code around the model (status `Proposed`, `Bylaws` tier, provenance/grounding/`Contradicts` writes), not extraction quality
  *   - `semantic-graph.SG6` — Executable Canon deterministic `TaskGraph` DAG fingerprinting, WL isomorphism invariance, and `DiscoverWorkflowPromotionCandidates`
  *   - `semantic-graph.SG7` — Executable Canon `EvaluateWorkflowCanonHealth` telemetry across `Dormant`, `UsageDecay` vs. seasonal slowdown, `ExceptionSpike`, `OutcomeDrift`, and `ShadowBypassed`
  */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { RunView } from '@memberjunction/core';
 import {
     MJGraphAuthorityTierEntity,
@@ -42,6 +44,8 @@ import {
     ClassifiedTag,
     ContentChunkSeedInput,
     ExistingGraphConceptSeed,
+    ExtractSectionConceptsRequest,
+    IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
     SynthesizedGraphConcept,
@@ -50,11 +54,15 @@ import {
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
 import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
     GRAPH_STAGE,
     GraphStage,
     GraphStageExecutionSummary,
     IGraphOverlayStore,
+    KNOWN_GRAPH_EDGE_TYPES,
     TAG_STAGE,
+    ValidateModelExtractionOutput,
 } from '@memberjunction/content-pipeline';
 import {
     Assert,
@@ -580,6 +588,34 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
     }
 }
 
+interface RecordedSg5Fixture {
+    readonly model: string;
+    readonly effortLevel: string;
+    readonly recordedAt: string;
+    readonly sections: Readonly<Record<string, { readonly rawText: string }>>;
+}
+
+function locateSg5FixturePath(): string {
+    let dir = process.cwd();
+    const rel = join(
+        'packages',
+        'TestingFramework',
+        'integration-test-suite',
+        'src',
+        'checks',
+        'fixtures',
+        'sg5-gemini4-hydrogen-replay.json',
+    );
+    for (let i = 0; i < 10; i++) {
+        const candidate = join(dir, rel);
+        if (existsSync(candidate)) {
+            return candidate;
+        }
+        dir = join(dir, '..');
+    }
+    throw new Error(`Could not locate SG5 recorded Gemini fixture at ${rel}`);
+}
+
 async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): Promise<void> {
     const stage = BasePipelineStage.Resolve(GRAPH_STAGE);
     Assert(stage instanceof GraphStage, 'BasePipelineStage.Resolve("Graph") must return GraphStage');
@@ -588,6 +624,15 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     Assert(contentSourcesMeta !== undefined, 'MJ: Content Sources must exist in Provider.Entities');
 
     const store = new IntegrationTestGraphOverlayStore();
+    store.ExistingConcepts = [
+        {
+            ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
+            Name: 'Membership Governance',
+            ConceptType: 'Domain',
+            Status: 'Approved',
+            AuthorityTier: 'Bylaws',
+        },
+    ];
     store.GroundingTargets = [
         {
             EntityName: 'MJ: Entities',
@@ -628,6 +673,43 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
     record.SetExtension(TAG_STAGE, 'tags', tags);
 
+    // D59 labelled replay of real recorded Gemini 4 Hydrogen (low effort) model output committed in
+    // fixtures/sg5-gemini4-hydrogen-replay.json (proves GraphStage code around the model, not extraction quality).
+    const recordedFixture = JSON.parse(readFileSync(locateSg5FixturePath(), 'utf8')) as RecordedSg5Fixture;
+    const replayExtractor: IGraphModelExtractor = {
+        CanResolveModel: async () => ({ Resolved: true }),
+        ExtractSection: async (req: ExtractSectionConceptsRequest) => {
+            const recorded = recordedFixture.sections[req.Section.SectionID];
+            Assert(
+                recorded !== undefined,
+                `Missing recorded Gemini response for section '${req.Section.SectionID}' in ${recordedFixture.model} fixture`,
+            );
+            const validated = ValidateModelExtractionOutput(recorded.rawText, {
+                GraphID: req.GraphID,
+                ContentItemID: req.Section.ContentItemID,
+                ContentSourceID: req.Section.ContentSourceID,
+                SectionID: req.Section.SectionID,
+                SectionAlias: EXTRACTION_SECTION_ALIAS,
+                ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+                HeadingPath: req.Section.Hints.HeadingPath,
+                AuthorityTier: req.Section.Hints.AuthorityTier ?? req.OverlayConfig.AuthorityTier,
+                AuthorityTierID: req.OverlayConfig.AuthorityTierID,
+                DocumentTags: req.Section.Hints.Tags,
+                ExistingConcepts: req.ExistingConcepts,
+                ConceptTypes: req.ConceptTypes,
+                GroundingTargets: req.GroundingTargets,
+                EdgeTypeRules: req.EdgeTypeRules.length > 0 ? req.EdgeTypeRules : KNOWN_GRAPH_EDGE_TYPES,
+            });
+            return {
+                Concepts: validated.Concepts,
+                Edges: validated.Edges,
+                ModelResolved: true,
+                CostUSD: 0.001,
+                RejectedEntryCount: validated.Rejected.length,
+            };
+        },
+    };
+
     const stageCtx: StageContext = {
         ContextUser: ctx.User,
         Provider: ctx.Provider,
@@ -643,6 +725,7 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
                 GroundingMode: 'full-canon',
             },
             GraphOverlayStore: store,
+            ModelExtractor: replayExtractor,
         },
         IsTest: false,
         Signal: new AbortController().signal,
@@ -906,7 +989,7 @@ export const SemanticGraphChecks: NamedCheck[] = [
     },
     {
         Id: 'semantic-graph.SG5',
-        Name: 'SG5: Content Pipeline GraphStage clusters multi-source chunks, enforces AuthorityTier precedence, grounds to live Entities, and emits Contradicts edges',
+        Name: 'SG5: [Replay of recorded model output, D59] Content Pipeline GraphStage persists Proposed concepts, preserves AuthorityTier, grounds to live Entities, and emits Contradicts edges (proves code around the model, not extraction quality)',
         Fn: checkSg5ContentPipelineGraphStage,
     },
     {
