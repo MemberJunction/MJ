@@ -1314,7 +1314,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** Monotonic sequence counter guarding async widget discovery against stale completions. */
   private widgetCatalogRequestSeq = 0;
 
-  /** Bounded timeout (ms) for runtime `MJ: Components` widget discovery so the gallery never hangs. */
+  /** 8s upper bound on runtime `MJ: Components` widget discovery so slow backends never stall the modal spinner while compiled widgets are already shown. */
   private static readonly WIDGET_DISCOVERY_TIMEOUT_MS = 8000;
 
   @HostListener('document:keydown.escape')
