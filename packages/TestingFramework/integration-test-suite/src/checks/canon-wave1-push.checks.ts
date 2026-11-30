@@ -21,6 +21,10 @@
  *    pre-edit fingerprint (interleaved deterministically inside the computation) has its write refused
  *    by the provider's locked concurrency check; the recorded pre-edit fingerprint stays. Positive
  *    control: with nothing recorded meanwhile, the same write goes through.
+ *  - CWP3 (Finding 76), against a real database: a recording triggered while a transaction is open on
+ *    the caller's provider runs on its own provider instance. The caller's transaction depth is
+ *    unchanged, the recording survives the caller's rollback, and the rollback still discards the
+ *    caller's own write.
  *
  * Every row is a throwaway fixture tagged `(mj-integration-test — safe to delete)` and deleted in
  * reverse order, with the record-change rows of the queries, edges, concept and the parameter rows
@@ -48,6 +52,7 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { RecordMissingApprovedFingerprintAsync } from '@memberjunction/core-entities-server';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
 import type { ActionParam } from '@memberjunction/actions-base';
@@ -129,7 +134,8 @@ async function resolveQueryCategoryId(ctx: IntegrationCheckContext, suffix: stri
     }
     const category = await ctx.Provider.GetEntityObject<MJQueryCategoryEntity>('MJ: Query Categories', ctx.User);
     category.NewRecord();
-    category.Name = `CWP Category ${suffix} ${FIXTURE_TAG}`;
+    category.Name = `CWP ${suffix} (mj-integration-test)`; // Name is limited to 50 characters
+    category.UserID = ctx.User.ID;
     Assert(await category.Save(), `Failed creating a throwaway Query Category: ${category.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
         await category.Delete();
@@ -403,6 +409,80 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                 failed = true;
                 throw err;
             } finally {
+                await runCleanups(cleanups, failed);
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.CWP3`,
+        Name: "CWP3: Finding 76 — a recording triggered while a transaction is open on the caller's provider leaves that transaction's depth unchanged, survives the caller's rollback, and the rollback still discards the caller's own write",
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            const suffix = randomUUID().slice(0, 8);
+            let failed = false;
+            const db = ctx.Provider;
+            if (!(db instanceof GenericDatabaseProvider)) {
+                throw new Error(`${BUNDLE}: CWP3 needs a database provider (server transport)`);
+            }
+            let openedTransaction = false;
+            try {
+                const categoryId = await resolveQueryCategoryId(ctx, suffix, cleanups);
+                const q = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                q.NewRecord();
+                q.Name = `CWP3 Query ${suffix} ${FIXTURE_TAG}`;
+                q.CategoryID = categoryId;
+                q.SQL = `SELECT 1 AS HealthCheck -- cwp3-${suffix}`;
+                q.Status = 'Approved';
+                Assert(await q.Save(FixtureQuerySaveOptions()), `CWP3 approved query save failed: ${q.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await q.Delete(FixtureQuerySaveOptions());
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q.ID);
+                });
+                await clearApprovedFingerprint(ctx, q.ID);
+
+                // The caller's unit of work: a transaction on its provider, with a write of its own.
+                const depthBefore = db.TransactionDepth;
+                await db.BeginTransaction();
+                openedTransaction = true;
+                const callerRow = await ctx.Provider.GetEntityObject<MJQueryCategoryEntity>('MJ: Query Categories', ctx.User);
+                callerRow.NewRecord();
+                callerRow.Name = `CWP3 caller ${suffix} (mj-it, rolled back)`; // Name is limited to 50 characters
+                callerRow.UserID = ctx.User.ID;
+                Assert(await callerRow.Save(), `CWP3: the caller's own write failed: ${callerRow.LatestResult?.CompleteMessage}`);
+                const callerRowId = callerRow.ID;
+
+                // An evaluation inside that unit of work triggers the D55 recording (the run gate's awaited path).
+                CanonFingerprintRecording.Instance.Reset();
+                const recorded = await CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', q.ID, ctx.Provider);
+                AssertEqual(recorded, true, 'CWP3: the recording must succeed while the caller has a transaction open');
+                AssertEqual(db.TransactionDepth, depthBefore + 1, "Finding 76: the recording must not change the caller's transaction depth");
+
+                await db.RollbackTransaction();
+                openedTransaction = false;
+                AssertEqual(db.TransactionDepth, depthBefore, "CWP3: the caller's rollback must close its transaction");
+
+                // Both units of work intact: the recording was committed on its own instance; the caller's write was rolled back.
+                Assert(
+                    IsFingerprintRecordedAfterApproval((await loadStoredQuery(ctx, q.ID)).ApprovedFingerprint),
+                    "Finding 76: the recorded fingerprint must survive the caller's rollback (it never joined the caller's transaction)",
+                );
+                const callerRead = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>({
+                    EntityName: 'MJ: Query Categories',
+                    ExtraFilter: `ID = '${EscapeSQLString(callerRowId)}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                }, ctx.User);
+                Assert(callerRead.Success, `CWP3: reading the caller's row failed: ${callerRead.ErrorMessage}`);
+                AssertEqual(callerRead.Results.length, 0, "CWP3: the caller's rollback must still discard the caller's own write");
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                if (openedTransaction) {
+                    await db.RollbackTransaction();
+                }
+                await CanonFingerprintRecording.Instance.WhenIdle();
                 await runCleanups(cleanups, failed);
             }
         },

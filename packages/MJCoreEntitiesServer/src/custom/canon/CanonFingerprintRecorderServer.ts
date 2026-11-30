@@ -6,8 +6,17 @@
  * record. It loads the record as the system user and asks the entity's server class to record the
  * fingerprint inside {@link CANON_RECORD_APPROVED_FINGERPRINT_OPERATION}; the server class recomputes
  * the fingerprint from the stored definition and leaves the approver and the approval time alone.
+ *
+ * Finding 76: the recording runs on a provider instance no other unit of work shares. Its write is
+ * transactional (the locked concurrency check of Finding 74), and the recording is started without
+ * being awaited, so on a shared instance its transaction would join, or be rolled back with, whatever
+ * unit of work is open there. Each recording therefore gets its own
+ * `CreateIndependentInstance()` of the evaluation's provider (the server's provider when the
+ * evaluation's cannot make one): same database and pool, its own transaction stack. It is released
+ * when the recording settles. With no provider that can make one, nothing is recorded: it never falls
+ * back to a shared instance.
  */
-import { BaseEntity, CompositeKey, LogError, Metadata, ServerOperationScopeManager } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, LogError, Metadata, ServerOperationScopeManager, type IMetadataProvider } from '@memberjunction/core';
 import {
     BaseCanonFingerprintRecorder,
     CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
@@ -19,6 +28,24 @@ import { MJComponentEntityServer } from '../MJComponentEntityServer.server';
 import { MJDashboardEntityServer } from '../MJDashboardEntityServer.server';
 import { MJQueryEntityServer } from '../MJQueryEntityServer.server';
 import { MJUserViewEntityServer } from '../MJUserViewEntityServer.server';
+
+/** A provider that can make an independent instance (shared pool and metadata, its own transaction stack). */
+interface IndependentInstanceSource {
+    CreateIndependentInstance(): Promise<IMetadataProvider>;
+}
+
+/** An independent instance, released when the recording settles. */
+interface ReleasableInstance {
+    ReleaseIndependentInstance(): Promise<void>;
+}
+
+function canCreateIndependentInstance(provider: IMetadataProvider | null | undefined): provider is IMetadataProvider & IndependentInstanceSource {
+    return !!provider && 'CreateIndependentInstance' in provider && typeof provider.CreateIndependentInstance === 'function';
+}
+
+function isReleasableInstance(provider: IMetadataProvider): provider is IMetadataProvider & ReleasableInstance {
+    return 'ReleaseIndependentInstance' in provider && typeof provider.ReleaseIndependentInstance === 'function';
+}
 
 /** The four fingerprinted kinds D55 covers. */
 const FINGERPRINTED_ENTITIES: ReadonlySet<string> = new Set(['mj: queries', 'mj: components', 'mj: user views', 'mj: dashboards']);
@@ -53,13 +80,23 @@ export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder
             return false;
         }
         const systemUser = UserCache.Instance.GetSystemUser();
-        const provider = Metadata.Provider ?? request.Provider; // global-provider-ok: D55 fingerprint recording writes on the server's own provider rather than the evaluation's request provider so it never joins or rolls back with a reader's transaction
-        if (!systemUser || !provider) {
-            LogError(`Canon: cannot record the fingerprint of ${request.EntityName} ${request.RecordID}: no system user or provider.`);
+        // The evaluation's provider first (same database as the item), then the server's; only ever an
+        // independent instance of it, never the instance itself (Finding 76).
+        const source = [request.Provider, Metadata.Provider].find(canCreateIndependentInstance); // global-provider-ok: only its CreateIndependentInstance() is used, which borrows the pool and metadata, never its transaction state
+        if (!systemUser || !source) {
+            LogError(`Canon: cannot record the fingerprint of ${request.EntityName} ${request.RecordID}: ${!systemUser ? 'no system user' : 'no provider can make an independent instance, and recording never writes on a shared one'}.`);
             return false;
         }
         await CanonFingerprintRecorderServer.acquireWriteSlot();
+        let provider: IMetadataProvider | null = null;
         try {
+            try {
+                provider = await source.CreateIndependentInstance();
+            } catch (e) {
+                LogError(`Canon: cannot record the fingerprint of ${request.EntityName} ${request.RecordID}: no independent provider instance (${e instanceof Error ? e.message : String(e)}).`);
+                return false;
+            }
+            const isolated = provider;
             return await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
@@ -68,7 +105,7 @@ export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder
                     userId: systemUser.ID,
                 },
                 async () => {
-                    const record = await provider.GetEntityObject<BaseEntity>(request.EntityName, CompositeKey.FromID(request.RecordID), systemUser); // first-pk-ok: the four fingerprinted kinds (queries, components, user views, dashboards) have the single key ID
+                    const record = await isolated.GetEntityObject<BaseEntity>(request.EntityName, CompositeKey.FromID(request.RecordID), systemUser); // first-pk-ok: the four fingerprinted kinds (queries, components, user views, dashboards) have the single key ID
                     if (!record?.IsSaved) {
                         return false;
                     }
@@ -88,6 +125,9 @@ export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder
                 },
             );
         } finally {
+            if (provider && isReleasableInstance(provider)) {
+                await provider.ReleaseIndependentInstance().catch((e: Error) => LogError(`Canon: releasing the recording's provider instance failed: ${e.message}`));
+            }
             CanonFingerprintRecorderServer.releaseWriteSlot();
         }
     }

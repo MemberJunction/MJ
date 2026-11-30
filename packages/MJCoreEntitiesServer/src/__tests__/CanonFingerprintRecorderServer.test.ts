@@ -1,7 +1,9 @@
 /**
- * D55/1.1 non-blocking tests for `CanonFingerprintRecorderServer`:
- * - Executes writes on the server's own provider (`Metadata.Provider`) rather than the caller's
- *   request provider so fingerprint recording never joins or rolls back with a reader's transaction.
+ * D55 tests for `CanonFingerprintRecorderServer`:
+ * - Finding 76: each recording runs on its own independent instance of the evaluation's provider
+ *   (or the server's), never on the instance it was called from, so its transactional write never
+ *   joins or rolls back with another unit of work; the instance is released afterwards; with no
+ *   provider that can make one, nothing is written.
  * - Bounds concurrent fingerprint writes so cold-start graph evaluations do not exhaust the pool.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -46,16 +48,42 @@ vi.mock('../custom/MJDashboardEntityServer.server', () => ({ MJDashboardEntitySe
 import { CanonFingerprintRecorderServer } from '../custom/canon/CanonFingerprintRecorderServer';
 import { MJQueryEntityServer } from '../custom/MJQueryEntityServer.server';
 
-function makeProvider(sink: Array<{ EntityName: string; RecordID: string }>): ProviderBase {
-    const provider: Pick<ProviderBase, 'GetEntityObject'> = {
-        GetEntityObject: async <T>(entityName: string, key: { GetValueByIndex(i: number): string }) => {
+/** A provider that loads records into `sink` and counts transactions begun on it. */
+interface FakeProvider {
+    GetEntityObject: ProviderBase['GetEntityObject'];
+    BeginTransaction: ReturnType<typeof vi.fn>;
+    Instances: FakeProvider[];
+    Released: boolean;
+    CreateIndependentInstance?: () => Promise<FakeProvider>;
+    ReleaseIndependentInstance: () => Promise<void>;
+}
+
+function makeProvider(sink: Array<{ EntityName: string; RecordID: string }>, opts: { independent?: boolean } = {}): FakeProvider {
+    const provider: FakeProvider = {
+        GetEntityObject: (async <T>(entityName: string, key: { GetValueByIndex(i: number): string }) => {
             const recordId = typeof key.GetValueByIndex === 'function' ? key.GetValueByIndex(0) : '';
             sink.push({ EntityName: entityName, RecordID: recordId });
-            const instance = Reflect.construct(MJQueryEntityServer, []) as T;
-            return instance;
+            return Reflect.construct(MJQueryEntityServer, []) as T;
+        }) as ProviderBase['GetEntityObject'],
+        BeginTransaction: vi.fn(),
+        Instances: [],
+        Released: false,
+        ReleaseIndependentInstance: async () => {
+            provider.Released = true;
         },
     };
-    return provider as ProviderBase;
+    if (opts.independent !== false) {
+        provider.CreateIndependentInstance = async () => {
+            const child = makeProvider(sink, { independent: false });
+            provider.Instances.push(child);
+            return child;
+        };
+    }
+    return provider;
+}
+
+function asMetadataProvider(provider: FakeProvider): ProviderBase {
+    return provider as Partial<ProviderBase> as ProviderBase;
 }
 
 describe('CanonFingerprintRecorderServer (D55/1.1)', () => {
@@ -75,24 +103,59 @@ describe('CanonFingerprintRecorderServer (D55/1.1)', () => {
         vi.restoreAllMocks();
     });
 
-    it('uses the server Metadata.Provider instead of the evaluation request provider', async () => {
-        Metadata.Provider = makeProvider(serverRecords);
+    it('records on its own independent instance of the evaluation\'s provider, never on that provider, and releases it (Finding 76)', async () => {
+        const serverProvider = makeProvider(serverRecords);
+        Metadata.Provider = asMetadataProvider(serverProvider);
         const requestProvider = makeProvider(requestRecords);
         const recorder = new CanonFingerprintRecorderServer();
 
         const written = await recorder.RecordMissingFingerprint({
             EntityName: 'MJ: Queries',
             RecordID: '11111111-1111-4111-8111-111111111111',
-            Provider: requestProvider,
+            Provider: asMetadataProvider(requestProvider),
         });
 
         expect(written).toBe(true);
-        expect(serverRecords).toHaveLength(1);
+        // Loaded through a fresh instance of the evaluation's provider (same database), not through either shared one.
+        expect(requestProvider.Instances).toHaveLength(1);
+        expect(requestRecords).toHaveLength(1);
+        expect(requestProvider.BeginTransaction).not.toHaveBeenCalled();
+        expect(serverProvider.Instances).toHaveLength(0);
+        expect(serverProvider.BeginTransaction).not.toHaveBeenCalled();
+        expect(requestProvider.Instances[0].Released).toBe(true);
+        expect(requestProvider.Released).toBe(false);
+    });
+
+    it('uses an independent instance of the server provider when the evaluation\'s provider cannot make one', async () => {
+        const serverProvider = makeProvider(serverRecords);
+        Metadata.Provider = asMetadataProvider(serverProvider);
+        const requestProvider = makeProvider(requestRecords, { independent: false });
+        const recorder = new CanonFingerprintRecorderServer();
+
+        expect(await recorder.RecordMissingFingerprint({
+            EntityName: 'MJ: Queries',
+            RecordID: '11111111-1111-4111-8111-111111111112',
+            Provider: asMetadataProvider(requestProvider),
+        })).toBe(true);
+        expect(serverProvider.Instances).toHaveLength(1);
+        expect(serverProvider.Instances[0].Released).toBe(true);
+        expect(requestRecords).toHaveLength(0);
+    });
+
+    it('records nothing when no provider can make an independent instance (never falls back to a shared one)', async () => {
+        Metadata.Provider = asMetadataProvider(makeProvider(serverRecords, { independent: false }));
+        const recorder = new CanonFingerprintRecorderServer();
+        expect(await recorder.RecordMissingFingerprint({
+            EntityName: 'MJ: Queries',
+            RecordID: '11111111-1111-4111-8111-111111111113',
+            Provider: asMetadataProvider(makeProvider(requestRecords, { independent: false })),
+        })).toBe(false);
+        expect(serverRecords).toHaveLength(0);
         expect(requestRecords).toHaveLength(0);
     });
 
     it('bounds concurrent fingerprint writes to a small batch size', async () => {
-        Metadata.Provider = makeProvider(serverRecords);
+        Metadata.Provider = asMetadataProvider(makeProvider(serverRecords));
         const recorder = new CanonFingerprintRecorderServer();
 
         const requests = Array.from({ length: 10 }, (_, idx) =>
