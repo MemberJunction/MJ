@@ -259,6 +259,18 @@ export class CustomChartPartComponent extends BaseDashboardPart {
 }
 ```
 
+### Card Grid Layout Mode & Unified Widget Rendering
+
+In addition to Golden Layout (`layoutMode: 'golden-layout'`, the default), `DashboardConfig` supports an opt-in `layoutMode: 'card-grid'` with a layered `cardGrid` configuration:
+
+- **Layered Resolution (`ResolveLayeredCardGridLayout`)**: Deterministically selects **one** winning base layout (the highest-priority matching `roleLayouts` entry, else `globalLayout` / `placements`) without merging across roles, merges unlocked user-added placements from `CardGridUserOverrides.addedPlacements`, applies flat per-user overrides keyed by `placementId` while keeping `locked: true` placements immutable, filters `hidden === true`, and sorts deterministically by `order` then `placementId`.
+- **Immutable User-Added Widget Helpers (`AddCardGridUserWidget`, `RemoveCardGridUserWidget`, `ApplyCardGridPlacementOverride`)**: Pure, non-mutating helpers for appending discovered widgets (compiled Angular or runtime `ComponentSpec`) into `CardGridUserOverrides.addedPlacements`, resizing/reordering/hiding unlocked base and user-added placements, and cleanly removing user-added placements and their overrides.
+- **Unified Pluggable Widget Discovery (`DiscoverPluggableWidgets`)**: Combines `ClassFactory` `BaseDashboardPart` compiled widgets matching the target `WidgetSurface` with `Published` + `Approved` `Type = 'Widget'` `MJ: Components` records loaded via batched `RunView` (`ResultType: 'simple'`) and converted via `BuildWidgetDiscoveryFromSpec` (preserving `Language: 'jsx' | 'tsx'`), returning a deterministically sorted, deduplicated catalog.
+- **Reset & Governed User State (`ResetCardGridToDefault`, `UserInfoEngine`)**: Restores the base layout (clearing both `placements` and `addedPlacements`) and deletes stale per-placement overrides and `InteractiveComponents_UserState_Root/dashboard-widget-placement/...` settings via `UserInfoEngine` (never `localStorage`).
+- **Gate G11 Validation (`ValidateCardGridLayout`)**: Verifies widget existence, grid bounds, unique `placementId`s, valid `WidgetSurface` values, `inputMappings`, and static `props` types using `ComponentTypeToValueType` (which parses TypeScript literal unions, nullable/optional unions, `Date`, `boolean`, and `UUID`/`Guid`).
+- **Cached Specs & P10 Transitive Approval (`ComponentSpecCacheService`, `EvaluateTransitiveApproval`)**: Caches `MJ: Components` specs per provider in memory (with `ResultType: 'simple'`, batched lookups, in-flight deduplication, save-event invalidation, and explicit `Invalidate(name, namespace?)`) and enforces `ApprovalStatus === 'Approved'` across root and transitive child dependencies with author-only preview fallback.
+- **Unified P13 Widget Renderer (`ComponentPartComponent`, `WidgetDiscoveryMetadata`)**: Mounts either runtime TSX/JSX `ComponentSpec` widgets or compiled Angular widget classes registered with `MJGlobal.Instance.ClassFactory` (`compiledWidgetClassName`) without additional `DashboardPartType` rows, supplying strongly-typed `WidgetHostProps` from `@memberjunction/interactive-component-types`.
+
 ### Built-in Part Types
 
 | Part Type | Config Panel | Runtime Part | Description |
@@ -310,13 +322,13 @@ The viewer's Golden Layout wrapper. In edit mode, `OnStackAction` emits a `Stack
 
 ### DashboardBrowserComponent
 
-Grid/list browser for navigating available dashboards with category tree sidebar. Each dashboard in the grid is an `mj-dashboard-card`; see [Dashboard Browser](#dashboard-browser) for the inputs that fill the cards.
+Grid/list browser for navigating available dashboards with category tree sidebar. Each dashboard in the grid is an `mj-dashboard-card` backed by `<mj-card>` and `<mj-badge>` from `@memberjunction/ui-primitives-core/angular`; category folder cards, library count badges, selection count badges, and shared indicators likewise compose `<mj-card>` and `<mj-badge>` with semantic `--mj-*` CSS design tokens. See [Dashboard Browser](#dashboard-browser) for the inputs that fill the cards.
 
 Delete asks the user to confirm through `MJConfirmService` (from `@memberjunction/ng-ui-components`), then emits `DashboardDelete`. The host deletes the dashboards and does not ask again.
 
 ### DashboardCardComponent
 
-One dashboard as a card (`<mj-dashboard-card>`); see [Dashboard Card](#dashboard-card).
+One dashboard as a card (`<mj-dashboard-card>`) composing `<mj-card>` and `<mj-badge>` (`Shared`, category path); see [Dashboard Card](#dashboard-card).
 
 ### DashboardBreadcrumbComponent
 
@@ -345,6 +357,7 @@ Breadcrumb navigation showing the current dashboard path.
 | `@memberjunction/ng-shared-generic` | Shared generic components |
 | `@memberjunction/ng-trees` | Tree view components |
 | `@memberjunction/ng-ui-components` | Dialogs, buttons, empty state, and `MJConfirmService` |
+| `@memberjunction/ui-primitives-core` | Standalone `<mj-card>` and `<mj-badge>` UI primitives |
 
 ### Peer Dependencies
 

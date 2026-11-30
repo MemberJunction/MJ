@@ -60,9 +60,9 @@
           <i [class]="getEntityIcon(selectedEntity)" class="entity-icon"></i>
           <h2 class="entity-title">{{ selectedEntity.DisplayNameOrName }}</h2>
           @if (debouncedFilterText && filteredRecordCount !== totalRecordCount) {
-            <span class="record-count">{{ filteredRecordCount | number }} of {{ totalRecordCount | number }} records</span>
+            <mj-badge class="record-count" Tone="info" Variant="subtle" Size="sm" Pill>{{ filteredRecordCount | number }} of {{ totalRecordCount | number }} records</mj-badge>
           } @else {
-            <span class="record-count">{{ totalRecordCount | number }} records</span>
+            <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ totalRecordCount | number }} records</mj-badge>
           }
 
           <!-- View selector + view header now live inside mj-view-workspace (below). -->
@@ -72,7 +72,7 @@
             <i [class]="displayIcon" class="entity-icon"></i>
           }
           <h2 class="entity-title">{{ displayTitle }}</h2>
-          <span class="record-count">{{ entities.length }} record types available</span>
+          <mj-badge class="record-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ entities.length }} record types available</mj-badge>
         }
       </div>
 
@@ -113,7 +113,7 @@
             title="Recents & Favorites">
             <i class="fa-solid fa-clock-rotate-left"></i>
             @if (recentRecords.length + favoriteRecords.length > 0) {
-              <span class="qa-badge">{{ recentRecords.length + favoriteRecords.length }}</span>
+              <mj-badge class="qa-badge" Tone="info" Variant="subtle" Size="xs" Pill>{{ recentRecords.length + favoriteRecords.length }}</mj-badge>
             }
           </button>
         }
@@ -144,7 +144,7 @@
           } @else {
             <div class="home-main-area" [class.panel-open]="state.quickAccessPanelOpen">
               <!-- Search Hero -->
-              <div class="search-hero">
+              <mj-surface class="search-hero" Level="bare" [Frameless]="true" Padding="none">
                 <div class="search-hero-container">
                   <i class="fa-solid fa-magnifying-glass search-hero-icon"></i>
                   <input
@@ -165,12 +165,12 @@
 
                 <!-- Meta row: entity count + All/Favorites pills -->
                 <div class="search-meta-row">
-                  <span class="search-entity-count">
+                  <mj-badge class="search-entity-count" Tone="neutral" Variant="subtle" Size="sm" Pill>
                     {{ filteredEntityCount }} record types
                     @if (applicationCount > 0) {
                       across {{ applicationCount }} apps
                     }
-                  </span>
+                  </mj-badge>
                   <div class="pill-toggle">
                     <button
                       class="pill-btn"
@@ -186,7 +186,7 @@
                     </button>
                   </div>
                 </div>
-              </div>
+              </mj-surface>
 
               <!-- Entity Groups Area -->
               <div class="entity-groups-area">
@@ -194,8 +194,12 @@
                   <!-- Single-app mode: flat entity grid (no grouping) -->
                   <div class="entity-item-grid">
                     @for (entity of flatFilteredEntities; track entity.ID) {
-                      <div
+                      <mj-card
                         class="entity-item"
+                        Level="base"
+                        Elevation="none"
+                        Padding="sm"
+                        Gap="xs"
                         (click)="onEntitySelected(entity)"
                         [title]="entity.Description || entity.DisplayNameOrName">
                         <div class="entity-item-icon">
@@ -214,13 +218,13 @@
                           [title]="isEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'">
                           <i [class]="isEntityFavorited(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
                         </button>
-                      </div>
+                      </mj-card>
                     }
                   </div>
                 } @else {
                   <!-- Multi-app mode: grouped by application -->
                   @for (group of filteredAppEntityGroups; track group.applicationId) {
-                    <div class="app-group">
+                    <mj-card class="app-group" Level="elevated" Elevation="sm" Padding="none" Gap="none">
                       <div class="app-group-header" (click)="toggleAppGroup(group.applicationId)">
                         <div
                           class="app-group-icon"
@@ -229,7 +233,7 @@
                           <i [class]="group.applicationIcon || 'fa-solid fa-folder'"></i>
                         </div>
                         <span class="app-group-name">{{ group.applicationName }}</span>
-                        <span class="app-group-count">{{ group.entities.length }}</span>
+                        <mj-badge class="app-group-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{ group.entities.length }}</mj-badge>
                         <i class="fa-solid fa-chevron-right app-group-chevron"
                            [class.expanded]="group.isExpanded"></i>
                       </div>
@@ -237,8 +241,12 @@
                         <div class="app-group-entities">
                           <div class="entity-item-grid">
                             @for (entity of group.entities; track entity.ID) {
-                              <div
+                              <mj-card
                                 class="entity-item"
+                                Level="base"
+                                Elevation="none"
+                                Padding="sm"
+                                Gap="xs"
                                 (click)="onEntitySelected(entity)"
                                 [title]="entity.Description || entity.DisplayNameOrName">
                                 <div class="entity-item-icon">
@@ -257,12 +265,12 @@
                                   [title]="isEntityFavorited(entity) ? 'Remove from favorites' : 'Add to favorites'">
                                   <i [class]="isEntityFavorited(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
                                 </button>
-                              </div>
+                              </mj-card>
                             }
                           </div>
                         </div>
                       }
-                    </div>
+                    </mj-card>
                   }
                 }
 
@@ -297,16 +305,16 @@
                     <span class="mj-accordion-badge mj-accordion-badge--right">{{ quickAccessRecentRecords.length }}</span>
                   </ng-template>
                   @for (record of quickAccessRecentRecords; track record.entityId + '|' + record.recordId) {
-                    <div class="qa-item" (click)="onRecentRecordClick(record)">
-                      <div class="qa-item-icon">
+                    <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="onRecentRecordClick(record)">
+                      <span mjRowLeading class="qa-item-icon">
                         <i [class]="getEntityIconById(record.entityId)"></i>
-                      </div>
-                      <div class="qa-item-info">
+                      </span>
+                      <span mjRowContent class="qa-item-info">
                         <div class="qa-item-name">{{ record.recordName || record.recordId }}</div>
                         <div class="qa-item-meta">{{ getEntityDisplayName(record.entityName) }}</div>
-                      </div>
-                      <span class="qa-item-time">{{ record.relativeTime }}</span>
-                    </div>
+                      </span>
+                      <span mjRowTrailing class="qa-item-time">{{ record.relativeTime }}</span>
+                    </mj-row>
                   }
                   @if (quickAccessRecentRecords.length === 0) {
                     <div class="qa-empty">No recent records</div>
@@ -321,14 +329,14 @@
                     <span class="mj-accordion-badge mj-accordion-badge--right">{{ quickAccessRecentEntities.length }}</span>
                   </ng-template>
                   @for (entity of quickAccessRecentEntities; track entity.ID) {
-                    <div class="qa-item" (click)="onEntitySelected(entity)">
-                      <div class="qa-item-icon">
+                    <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="onEntitySelected(entity)">
+                      <span mjRowLeading class="qa-item-icon">
                         <i [class]="getEntityIcon(entity)"></i>
-                      </div>
-                      <div class="qa-item-info">
+                      </span>
+                      <span mjRowContent class="qa-item-info">
                         <div class="qa-item-name">{{ entity.DisplayNameOrName }}</div>
-                      </div>
-                    </div>
+                      </span>
+                    </mj-row>
                   }
                   @if (quickAccessRecentEntities.length === 0) {
                     <div class="qa-empty">No recent record types</div>
@@ -343,15 +351,15 @@
                     <span class="mj-accordion-badge mj-accordion-badge--right">{{ quickAccessFavoriteRecords.length }}</span>
                   </ng-template>
                   @for (record of quickAccessFavoriteRecords; track record.userFavoriteId) {
-                    <div class="qa-item" (click)="onFavoriteRecordClick(record)">
-                      <div class="qa-item-icon">
+                    <mj-row class="qa-item" Density="sm" [Interactive]="true" (AfterSelect)="onFavoriteRecordClick(record)">
+                      <span mjRowLeading class="qa-item-icon">
                         <i [class]="getEntityIconById(record.entityId)"></i>
-                      </div>
-                      <div class="qa-item-info">
+                      </span>
+                      <span mjRowContent class="qa-item-info">
                         <div class="qa-item-name">{{ record.recordName || record.recordId }}</div>
                         <div class="qa-item-meta">{{ getEntityDisplayName(record.entityName) }}</div>
-                      </div>
-                    </div>
+                      </span>
+                    </mj-row>
                   }
                   @if (quickAccessFavoriteRecords.length === 0) {
                     <div class="qa-empty">No favorite records</div>

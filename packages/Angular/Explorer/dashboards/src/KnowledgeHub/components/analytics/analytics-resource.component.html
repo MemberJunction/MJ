@@ -69,29 +69,31 @@
                     </div>
 
                     <!-- KPI Cards -->
-                    <div class="kpi-row">
-                        @for (kpi of KPIs; track kpi.Label) {
-                            <div class="kpi-card" (click)="OpenDrillDown(kpi.DrillDownKey)">
-                                <div>
-                                    <div class="kpi-label">{{ kpi.Label }}</div>
-                                    <div class="kpi-value">{{ kpi.Value }}</div>
-                                    <div class="kpi-delta" [class.up]="kpi.DeltaDirection === 'up'" [class.down]="kpi.DeltaDirection === 'down'">
-                                        @if (kpi.DeltaDirection === 'up') {
-                                            <i class="fa-solid fa-arrow-up" style="font-size:9px"></i>
-                                        } @else if (kpi.DeltaDirection === 'down') {
-                                            <i class="fa-solid fa-arrow-down" style="font-size:9px"></i>
-                                        }
-                                        {{ kpi.Delta }}
+                    <mj-surface class="kpi-strip" Level="bare" [Frameless]="true" Padding="none">
+                        <div class="kpi-row">
+                            @for (kpi of KPIs; track kpi.Label) {
+                                <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs" [Interactive]="true" [AriaLabel]="kpi.Label" (AfterActivate)="OpenDrillDown(kpi.DrillDownKey)">
+                                    <div>
+                                        <div class="kpi-label">{{ kpi.Label }}</div>
+                                        <div class="kpi-value">{{ kpi.Value }}</div>
+                                        <mj-badge class="kpi-delta" [Tone]="kpi.DeltaDirection === 'up' ? 'success' : (kpi.DeltaDirection === 'down' ? 'error' : 'neutral')" Variant="subtle" Size="xs" Pill [class.up]="kpi.DeltaDirection === 'up'" [class.down]="kpi.DeltaDirection === 'down'">
+                                            @if (kpi.DeltaDirection === 'up') {
+                                                <i class="fa-solid fa-arrow-up" style="font-size:9px"></i>
+                                            } @else if (kpi.DeltaDirection === 'down') {
+                                                <i class="fa-solid fa-arrow-down" style="font-size:9px"></i>
+                                            }
+                                            {{ kpi.Delta }}
+                                        </mj-badge>
                                     </div>
-                                </div>
-                                <div class="kpi-sparkline">
-                                    <svg width="64" height="28" viewBox="0 0 64 28">
-                                        <polyline [attr.points]="kpi.SparklinePoints" fill="none" [attr.stroke]="kpi.SparklineColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                                    </svg>
-                                </div>
-                            </div>
-                        }
-                    </div>
+                                    <div class="kpi-sparkline">
+                                        <svg width="64" height="28" viewBox="0 0 64 28">
+                                            <polyline [attr.points]="kpi.SparklinePoints" fill="none" [attr.stroke]="kpi.SparklineColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                                        </svg>
+                                    </div>
+                                </mj-card>
+                            }
+                        </div>
+                    </mj-surface>
 
                     <!-- KPI Drill-Down -->
                     @if (DrillDownTarget && DrillDownTarget.startsWith('kpi-')) {

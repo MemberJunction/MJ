@@ -34,13 +34,17 @@ describe('buildOpenAppRefreshMetadataSQL', () => {
         expect(sql).not.toMatch(/spRecompileAllViews[^\n]*__mj_BizAppsOrders/);
     });
 
-    it('PostgreSQL restars layered outers then heals AllowsNull and field catalog', () => {
+    it('PostgreSQL disables nested-loop catalog scans, restars layered outers, heals AllowsNull and field catalog, and resets enable_nestloop', () => {
         const sql = BuildOpenAppRefreshMetadataSQL('postgresql', '__mj', '__mj_BizAppsCommon', ['__mj']);
+        expect(sql.startsWith('SET enable_nestloop = off;\n')).toBe(true);
+        expect(sql.endsWith('\nRESET enable_nestloop;')).toBe(true);
         expect(sql).toContain('spRebindLayeredOuterViewsInSchema');
+        expect(sql.indexOf('SET enable_nestloop = off;')).toBeLessThan(sql.indexOf('spRebindLayeredOuterViewsInSchema'));
         expect(sql.indexOf('spRebindLayeredOuterViewsInSchema')).toBeLessThan(sql.indexOf('"AllowsNull"'));
         expect(sql).toContain('"AllowsNull"');
         expect(sql).toContain('spDeleteUnneededEntityFields');
         expect(sql).toContain('spUpdateExistingEntityFieldsFromSchema');
+        expect(sql.indexOf('spUpdateExistingEntityFieldsFromSchema')).toBeLessThan(sql.indexOf('RESET enable_nestloop;'));
         expect(sql).not.toContain('spRecompileAllViews');
         expect(sql).toContain(`e."SchemaName" = '__mj_bizappscommon'`);
     });

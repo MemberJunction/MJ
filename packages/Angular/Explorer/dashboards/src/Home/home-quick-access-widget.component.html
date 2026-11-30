@@ -1,0 +1,72 @@
+<div class="qa-widget">
+  <section class="qa-section">
+    <h2 class="qa-section-title">My applications</h2>
+
+    @if (Apps.length > 0) {
+      <div class="qa-apps-grid">
+        @for (app of Apps; track app.ID) {
+          <mj-card
+            class="qa-app-card"
+            Level="base"
+            Elevation="sm"
+            Padding="none"
+            Gap="none"
+            [Interactive]="true"
+            [AriaLabel]="'Open ' + app.Name"
+            [style.--qa-app-color]="app.AccentColor"
+            (AfterActivate)="OnAppClick(app)">
+            <div class="qa-app-icon" aria-hidden="true">
+              <i [class]="app.Icon"></i>
+            </div>
+            <div class="qa-app-body">
+              <h3 class="qa-app-name">{{ app.Name }}</h3>
+              @if (app.Description) {
+                <p class="qa-app-desc">{{ app.Description }}</p>
+              }
+            </div>
+          </mj-card>
+        }
+      </div>
+    } @else {
+      <mj-card class="qa-empty" Level="base" Padding="md" Gap="none">
+        <mj-row Density="sm">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+          </span>
+          <span mjRowContent>No accessible applications available.</span>
+        </mj-row>
+      </mj-card>
+    }
+  </section>
+
+  @if (EffectiveShowRecents && Recents.length > 0) {
+    <section class="qa-section qa-recents-section">
+      <div class="qa-section-header">
+        <h2 class="qa-section-title">Recent</h2>
+        <button
+          type="button"
+          class="qa-toggle-btn"
+          (click)="ToggleShowRecents()">
+          Hide
+        </button>
+      </div>
+      <mj-card class="qa-recents-list" Level="base" Padding="xs" Gap="xs">
+        @for (item of Recents; track item.Id) {
+          <mj-row
+            class="qa-recent-item"
+            Density="sm"
+            [Interactive]="true"
+            (AfterSelect)="OnRecentClick(item)">
+            <span mjRowLeading class="qa-recent-icon" aria-hidden="true">
+              <i [class]="item.Icon"></i>
+            </span>
+            <span mjRowContent class="qa-recent-title">{{ item.Title }}</span>
+            <span mjRowTrailing class="qa-recent-trailing">
+              <mj-badge class="qa-recent-kind" Tone="neutral" Variant="outline" Size="xs" Pill>{{ item.ResourceType }}</mj-badge>
+            </span>
+          </mj-row>
+        }
+      </mj-card>
+    </section>
+  }
+</div>
