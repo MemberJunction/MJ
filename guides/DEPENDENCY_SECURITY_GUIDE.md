@@ -1,0 +1,225 @@
+# Dependency Security Guide
+
+How MemberJunction and the BizApps / Open App repositories keep third-party dependencies patched
+week to week, with as little human review as is safe. Platform moves (Node, Angular, SQL Server,
+PostgreSQL) still ride an MJ major. This guide covers everything that happens between majors.
+
+The short version: **automation finds and fixes, a person reviews evidence.** Renovate proposes
+and, for the lowest-risk tier, merges updates. A weekly report turns the audit into one row per
+package. A gate stops any automated merge that touches something a person must see. MJ's autodev
+engine drafts fixes for the worst open package.
+
+## Why a pipeline and not a habit
+
+Measured on 2026-11-29 with `pnpm audit --prod` (`npm audit --omit=dev` for AIDP Next):
+
+| Repository | Critical | High | Note |
+|---|---|---|---|
+| aidp-next | 2 | 366 | the production host |
+| MJ | 9 | 193 | 7 critical **packages**: basic-ftp, convict, protobufjs, proxy-addr, shell-quote, simple-git, tar |
+| bizapps-caliber | 5 | 88 | all dependency types |
+| bizapps-common | 5 | 68 | all dependency types |
+
+MJ's 451 advisories come from about 54 distinct packages at high or critical, and many of those
+clear with one parent bump. Counted by advisory the backlog looks hopeless; counted by package
+it is about an hour a week. Nobody had been counting by package, and nothing reported it.
+
+## Where a fix actually lands
+
+Open Apps declare MJ as a peer, and MJ's third-party dependencies are mostly caret ranges (830
+caret, 109 exact, at the time of writing). So the version that runs in production is chosen by
+the **host's** lockfile, not by MJ's or an Open App's. A fix lands in one of four places:
+
+| Place | What it means | Release needed |
+|---|---|---|
+| A host lockfile (AIDP Next, CDP, Skip, Sidecar) | A refresh inside the ranges already declared. Most transitive fixes are this. | No |
+| MJ's declared ranges | An exact pin, or a floor too low to exclude the vulnerable version. Lands on `next`, then a `backport lts/X.Y` label for each open line. | An LTS patch |
+| A bundled artifact (the Forms and Caliber widgets, Explorer builds, Docker images) | The fix is baked in at build time. | A rebuild |
+| A BizApps repository's own lockfile | Mostly CI and development hygiene. | No |
+
+Prioritize in that order. A fix in an Open App's lockfile alone protects that repository's CI and
+nothing a customer runs.
+
+## The pieces
+
+| Piece | Where | Does |
+|---|---|---|
+| Shared Renovate policy | [`renovate/default.json`](../renovate/default.json) | One policy for every repository. Each repository extends it with one line. |
+| MJ's Renovate config | [`renovate.json`](../renovate.json) | Extends the policy. Actions stay with Dependabot here. |
+| Release-age wait | [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) `minimumReleaseAge` | No version resolves until it has been public for three days. |
+| Weekly report | [`.github/workflows/dependency-security.yml`](../.github/workflows/dependency-security.yml) | Audit → one row per package → one issue, updated each Monday. Reusable. |
+| Dependency PR gate | [`.github/workflows/dependency-pr-gate.yml`](../.github/workflows/dependency-pr-gate.yml) | Decides whether a Renovate PR may merge itself. Reusable. |
+| The tool behind both | [`.github/scripts/dependency-security.mjs`](../.github/scripts/dependency-security.mjs) | No dependencies. Its header documents every rule and exit code. |
+| Accepted risks | [`.github/dependency-exceptions.json`](../.github/dependency-exceptions.json) | Each with an owner, a reason, and an expiry. |
+| The agent | [`autodev`](../autodev/README.md), source `dependency-advisory` | Drafts the smallest fix for the worst open package, with proof. |
+
+## The tiers
+
+| Tier | What | Who decides |
+|---|---|---|
+| **0** | Lockfile refreshes inside declared ranges, dev-dependency minor and patch updates, GitHub Actions digests and minor versions | Merges itself once every check is green, including the Dependency PR gate |
+| **1** | Runtime-dependency minor and patch updates (one grouped PR a week), container base images, every security fix | One click, after reading the gate summary |
+| **2** | Major versions; identity, crypto, SQL drivers, the sandbox, the HTTP and GraphQL servers; Node, TypeScript, the package manager | A real review. Majors never open a PR until someone ticks them on the Dependency Dashboard |
+| Governed | `@memberjunction/*`, `@mj-biz-apps/*`, `@bluecypress/*`, `@askskip/*`, Angular, `rxjs`, `zone.js` | Renovate never touches them. They move through each repository's pinning model: bump-pins, the mj-upgrade skill, the Angular platform pin. The weekly report still lists their advisories, marked *governed*. |
+
+Renovate also never edits peer ranges (they are compatibility claims) or `overrides` /
+`resolutions` (they record decisions such as the single-copy rule).
+
+### What makes Tier 0 safe to merge without a person
+
+1. **A three-day release-age wait, in two places.** Compromised releases, such as the 2025 npm
+   account takeovers, are usually found and pulled within days. Renovate waits three days before
+   proposing a version (`minimumReleaseAge`). But Renovate only ages the dependency it updates:
+   the versions a refresh resolves underneath it are held back only by the package manager. So
+   pnpm's `minimumReleaseAge: 4320` is set too, and the gate fails a lockfile change in any
+   repository that does not set it.
+2. **The gate fails, and Renovate waits for a person, when:**
+   - a governed package moved. In an Open App, a refresh can float `@memberjunction/*` inside its
+     caret range, which is an MJ upgrade nobody asked for;
+   - a package name appears that the lockfile never had. This is how event-stream 3.3.6 shipped
+     its payload in 2018: it added `flatmap-stream` as a new dependency;
+   - the package manager sets no release-age wait.
+   A person who has looked adds the `deps:reviewed` label, the gate re-runs and passes.
+3. **Every check, not only the required ones.** `platformAutomerge: false` makes Renovate itself
+   check that the whole branch is green before it merges.
+4. **Install scripts stay off.** `onlyBuiltDependencies` already allowlists the few packages
+   allowed to run a build script.
+
+## Exceptions
+
+An advisory that cannot be fixed yet, or whose vulnerable code is not reachable, goes in
+`.github/dependency-exceptions.json`:
+
+```json
+{
+  "exceptions": [
+    {
+      "advisory": "GHSA-xxxx-xxxx-xxxx",
+      "package": "vitest",
+      "reason": "Dev-only test runner; the UI server it exposes never runs in CI or production.",
+      "owner": "github-login",
+      "expires": "2027-02-28"
+    }
+  ]
+}
+```
+
+- **An exception lasts at most 180 days.** After it expires the report fails until someone fixes
+  the package or writes a new reason. Accepting a risk is a decision to make again, not once.
+- **The owner is a person.** The autodev agent never writes an exception.
+- **An exception that matches nothing is reported for removal.**
+- pnpm's own `auditConfig.ignoreGhsas` is not used, because it records no owner, reason or expiry.
+
+## The weekly routine
+
+| When | What | Who |
+|---|---|---|
+| Monday before 06:00 Central | Renovate opens the week's grouped PRs. Tier 0 merges itself through the day as checks pass. | Renovate |
+| Monday 05:17 Central | The report updates the **Dependency security report** issue in each repository. | Workflow |
+| Monday | Work the report issue top down; approve the Tier 1 PRs; triage the Dependency Dashboard. Budget 30 to 60 minutes. | The person on **dependency duty**, rotating weekly |
+| Within 72 hours | A critical advisory in code that ships and can be reached. Renovate opens security fixes immediately, without the wait. | The person on duty |
+| Monthly | Tick the non-security majors worth taking on the Dependency Dashboard, so the next MJ major is not a cliff. | The person on duty |
+
+On a Tier 1 PR:
+- **A runtime `dependencies` change in a published package needs a `patch` changeset.** Add it
+  before merging. Lockfile and dev-dependency changes change nothing a consumer installs, so they
+  carry none.
+- **A security fix also needs a `backport lts/X.Y` label** for each open release line, so it
+  reaches what hosts install.
+
+## The autodev source
+
+`dependency-advisory` runs inside MJ's [autodev](../autodev/README.md) engine like any other
+source, and only drafts PRs. The full procedure is in
+[`/autodev-tick`](../.claude/commands/autodev-tick.md). Each tick:
+
+1. Takes the worst package in the report that is not governed and has no exception.
+2. Applies the smallest fix that works, in this order:
+   - a lockfile update inside the existing ranges;
+   - a raised floor on the direct dependency that pulls the package in;
+   - a scoped override, with a removal note.
+3. Proves the fix the same way as break-the-fix: the package is gone from the report with the
+   fix, back without it, and gone again.
+4. Runs the lockfile gate, and the build and tests of every package whose resolution changed.
+5. Logs `blocked` and leaves the decision to a person when the only fix is a major version or no
+   fix exists.
+
+## Adopting this in another repository
+
+One pull request per repository, cut from `next`:
+
+1. **`renovate.json`** at the root:
+   ```json
+   { "$schema": "https://docs.renovatebot.com/renovate-schema.json", "extends": ["local>MemberJunction/MJ//renovate/default"] }
+   ```
+   `ignorePaths` is replaced, not merged, so a repository that sets it restates the defaults (see MJ's `renovate.json`).
+2. **The release-age wait.**
+   - pnpm: add to `pnpm-workspace.yaml`:
+     ```yaml
+     minimumReleaseAge: 4320
+     minimumReleaseAgeExclude:
+       - '@memberjunction/*'
+       - '@mj-biz-apps/*'
+       - '@bluecypress/*'
+       - '@askskip/*'
+     ```
+     `bizapps-collaboration` and `bizapps-community` already carry exclude lists for exact MJ edge versions, but set no wait.
+   - npm: `min-release-age=3` in `.npmrc` works only on an npm version that supports it (npm 12 documents it). Until then, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host such as AIDP Next.
+3. **One caller workflow**, `.github/workflows/dependency-security.yml`:
+   ```yaml
+   name: Dependency security
+   on:
+     schedule:
+       - cron: '17 11 * * 1'
+     workflow_dispatch:
+     pull_request:
+       types: [opened, synchronize, reopened, labeled, unlabeled]
+       paths: ['pnpm-lock.yaml', 'package-lock.json', '**/pnpm-lock.yaml', '**/package-lock.json']
+   jobs:
+     report:
+       if: github.event_name != 'pull_request'
+       uses: MemberJunction/MJ/.github/workflows/dependency-security.yml@next
+       permissions:
+         contents: read
+         issues: write
+     gate:
+       if: github.event_name == 'pull_request'
+       uses: MemberJunction/MJ/.github/workflows/dependency-pr-gate.yml@next
+   ```
+   `@next` means a policy change in MJ reaches every repository at once. Pin a commit SHA instead
+   if a repository must not change under it.
+4. **Settings, done by an org or repository admin:**
+   - install the Renovate GitHub App on the repository;
+   - keep Dependabot **alerts** on, because Renovate reads them;
+   - turn Dependabot **security updates** off, so the two bots do not open duplicate PRs.
+5. **Decide whether Tier 0 may merge without a review** (next section). Until then, Tier 0 PRs
+   wait for one approval like everything else, which still saves the reading.
+
+Suggested order, from where code runs in production to where it does not:
+1. AIDP Next;
+2. MJ (this repository);
+3. the other host apps;
+4. the BizApps repositories.
+
+## Decisions this needs from people
+
+- **Merge rights for Renovate.** A ruleset that requires an approving review stops Tier 0 from
+  merging itself. On MJ `next`, `next-protect` requires one, and its only bypass actor is the
+  release App. That App is deliberately barred from merging PRs: an identity that both opens and
+  merges is a direct write. See `.github/scripts/check-app-token-no-merge.mjs`. Letting Renovate
+  merge is the same trade made on purpose, for Tier 0 only, behind the gate. Make it per
+  repository, or not at all.
+- **Who is on dependency duty**, and the rotation.
+- **`fail-on` for the weekly report.** It starts at `none`, so the existing backlog reports
+  rather than turning every run red. Raise it to `critical` once the critical rows are cleared,
+  so new criticals fail loudly.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| The report step exits 2 and the issue is not updated | The audit did not run: a registry outage, a missing lockfile, or a zero-dependency scan. By design, a scan that inspected nothing never reports clean. |
+| `ERR_PNPM_NO_MATURE_MATCHING_VERSION` on `pnpm add` or `pnpm update` | Nothing in range is three days old yet. For a same-day security fix, add that one package to `minimumReleaseAgeExclude` in the same PR. |
+| `pnpm add` installed an older version than the newest | The newest is younger than three days, and pnpm took the newest one old enough, with no warning. |
+| A Renovate PR is green but has not merged | It is Tier 1 or 2; or a ruleset requires a review; or Renovate has not run since the checks finished. |
+| A governed package shows in the report | It is fixed through its pinning model (an MJ, Open App or Angular upgrade), not by Renovate. |

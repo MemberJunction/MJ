@@ -35,6 +35,7 @@ Each tick picks **one** candidate from an enabled work source, forms a GitHub-gr
 | `pr-mining` — is a merged PR's defect class more pervasive? | break-the-fix | ✅ on | 1 |
 | `bug` — discovered defects | break-the-fix | ✅ on | 1 |
 | `assigned-issue` — `agent-ok`-labeled issues | acceptance-criteria | ✅ on | 1 |
+| `dependency-advisory` — the worst open package in the weekly dependency-security report | audit-delta | ✅ on | 1 |
 | `performance` | benchmark delta | ⏸ off | 2 |
 | `memory` | heap-growth | ⏸ off | 2 |
 
@@ -80,4 +81,5 @@ Runtime state lives in `log/` and `workspace/` (both gitignored). Optionally com
 - Draft PRs by default — humans hold the merge decision.
 - Caps prevent PR flooding; the tick does non-PR work or exits when capped.
 - `assigned-issue` only touches `agent-ok`-labeled issues; bails (with a clarifying comment) on ambiguous specs.
+- `dependency-advisory` never moves a governed package (`@memberjunction/*`, `@mj-biz-apps/*`, Angular) and never accepts a risk on anyone's behalf; it logs `blocked` and leaves the decision to a person ([Dependency Security Guide](../guides/DEPENDENCY_SECURITY_GUIDE.md)).
 - Investigations run in throwaway worktrees, never mutating this bundle's repo.

@@ -147,6 +147,15 @@ jobs:
             # Same again for the exact-pins guard: it runs in ci-exact-pins.yml, not here, but its
             # vitest suite lives in __tests__ — so an edit to the guard script alone must run it too.
             .github/scripts/check-exact-pins.mjs
+            # Same again for the dependency-security tool: it runs in dependency-security.yml and
+            # dependency-pr-gate.yml, not here. Its suite also checks that the Renovate preset, MJ's
+            # renovate.json, the exceptions file and pnpm-workspace.yaml's release-age wait agree with
+            # it, so an edit to any of those alone must run the suite too.
+            .github/scripts/dependency-security.mjs
+            .github/dependency-exceptions.json
+            renovate.json
+            renovate/**
+            pnpm-workspace.yaml
             # Same again for the hardcoded-colour gate: it runs in ci-ui-tokens.yml, not here, but
             # its vitest suite lives in __tests__ — so an edit to the gate script alone must run it too.
             .github/scripts/check-css-hex-tokens.sh
