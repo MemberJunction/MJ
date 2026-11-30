@@ -1816,11 +1816,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HomeApplication,
     HomeDashboardComponent,
     HomeNotificationsSummaryWidgetComponent,
-    HomePinnedShortcutsWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
