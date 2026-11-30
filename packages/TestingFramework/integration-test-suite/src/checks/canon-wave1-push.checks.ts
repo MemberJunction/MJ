@@ -26,8 +26,8 @@
  *    unchanged, the recording survives the caller's rollback, and the rollback still discards the
  *    caller's own write.
  *  - CWP4 (Finding 77), against a real database: when the caller's own open transaction holds the
- *    query's row, the run gate's awaited recording cannot finish; the gate stops waiting after
- *    `RECORDING_WAIT_MS` and refuses with its own reason instead of hanging, and the recording
+ *    query's row, the run gate's awaited recording cannot finish; the gate stops waiting after the
+ *    configured `limits.Tuning.QueryApprovalRecordingWaitMs` (Finding 79) and refuses with its own reason instead of hanging, and the recording
  *    completes once the caller's transaction ends.
  *
  * Every row is a throwaway fixture tagged `(mj-integration-test — safe to delete)` and deleted in
@@ -38,14 +38,13 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, LimitsConfigResolver, RunView, ServerOperationScopeManager } from '@memberjunction/core';
 import {
     CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
     CanonFingerprintRecording,
     CanonGraphEngine,
     GetQueryApprovalStateAsync,
     GraphEngine,
-    RECORDING_WAIT_MS,
     IsFingerprintRecordedAfterApproval,
     MarkFingerprintRecordedAfterApproval,
     MJGraphConceptEntity,
@@ -494,7 +493,7 @@ export const CanonWave1PushChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.CWP4`,
-        Name: "CWP4: Finding 77 — with the query's row locked by the caller's own open transaction, the run gate stops waiting for the recording after RECORDING_WAIT_MS and refuses with its own reason; the recording completes after the caller's transaction ends",
+        Name: "CWP4: Finding 77 — with the query's row locked by the caller's own open transaction, the run gate stops waiting for the recording after the configured recording wait and refuses with its own reason; the recording completes after the caller's transaction ends",
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const suffix = randomUUID().slice(0, 8);
@@ -529,6 +528,8 @@ export const CanonWave1PushChecks: NamedCheck[] = [
 
                 // The run gate, inside that transaction: the recording (on its own instance) waits for the lock.
                 CanonFingerprintRecording.Instance.Reset();
+                // Finding 79: the wait the host configured, which is what the gate uses when none is passed.
+                const waitMs = LimitsConfigResolver.Resolve().Limits.Tuning.QueryApprovalRecordingWaitMs;
                 const started = Date.now();
                 let refusal = '';
                 try {
@@ -538,10 +539,10 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                 }
                 const elapsed = Date.now() - started;
                 Assert(
-                    refusal.includes(`did not finish within ${RECORDING_WAIT_MS} ms`),
+                    refusal.includes(`did not finish within ${waitMs} ms`),
                     `Finding 77: the gate must refuse with its own reason when the recording cannot finish (got: ${refusal || 'no refusal'})`,
                 );
-                Assert(elapsed < RECORDING_WAIT_MS + 10_000, `Finding 77: the gate must return promptly (took ${elapsed} ms)`);
+                Assert(elapsed < waitMs + 10_000, `Finding 77: the gate must return promptly (took ${elapsed} ms)`);
 
                 // The caller's transaction ends; the recording, no longer blocked, completes.
                 await db.RollbackTransaction();

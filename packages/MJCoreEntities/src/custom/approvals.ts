@@ -12,7 +12,7 @@
  * (a query's dialect variants and parameters) are sorted by a semantic key first, so the same
  * rows read back in a different order give the same fingerprint.
  */
-import { AuthorizationEvaluator, CONTEXT_TOKEN_CONTRACT_VERSION, LogError } from '@memberjunction/core';
+import { AuthorizationEvaluator, CODE_FALLBACK_LIMITS, CONTEXT_TOKEN_CONTRACT_VERSION, LimitsConfigResolver, LogError } from '@memberjunction/core';
 import type { IMetadataProvider, IRunViewProvider, RunViewResult, UserInfo } from '@memberjunction/core';
 import { ComputeContentHashAsync, EscapeSQLString, NormalizeUUID, OrdinalCompare, UUIDsEqual } from '@memberjunction/global';
 import type {
@@ -206,19 +206,27 @@ export interface QueryApprovalStateOptions {
     RecordMissingFingerprint?: boolean;
     /** User context passed to the authoritative stored-approval read after recording. */
     ContextUser?: UserInfo;
-    /** How long to wait for the recording before deciding without it (Finding 77). Defaults to {@link RECORDING_WAIT_MS}. */
+    /**
+     * How long to wait for the recording before deciding without it (Finding 77). Defaults to the resolved
+     * `limits.Tuning.QueryApprovalRecordingWaitMs` (Finding 79), whose code default is {@link RECORDING_WAIT_MS}.
+     */
     RecordingWaitMs?: number;
 }
 
 /**
- * How long the run gate waits for an awaited D55 recording (Finding 77). The recording runs on its own
- * provider instance (its own connection). When the caller's own open transaction holds the query's row,
- * the recording waits for that lock while the caller waits for the recording. A normal recording is a
- * read and one row write, far below five seconds; five seconds is short enough that a run held this way
- * returns promptly. The gate's recording is foreground (Finding 78), so the wait never includes time
- * queued behind background recordings.
+ * The code default for how long the run gate waits for an awaited D55 recording (Finding 77). The
+ * recording runs on its own provider instance (its own connection). When the caller's own open
+ * transaction holds the query's row, the recording waits for that lock while the caller waits for the
+ * recording. The gate's recording is foreground (Finding 78), so the wait never includes time queued
+ * behind background recordings. A host changes the wait through `limits.Tuning.QueryApprovalRecordingWaitMs`
+ * in `mj.config.cjs` (Finding 79); the rationale for the default lives with it in `CODE_FALLBACK_LIMITS`.
  */
-export const RECORDING_WAIT_MS = 5000;
+export const RECORDING_WAIT_MS = CODE_FALLBACK_LIMITS.Tuning.QueryApprovalRecordingWaitMs;
+
+/** The wait the host configured through `LimitsConfigResolver` (Finding 79). */
+function resolveRecordingWaitMs(): number {
+    return LimitsConfigResolver.Resolve().Limits.Tuning.QueryApprovalRecordingWaitMs;
+}
 
 /** Resolves true when `work` settles within `ms`, false otherwise; never rejects, and leaves `work` running. */
 async function settlesWithin(work: Promise<boolean>, ms: number): Promise<boolean> {
@@ -291,7 +299,7 @@ export async function GetQueryApprovalStateAsync(
     if (options?.RecordMissingFingerprint && query.Status === 'Approved' && IsApprovedFingerprintMissing(query.ApprovedFingerprint) && query.ID) {
         // Foreground (Finding 78): the gate waits for this recording, so it never queues behind background ones.
         const recording = CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider, { Foreground: true });
-        const waitMs = options.RecordingWaitMs ?? RECORDING_WAIT_MS;
+        const waitMs = options.RecordingWaitMs ?? resolveRecordingWaitMs();
         const finished = await settlesWithin(recording, waitMs);
         if (isRunViewProvider(options.Provider)) {
             // The row as the caller sees it (its own provider, inside its own transaction if one is open).
