@@ -282,6 +282,17 @@ describe('global stylesheet and typography contract (WS4)', () => {
     expect(stylesScss).toContain("@import '@memberjunction/ng-ui-components/dist/lib/card-grid/card-grid';");
   });
 
+  it('bundles @memberjunction/ui-primitives-core tokens.css and primitives.css under the @layer cascade', () => {
+    expect(pkgJson.dependencies?.['@memberjunction/ui-primitives-core']).toBe('6.3.0-edge.2');
+    expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@memberjunction/ui-primitives-core/styles/tokens.css');
+    expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@memberjunction/ui-primitives-core/styles/primitives.css');
+    expect(stylesScss).toContain('@layer reset, tokens, primitives, components, utilities;');
+    expect(stylesScss).toContain("@import './styles/ui-primitives/tokens';");
+    expect(stylesScss).toContain("@import './styles/ui-primitives/primitives';");
+    const withoutNeutralShadowRgba = stylesScss.replace(/rgba\(\s*(?:0\s*,\s*0\s*,\s*0|255\s*,\s*255\s*,\s*255)\s*,[^)]+\)/g, '');
+    expect(withoutNeutralShadowRgba).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/);
+  });
+
   it('binds headings to --mj-font-family-display with --mj-font-family fallback', () => {
     expect(typographyScss).toContain('var(--mj-font-family-display, var(--mj-font-family, "Montserrat", sans-serif))');
   });

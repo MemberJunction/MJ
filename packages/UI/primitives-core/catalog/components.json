@@ -1,0 +1,2899 @@
+{
+  "components": [
+    {
+      "ariaRoles": [
+        "button"
+      ],
+      "baseCssClass": "mj-badge",
+      "cssClasses": [
+        "mj-badge",
+        "mj-badge-dot",
+        "mj-badge-has-icon",
+        "mj-badge-icon",
+        "mj-badge-indicator",
+        "mj-badge-interactive",
+        "mj-badge-label",
+        "mj-badge-md",
+        "mj-badge-outline",
+        "mj-badge-pill",
+        "mj-badge-sm",
+        "mj-badge-solid",
+        "mj-badge-subtle",
+        "mj-badge-xs"
+      ],
+      "description": "Compact status, count, or category indicator with tone, variant, dot, icon, pill, and interactive states.",
+      "name": "badge",
+      "parts": [
+        {
+          "angularDirectiveSelector": "[mjBadgeIcon]",
+          "attributeSelector": "[mj-badge-icon]",
+          "cssClass": "mj-badge-icon",
+          "description": "Optional leading icon slot.",
+          "name": "icon"
+        },
+        {
+          "angularDirectiveSelector": "[mjBadgeIndicator]",
+          "attributeSelector": "[mj-badge-indicator]",
+          "cssClass": "mj-badge-indicator",
+          "description": "Leading dot status indicator.",
+          "name": "indicator"
+        },
+        {
+          "angularDirectiveSelector": "[mjBadgeLabel]",
+          "attributeSelector": "[mj-badge-label]",
+          "cssClass": "mj-badge-label",
+          "description": "Badge text content.",
+          "name": "label"
+        }
+      ],
+      "props": [
+        {
+          "builtInValues": [
+            "Status"
+          ],
+          "defaultValue": null,
+          "description": "Optional accessible label for screen readers.",
+          "kind": "axis",
+          "name": "AriaLabel",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Displays a leading status indicator dot.",
+          "kind": "boolean",
+          "name": "Dot",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "check",
+            "info",
+            "alert-triangle"
+          ],
+          "defaultValue": null,
+          "description": "Optional leading semantic icon slug.",
+          "kind": "axis",
+          "name": "Icon",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Enables button role, focus ring, and -webkit-app-region: no-drag for clickable badges.",
+          "kind": "boolean",
+          "name": "Interactive",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies full pill border radius.",
+          "kind": "boolean",
+          "name": "Pill",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "xs",
+            "sm",
+            "md"
+          ],
+          "defaultValue": "sm",
+          "description": "Badge size step (xs, sm, md).",
+          "kind": "axis",
+          "name": "Size",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-{text,border,bg}).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "subtle",
+            "solid",
+            "outline"
+          ],
+          "defaultValue": "subtle",
+          "description": "Visual variant treatment (subtle, solid, outline, or custom slug).",
+          "kind": "axis",
+          "name": "Variant",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "badge"
+          ],
+          "defaultValue": "badge",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-*).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-badge-bg",
+        "--mj-badge-border",
+        "--mj-badge-font-size",
+        "--mj-badge-gap",
+        "--mj-badge-md-font-size",
+        "--mj-badge-md-min-height",
+        "--mj-badge-min-height",
+        "--mj-badge-padding-inline",
+        "--mj-badge-radius",
+        "--mj-badge-text",
+        "--mj-badge-xs-font-size",
+        "--mj-badge-xs-min-height"
+      ],
+      "tagName": "mj-badge"
+    },
+    {
+      "ariaRoles": [
+        "button",
+        "region"
+      ],
+      "baseCssClass": "mj-card",
+      "cssClasses": [
+        "is-hover",
+        "is-selected",
+        "mj-card",
+        "mj-card-bare",
+        "mj-card-base",
+        "mj-card-body",
+        "mj-card-disabled",
+        "mj-card-elevated",
+        "mj-card-footer",
+        "mj-card-frameless",
+        "mj-card-header",
+        "mj-card-interactive",
+        "mj-card-overlay",
+        "mj-card-sunken"
+      ],
+      "description": "Elevated or interactive container primitive with header/body/footer parts, gap/padding tokens, and desktop no-drag.",
+      "name": "card",
+      "parts": [
+        {
+          "angularDirectiveSelector": "[mjCardBody]",
+          "attributeSelector": "[mj-card-body]",
+          "cssClass": "mj-card-body",
+          "description": "Flexible main content region of a card.",
+          "name": "body"
+        },
+        {
+          "angularDirectiveSelector": "[mjCardFooter]",
+          "attributeSelector": "[mj-card-footer]",
+          "cssClass": "mj-card-footer",
+          "description": "Optional bottom actions/summary band of a card.",
+          "name": "footer"
+        },
+        {
+          "angularDirectiveSelector": "[mjCardHeader]",
+          "attributeSelector": "[mj-card-header]",
+          "cssClass": "mj-card-header",
+          "description": "Optional top header band of a card.",
+          "name": "header"
+        }
+      ],
+      "props": [
+        {
+          "builtInValues": [
+            "Card"
+          ],
+          "defaultValue": null,
+          "description": "Accessible label for interactive button cards or landmark region cards.",
+          "kind": "axis",
+          "name": "AriaLabel",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Disables click/keyboard activation and exposes aria-disabled=\"true\" when interactive.",
+          "kind": "boolean",
+          "name": "Disabled",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "none",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "sm",
+          "description": "Shadow elevation step mapped to --mj-shadow-<step>.",
+          "kind": "axis",
+          "name": "Elevation",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Removes outer box border, background fill, shadow, and default padding so cards blend seamlessly inside host containers.",
+          "kind": "boolean",
+          "name": "Frameless",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "none",
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Gap between card header/body/footer regions.",
+          "kind": "axis",
+          "name": "Gap",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies .is-hover state class programmatically.",
+          "kind": "boolean",
+          "name": "Hovered",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Enables clickable button role, focus ring, and -webkit-app-region: no-drag (ignored when sunken).",
+          "kind": "boolean",
+          "name": "Interactive",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "sunken",
+            "base",
+            "elevated",
+            "overlay",
+            "bare"
+          ],
+          "defaultValue": "elevated",
+          "description": "Surface nesting level (sunken suppresses interactive and selected states).",
+          "kind": "axis",
+          "name": "Level",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "none",
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Card inner padding mapped to --mj-space-* tokens.",
+          "kind": "axis",
+          "name": "Padding",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "none",
+            "control",
+            "surface",
+            "overlay",
+            "pill",
+            "sm",
+            "md",
+            "lg",
+            "full"
+          ],
+          "defaultValue": "surface",
+          "description": "Card corner radius mapped to --mj-radius-* tokens.",
+          "kind": "axis",
+          "name": "Radius",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies .is-selected state styling (ignored when sunken).",
+          "kind": "boolean",
+          "name": "Selected",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-*).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "card"
+          ],
+          "defaultValue": "card",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-*).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-card-bg",
+        "--mj-card-bg-hover",
+        "--mj-card-bg-selected",
+        "--mj-card-border",
+        "--mj-card-border-selected",
+        "--mj-card-border-style",
+        "--mj-card-border-width",
+        "--mj-card-gap",
+        "--mj-card-padding",
+        "--mj-card-radius",
+        "--mj-card-shadow",
+        "--mj-card-shadow-focus",
+        "--mj-card-text"
+      ],
+      "tagName": "mj-card"
+    },
+    {
+      "ariaRoles": [
+        "img"
+      ],
+      "baseCssClass": "mj-icon",
+      "cssClasses": [
+        "mj-icon",
+        "mj-icon-decorative",
+        "mj-icon-labelled",
+        "mj-icon-lg",
+        "mj-icon-md",
+        "mj-icon-sm",
+        "mj-icon-xl",
+        "mj-icon-xs"
+      ],
+      "description": "Cross-surface semantic icon primitive supporting xs..xl scale steps, tones, and decorative vs labelled WCAG semantics.",
+      "name": "icon",
+      "parts": [],
+      "props": [
+        {
+          "builtInValues": [
+            "Status icon"
+          ],
+          "defaultValue": null,
+          "description": "Accessible label promoting the icon to role=\"img\" unless Decorative is true.",
+          "kind": "axis",
+          "name": "AriaLabel",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "null",
+            "false",
+            "true"
+          ],
+          "defaultValue": null,
+          "description": "Forces decorative aria-hidden=\"true\" when true or labelled role=\"img\" when false.",
+          "kind": "nullable-boolean",
+          "name": "Decorative",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "circle",
+            "check",
+            "info",
+            "alert-triangle",
+            "arrow-up",
+            "arrow-down",
+            "minus",
+            "chart-line",
+            "activity",
+            "user"
+          ],
+          "defaultValue": "circle",
+          "description": "Sanitized semantic icon slug.",
+          "kind": "axis",
+          "name": "Name",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "xs",
+            "sm",
+            "md",
+            "lg",
+            "xl"
+          ],
+          "defaultValue": "md",
+          "description": "Icon size scale mapped to --mj-icon-size-<size> (12/16/20/24/32px).",
+          "kind": "axis",
+          "name": "Size",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-text).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "icon"
+          ],
+          "defaultValue": "icon",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-text).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-icon-color",
+        "--mj-icon-size"
+      ],
+      "tagName": "mj-icon"
+    },
+    {
+      "ariaRoles": [],
+      "baseCssClass": "mj-metric",
+      "cssClasses": [
+        "mj-metric",
+        "mj-metric-compact",
+        "mj-metric-delta",
+        "mj-metric-label",
+        "mj-metric-lg",
+        "mj-metric-md",
+        "mj-metric-sm",
+        "mj-metric-trend-down",
+        "mj-metric-trend-flat",
+        "mj-metric-trend-up",
+        "mj-metric-unit",
+        "mj-metric-value",
+        "mj-metric-xs"
+      ],
+      "description": "KPI metric readout displaying label, formatted value, optional unit, delta, trend tone, and compact xs density.",
+      "name": "metric",
+      "parts": [
+        {
+          "angularDirectiveSelector": "[mjMetricDelta]",
+          "attributeSelector": "[mj-metric-delta]",
+          "cssClass": "mj-metric-delta",
+          "description": "Optional directional delta indicator.",
+          "name": "delta"
+        },
+        {
+          "angularDirectiveSelector": "[mjMetricLabel]",
+          "attributeSelector": "[mj-metric-label]",
+          "cssClass": "mj-metric-label",
+          "description": "Metric label caption.",
+          "name": "label"
+        },
+        {
+          "angularDirectiveSelector": "[mjMetricUnit]",
+          "attributeSelector": "[mj-metric-unit]",
+          "cssClass": "mj-metric-unit",
+          "description": "Optional unit suffix.",
+          "name": "unit"
+        },
+        {
+          "angularDirectiveSelector": "[mjMetricValue]",
+          "attributeSelector": "[mj-metric-value]",
+          "cssClass": "mj-metric-value",
+          "description": "Primary numeric/tabular value.",
+          "name": "value"
+        }
+      ],
+      "props": [
+        {
+          "builtInValues": [
+            "KPI Metric"
+          ],
+          "defaultValue": null,
+          "description": "Optional explicit ARIA summary override.",
+          "kind": "axis",
+          "name": "AriaLabel",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Compactness step mapped to --mj-control-height-* (xs triggers compact 28px mode).",
+          "kind": "axis",
+          "name": "Density",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "+0%"
+          ],
+          "defaultValue": null,
+          "description": "Pre-formatted period-over-period delta string.",
+          "kind": "axis",
+          "name": "FormattedDelta",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "Metric"
+          ],
+          "defaultValue": "",
+          "description": "Metric descriptive label.",
+          "kind": "axis",
+          "name": "Label",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Typography scale step (xs, sm, md, lg).",
+          "kind": "axis",
+          "name": "Size",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-*).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "up",
+            "down",
+            "flat"
+          ],
+          "defaultValue": "flat",
+          "description": "Directional trend classification (up, down, flat).",
+          "kind": "enum",
+          "name": "Trend",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "ms",
+            "%",
+            "USD"
+          ],
+          "defaultValue": null,
+          "description": "Optional unit suffix rendered beside the value.",
+          "kind": "axis",
+          "name": "Unit",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "0"
+          ],
+          "defaultValue": "—",
+          "description": "Primary formatted metric value.",
+          "kind": "axis",
+          "name": "Value",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "metric"
+          ],
+          "defaultValue": "metric",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-*).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-metric-bg",
+        "--mj-metric-border",
+        "--mj-metric-delta-text",
+        "--mj-metric-gap",
+        "--mj-metric-label-text",
+        "--mj-metric-lg-font-size",
+        "--mj-metric-min-height",
+        "--mj-metric-sm-font-size",
+        "--mj-metric-text",
+        "--mj-metric-value-size",
+        "--mj-metric-xs-font-size"
+      ],
+      "tagName": "mj-metric"
+    },
+    {
+      "ariaRoles": [
+        "button",
+        "menuitem",
+        "menuitemradio",
+        "option"
+      ],
+      "baseCssClass": "mj-row",
+      "cssClasses": [
+        "is-hover",
+        "is-selected",
+        "mj-row",
+        "mj-row-content",
+        "mj-row-disabled",
+        "mj-row-interactive",
+        "mj-row-leading",
+        "mj-row-trailing"
+      ],
+      "description": "Horizontal flex item primitive for list rows, nav rows, menu items, and picker options.",
+      "name": "row",
+      "parts": [
+        {
+          "angularDirectiveSelector": "[mjRowContent]",
+          "attributeSelector": "[mj-row-content]",
+          "cssClass": "mj-row-content",
+          "description": "Flexible primary and secondary text column.",
+          "name": "content"
+        },
+        {
+          "angularDirectiveSelector": "[mjRowLeading]",
+          "attributeSelector": "[mj-row-leading]",
+          "cssClass": "mj-row-leading",
+          "description": "Leading icon, avatar, or selection indicator.",
+          "name": "leading"
+        },
+        {
+          "angularDirectiveSelector": "[mjRowTrailing]",
+          "attributeSelector": "[mj-row-trailing]",
+          "cssClass": "mj-row-trailing",
+          "description": "Trailing metadata badge, action, or chevron.",
+          "name": "trailing"
+        }
+      ],
+      "props": [
+        {
+          "builtInValues": [
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Density height step mapped to --mj-control-height-<step> (44px on coarse pointer for xs/sm/md).",
+          "kind": "axis",
+          "name": "Density",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Disables interaction and exposes aria-disabled=\"true\" when interactive.",
+          "kind": "boolean",
+          "name": "Disabled",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies .is-hover programmatically when row is not disabled.",
+          "kind": "boolean",
+          "name": "Hovered",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Enables interactive ARIA role, tabindex, focus ring, and pointer/keyboard activation.",
+          "kind": "boolean",
+          "name": "Interactive",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "button",
+            "option",
+            "menuitem",
+            "menuitemradio"
+          ],
+          "defaultValue": "button",
+          "description": "Closed ARIA item role union for interactive rows.",
+          "kind": "enum",
+          "name": "ItemRole",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "null",
+            "false",
+            "true"
+          ],
+          "defaultValue": null,
+          "description": "Toggle button pressed state mapped to aria-pressed when ItemRole is button.",
+          "kind": "nullable-boolean",
+          "name": "Pressed",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Marks row as selected (.is-selected and aria-selected/aria-checked per ItemRole).",
+          "kind": "boolean",
+          "name": "Selected",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-{text,border,bg}).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "row"
+          ],
+          "defaultValue": "row",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-*).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-row-bg",
+        "--mj-row-bg-hover",
+        "--mj-row-bg-selected",
+        "--mj-row-bg-selected-hover",
+        "--mj-row-border",
+        "--mj-row-border-selected",
+        "--mj-row-gap",
+        "--mj-row-min-height",
+        "--mj-row-padding-block",
+        "--mj-row-padding-inline",
+        "--mj-row-radius",
+        "--mj-row-radius-max",
+        "--mj-row-text"
+      ],
+      "tagName": "mj-row"
+    },
+    {
+      "ariaRoles": [
+        "button",
+        "region"
+      ],
+      "baseCssClass": "mj-stat-tile",
+      "cssClasses": [
+        "is-hover",
+        "is-selected",
+        "mj-stat-tile",
+        "mj-stat-tile-badge",
+        "mj-stat-tile-compact",
+        "mj-stat-tile-disabled",
+        "mj-stat-tile-footer",
+        "mj-stat-tile-has-sparkline",
+        "mj-stat-tile-header",
+        "mj-stat-tile-icon",
+        "mj-stat-tile-interactive",
+        "mj-stat-tile-lg",
+        "mj-stat-tile-md",
+        "mj-stat-tile-metric",
+        "mj-stat-tile-sm",
+        "mj-stat-tile-sparkline",
+        "mj-stat-tile-xs"
+      ],
+      "description": "Composite KPI tile combining card, metric, optional badge, icon, and sparkline slot metadata with compact desktop-widget support.",
+      "name": "stat-tile",
+      "parts": [
+        {
+          "angularDirectiveSelector": "[mjStatTileBadge]",
+          "attributeSelector": "[mj-stat-tile-badge]",
+          "cssClass": "mj-stat-tile-badge",
+          "description": "Badge slot inside the stat tile.",
+          "name": "badge"
+        },
+        {
+          "angularDirectiveSelector": "[mjStatTileFooter]",
+          "attributeSelector": "[mj-stat-tile-footer]",
+          "cssClass": "mj-stat-tile-footer",
+          "description": "Optional bottom tile metadata region.",
+          "name": "footer"
+        },
+        {
+          "angularDirectiveSelector": "[mjStatTileHeader]",
+          "attributeSelector": "[mj-stat-tile-header]",
+          "cssClass": "mj-stat-tile-header",
+          "description": "Top tile row housing icon and status badge.",
+          "name": "header"
+        },
+        {
+          "angularDirectiveSelector": "[mjStatTileIcon]",
+          "attributeSelector": "[mj-stat-tile-icon]",
+          "cssClass": "mj-stat-tile-icon",
+          "description": "Icon slot inside the stat tile.",
+          "name": "icon"
+        },
+        {
+          "angularDirectiveSelector": "[mjStatTileMetric]",
+          "attributeSelector": "[mj-stat-tile-metric]",
+          "cssClass": "mj-stat-tile-metric",
+          "description": "Primary metric body region.",
+          "name": "metric"
+        },
+        {
+          "angularDirectiveSelector": "[mjStatTileSparkline]",
+          "attributeSelector": "[mj-stat-tile-sparkline]",
+          "cssClass": "mj-stat-tile-sparkline",
+          "description": "Optional sparkline visualization slot.",
+          "name": "sparkline"
+        }
+      ],
+      "props": [
+        {
+          "builtInValues": [
+            "Stat Tile"
+          ],
+          "defaultValue": null,
+          "description": "Optional explicit ARIA label override.",
+          "kind": "axis",
+          "name": "AriaLabel",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "Live"
+          ],
+          "defaultValue": null,
+          "description": "Optional badge text rendered in the tile header.",
+          "kind": "axis",
+          "name": "BadgeText",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Disables interactive activation.",
+          "kind": "boolean",
+          "name": "Disabled",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "none",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "sm",
+          "description": "Underlying card elevation step.",
+          "kind": "axis",
+          "name": "Elevation",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "+0%"
+          ],
+          "defaultValue": null,
+          "description": "Composed metric delta label.",
+          "kind": "axis",
+          "name": "FormattedDelta",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Enables sparkline slot metadata and styling.",
+          "kind": "boolean",
+          "name": "HasSparkline",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies hover state programmatically.",
+          "kind": "boolean",
+          "name": "Hovered",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "chart-line",
+            "activity",
+            "check"
+          ],
+          "defaultValue": null,
+          "description": "Optional decorative icon slug rendered in the tile header.",
+          "kind": "axis",
+          "name": "IconName",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Enables interactive drill-down click/keyboard behavior and -webkit-app-region: no-drag.",
+          "kind": "boolean",
+          "name": "Interactive",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "Metric"
+          ],
+          "defaultValue": "",
+          "description": "Composed metric label.",
+          "kind": "axis",
+          "name": "Label",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "sunken",
+            "base",
+            "elevated",
+            "overlay",
+            "bare"
+          ],
+          "defaultValue": "elevated",
+          "description": "Underlying card surface level.",
+          "kind": "axis",
+          "name": "Level",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies selected card styling.",
+          "kind": "boolean",
+          "name": "Selected",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Tile scale (xs enables compact desktop-widget 28px control height floor).",
+          "kind": "axis",
+          "name": "Size",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-*).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "up",
+            "down",
+            "flat"
+          ],
+          "defaultValue": "flat",
+          "description": "Composed metric trend direction.",
+          "kind": "enum",
+          "name": "Trend",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "ms",
+            "%"
+          ],
+          "defaultValue": null,
+          "description": "Composed metric unit.",
+          "kind": "axis",
+          "name": "Unit",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "0"
+          ],
+          "defaultValue": "—",
+          "description": "Composed metric value.",
+          "kind": "axis",
+          "name": "Value",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "stat-tile"
+          ],
+          "defaultValue": "stat-tile",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-*).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-stat-tile-bg",
+        "--mj-stat-tile-border",
+        "--mj-stat-tile-gap",
+        "--mj-stat-tile-min-height",
+        "--mj-stat-tile-padding",
+        "--mj-stat-tile-radius",
+        "--mj-stat-tile-shadow",
+        "--mj-stat-tile-text"
+      ],
+      "tagName": "mj-stat-tile"
+    },
+    {
+      "ariaRoles": [],
+      "baseCssClass": "mj-surface",
+      "cssClasses": [
+        "is-hover",
+        "is-selected",
+        "mj-surface",
+        "mj-surface-bare",
+        "mj-surface-base",
+        "mj-surface-body",
+        "mj-surface-elevated",
+        "mj-surface-footer",
+        "mj-surface-frameless",
+        "mj-surface-header",
+        "mj-surface-interactive",
+        "mj-surface-overlay",
+        "mj-surface-sunken"
+      ],
+      "description": "Passive or interactive structural surface establishing a level and re-pointing child text/border tokens.",
+      "name": "surface",
+      "parts": [
+        {
+          "angularDirectiveSelector": "[mjSurfaceBody]",
+          "attributeSelector": "[mj-surface-body]",
+          "cssClass": "mj-surface-body",
+          "description": "Optional flexible main content region of a surface.",
+          "name": "body"
+        },
+        {
+          "angularDirectiveSelector": "[mjSurfaceFooter]",
+          "attributeSelector": "[mj-surface-footer]",
+          "cssClass": "mj-surface-footer",
+          "description": "Optional bottom actions/summary band of a surface.",
+          "name": "footer"
+        },
+        {
+          "angularDirectiveSelector": "[mjSurfaceHeader]",
+          "attributeSelector": "[mj-surface-header]",
+          "cssClass": "mj-surface-header",
+          "description": "Optional top header band of a surface.",
+          "name": "header"
+        }
+      ],
+      "props": [
+        {
+          "builtInValues": [
+            "none",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "none",
+          "description": "Shadow elevation step mapped to --mj-shadow-<step>.",
+          "kind": "axis",
+          "name": "Elevation",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Removes outer box border, background fill, shadow, and default padding so nested widgets blend seamlessly.",
+          "kind": "boolean",
+          "name": "Frameless",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies .is-hover state class programmatically (ignored when Level is sunken).",
+          "kind": "boolean",
+          "name": "Hovered",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Enables interactive pointer cursor and hover styling (ignored when Level is sunken).",
+          "kind": "boolean",
+          "name": "Interactive",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "sunken",
+            "base",
+            "elevated",
+            "overlay",
+            "bare"
+          ],
+          "defaultValue": "base",
+          "description": "Surface nesting level. Sunken is a passive well and suppresses interactive and selected states.",
+          "kind": "axis",
+          "name": "Level",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "none",
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "defaultValue": "md",
+          "description": "Surface inner padding mapped to --mj-space-* tokens.",
+          "kind": "axis",
+          "name": "Padding",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "none",
+            "control",
+            "surface",
+            "overlay",
+            "pill",
+            "sm",
+            "md",
+            "lg",
+            "full"
+          ],
+          "defaultValue": "surface",
+          "description": "Surface corner radius mapped to --mj-radius-* tokens.",
+          "kind": "axis",
+          "name": "Radius",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Applies .is-selected state styling (ignored when Level is sunken).",
+          "kind": "boolean",
+          "name": "Selected",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "neutral",
+            "success",
+            "warning",
+            "error",
+            "info"
+          ],
+          "defaultValue": "neutral",
+          "description": "Open semantic tone axis (--mj-tone-<name>-{text,border,bg}).",
+          "kind": "axis",
+          "name": "Tone",
+          "openAxis": true
+        },
+        {
+          "builtInValues": [
+            "surface"
+          ],
+          "defaultValue": "surface",
+          "description": "Open visual treatment axis (--mj-visual-role-<name>-{bg,border,radius,padding}).",
+          "kind": "axis",
+          "name": "VisualRole",
+          "openAxis": true
+        }
+      ],
+      "publicTokens": [
+        "--mj-surface-bg",
+        "--mj-surface-bg-hover",
+        "--mj-surface-bg-selected",
+        "--mj-surface-bg-selected-hover",
+        "--mj-surface-border",
+        "--mj-surface-border-selected",
+        "--mj-surface-border-style",
+        "--mj-surface-border-width",
+        "--mj-surface-gap",
+        "--mj-surface-padding",
+        "--mj-surface-radius",
+        "--mj-surface-shadow",
+        "--mj-surface-shadow-focus"
+      ],
+      "tagName": "mj-surface"
+    }
+  ],
+  "grammar": {
+    "components": [
+      "badge",
+      "card",
+      "icon",
+      "metric",
+      "row",
+      "stat-tile",
+      "surface"
+    ],
+    "parts": [
+      "badge",
+      "body",
+      "content",
+      "delta",
+      "footer",
+      "header",
+      "icon",
+      "indicator",
+      "label",
+      "leading",
+      "metric",
+      "sparkline",
+      "trailing",
+      "unit",
+      "value"
+    ],
+    "properties": [
+      "bg",
+      "border",
+      "border-style",
+      "border-width",
+      "color",
+      "font-size",
+      "gap",
+      "min-height",
+      "padding",
+      "padding-block",
+      "padding-inline",
+      "radius",
+      "radius-max",
+      "shadow",
+      "size",
+      "text"
+    ],
+    "states": [
+      "active",
+      "checked",
+      "disabled",
+      "error",
+      "focus",
+      "hover",
+      "selected"
+    ],
+    "variants": [
+      "bare",
+      "base",
+      "compact",
+      "disabled",
+      "dot",
+      "down",
+      "elevated",
+      "flat",
+      "frameless",
+      "interactive",
+      "lg",
+      "md",
+      "outline",
+      "overlay",
+      "pill",
+      "sm",
+      "solid",
+      "subtle",
+      "sunken",
+      "up",
+      "xl",
+      "xs"
+    ]
+  },
+  "layer": "runtime",
+  "packageName": "@memberjunction/ui-primitives-core",
+  "schemaVersion": "1.0.0",
+  "tokens": [
+    {
+      "component": "badge",
+      "description": "Badge background color override",
+      "fallsBackTo": "--mj-bg-surface-sunken",
+      "name": "--mj-badge-bg",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge border color override",
+      "fallsBackTo": "--mj-border-default",
+      "name": "--mj-badge-border",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge font size override",
+      "fallsBackTo": "--mj-text-xs",
+      "name": "--mj-badge-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge internal element gap",
+      "fallsBackTo": "--mj-space-1",
+      "name": "--mj-badge-gap",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Medium badge font size",
+      "fallsBackTo": "--mj-text-sm",
+      "name": "--mj-badge-md-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Medium badge minimum height",
+      "fallsBackTo": "--mj-control-height-xs",
+      "name": "--mj-badge-md-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge minimum height override",
+      "fallsBackTo": "22px",
+      "name": "--mj-badge-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge horizontal padding override",
+      "fallsBackTo": "--mj-space-2",
+      "name": "--mj-badge-padding-inline",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge corner radius override",
+      "fallsBackTo": "--mj-radius-sm",
+      "name": "--mj-badge-radius",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Badge text color override",
+      "fallsBackTo": "--mj-text-secondary",
+      "name": "--mj-badge-text",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Extra-small badge font size",
+      "fallsBackTo": "11px",
+      "name": "--mj-badge-xs-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "badge",
+      "description": "Extra-small badge minimum height",
+      "fallsBackTo": "18px",
+      "name": "--mj-badge-xs-min-height",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "App canvas background",
+      "fallsBackTo": null,
+      "name": "--mj-bg-canvas",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Page background",
+      "fallsBackTo": null,
+      "name": "--mj-bg-page",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Default surface background",
+      "fallsBackTo": null,
+      "name": "--mj-bg-surface",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface background",
+      "fallsBackTo": null,
+      "name": "--mj-bg-surface-elevated",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Surface hover fill",
+      "fallsBackTo": null,
+      "name": "--mj-bg-surface-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Sunken well background",
+      "fallsBackTo": null,
+      "name": "--mj-bg-surface-sunken",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Standard border color",
+      "fallsBackTo": null,
+      "name": "--mj-border-default",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Focus ring border color",
+      "fallsBackTo": null,
+      "name": "--mj-border-focus",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Strong border color",
+      "fallsBackTo": null,
+      "name": "--mj-border-strong",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Subtle divider border color",
+      "fallsBackTo": null,
+      "name": "--mj-border-subtle",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Foreground on brand primary",
+      "fallsBackTo": null,
+      "name": "--mj-brand-on-primary",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Primary brand color",
+      "fallsBackTo": null,
+      "name": "--mj-brand-primary",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Primary brand hover color",
+      "fallsBackTo": null,
+      "name": "--mj-brand-primary-hover",
+      "tier": "role"
+    },
+    {
+      "component": "card",
+      "description": "Card background override",
+      "fallsBackTo": "--mj-bg-surface-elevated",
+      "name": "--mj-card-bg",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card hover background override",
+      "fallsBackTo": "--mj-bg-surface-hover",
+      "name": "--mj-card-bg-hover",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card selected background override",
+      "fallsBackTo": "--mj-surface-elevated-bg-selected",
+      "name": "--mj-card-bg-selected",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card border color override",
+      "fallsBackTo": "--mj-border-default",
+      "name": "--mj-card-border",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card selected border override",
+      "fallsBackTo": "--mj-brand-primary",
+      "name": "--mj-card-border-selected",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card border style override",
+      "fallsBackTo": "--mj-surface-border-style",
+      "name": "--mj-card-border-style",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card border width override",
+      "fallsBackTo": "--mj-surface-border-width",
+      "name": "--mj-card-border-width",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card internal section gap",
+      "fallsBackTo": "--mj-space-4",
+      "name": "--mj-card-gap",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card inner padding override",
+      "fallsBackTo": "--mj-space-4",
+      "name": "--mj-card-padding",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card corner radius override",
+      "fallsBackTo": "--mj-radius-surface",
+      "name": "--mj-card-radius",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card shadow override",
+      "fallsBackTo": "--mj-shadow-sm",
+      "name": "--mj-card-shadow",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card focus shadow override",
+      "fallsBackTo": "--mj-focus-ring",
+      "name": "--mj-card-shadow-focus",
+      "tier": "component"
+    },
+    {
+      "component": "card",
+      "description": "Card text color override",
+      "fallsBackTo": "--mj-text-primary",
+      "name": "--mj-card-text",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Large control height (52px)",
+      "fallsBackTo": null,
+      "name": "--mj-control-height-lg",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Medium control height (40px, 44px coarse)",
+      "fallsBackTo": null,
+      "name": "--mj-control-height-md",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Small control height (32px, 44px coarse)",
+      "fallsBackTo": null,
+      "name": "--mj-control-height-sm",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Extra-small control height (28px, 44px coarse)",
+      "fallsBackTo": null,
+      "name": "--mj-control-height-xs",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Composed focus box-shadow ring",
+      "fallsBackTo": null,
+      "name": "--mj-focus-ring",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Bold font weight (700)",
+      "fallsBackTo": null,
+      "name": "--mj-font-bold",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Primary sans-serif font stack",
+      "fallsBackTo": null,
+      "name": "--mj-font-family",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Display heading font stack",
+      "fallsBackTo": null,
+      "name": "--mj-font-family-display",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Medium font weight (500)",
+      "fallsBackTo": null,
+      "name": "--mj-font-medium",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Semibold font weight (600)",
+      "fallsBackTo": null,
+      "name": "--mj-font-semibold",
+      "tier": "scale"
+    },
+    {
+      "component": "icon",
+      "description": "Icon foreground color override",
+      "fallsBackTo": "currentColor",
+      "name": "--mj-icon-color",
+      "tier": "component"
+    },
+    {
+      "component": "icon",
+      "description": "Icon size override",
+      "fallsBackTo": "--mj-icon-size-md",
+      "name": "--mj-icon-size",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Large icon size (24px)",
+      "fallsBackTo": null,
+      "name": "--mj-icon-size-lg",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Medium icon size (20px)",
+      "fallsBackTo": null,
+      "name": "--mj-icon-size-md",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Small icon size (16px)",
+      "fallsBackTo": null,
+      "name": "--mj-icon-size-sm",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Extra-large icon size (32px)",
+      "fallsBackTo": null,
+      "name": "--mj-icon-size-xl",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Extra-small icon size (12px)",
+      "fallsBackTo": null,
+      "name": "--mj-icon-size-xs",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Normal body line height (1.5)",
+      "fallsBackTo": null,
+      "name": "--mj-leading-normal",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Tight heading line height (1.25)",
+      "fallsBackTo": null,
+      "name": "--mj-leading-tight",
+      "tier": "scale"
+    },
+    {
+      "component": "metric",
+      "description": "Metric background override",
+      "fallsBackTo": "transparent",
+      "name": "--mj-metric-bg",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric border override",
+      "fallsBackTo": "transparent",
+      "name": "--mj-metric-border",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric delta text color override",
+      "fallsBackTo": "--mj-text-secondary",
+      "name": "--mj-metric-delta-text",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric internal stack gap",
+      "fallsBackTo": "--mj-space-1",
+      "name": "--mj-metric-gap",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric label text color",
+      "fallsBackTo": "--mj-text-secondary",
+      "name": "--mj-metric-label-text",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Large metric value font size",
+      "fallsBackTo": "--mj-text-3xl",
+      "name": "--mj-metric-lg-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric minimum block height",
+      "fallsBackTo": "auto",
+      "name": "--mj-metric-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Small metric value font size",
+      "fallsBackTo": "--mj-text-xl",
+      "name": "--mj-metric-sm-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric primary value color",
+      "fallsBackTo": "--mj-text-primary",
+      "name": "--mj-metric-text",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Metric value font size override",
+      "fallsBackTo": "--mj-text-2xl",
+      "name": "--mj-metric-value-size",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Extra-small metric value font size",
+      "fallsBackTo": "--mj-text-base",
+      "name": "--mj-metric-xs-font-size",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Default interactive control radius",
+      "fallsBackTo": "--mj-radius-md",
+      "name": "--mj-radius-control",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Full pill radius (9999px)",
+      "fallsBackTo": null,
+      "name": "--mj-radius-full",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Large radius step (12px)",
+      "fallsBackTo": null,
+      "name": "--mj-radius-lg",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Medium radius step (8px)",
+      "fallsBackTo": null,
+      "name": "--mj-radius-md",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Default overlay radius",
+      "fallsBackTo": "--mj-radius-lg",
+      "name": "--mj-radius-overlay",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Default pill radius",
+      "fallsBackTo": "--mj-radius-full",
+      "name": "--mj-radius-pill",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Small radius step (4px)",
+      "fallsBackTo": null,
+      "name": "--mj-radius-sm",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Default surface radius",
+      "fallsBackTo": "--mj-radius-lg",
+      "name": "--mj-radius-surface",
+      "tier": "role"
+    },
+    {
+      "component": "row",
+      "description": "Row resting background",
+      "fallsBackTo": "transparent",
+      "name": "--mj-row-bg",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row hover background",
+      "fallsBackTo": "--mj-bg-surface-hover",
+      "name": "--mj-row-bg-hover",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row selected background",
+      "fallsBackTo": "--mj-surface-base-bg-selected",
+      "name": "--mj-row-bg-selected",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row selected+hover background",
+      "fallsBackTo": null,
+      "name": "--mj-row-bg-selected-hover",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row resting border color",
+      "fallsBackTo": "transparent",
+      "name": "--mj-row-border",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row selected border color",
+      "fallsBackTo": "--mj-brand-primary",
+      "name": "--mj-row-border-selected",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row flex gap",
+      "fallsBackTo": "--mj-space-3",
+      "name": "--mj-row-gap",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row minimum block height",
+      "fallsBackTo": "--mj-control-height-md",
+      "name": "--mj-row-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row vertical padding",
+      "fallsBackTo": "--mj-space-2-5",
+      "name": "--mj-row-padding-block",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row horizontal padding",
+      "fallsBackTo": "--mj-space-3",
+      "name": "--mj-row-padding-inline",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row corner radius",
+      "fallsBackTo": "--mj-radius-control",
+      "name": "--mj-row-radius",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row half-height corner radius cap",
+      "fallsBackTo": null,
+      "name": "--mj-row-radius-max",
+      "tier": "component"
+    },
+    {
+      "component": "row",
+      "description": "Row text color",
+      "fallsBackTo": "--mj-text-primary",
+      "name": "--mj-row-text",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Large elevation shadow",
+      "fallsBackTo": null,
+      "name": "--mj-shadow-lg",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Medium elevation shadow",
+      "fallsBackTo": null,
+      "name": "--mj-shadow-md",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Zero shadow",
+      "fallsBackTo": null,
+      "name": "--mj-shadow-none",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Small elevation shadow",
+      "fallsBackTo": null,
+      "name": "--mj-shadow-sm",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Extra-large overlay shadow",
+      "fallsBackTo": null,
+      "name": "--mj-shadow-xl",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "0px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-0",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "2px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-0-5",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "4px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-1",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "6px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-1-5",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "8px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-2",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "10px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-2-5",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "12px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-3",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "16px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-4",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "20px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-5",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "24px space step",
+      "fallsBackTo": null,
+      "name": "--mj-space-6",
+      "tier": "scale"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile background override",
+      "fallsBackTo": "--mj-card-bg",
+      "name": "--mj-stat-tile-bg",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile border override",
+      "fallsBackTo": "--mj-card-border",
+      "name": "--mj-stat-tile-border",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile internal gap override",
+      "fallsBackTo": "--mj-space-3",
+      "name": "--mj-stat-tile-gap",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile minimum height override",
+      "fallsBackTo": "auto",
+      "name": "--mj-stat-tile-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile padding override",
+      "fallsBackTo": "--mj-space-4",
+      "name": "--mj-stat-tile-padding",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile radius override",
+      "fallsBackTo": "--mj-radius-surface",
+      "name": "--mj-stat-tile-radius",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile shadow override",
+      "fallsBackTo": "--mj-shadow-sm",
+      "name": "--mj-stat-tile-shadow",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Stat tile text color override",
+      "fallsBackTo": "--mj-text-primary",
+      "name": "--mj-stat-tile-text",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Error tone background",
+      "fallsBackTo": null,
+      "name": "--mj-status-error-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Error tone border",
+      "fallsBackTo": null,
+      "name": "--mj-status-error-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Error tone text",
+      "fallsBackTo": null,
+      "name": "--mj-status-error-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Info tone background",
+      "fallsBackTo": null,
+      "name": "--mj-status-info-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Info tone border",
+      "fallsBackTo": null,
+      "name": "--mj-status-info-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Info tone text",
+      "fallsBackTo": null,
+      "name": "--mj-status-info-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Success tone background",
+      "fallsBackTo": null,
+      "name": "--mj-status-success-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Success tone border",
+      "fallsBackTo": null,
+      "name": "--mj-status-success-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Success tone text",
+      "fallsBackTo": null,
+      "name": "--mj-status-success-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Warning tone background",
+      "fallsBackTo": null,
+      "name": "--mj-status-warning-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Warning tone border",
+      "fallsBackTo": null,
+      "name": "--mj-status-warning-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Warning tone text",
+      "fallsBackTo": null,
+      "name": "--mj-status-warning-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface fill",
+      "fallsBackTo": "--mj-bg-surface",
+      "name": "--mj-surface-base-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface hover fill",
+      "fallsBackTo": "--mj-bg-surface-hover",
+      "name": "--mj-surface-base-bg-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface selected fill",
+      "fallsBackTo": null,
+      "name": "--mj-surface-base-bg-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface border",
+      "fallsBackTo": "--mj-border-default",
+      "name": "--mj-surface-base-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface selected border",
+      "fallsBackTo": "--mj-brand-primary",
+      "name": "--mj-surface-base-border-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface border style",
+      "fallsBackTo": "--mj-surface-border-style",
+      "name": "--mj-surface-base-border-style",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface border width",
+      "fallsBackTo": "--mj-surface-border-width",
+      "name": "--mj-surface-base-border-width",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Base surface resting shadow",
+      "fallsBackTo": "--mj-shadow-none",
+      "name": "--mj-surface-base-shadow",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Link text on base surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-base-text-link",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Hovered link text on base surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-base-text-link-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Muted text on base surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-base-text-muted",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Secondary text on base surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-base-text-secondary",
+      "tier": "role"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance background override",
+      "fallsBackTo": "--mj-surface-base-bg",
+      "name": "--mj-surface-bg",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance hover background override",
+      "fallsBackTo": "--mj-bg-surface-hover",
+      "name": "--mj-surface-bg-hover",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance selected background override",
+      "fallsBackTo": "--mj-surface-base-bg-selected",
+      "name": "--mj-surface-bg-selected",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance selected+hover background override",
+      "fallsBackTo": null,
+      "name": "--mj-surface-bg-selected-hover",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance border color override",
+      "fallsBackTo": "--mj-border-default",
+      "name": "--mj-surface-border",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance selected border override",
+      "fallsBackTo": "--mj-brand-primary",
+      "name": "--mj-surface-border-selected",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Default surface border style",
+      "fallsBackTo": null,
+      "name": "--mj-surface-border-style",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Default surface border width",
+      "fallsBackTo": null,
+      "name": "--mj-surface-border-width",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface fill",
+      "fallsBackTo": "--mj-bg-surface-elevated",
+      "name": "--mj-surface-elevated-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface hover fill",
+      "fallsBackTo": "--mj-bg-surface-hover",
+      "name": "--mj-surface-elevated-bg-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface selected fill",
+      "fallsBackTo": null,
+      "name": "--mj-surface-elevated-bg-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface border",
+      "fallsBackTo": "--mj-border-default",
+      "name": "--mj-surface-elevated-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface selected border",
+      "fallsBackTo": "--mj-brand-primary",
+      "name": "--mj-surface-elevated-border-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface border style",
+      "fallsBackTo": "--mj-surface-border-style",
+      "name": "--mj-surface-elevated-border-style",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface border width",
+      "fallsBackTo": "--mj-surface-border-width",
+      "name": "--mj-surface-elevated-border-width",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Elevated surface resting shadow",
+      "fallsBackTo": "--mj-shadow-md",
+      "name": "--mj-surface-elevated-shadow",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Link text on elevated surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-elevated-text-link",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Hovered link text on elevated surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-elevated-text-link-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Muted text on elevated surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-elevated-text-muted",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Secondary text on elevated surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-elevated-text-secondary",
+      "tier": "role"
+    },
+    {
+      "component": "surface",
+      "description": "Surface flex gap",
+      "fallsBackTo": "--mj-space-4",
+      "name": "--mj-surface-gap",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface fill",
+      "fallsBackTo": "--mj-bg-surface-elevated",
+      "name": "--mj-surface-overlay-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface hover fill",
+      "fallsBackTo": "--mj-bg-surface-hover",
+      "name": "--mj-surface-overlay-bg-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface selected fill",
+      "fallsBackTo": null,
+      "name": "--mj-surface-overlay-bg-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface border",
+      "fallsBackTo": "--mj-border-strong",
+      "name": "--mj-surface-overlay-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface selected border",
+      "fallsBackTo": "--mj-brand-primary",
+      "name": "--mj-surface-overlay-border-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface border style",
+      "fallsBackTo": "--mj-surface-border-style",
+      "name": "--mj-surface-overlay-border-style",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface border width",
+      "fallsBackTo": "--mj-surface-border-width",
+      "name": "--mj-surface-overlay-border-width",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Overlay surface shadow",
+      "fallsBackTo": "--mj-shadow-xl",
+      "name": "--mj-surface-overlay-shadow",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Link text on overlay surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-overlay-text-link",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Hovered link text on overlay surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-overlay-text-link-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Muted text on overlay surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-overlay-text-muted",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Secondary text on overlay surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-overlay-text-secondary",
+      "tier": "role"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance padding override",
+      "fallsBackTo": "--mj-space-5",
+      "name": "--mj-surface-padding",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance radius override",
+      "fallsBackTo": "--mj-radius-surface",
+      "name": "--mj-surface-radius",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface instance shadow override",
+      "fallsBackTo": "--mj-shadow-none",
+      "name": "--mj-surface-shadow",
+      "tier": "component"
+    },
+    {
+      "component": "surface",
+      "description": "Surface focus shadow",
+      "fallsBackTo": "--mj-focus-ring",
+      "name": "--mj-surface-shadow-focus",
+      "tier": "component"
+    },
+    {
+      "component": null,
+      "description": "Sunken well fill",
+      "fallsBackTo": "--mj-bg-surface-sunken",
+      "name": "--mj-surface-sunken-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Sunken well border",
+      "fallsBackTo": "--mj-border-subtle",
+      "name": "--mj-surface-sunken-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Sunken well border style",
+      "fallsBackTo": "--mj-surface-border-style",
+      "name": "--mj-surface-sunken-border-style",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Sunken well border width",
+      "fallsBackTo": "--mj-surface-border-width",
+      "name": "--mj-surface-sunken-border-width",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Sunken well shadow",
+      "fallsBackTo": "--mj-shadow-none",
+      "name": "--mj-surface-sunken-shadow",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Link text on sunken well",
+      "fallsBackTo": null,
+      "name": "--mj-surface-sunken-text-link",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Hovered link text on sunken well",
+      "fallsBackTo": null,
+      "name": "--mj-surface-sunken-text-link-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Muted text on sunken well",
+      "fallsBackTo": null,
+      "name": "--mj-surface-sunken-text-muted",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Secondary text on sunken well",
+      "fallsBackTo": null,
+      "name": "--mj-surface-sunken-text-secondary",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Muted text on selected surface",
+      "fallsBackTo": null,
+      "name": "--mj-surface-text-muted-selected",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "2XL font size (24px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-2xl",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "3XL font size (30px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-3xl",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Base body font size (16px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-base",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Disabled text color",
+      "fallsBackTo": null,
+      "name": "--mj-text-disabled",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Large font size (18px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-lg",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Link text color",
+      "fallsBackTo": null,
+      "name": "--mj-text-link",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Hovered link text color",
+      "fallsBackTo": null,
+      "name": "--mj-text-link-hover",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Muted text color",
+      "fallsBackTo": null,
+      "name": "--mj-text-muted",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Primary body text color",
+      "fallsBackTo": null,
+      "name": "--mj-text-primary",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Secondary text color",
+      "fallsBackTo": null,
+      "name": "--mj-text-secondary",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Small font size (14px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-sm",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "XL font size (20px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-xl",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "XS font size (12px)",
+      "fallsBackTo": null,
+      "name": "--mj-text-xs",
+      "tier": "scale"
+    },
+    {
+      "component": null,
+      "description": "Error tone fill",
+      "fallsBackTo": "--mj-status-error-bg",
+      "name": "--mj-tone-error-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Error tone border",
+      "fallsBackTo": "--mj-status-error-border",
+      "name": "--mj-tone-error-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Error tone text",
+      "fallsBackTo": "--mj-status-error-text",
+      "name": "--mj-tone-error-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Info tone fill",
+      "fallsBackTo": "--mj-status-info-bg",
+      "name": "--mj-tone-info-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Info tone border",
+      "fallsBackTo": "--mj-status-info-border",
+      "name": "--mj-tone-info-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Info tone text",
+      "fallsBackTo": "--mj-status-info-text",
+      "name": "--mj-tone-info-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Neutral tone fill",
+      "fallsBackTo": "--mj-bg-surface-sunken",
+      "name": "--mj-tone-neutral-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Neutral tone border",
+      "fallsBackTo": "--mj-border-default",
+      "name": "--mj-tone-neutral-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Neutral tone text",
+      "fallsBackTo": "--mj-text-secondary",
+      "name": "--mj-tone-neutral-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Success tone fill",
+      "fallsBackTo": "--mj-status-success-bg",
+      "name": "--mj-tone-success-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Success tone border",
+      "fallsBackTo": "--mj-status-success-border",
+      "name": "--mj-tone-success-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Success tone text",
+      "fallsBackTo": "--mj-status-success-text",
+      "name": "--mj-tone-success-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Warning tone fill",
+      "fallsBackTo": "--mj-status-warning-bg",
+      "name": "--mj-tone-warning-bg",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Warning tone border",
+      "fallsBackTo": "--mj-status-warning-border",
+      "name": "--mj-tone-warning-border",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Warning tone text",
+      "fallsBackTo": "--mj-status-warning-text",
+      "name": "--mj-tone-warning-text",
+      "tier": "role"
+    },
+    {
+      "component": null,
+      "description": "Fast micro-interaction transition",
+      "fallsBackTo": null,
+      "name": "--mj-transition-fast",
+      "tier": "scale"
+    }
+  ]
+}

@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (536 classes)
+// @memberjunction/core-entities (538 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -97,6 +97,7 @@ import {
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyEntity,
@@ -449,6 +450,7 @@ import {
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
@@ -729,13 +731,23 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (74 classes)
+// @memberjunction/ng-core-entity-forms (85 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
+    AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
     ActionCategoryHierarchyPanel,
+    AgentCapabilitiesPanel,
+    AgentGovernancePanel,
+    AgentGuardrailsPayloadPanel,
+    AgentKnowledgeMemoryPanel,
+    AgentOverviewPanel,
+    AgentPromptsPanel,
+    AgentRealtimePanel,
+    AgentRunsSessionsPanel,
+    AgentTypeStudioPanel,
     BrandKitAssetsPanelComponent,
     BrandKitGenerationPolicyPanelComponent,
     CompanyHeaderPanel,
@@ -762,6 +774,7 @@ import {
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -888,6 +901,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyEntity,
@@ -1015,11 +1029,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCompanyIntegrationObjectEntity,
     MJCompanyIntegrationObjectFieldEntity,
     MJCompanyIntegrationRecordMapEntity,
-    MJCompanyIntegrationRunAPILogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCompanyIntegrationRunAPILogEntity,
     MJCompanyIntegrationRunDetailEntity,
     MJCompanyIntegrationRunEntity,
     MJCompanyIntegrationSyncWatermarkEntity,
@@ -1219,11 +1233,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJOpenAppEntity,
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
-    MJOutputFormatTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJProcessRunDetailEntity,
@@ -1248,6 +1262,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
@@ -1422,12 +1437,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     VideoArtifactViewerComponent,
     VideoProductionViewerComponent,
     XlsxArtifactViewerComponent,
-    AgentMentionProvider,
-    ArtifactWorkspaceChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    AgentMentionProvider,
+    ArtifactWorkspaceChannel,
     ClientContextChannel,
     IdentityVerificationChannel,
     InteractiveComponentChannel,
@@ -1469,8 +1484,18 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
+    AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
     ActionCategoryHierarchyPanel,
+    AgentCapabilitiesPanel,
+    AgentGovernancePanel,
+    AgentGuardrailsPayloadPanel,
+    AgentKnowledgeMemoryPanel,
+    AgentOverviewPanel,
+    AgentPromptsPanel,
+    AgentRealtimePanel,
+    AgentRunsSessionsPanel,
+    AgentTypeStudioPanel,
     BrandKitAssetsPanelComponent,
     BrandKitGenerationPolicyPanelComponent,
     CompanyHeaderPanel,
@@ -1497,6 +1522,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1554,7 +1580,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 712;
+export const CLASS_REGISTRATIONS_COUNT = 725;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -182,4 +182,14 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         );
         expect(animated.map(rule => rule.selectorText)).toEqual([]);
     });
+
+    it('keeps component-part background transparent inside card-grid items so frameless Home sections blend into the page canvas', () => {
+        expect(declared('.card-grid-item', '--mj-component-part-bg')?.Value).toBe('transparent');
+        expect(declared('.card-grid-item--frameless', '--mj-component-part-bg')?.Value).toBe('transparent');
+        expect(declared('.card-grid-item--frameless', 'background')?.Value).toBe('transparent');
+        expect(declared('.card-grid-item:not(.card-grid-item--frameless):not(.card-grid-item--customizing) > .card-grid-item__body', 'padding')?.Value).toBe('var(--mj-space-4)');
+
+        const componentPartSrc = readFileSync(join(__dirname, '../parts/component-part.component.ts'), 'utf8');
+        expect(componentPartSrc).toContain('background: var(--mj-component-part-bg, var(--mj-bg-surface));');
+    });
 });

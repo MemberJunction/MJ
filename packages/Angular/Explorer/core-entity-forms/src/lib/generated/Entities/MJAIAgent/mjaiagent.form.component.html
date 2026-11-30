@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="agentIdentityPresentation"
         SectionName="Agent Identity & Presentation"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -78,14 +78,6 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="ModelSelectionMode"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="DefaultArtifactTypeID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -100,14 +92,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ArtifactCreationMode"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
         ></mj-form-field>
         <mj-form-field 
             [Record]="record"
@@ -157,7 +141,7 @@
     <mj-collapsible-panel
         SectionKey="hierarchyInvocation"
         SectionName="Hierarchy & Invocation"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -182,14 +166,6 @@
             [ShowLabel]="true"
             FieldName="ExecutionOrder"
             Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ExecutionMode"
-            Type="select"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -244,217 +220,11 @@
 
     </mj-collapsible-panel>
 
-    <!-- Context Compression Section -->
-    <mj-collapsible-panel
-        SectionKey="contextCompression"
-        SectionName="Context Compression"
-        Icon="fa fa-info-circle"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="EnableContextCompression"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ContextCompressionMessageThreshold"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ContextCompressionPromptID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ContextCompressionMessageRetentionCount"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="CompactionTriggerPercent"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="CompactionTargetPercent"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ConversationSummaryPromptID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Payload & Data Flow Section -->
-    <mj-collapsible-panel
-        SectionKey="payloadDataFlow"
-        SectionName="Payload & Data Flow"
-        Icon="fa fa-info-circle"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PayloadDownstreamPaths"
-            Type="code"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PayloadUpstreamPaths"
-            Type="code"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PayloadSelfReadPaths"
-            Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PayloadSelfWritePaths"
-            Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PayloadScope"
-            Type="textarea"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="FinalPayloadValidation"
-            Type="code"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="FinalPayloadValidationMode"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="FinalPayloadValidationMaxRetries"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="StartingPayloadValidation"
-            Type="code"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="StartingPayloadValidationMode"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="InjectNotes"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="MaxNotesToInject"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="NoteInjectionStrategy"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="InjectExamples"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="MaxExamplesToInject"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ExampleInjectionStrategy"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
     <!-- Runtime Limits & Execution Settings Section -->
     <mj-collapsible-panel
         SectionKey="runtimeLimitsExecutionSettings"
         SectionName="Runtime Limits & Execution Settings"
-        Icon="fa fa-calendar"
+        Icon="fa-solid fa-calendar-days"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -492,70 +262,6 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="MinExecutionsPerRun"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="MaxExecutionsPerRun"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="DefaultPromptEffortLevel"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ChatHandlingOption"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="MessageMode"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="MaxMessages"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="AllowEphemeralClientTools"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="AcceptUnregisteredFiles"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="DefaultCoAgentID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -573,14 +279,6 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="RecordingDefault"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="DefaultMediaCollectionID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -590,48 +288,8 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="SupportsPlanMode"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
             FieldName="AcceptsSkills"
             Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="SkillActivationMode"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="RequirePlanMode"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ContextWindowMaxTokens"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="DeclareActionsAsNativeTools"
-            Type="checkbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -642,7 +300,7 @@
     <mj-collapsible-panel
         SectionKey="attachmentStorage"
         SectionName="Attachment Storage"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -653,22 +311,6 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="AttachmentRootPath"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="InlineStorageThresholdBytes"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
         ></mj-form-field>
         <mj-form-field 
             [Record]="record"
@@ -691,98 +333,21 @@
 
     </mj-collapsible-panel>
 
-    <!-- Scope Configuration Section -->
+    <!-- Context Compression Section -->
     <mj-collapsible-panel
-        SectionKey="scopeConfiguration"
-        SectionName="Scope Configuration"
-        Icon="fa fa-sliders-h"
+        SectionKey="contextCompression"
+        SectionName="Context Compression"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="false"
-            FieldName="ScopeConfig"
-            Type="code"
+            FieldName="ConversationSummaryPromptID"
+            Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Retention & Archiving Section -->
-    <mj-collapsible-panel
-        SectionKey="retentionArchiving"
-        SectionName="Retention & Archiving"
-        Icon="fa fa-info-circle"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="NoteRetentionDays"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ExampleRetentionDays"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="AutoArchiveEnabled"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Retrieval & Ranking Section -->
-    <mj-collapsible-panel
-        SectionKey="retrievalRanking"
-        SectionName="Retrieval & Ranking"
-        Icon="fa fa-info-circle"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="RerankerConfiguration"
-            Type="code"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="SearchScopeAccess"
-            Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Context & Memory Management Section -->
-    <mj-collapsible-panel
-        SectionKey="contextMemoryManagement"
-        SectionName="Context & Memory Management"
-        Icon="fa fa-brain"
-        [Form]="this"
-        [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="false"
-            FieldName="AllowMemoryWrite"
-            Type="checkbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
+            LinkType="Record"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -791,17 +356,9 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="MaxSubAgentConsultRounds"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -840,6 +397,14 @@
             [ShowLabel]="true"
             FieldName="IsPrimaryInstance"
             Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="Configuration"
+            Type="textarea"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -890,7 +455,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -922,7 +487,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentActions"
         SectionName="AIAgent Actions"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -947,7 +512,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentArtifactTypes"
         SectionName="AI Agent Artifact Types"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -972,7 +537,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentClientTools"
         SectionName="AI Agent Client Tools"
-        Icon="fa fa-toolbox"
+        Icon="fa-solid fa-toolbox"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -997,7 +562,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentDataSources"
         SectionName="AI Agent Data Sources"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1022,7 +587,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentLearningCycles"
         SectionName="AIAgent Learning Cycles"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1047,7 +612,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentModalities"
         SectionName="AI Agent Modalities"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1072,7 +637,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentModels"
         SectionName="AIAgent Models"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1097,7 +662,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentPermissions"
         SectionName="AI Agent Permissions"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1122,7 +687,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRelationshipsSubAgentID"
         SectionName="AI Agent Relationships (Sub Agent ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1147,7 +712,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRequests"
         SectionName="AI Agent Requests"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1172,7 +737,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSearchScopes"
         SectionName="AI Agent Search Scopes"
-        Icon="fa fa-search-plus"
+        Icon="fa-solid fa-search-plus"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1197,7 +762,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentStepsSubAgentID"
         SectionName="AI Agent Steps (Sub Agent ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1222,7 +787,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchExecutionLogs"
         SectionName="Search Execution Logs"
-        Icon="fa fa-search"
+        Icon="fa-solid fa-search"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1247,7 +812,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentConfigurations"
         SectionName="AI Agent Configurations"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1272,7 +837,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentExamples"
         SectionName="AI Agent Examples"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1297,7 +862,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentNotes"
         SectionName="AIAgent Notes"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1322,7 +887,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentPrompts"
         SectionName="AI Agent Prompts"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1347,7 +912,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRelationshipsAgentID"
         SectionName="AI Agent Relationships (Agent ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1372,7 +937,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRuns"
         SectionName="AI Agent Runs"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1397,7 +962,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentStepsAgentID"
         SectionName="AI Agent Steps (Agent ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1422,7 +987,7 @@
     <mj-collapsible-panel
         SectionKey="mJTasks"
         SectionName="Tasks"
-        Icon="fa fa-tasks"
+        Icon="fa-solid fa-tasks"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1447,7 +1012,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIPromptRuns"
         SectionName="AI Prompt Runs"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1472,7 +1037,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIResultCache"
         SectionName="AI Result Cache"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1497,7 +1062,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationDetails"
         SectionName="Conversation Details"
-        Icon="fa fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1522,7 +1087,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentsParentID"
         SectionName="AI Agents"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1572,7 +1137,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversations"
         SectionName="Conversations"
-        Icon="fa-regular fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1597,7 +1162,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSessions"
         SectionName="AI Agent Sessions"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1622,7 +1187,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentsDefaultCoAgentID"
         SectionName="AI Agents (Default Co-Agent)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1647,7 +1212,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentCoAgentsCoAgentID"
         SectionName="AI Agent Co Agents (Co-Agent)"
-        Icon="fa fa-users"
+        Icon="fa-solid fa-users"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1672,7 +1237,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentCoAgentsTargetAgentID"
         SectionName="AI Agent Co Agents (Target Agent)"
-        Icon="fa fa-users"
+        Icon="fa-solid fa-users"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1697,7 +1262,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIBridgeAgentIdentities"
         SectionName="AI Bridge Agent Identities"
-        Icon="fa fa-id-card"
+        Icon="fa-solid fa-id-card"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1722,7 +1287,7 @@
     <mj-collapsible-panel
         SectionKey="mJRecordProcesses"
         SectionName="Record Processes"
-        Icon="fa fa-cogs"
+        Icon="fa-solid fa-cogs"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1747,7 +1312,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityDocuments"
         SectionName="Entity Documents"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1772,7 +1337,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSkills"
         SectionName="AI Agent Skills"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1797,7 +1362,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationWidgetInstances"
         SectionName="Conversation Widget Instances"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1822,7 +1387,7 @@
     <mj-collapsible-panel
         SectionKey="mJAISkillSubAgents"
         SectionName="AI Skill Sub Agents"
-        Icon="fa fa-network-wired"
+        Icon="fa-solid fa-network-wired"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1847,7 +1412,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentCredentials"
         SectionName="AI Agent Credentials"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1872,7 +1437,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentPersonas"
         SectionName="AI Agent Personas"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1897,7 +1462,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRubrics"
         SectionName="AI Agent Rubrics"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1922,7 +1487,7 @@
     <mj-collapsible-panel
         SectionKey="mJInteractionEvents"
         SectionName="Interaction Events"
-        Icon="fa fa-history"
+        Icon="fa-solid fa-history"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1947,7 +1512,7 @@
     <mj-collapsible-panel
         SectionKey="mJMeetingParticipants"
         SectionName="Meeting Participants"
-        Icon="fa fa-users"
+        Icon="fa-solid fa-users"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1972,7 +1537,7 @@
     <mj-collapsible-panel
         SectionKey="mJInteractionOffers"
         SectionName="Interaction Offers"
-        Icon="fa fa-headset"
+        Icon="fa-solid fa-headset"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1997,7 +1562,7 @@
     <mj-collapsible-panel
         SectionKey="mJAgentChannelParticipants"
         SectionName="Agent Channel Participants"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -2022,7 +1587,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRhythmTemplates"
         SectionName="AI Agent Rhythm Templates"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -2047,7 +1612,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentUserPolicies"
         SectionName="AI Agent User Policies"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -2072,7 +1637,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSuggestions"
         SectionName="AI Agent Suggestions"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -2097,7 +1662,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentsBaseAgentID"
         SectionName="AI Agents (Base Agent ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

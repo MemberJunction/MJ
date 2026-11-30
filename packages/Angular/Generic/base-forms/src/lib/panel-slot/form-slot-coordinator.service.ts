@@ -13,6 +13,7 @@ import { FormPanelSlot } from './base-form-panel';
  * at the right document-order position.
  */
 export const FORM_SLOT_CHAIN: FormPanelSlot[] = [
+    'header',
     'top-area',
     'before-fields',
     'after-fields',

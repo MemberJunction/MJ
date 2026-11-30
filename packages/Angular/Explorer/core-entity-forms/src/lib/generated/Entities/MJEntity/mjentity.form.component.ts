@@ -126,6 +126,7 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationSenderTypes', sectionName: 'Communication Sender Types', isExpanded: false },
             { sectionKey: 'mJCommunicationSuppressions', sectionName: 'Communication Suppressions', isExpanded: false },
             { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
+            { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
             { sectionKey: 'mJEntityIndices', sectionName: 'Entity Indices', isExpanded: false }
         ]);
     }

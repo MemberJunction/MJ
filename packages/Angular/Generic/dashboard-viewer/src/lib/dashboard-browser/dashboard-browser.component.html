@@ -17,7 +17,7 @@
     <!-- Right-side Actions -->
     <div class="toolbar-actions">
       <!-- Dashboard count -->
-      <span class="dashboard-count">{{ FilteredDashboards.length }} dashboards</span>
+      <mj-badge class="dashboard-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ FilteredDashboards.length }} dashboards</mj-badge>
 
       <!-- View Toggle -->
       <div class="view-toggle">
@@ -52,7 +52,7 @@
         <!-- Selection Mode Toolbar (when in selection mode) -->
         @if (IsSelectionMode) {
           <div class="selection-toolbar">
-            <span class="selected-count">{{ SelectedCount }} selected</span>
+            <mj-badge class="selected-count" Tone="info" Variant="subtle" Size="sm" Pill>{{ SelectedCount }} selected</mj-badge>
             <button class="action-btn" (click)="SelectAll()" title="Select all">
               <i class="fa-solid fa-check-double"></i>
             </button>
@@ -141,8 +141,12 @@
     <div class="dashboard-grid">
       <!-- Category Folders -->
       @for (category of FilteredChildCategories; track TrackByCategory($index, category)) {
-        <div
+        <mj-card
           class="dashboard-card category-card"
+          Level="elevated"
+          Elevation="sm"
+          Padding="none"
+          Gap="none"
           [class.drop-target]="DragOverChildCategoryId === category.ID"
           (click)="NavigateToCategory(category.ID)"
           (dblclick)="$event.stopPropagation()"
@@ -169,13 +173,13 @@
               </p>
             }
             <div class="card-meta">
-              <span class="meta-item">
-                <i class="fa-solid fa-folder-tree"></i>
+              <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>
+                <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
                 Category
-              </span>
+              </mj-badge>
             </div>
           </div>
-        </div>
+        </mj-card>
       }
       <!-- Dashboard Cards -->
       @for (dashboard of FilteredDashboards; track TrackByDashboard($index, dashboard)) {
@@ -282,9 +286,9 @@
             <i class="fa-solid fa-chart-line row-icon"></i>
             <span class="dashboard-name" [innerHTML]="HighlightMatch(dashboard.Name)"></span>
             @if (IsShared(dashboard.ID)) {
-              <span class="shared-badge" title="Shared with you">
-                <i class="fa-solid fa-share-nodes"></i>
-              </span>
+              <mj-badge class="shared-badge" Tone="info" Variant="subtle" Size="xs" Pill title="Shared with you">
+                <i class="fa-solid fa-share-nodes" aria-hidden="true"></i>
+              </mj-badge>
             }
           </div>
           <div class="list-col type-col">
