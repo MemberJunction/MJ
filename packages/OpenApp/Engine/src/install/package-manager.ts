@@ -96,6 +96,13 @@ export interface PackageManagerOptions {
    * Dependencies the previous version did not declare are never touched.
    */
   PreviousPackages?: AppPackageGroups;
+  /**
+   * Package names already present as local workspace members (e.g. inside a joined pnpm dev
+   * workspace or when `--local-workspace` is enabled). Each matching package is written as
+   * `workspace:*` instead of the default version range, and excluded from npm registry
+   * preflight; packages not in this set continue to use `VersionStrategy` and are preflighted.
+   */
+  WorkspacePackageNames?: ReadonlySet<string>;
 }
 
 /** An app's packages by manifest group. */
@@ -163,7 +170,7 @@ export function AddAppPackages(options: PackageManagerOptions): PackageOperation
         removed.push(...stalePkgs.map((p) => p.name));
       }
       if (pkgs.length > 0) {
-        AddDependenciesToPackageJson(pkgJsonPath, pkgs, versionStr);
+        AddDependenciesToPackageJson(pkgJsonPath, pkgs, versionStr, options.WorkspacePackageNames);
         added.push(...pkgs.map((p) => p.name));
       }
     }
@@ -647,7 +654,7 @@ export interface PackagePreflightCheck {
 /** Options for {@link PreflightAppPackages}. Same fields as an install, so the check asks for what will be written. */
 export type PackagePreflightOptions = Pick<
   PackageManagerOptions,
-  'RepoRoot' | 'ServerPackages' | 'ClientPackages' | 'SharedPackages' | 'Version' | 'PackageManager' | 'VersionStrategy'
+  'RepoRoot' | 'ServerPackages' | 'ClientPackages' | 'SharedPackages' | 'Version' | 'PackageManager' | 'VersionStrategy' | 'WorkspacePackageNames'
 > & {
   /** Custom registry from the manifest, passed to `npm view` as it is to the install */
   RegistryUrl?: string;
@@ -682,11 +689,23 @@ export async function PreflightAppPackages(options: PackagePreflightOptions): Pr
   const skippedReason = PreflightSkipReason(options);
   if (skippedReason) return { Success: true, Checks: [], SkippedReason: skippedReason, Warnings: [] };
 
+  const allNames = [...new Set([...options.ServerPackages, ...options.ClientPackages, ...options.SharedPackages].map((p) => p.name))];
+  const names = options.WorkspacePackageNames
+    ? allNames.filter((name) => !options.WorkspacePackageNames!.has(name))
+    : allNames;
+  if (allNames.length > 0 && names.length === 0) {
+    return {
+      Success: true,
+      Checks: [],
+      SkippedReason: 'all app packages are present as local workspace members',
+      Warnings: [],
+    };
+  }
+
   const registryArgs = BuildPreflightRegistryArgs(options.RegistryUrl);
   if ('ErrorMessage' in registryArgs) return { Success: false, Checks: [], Warnings: [], ErrorMessage: registryArgs.ErrorMessage };
 
   const versionStr = resolveVersionString(options);
-  const names = [...new Set([...options.ServerPackages, ...options.ClientPackages, ...options.SharedPackages].map((p) => p.name))];
   const specs = names.map((name) => (versionStr === 'catalog:' ? name : `${name}@${versionStr}`));
   const timeoutMs = options.TimeoutMs ?? PACKAGE_PREFLIGHT_TIMEOUT_MS;
   const checks = await Promise.all(specs.map((spec) => CheckPackageInRegistry(spec, options.RepoRoot, registryArgs.Args, timeoutMs)));
@@ -696,6 +715,10 @@ export async function PreflightAppPackages(options: PackagePreflightOptions): Pr
 /** Returns why the preflight does not apply, or undefined when it should run. */
 function PreflightSkipReason(options: PackagePreflightOptions): string | undefined {
   if (options.VersionStrategy === 'workspace') return "the 'workspace' version strategy resolves packages from the workspace, not a registry";
+  // When WorkspacePackageNames is explicitly supplied, we know the exact per-package workspace
+  // membership — so locally-present packages are skipped individually above while any external
+  // npm packages are STILL preflighted against the registry.
+  if (options.WorkspacePackageNames !== undefined) return undefined;
   const root = ResolveInstallRoot(options.RepoRoot, options.PackageManager);
   if (root.DevWorkspaceParent) return `this repo is a member of the mj dev workspace at ${root.DevWorkspaceParent}, which links sibling checkouts`;
   return undefined;
@@ -858,7 +881,12 @@ function ParsePackageJson<T>(pkgJsonPath: string): T {
 /**
  * Adds dependencies to a specific package.json file.
  */
-function AddDependenciesToPackageJson(pkgJsonPath: string, packages: ManifestPackageEntry[], versionStr: string): void {
+function AddDependenciesToPackageJson(
+  pkgJsonPath: string,
+  packages: ManifestPackageEntry[],
+  versionStr: string,
+  workspacePackageNames?: ReadonlySet<string>,
+): void {
   const pkgJson = ParsePackageJson<{ dependencies?: Record<string, string> }>(pkgJsonPath);
 
   if (!pkgJson.dependencies) {
@@ -866,7 +894,7 @@ function AddDependenciesToPackageJson(pkgJsonPath: string, packages: ManifestPac
   }
 
   for (const pkg of packages) {
-    pkgJson.dependencies[pkg.name] = versionStr;
+    pkgJson.dependencies[pkg.name] = workspacePackageNames?.has(pkg.name) ? 'workspace:*' : versionStr;
   }
 
   writeFileSync(pkgJsonPath, JSON.stringify(pkgJson, null, 2) + '\n', 'utf-8');
@@ -920,6 +948,8 @@ export function BumpPrefixedDependencies(repoRoot: string, prefix: string, bareV
         if (!depName.startsWith(prefix)) continue;
 
         const currentValue = section[depName];
+        // Never rewrite pnpm/yarn workspace: or catalog: protocol specs into invalid ranges like `workspace:*1.0.7`
+        if (currentValue.startsWith('workspace:') || currentValue.startsWith('catalog:')) continue;
         // Extract existing range prefix (^, ~, >=, etc.) and preserve it
         const rangePrefix = currentValue.match(/^([^\d]*)/)?.[1] ?? '';
         const newValue = `${rangePrefix}${bareVersion}`;

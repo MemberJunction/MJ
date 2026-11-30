@@ -355,8 +355,129 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(Query(fixture, 'mj-home-pinned-shortcuts-widget')).not.toBeNull();
         expect(Query(fixture, 'mj-home-quick-access-widget')).not.toBeNull();
         expect(Query(fixture, 'mj-home-notifications-summary-widget')).not.toBeNull();
+
+        // Verify all 3 default Home widgets declare SelfHeaded: true and emit ZERO double .card-grid-item__header bars when resized below full width
+        expect(HomePinnedShortcutsWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
+        expect(HomeQuickAccessWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
+        expect(HomeNotificationsSummaryWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
+
+        fixture.componentRef.setInput('UserOverrides', {
+            placements: {
+                'home-pinned-shortcuts': { placementId: 'home-pinned-shortcuts', colSpan: 4 },
+                'home-quick-access': { placementId: 'home-quick-access', colSpan: 8 },
+            },
+        });
+        await settle();
+        fixture.detectChanges();
+        expect(QueryAll(fixture, '.card-grid-item__header')).toHaveLength(0);
         // Keep unused import check clean
         expect(typeof CompositeKey.FromID).toBe('function');
+    });
+
+    it('HomePinnedShortcutsWidgetComponent hides collapse chevron by default, renders a single accessible gear menu with Layout + Allow Collapse, and declares @container adaptive CSS', async () => {
+        const provider = installProvider();
+        vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
+        const saveSettingsSpy = vi.fn();
+
+        const pins: HomeAppPinnedItem[] = [
+            {
+                Id: 'pin-a',
+                DisplayName: 'Executive Metrics',
+                ResourceType: 'Dashboards',
+                Configuration: { dashboardId: 'DASH-A' },
+                Sequence: 0,
+                PinnedAt: '2026-11-01T00:00:00.000Z',
+            },
+        ];
+        const pins$ = new BehaviorSubject<HomeAppPinnedItem[]>(pins);
+
+        const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
+            imports: [CommonModule, MJAccordionModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            declarations: [HomePinnedShortcutsWidgetComponent],
+            providers: [
+                { provide: HomeAppPinService, useValue: { Pins$: pins$.asObservable(), LoadPins: vi.fn(async () => undefined) } },
+                { provide: NavigationService, useValue: { OpenDashboard: vi.fn() } },
+            ],
+            setup: (instance) => {
+                instance.Provider = provider;
+                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned', partTypeId: '', config: { type: 'Component' } };
+                instance.WidgetHostProps = {
+                    componentRole: 'widget',
+                    surface: 'home',
+                    placementId: 'home-pinned-shortcuts',
+                    sizeClass: 'wide',
+                    hostContext: { userId: provider.CurrentUser.ID },
+                    userSettings: {},
+                    onOpenRecord: vi.fn(),
+                    onInvokeAction: vi.fn(async () => ({ success: true })),
+                    onNotify: vi.fn(),
+                    onSaveUserSettings: saveSettingsSpy,
+                };
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        // Default state: NO collapse chevron, single gear button, no standalone Add Pin / Dashboards header buttons
+        expect(Query(fixture, '.ps-collapse-btn')).toBeNull();
+        expect(Query(fixture, '.ps-gear-btn')).not.toBeNull();
+        expect(Query(fixture, '.ps-gear-menu')).toBeNull();
+        expect(fixture.componentInstance.LayoutMode).toBe('auto');
+        expect(fixture.componentInstance.AllowCollapse).toBe(false);
+
+        // Open gear menu -> verify Add Pin, Open Dashboards, Layout options, and Allow Collapse toggle
+        const gearBtn = Query(fixture, '.ps-gear-btn') as HTMLButtonElement;
+        gearBtn.click();
+        fixture.detectChanges();
+
+        const menu = Query(fixture, '.ps-gear-menu[role="menu"]') as HTMLElement;
+        expect(menu).not.toBeNull();
+        const menuText = menu.textContent ?? '';
+        expect(menuText).toContain('Add Pin');
+        expect(menuText).toContain('Open Dashboards');
+        expect(menuText).toContain('Auto (Adapts to Size)');
+        expect(menuText).toContain('Cards');
+        expect(menuText).toContain('Compact List');
+        expect(menuText).toContain('Allow Collapse');
+
+        // Selecting Compact List updates layout mode, persists via onSaveUserSettings, and closes menu
+        const compactBtn = Array.from(menu.querySelectorAll('button')).find(b => b.textContent?.includes('Compact List')) as HTMLButtonElement;
+        compactBtn.click();
+        fixture.detectChanges();
+        expect(fixture.componentInstance.LayoutMode).toBe('compact');
+        expect(Query(fixture, '.ps-surface--compact')).not.toBeNull();
+        expect(Query(fixture, '.ps-gear-menu')).toBeNull();
+        expect(saveSettingsSpy).toHaveBeenCalledWith(expect.objectContaining({ layoutMode: 'compact' }));
+
+        // Re-open menu and toggle Allow Collapse on -> collapse chevron appears and collapses/expands body
+        gearBtn.click();
+        fixture.detectChanges();
+        const allowCollapseBtn = Array.from(Query(fixture, '.ps-gear-menu')!.querySelectorAll('button'))
+            .find(b => b.textContent?.includes('Allow Collapse')) as HTMLButtonElement;
+        allowCollapseBtn.click();
+        fixture.detectChanges();
+        expect(fixture.componentInstance.AllowCollapse).toBe(true);
+        const collapseBtn = Query(fixture, '.ps-collapse-btn') as HTMLButtonElement;
+        expect(collapseBtn).not.toBeNull();
+
+        // Escape closes open gear menu
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-gear-menu')).toBeNull();
+
+        // Collapse chevron hides body when clicked
+        collapseBtn.click();
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-body')).toBeNull();
+
+        // Verify @container query declarations in stylesheet
+        const pinnedCss = readFileSync(join(__dirname, 'home-pinned-shortcuts-widget.component.css'), 'utf8');
+        expect(pinnedCss).toContain('container-type: inline-size');
+        expect(pinnedCss).toContain('container-name: pinned-widget');
+        expect(pinnedCss).toContain('@container pinned-widget (max-width: 680px)');
+        expect(pinnedCss).toContain('@container pinned-widget (max-width: 420px)');
     });
 
     it('enforces semantic --mj-* design tokens across all Home widget and dashboard CSS files (zero raw color literals)', () => {

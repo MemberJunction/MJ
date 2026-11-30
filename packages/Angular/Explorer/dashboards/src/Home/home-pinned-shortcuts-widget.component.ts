@@ -2,7 +2,9 @@ import {
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
+    ElementRef,
     EventEmitter,
+    HostListener,
     Input,
     Output,
     inject,
@@ -26,8 +28,26 @@ import { DashboardIdOfPin, FindDashboard, ResolvePinResourceType } from './home-
 /** Default maximum number of pinned shortcut tiles displayed inside the Home Pinned section. */
 const DEFAULT_MAX_SHORTCUTS = 24; // Shows full classic Quiet Home pin grid without artificial truncation
 
+/** Vertical gap in pixels between the gear trigger button and its floating dropdown menu. */
+const GEAR_MENU_VERTICAL_GAP_PX = 6; // Visual clearance below gear trigger button
+
+/** Approximate height of the gear dropdown menu used to flip above when near viewport bottom. */
+const GEAR_MENU_ESTIMATED_HEIGHT_PX = 290; // Fits 2 actions + 3 layout modes + collapse toggle without viewport clipping
+
+/** Minimum edge margin in pixels keeping the floating gear menu inside the viewport. */
+const GEAR_MENU_VIEWPORT_MARGIN_PX = 8; // Standard 8px viewport safe inset (--mj-space-2)
+
 /** User setting key shared with classic Home for collapsing/expanding the Pinned section. */
 const PINNED_COLLAPSED_SETTING = 'HomeApp.PinnedCollapsed';
+
+/** User setting key persisting the Pinned widget layout mode (`auto` | `cards` | `compact`) via `UserInfoEngine`. */
+const PINNED_LAYOUT_MODE_SETTING = 'HomeApp.PinnedLayoutMode';
+
+/** User setting key persisting whether the Pinned widget shows its collapse chevron (`false` by default) via `UserInfoEngine`. */
+const PINNED_ALLOW_COLLAPSE_SETTING = 'HomeApp.PinnedAllowCollapse';
+
+/** Display layout mode for {@link HomePinnedShortcutsWidgetComponent}. */
+export type HomePinnedLayoutMode = 'auto' | 'cards' | 'compact';
 
 /** View model for one pinned shortcut rendered inside {@link HomePinnedShortcutsWidgetComponent}. */
 export interface HomePinnedShortcutSummary {
@@ -42,10 +62,17 @@ export interface HomePinnedShortcutSummary {
     Pin: HomeAppPinnedItem;
 }
 
+/** Fixed-position coordinates anchoring the gear dropdown menu outside card overflow bounds. */
+export interface GearMenuPositionStyle {
+    Top: string;
+    Right: string;
+}
+
 /**
- * Compiled Angular default widget for Core Home rendering the classic Quiet Home collapsible
- * Pinned grid (thumbnail/icon tiles with Open/Run hover overlay) with instant first paint and
- * zero React or BizApps dependencies (P13).
+ * Compiled Angular default widget for Core Home rendering the adaptive Pinned shortcuts surface.
+ * Uses CSS `@container` queries (`pinned-widget`) to flow seamlessly from wide 16:9 thumbnail cards
+ * to medium 2-column compact cards to a dense horizontal row list in narrow sidebars, paired with a
+ * single clean gear menu and opt-in collapse toggle (off by default).
  */
 @RegisterClass(BaseDashboardPart, HOME_PINNED_SHORTCUTS_WIDGET_CLASS)
 @Component({
@@ -65,7 +92,8 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
             SupportedSurfaces: ['home', 'dashboard'],
             DefaultSizeClass: 'wide',
             DefaultColSpan: 12, // Full-width Quiet Home section by default
-            DefaultRowSpan: 1,
+            DefaultRowSpan: 1, // Natural intrinsic Auto height by default
+            SelfHeaded: true,
             Properties: [
                 {
                     name: 'maxItems',
@@ -85,6 +113,17 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
                         enum: ['all', 'dashboards', 'other'],
                         default: 'all',
                     },
+                    layoutMode: {
+                        type: 'string',
+                        title: 'Display layout mode',
+                        enum: ['auto', 'cards', 'compact'],
+                        default: 'auto',
+                    },
+                    allowCollapse: {
+                        type: 'boolean',
+                        title: 'Allow collapsing section',
+                        default: false,
+                    },
                 },
                 additionalProperties: false,
             },
@@ -101,10 +140,15 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public DashboardPinCount = 0;
     public GroupCount = 0;
     public PinnedExpanded = true;
+    public GearMenuOpen = false;
+    public GearMenuFixedStyle: GearMenuPositionStyle | null = null;
 
     private rawPins: HomeAppPinnedItem[] = [];
     private selectedFilterKind: 'all' | 'dashboards' | 'other' = 'all';
+    private selectedLayoutMode: HomePinnedLayoutMode = 'auto';
+    private allowCollapseEnabled = false;
     private readonly destroy$ = new Subject<void>();
+    private readonly elementRef = inject(ElementRef<HTMLElement>);
     private readonly pinService = inject(HomeAppPinService, { optional: true });
     private readonly navigationService = inject(NavigationService, { optional: true });
     private readonly appManager = inject(ApplicationManager, { optional: true });
@@ -121,11 +165,65 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         return this.selectedFilterKind;
     }
 
+    public get LayoutMode(): HomePinnedLayoutMode {
+        const setting = this.WidgetHostProps?.userSettings?.['layoutMode'];
+        if (setting === 'auto' || setting === 'cards' || setting === 'compact') {
+            return setting;
+        }
+        return this.selectedLayoutMode;
+    }
+
+    public get AllowCollapse(): boolean {
+        const setting = this.WidgetHostProps?.userSettings?.['allowCollapse'];
+        if (typeof setting === 'boolean') {
+            return setting;
+        }
+        return this.allowCollapseEnabled;
+    }
+
+    /** True when the body should be visible (always true unless `AllowCollapse` is enabled and user collapsed it). */
+    public get IsBodyExpanded(): boolean {
+        return !this.AllowCollapse || this.PinnedExpanded;
+    }
+
+    @HostListener('document:keydown.escape')
+    public OnEscapeKey(): void {
+        if (this.GearMenuOpen) {
+            this.CloseGearMenu();
+        }
+    }
+
+    @HostListener('document:click', ['$event'])
+    public OnDocumentClick(event: MouseEvent): void {
+        if (!this.GearMenuOpen) return;
+        const target = event.target as Node | null;
+        if (target && this.elementRef.nativeElement.contains(target)) {
+            return;
+        }
+        this.CloseGearMenu();
+    }
+
+    @HostListener('window:resize')
+    public OnWindowResize(): void {
+        if (this.GearMenuOpen) {
+            this.CloseGearMenu();
+        }
+    }
+
     protected override initialize(): void {
         try {
+            const rawLayout = UserInfoEngine.Instance?.GetSetting(PINNED_LAYOUT_MODE_SETTING);
+            if (rawLayout === 'auto' || rawLayout === 'cards' || rawLayout === 'compact') {
+                this.selectedLayoutMode = rawLayout;
+            }
+            const rawAllowCollapse = UserInfoEngine.Instance?.GetSetting(PINNED_ALLOW_COLLAPSE_SETTING);
+            this.allowCollapseEnabled = rawAllowCollapse === 'true';
+
             const collapsed = UserInfoEngine.Instance?.GetSetting(PINNED_COLLAPSED_SETTING);
-            this.PinnedExpanded = collapsed !== 'true';
+            this.PinnedExpanded = !this.AllowCollapse || collapsed !== 'true';
         } catch {
+            this.selectedLayoutMode = 'auto';
+            this.allowCollapseEnabled = false;
             this.PinnedExpanded = true;
         }
 
@@ -159,6 +257,39 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.rebuildShortcuts();
     }
 
+    public ToggleGearMenu(event: MouseEvent): void {
+        event.stopPropagation();
+        if (this.GearMenuOpen) {
+            this.CloseGearMenu();
+            return;
+        }
+        this.GearMenuOpen = true;
+        this.GearMenuFixedStyle = this.computeGearMenuFixedStyle(event.currentTarget as HTMLElement | null);
+        this.cdr.markForCheck();
+    }
+
+    public CloseGearMenu(): void {
+        if (!this.GearMenuOpen) return;
+        this.GearMenuOpen = false;
+        this.GearMenuFixedStyle = null;
+        this.cdr.markForCheck();
+    }
+
+    public OnMenuAddPin(): void {
+        this.CloseGearMenu();
+        this.RequestAddPin();
+    }
+
+    public OnMenuOpenDashboards(): void {
+        this.CloseGearMenu();
+        this.RequestOpenDashboards();
+    }
+
+    public TogglePinnedExpanded(): void {
+        if (!this.AllowCollapse) return;
+        this.OnPinnedExpandedChange(!this.PinnedExpanded);
+    }
+
     public OnPinnedExpandedChange(expanded: boolean): void {
         this.PinnedExpanded = expanded;
         try {
@@ -169,20 +300,36 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.cdr.markForCheck();
     }
 
+    public SetLayoutMode(mode: HomePinnedLayoutMode): void {
+        this.selectedLayoutMode = mode;
+        this.persistWidgetSettingsPatch({ layoutMode: mode });
+        try {
+            UserInfoEngine.Instance?.SetSettingDebounced(PINNED_LAYOUT_MODE_SETTING, mode);
+        } catch {
+            // Non-fatal when settings store is unavailable in unit tests
+        }
+        this.CloseGearMenu();
+        this.cdr.markForCheck();
+    }
+
+    public ToggleAllowCollapse(): void {
+        const nextAllow = !this.AllowCollapse;
+        this.allowCollapseEnabled = nextAllow;
+        if (!nextAllow && !this.PinnedExpanded) {
+            this.OnPinnedExpandedChange(true);
+        }
+        this.persistWidgetSettingsPatch({ allowCollapse: nextAllow });
+        try {
+            UserInfoEngine.Instance?.SetSettingDebounced(PINNED_ALLOW_COLLAPSE_SETTING, nextAllow ? 'true' : 'false');
+        } catch {
+            // Non-fatal when settings store is unavailable in unit tests
+        }
+        this.cdr.markForCheck();
+    }
+
     public SetFilterKind(kind: 'all' | 'dashboards' | 'other'): void {
         this.selectedFilterKind = kind;
-        const nextSettings: JsonObject = {
-            ...(this.WidgetHostProps?.userSettings ?? {}),
-            filterKind: kind,
-        };
-        if (this.WidgetHostProps) {
-            this.WidgetHostProps = {
-                ...this.WidgetHostProps,
-                userSettings: nextSettings,
-            };
-        }
-        this.UserSettingsChanged.emit(nextSettings);
-        this.WidgetHostProps?.onSaveUserSettings(nextSettings);
+        this.persistWidgetSettingsPatch({ filterKind: kind });
         this.rebuildShortcuts();
     }
 
@@ -283,6 +430,40 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         }
 
         this.EmitPartEvent('OpenPin', { pinId: pin.Id });
+    }
+
+    private persistWidgetSettingsPatch(patch: JsonObject): void {
+        const nextSettings: JsonObject = {
+            ...(this.WidgetHostProps?.userSettings ?? {}),
+            ...patch,
+        };
+        if (this.WidgetHostProps) {
+            this.WidgetHostProps = {
+                ...this.WidgetHostProps,
+                userSettings: nextSettings,
+            };
+        }
+        this.UserSettingsChanged.emit(nextSettings);
+        this.WidgetHostProps?.onSaveUserSettings(nextSettings);
+    }
+
+    private computeGearMenuFixedStyle(triggerEl: HTMLElement | null): GearMenuPositionStyle | null {
+        if (!triggerEl || typeof window === 'undefined') return null;
+        const rect = triggerEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+
+        const viewportW = window.innerWidth || 1280;
+        const viewportH = window.innerHeight || 800;
+        const spaceBelow = viewportH - rect.bottom - GEAR_MENU_VERTICAL_GAP_PX;
+        const rawTop = spaceBelow >= GEAR_MENU_ESTIMATED_HEIGHT_PX
+            ? rect.bottom + GEAR_MENU_VERTICAL_GAP_PX
+            : Math.max(GEAR_MENU_VIEWPORT_MARGIN_PX, rect.top - GEAR_MENU_ESTIMATED_HEIGHT_PX - GEAR_MENU_VERTICAL_GAP_PX);
+        const rightInset = Math.max(GEAR_MENU_VIEWPORT_MARGIN_PX, viewportW - rect.right);
+
+        return {
+            Top: `${Math.round(rawTop)}px`,
+            Right: `${Math.round(rightInset)}px`,
+        };
     }
 
     private rebuildShortcuts(): void {

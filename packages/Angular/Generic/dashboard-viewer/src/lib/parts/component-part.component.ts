@@ -161,7 +161,7 @@ interface ReactHostViewRef {
             height: 100%;
             display: flex;
             flex-direction: column;
-            background: var(--mj-bg-surface);
+            background: var(--mj-component-part-bg, var(--mj-bg-surface));
         }
 
         .loading-state {
