@@ -428,7 +428,7 @@ describe('GetQueryApprovalStateAsync: bounded wait for the recording (Finding 77
     it('decides from the row as the caller sees it when that row has a fingerprint by then', async () => {
         const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
         try {
-            const fp = await ComputeQueryFingerprintAsync({ ...D1, Status: 'Approved', ApprovedFingerprint: null }, ROWS);
+            const fp = await ComputeQueryFingerprintAsync(D1, ROWS);
             const seenByCaller = new MockApprovalProvider(async <T>() => ({
                 Success: true,
                 Results: [{ Status: 'Approved', ApprovedFingerprint: fp }] as T[],
