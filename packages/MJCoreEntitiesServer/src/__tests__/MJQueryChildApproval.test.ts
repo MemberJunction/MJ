@@ -96,7 +96,7 @@ vi.mock('../custom/MJQueryEntityServer.server', () => {
 });
 
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
-    const actual = await importOriginal<Record<string, unknown>>();
+    const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
 
     class StubChildBase {
         public ID = 'child-1';

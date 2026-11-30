@@ -802,7 +802,11 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 Assert(history.Results.length > 0, 'D55: fingerprint recording must produce an MJ: Record Changes row');
                 const rawChanges = history.Results[0].ChangesJSON;
                 Assert(typeof rawChanges === 'string' && rawChanges.trim().length > 0, 'D55: latest MJ: Record Changes row must carry ChangesJSON');
-                const changes = JSON.parse(rawChanges!) as Record<string, unknown>;
+                interface RecordChangeFieldEntry {
+                    oldValue?: string | number | boolean | null;
+                    newValue?: string | number | boolean | null;
+                }
+                const changes = JSON.parse(rawChanges!) as Record<string, RecordChangeFieldEntry>;
                 Assert('ApprovedFingerprint' in changes, 'D55: the latest history entry must record ApprovedFingerprint');
                 Assert(
                     !('ApprovedAt' in changes) && !('ApprovedByUserID' in changes) && !('Status' in changes),

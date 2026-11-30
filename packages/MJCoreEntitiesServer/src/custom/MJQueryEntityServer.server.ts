@@ -4,6 +4,7 @@ import {
     DatabasePlatform,
     DatabaseProviderBase,
     EntitySaveOptions,
+    IEntityDataProvider,
     IMetadataProvider,
     IRunViewProvider,
     LogError,
@@ -275,7 +276,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      */
     public static async RecordMissingApprovedFingerprintIfNeededAsync(
         queryIDs: ReadonlyArray<string | null | undefined>,
-        provider: unknown,
+        provider: IEntityDataProvider | IMetadataProvider | IRunViewProvider | null | undefined,
         fallbackUser?: UserInfo,
     ): Promise<void> {
         const providerType = provider && typeof provider === 'object' ? Reflect.get(provider, 'ProviderType') : undefined;
