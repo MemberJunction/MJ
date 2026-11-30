@@ -37,9 +37,7 @@ import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GraphEngine,
     GraphFindPathOperation,
-    IsCanonStateAdmitted,
     LoadGraphEdgeProviders,
-    QueryCanonMemberAdapter,
     QueryEngine,
     type GraphEdgeView,
     type MJGraphConceptEntity,
@@ -187,25 +185,18 @@ function entityNode(ctx: IntegrationCheckContext, entityName: string): { EntityN
     return { EntityName: 'MJ: Entities', RecordID: entity!.ID };
 }
 
-/** An admitted (Approved, non-stale) query the caller can run but a role-less user cannot (it reads entities and has no explicit grants). */
+/** A query the caller can run but a role-less user cannot (it reads entities and has no explicit grants). */
 async function queryOnlyTheCallerCanRun(ctx: IntegrationCheckContext, roleless: UserInfo): Promise<MJQueryEntityExtended> {
     await QueryEngine.Instance.Config(false, ctx.User, ctx.Provider);
-    const adapter = new QueryCanonMemberAdapter();
-    for (const q of QueryEngine.Instance.Queries) {
-        if (
+    const query = QueryEngine.Instance.Queries.find(
+        (q) =>
             q.QueryEntities.length > 0 &&
             q.QueryPermissions.length === 0 &&
             q.UserCanRun(ctx.User).canRun &&
-            !q.UserCanRun(roleless).canRun
-        ) {
-            const evaluation = await adapter.Evaluate(q);
-            if (IsCanonStateAdmitted(evaluation.State)) {
-                return q;
-            }
-        }
-    }
-    Assert(false, 'an approved, non-stale query that reads entities, has no explicit grants, and the test user can run is required as the fixture');
-    throw new Error('unreachable');
+            !q.UserCanRun(roleless).canRun,
+    );
+    Assert(query != null, 'a query that reads entities, has no explicit grants, and the test user can run is required as the fixture');
+    return query!;
 }
 
 /** Run the registered, Active action `name` as the caller, with no execution log. */
