@@ -369,7 +369,15 @@ function countBySeverity(rows) {
 }
 
 function cell(value) {
-    return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    return String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+function npmPackageUrl(name) {
+    const path = String(name)
+        .split('/')
+        .map((part) => encodeURIComponent(part).replace(/[()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`))
+        .join('/');
+    return `https://www.npmjs.com/package/${path}`;
 }
 
 function advisoryLinks(row) {
@@ -557,7 +565,7 @@ export function renderDiffMarkdown(name, diff, verdict) {
     }
     if (diff.added.length) {
         out.push('### New package names', '', '| Package | Version |', '|---|---|');
-        for (const a of diff.added.slice(0, MAX_TABLE_ROWS)) out.push(`| [\`${cell(a.name)}\`](https://www.npmjs.com/package/${a.name}) | ${cell(a.versions.join(', '))} |`);
+        for (const a of diff.added.slice(0, MAX_TABLE_ROWS)) out.push(`| [\`${cell(a.name)}\`](${npmPackageUrl(a.name)}) | ${cell(a.versions.join(', '))} |`);
         out.push('');
     }
     return `${out.join('\n')}\n`;

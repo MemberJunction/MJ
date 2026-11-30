@@ -194,7 +194,7 @@ One pull request per repository, cut from `next`:
    on:
      schedule:
        - cron: '17 */4 * * *'
-       - cron: '17 5-12 * * 1'
+       - cron: '17 5-7,9-11 * * 1'
      workflow_dispatch:
    jobs:
      renovate:
@@ -203,11 +203,11 @@ One pull request per repository, cut from `next`:
          app-id: ${{ vars.RENOVATE_APP_ID }}
        secrets:
          RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
-         # NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # include if the repo consumes private npm scopes
+         # NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # include a read-only token if the repo consumes private npm scopes
    ```
-   Same-org callers (`MemberJunction/*`) may use `secrets: inherit`; cross-org callers pass secrets explicitly. `@next` means a policy change in MJ reaches every repository at once. Pin a commit SHA instead if a repository must not change under it.
+   Pass only the needed secrets by name (avoid `secrets: inherit`, especially when referencing `@next`). `@next` means a policy change in MJ reaches every repository at once. Pin a commit SHA instead if a repository must not change under it.
 4. **Settings, done by an org or repository admin:**
-   - install the `memberjunction-renovate` GitHub App on the repository and set `RENOVATE_APP_ID` (variable) + `RENOVATE_APP_PRIVATE_KEY` (secret) — plus `NPM_TOKEN` if the repository uses private npm scopes;
+   - install the `memberjunction-renovate` GitHub App on **selected repositories only** (just the ones adopting Renovate — external organizations should create their own App) and set `RENOVATE_APP_ID` (variable) + `RENOVATE_APP_PRIVATE_KEY` (secret), plus a read-only `NPM_TOKEN` if the repository uses private npm scopes;
    - keep Dependabot **alerts** on, because Renovate reads them;
    - turn Dependabot **security updates** off, so the two bots do not open duplicate PRs.
 5. **Decide whether Tier 0 may merge without a review** (next section). Until then, Tier 0 PRs
@@ -224,9 +224,9 @@ Suggested order, from where code runs in production to where it does not:
 - **Merge rights for Renovate.** A ruleset that requires an approving review stops Tier 0 from
   merging itself. On MJ `next`, `next-protect` requires one, and its only bypass actor is the
   release App. That App is deliberately barred from merging PRs: an identity that both opens and
-  merges is a direct write. See `.github/scripts/check-app-token-no-merge.mjs`. Letting Renovate
-  merge is the same trade made on purpose, for Tier 0 only, behind the gate. Make it per
-  repository, or not at all.
+  merges is a direct write. See `.github/scripts/check-app-token-no-merge.mjs`. Letting
+  `memberjunction-renovate` merge is the same trade made on purpose, for Tier 0 only, behind the
+  gate. Make it per repository, or not at all.
 - **Who is on dependency duty**, and the rotation.
 - **`fail-on` for the weekly report.** It starts at `none`, so the existing backlog reports
   rather than turning every run red. Raise it to `critical` once the critical rows are cleared,
