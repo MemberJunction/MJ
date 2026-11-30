@@ -449,7 +449,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-answer-eval-live': 1,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
-        'canon-wave1-push': 3,
+        'canon-wave1-push': 4,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
         'chief-of-staff': 14,

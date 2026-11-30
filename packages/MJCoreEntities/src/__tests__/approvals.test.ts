@@ -28,6 +28,7 @@ import {
     GetQueryApprovalStateAsync,
     GetUserViewApprovalStateAsync,
     MarkFingerprintRecordedAfterApproval,
+    RECORDING_WAIT_MS,
     APPROVE_QUERIES_AUTHORIZATION,
     UserCanApproveQueries,
 } from '../custom/approvals';
@@ -393,5 +394,63 @@ describe('GetQueryApprovalStateAsync with RecordMissingFingerprint (Finding 63)'
         } finally {
             spy.mockRestore();
         }
+    });
+});
+
+describe('GetQueryApprovalStateAsync: bounded wait for the recording (Finding 77)', () => {
+    const rowWithoutFingerprint = () => new MockApprovalProvider(async <T>() => ({
+        Success: true,
+        Results: [{ Status: 'Approved', ApprovedFingerprint: null }] as T[],
+        UserView: null,
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+    }));
+
+    it('does not wait on a recording that never finishes (a lock the caller holds): it refuses with its own reason', async () => {
+        const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+        try {
+            const started = Date.now();
+            await expect(
+                GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: rowWithoutFingerprint(), RecordMissingFingerprint: true, RecordingWaitMs: 20 },
+                ),
+            ).rejects.toThrow(/cannot be verified: recording its missing fingerprint did not finish within 20 ms/);
+            expect(Date.now() - started).toBeLessThan(2000);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('decides from the row as the caller sees it when that row has a fingerprint by then', async () => {
+        const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+        try {
+            const fp = await ComputeQueryFingerprintAsync({ ...D1, Status: 'Approved', ApprovedFingerprint: null }, ROWS);
+            const seenByCaller = new MockApprovalProvider(async <T>() => ({
+                Success: true,
+                Results: [{ Status: 'Approved', ApprovedFingerprint: fp }] as T[],
+                UserView: null,
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }));
+            expect(
+                await GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: seenByCaller, RecordMissingFingerprint: true, RecordingWaitMs: 20 },
+                ),
+            ).toBe('Current');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('defaults to RECORDING_WAIT_MS', () => {
+        expect(RECORDING_WAIT_MS).toBe(5000);
     });
 });

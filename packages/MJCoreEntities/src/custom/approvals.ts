@@ -206,6 +206,30 @@ export interface QueryApprovalStateOptions {
     RecordMissingFingerprint?: boolean;
     /** User context passed to the authoritative stored-approval read after recording. */
     ContextUser?: UserInfo;
+    /** How long to wait for the recording before deciding without it (Finding 77). Defaults to {@link RECORDING_WAIT_MS}. */
+    RecordingWaitMs?: number;
+}
+
+/**
+ * How long the run gate waits for an awaited D55 recording (Finding 77). The recording runs on its own
+ * provider instance (its own connection). When the caller's own open transaction holds the query's row,
+ * the recording waits for that lock while the caller waits for the recording. A normal recording is a
+ * read and one row write, far below five seconds; five seconds is short enough that a run held this way
+ * returns promptly.
+ */
+export const RECORDING_WAIT_MS = 5000;
+
+/** Resolves true when `work` settles within `ms`, false otherwise; never rejects, and leaves `work` running. */
+async function settlesWithin(work: Promise<boolean>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+    });
+    try {
+        return await Promise.race([work.then(() => true, () => true), timedOut]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
 }
 
 function isRunViewProvider(provider: unknown): provider is IRunViewProvider {
@@ -264,9 +288,20 @@ export async function GetQueryApprovalStateAsync(
 ): Promise<ApprovalState> {
     let stored: StoredApproval = { Status: query.Status, ApprovedFingerprint: query.ApprovedFingerprint };
     if (options?.RecordMissingFingerprint && query.Status === 'Approved' && IsApprovedFingerprintMissing(query.ApprovedFingerprint) && query.ID) {
-        await CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider);
+        const recording = CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider);
+        const waitMs = options.RecordingWaitMs ?? RECORDING_WAIT_MS;
+        const finished = await settlesWithin(recording, waitMs);
         if (isRunViewProvider(options.Provider)) {
+            // The row as the caller sees it (its own provider, inside its own transaction if one is open).
             stored = await rereadStoredQueryApprovalAsync(options.Provider, query, options.ContextUser);
+        }
+        if (!finished && IsApprovedFingerprintMissing(stored.ApprovedFingerprint)) {
+            // Finding 77: never wait on a lock the caller may hold; decide from the row as the caller sees
+            // it. With no fingerprint on record there, the approval cannot be verified, so the gate refuses
+            // with that reason (the recording keeps running and finishes once the lock is released).
+            const message = `The approval of query ${query.ID} cannot be verified: recording its missing fingerprint did not finish within ${waitMs} ms (an open transaction may hold the query's row).`;
+            LogError(message);
+            throw new Error(message);
         }
     }
     const fingerprint = await ComputeQueryFingerprintAsync(query, rows ?? QueryDefinitionRowsFromEngine(query.ID));
