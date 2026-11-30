@@ -953,7 +953,7 @@ export class TestingInstrumentationService {
       },
       {
         EntityName: 'MJ: Test Run Feedbacks',
-        ExtraFilter: `CreatedAt >= '${start.toISOString()}'`,
+        ExtraFilter: `__mj_CreatedAt >= '${start.toISOString()}'`,
         Fields: ['TestRunID'],
         ResultType: 'simple',
         CacheLocal: true
@@ -1015,7 +1015,7 @@ export class TestingInstrumentationService {
     type FeedbackStatItem = {Rating: number; IsCorrect: boolean};
     const feedbackResult = await rv.RunView<FeedbackStatItem>({
       EntityName: 'MJ: Test Run Feedbacks',
-      ExtraFilter: `CreatedAt >= '${start.toISOString()}' AND CreatedAt <= '${end.toISOString()}'`,
+      ExtraFilter: `__mj_CreatedAt >= '${start.toISOString()}' AND __mj_CreatedAt <= '${end.toISOString()}'`,
       Fields: ['Rating', 'IsCorrect'],
       ResultType: 'simple',
       CacheLocal: true
@@ -1228,7 +1228,7 @@ export class TestingInstrumentationService {
       },
       {
         EntityName: 'MJ: Test Run Feedbacks',
-        ExtraFilter: `CreatedAt >= '${start.toISOString()}'`,
+        ExtraFilter: `__mj_CreatedAt >= '${start.toISOString()}'`,
         Fields: ['ID', 'TestRunID', 'Rating', 'IsCorrect', 'Comments'],
         ResultType: 'simple',
         CacheLocal: true
