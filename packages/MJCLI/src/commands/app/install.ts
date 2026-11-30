@@ -23,11 +23,15 @@ export default class AppInstall extends Command {
 
 A folder path (for example ./openapps/analytics) installs the app from that folder. The folder must be inside the repository root, its version is the version in its mj-app.json, and its npm packages must be projects in this pnpm or yarn workspace (they are added as workspace:*).
 
+To install from an unpublished Git branch, tag, or commit SHA instead of a published release, pass --ref <branch|tag|sha> (for example --ref next). The same ref is tried for uninstalled dependencies unless --dep-ref is provided, falling back to published releases if a dependency repo lacks that ref. Inside a joined mj dev workspace (or with --local-workspace), app packages already present in the workspace are linked with workspace:* and skip the npm registry preflight.
+
 Private repositories need a GitHub credential. GitHub returns 404 (not 403) for a repo it will not show you, so without one an install fails as though the app or its version did not exist. Set GITHUB_TOKEN in the environment, or add the repo to openApps.github.tokens (or set openApps.github.token) in mj.config.cjs.`;
 
   static examples = [
     '<%= config.bin %> app install https://github.com/acme/mj-crm',
     '<%= config.bin %> app install https://github.com/acme/mj-crm --version 1.2.0',
+    '<%= config.bin %> app install https://github.com/MemberJunction/more-cheese --ref next',
+    '<%= config.bin %> app install https://github.com/MemberJunction/more-cheese --ref feat/new-ui --dep-ref next --local-workspace',
     '<%= config.bin %> app install https://github.com/acme/mj-crm --verbose',
     '<%= config.bin %> app install https://github.com/MemberJunction/Integrations/CRM/HubSpot',
     '<%= config.bin %> app install https://github.com/acme/mj-crm --non-interactive',
@@ -45,7 +49,29 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
   };
 
   static flags = {
-    version: Flags.string({ description: 'Specific version to install, or HEAD for default branch (default: latest compatible release)' }),
+    version: Flags.string({
+      description: 'Specific version to install, or HEAD for default branch (default: latest compatible release)',
+      exclusive: ['ref'],
+    }),
+    ref: Flags.string({
+      char: 'r',
+      aliases: ['branch'],
+      description:
+        'Git branch, tag, or commit SHA to install from (e.g. next). Mutually exclusive with --version. Also tried for uninstalled dependencies unless --dep-ref is set (falls back to published releases if a dependency repo lacks the ref)',
+      helpValue: '<branch|tag|sha>',
+      exclusive: ['version'],
+    }),
+    'dep-ref': Flags.string({
+      aliases: ['deps-ref'],
+      description:
+        'Git branch, tag, or commit SHA to try for uninstalled transitive dependencies (overrides --ref for dependencies; falls back to published releases if a dependency repo lacks the ref)',
+      helpValue: '<branch|tag|sha>',
+    }),
+    'local-workspace': Flags.boolean({
+      description:
+        'Install any manifest package already present in the pnpm/yarn workspace with workspace:* and skip its npm registry preflight (auto-enabled inside a joined mj dev workspace)',
+      default: false,
+    }),
     verbose: Flags.boolean({ char: 'v', description: 'Show detailed output' }),
     'non-interactive': Flags.boolean({
       description: 'Skip interactive setup prompts; post-install hooks use environment variables / defaults (for CI/headless installs)',
@@ -81,6 +107,9 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
           {
             Source: source.Source,
             Version: flags.version,
+            ...(flags.ref ? { Ref: flags.ref } : {}),
+            ...(flags['dep-ref'] ? { DepRef: flags['dep-ref'] } : {}),
+            ...(flags['local-workspace'] ? { LocalWorkspace: true } : {}),
             Verbose: flags.verbose,
             AllowDoubleUnderscoreSchema: flags['dangerously-ignore-dbl-underscore-schema-rule'],
             DependenciesFromHead: ParseDependenciesFromHead(flags['dependencies-from-head']),
