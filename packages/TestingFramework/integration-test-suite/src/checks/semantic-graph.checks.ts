@@ -15,6 +15,8 @@
  *   - `semantic-graph.SG7` — Executable Canon `EvaluateWorkflowCanonHealth` telemetry across `Dormant`, `UsageDecay` vs. seasonal slowdown, `ExceptionSpike`, `OutcomeDrift`, and `ShadowBypassed`
  */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { RunView } from '@memberjunction/core';
 import {
     MJGraphAuthorityTierEntity,
@@ -52,11 +54,15 @@ import {
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
 import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
     GRAPH_STAGE,
     GraphStage,
     GraphStageExecutionSummary,
     IGraphOverlayStore,
+    KNOWN_GRAPH_EDGE_TYPES,
     TAG_STAGE,
+    ValidateModelExtractionOutput,
 } from '@memberjunction/content-pipeline';
 import {
     Assert,
@@ -582,6 +588,34 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
     }
 }
 
+interface RecordedSg5Fixture {
+    readonly model: string;
+    readonly effortLevel: string;
+    readonly recordedAt: string;
+    readonly sections: Readonly<Record<string, { readonly rawText: string }>>;
+}
+
+function locateSg5FixturePath(): string {
+    let dir = process.cwd();
+    const rel = join(
+        'packages',
+        'TestingFramework',
+        'integration-test-suite',
+        'src',
+        'checks',
+        'fixtures',
+        'sg5-gemini4-hydrogen-replay.json',
+    );
+    for (let i = 0; i < 10; i++) {
+        const candidate = join(dir, rel);
+        if (existsSync(candidate)) {
+            return candidate;
+        }
+        dir = join(dir, '..');
+    }
+    throw new Error(`Could not locate SG5 recorded Gemini fixture at ${rel}`);
+}
+
 async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): Promise<void> {
     const stage = BasePipelineStage.Resolve(GRAPH_STAGE);
     Assert(stage instanceof GraphStage, 'BasePipelineStage.Resolve("Graph") must return GraphStage');
@@ -639,92 +673,39 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
     record.SetExtension(TAG_STAGE, 'tags', tags);
 
-    // D59 labelled replay of recorded model output (proves GraphStage persistence/validation code around the model, not extraction quality).
+    // D59 labelled replay of real recorded Gemini 4 Hydrogen (low effort) model output committed in
+    // fixtures/sg5-gemini4-hydrogen-replay.json (proves GraphStage code around the model, not extraction quality).
+    const recordedFixture = JSON.parse(readFileSync(locateSg5FixturePath(), 'utf8')) as RecordedSg5Fixture;
     const replayExtractor: IGraphModelExtractor = {
         CanResolveModel: async () => ({ Resolved: true }),
         ExtractSection: async (req: ExtractSectionConceptsRequest) => {
-            if (req.Section.SectionID === 'CHK-SOP-202') {
-                return {
-                    Concepts: [],
-                    Edges: [
-                        {
-                            EdgeTypeName: 'Contradicts',
-                            SourceEntityName: 'MJ: Graph Concepts',
-                            SourceRecordID: 'concept:Dues Grace Period Policy',
-                            TargetEntityName: 'MJ: Content Item Chunks',
-                            TargetRecordID: 'CHK-SOP-202',
-                            Weight: 0.9,
-                            Confidence: 0.85,
-                            Origin: 'Inferred',
-                            Description: 'Staff SOP grants 90 days vs Bylaws 60 days',
-                        },
-                    ],
-                    ModelResolved: true,
-                    CostUSD: 0.001,
-                };
-            }
+            const recorded = recordedFixture.sections[req.Section.SectionID];
+            Assert(
+                recorded !== undefined,
+                `Missing recorded Gemini response for section '${req.Section.SectionID}' in ${recordedFixture.model} fixture`,
+            );
+            const validated = ValidateModelExtractionOutput(recorded.rawText, {
+                GraphID: req.GraphID,
+                ContentItemID: req.Section.ContentItemID,
+                ContentSourceID: req.Section.ContentSourceID,
+                SectionID: req.Section.SectionID,
+                SectionAlias: EXTRACTION_SECTION_ALIAS,
+                ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+                HeadingPath: req.Section.Hints.HeadingPath,
+                AuthorityTier: req.Section.Hints.AuthorityTier ?? req.OverlayConfig.AuthorityTier,
+                AuthorityTierID: req.OverlayConfig.AuthorityTierID,
+                DocumentTags: req.Section.Hints.Tags,
+                ExistingConcepts: req.ExistingConcepts,
+                ConceptTypes: req.ConceptTypes,
+                GroundingTargets: req.GroundingTargets,
+                EdgeTypeRules: req.EdgeTypeRules.length > 0 ? req.EdgeTypeRules : KNOWN_GRAPH_EDGE_TYPES,
+            });
             return {
-                Concepts: [
-                    {
-                        Name: 'Dues Grace Period Policy',
-                        ConceptType: 'Policy',
-                        ParentConceptName: 'Membership Governance',
-                        AuthorityTier: 'Bylaws',
-                        Description: 'Members receive 60 days past due date before suspension.',
-                        Specification: '60 days per Association Bylaws.',
-                        Synonyms: [],
-                        Confidence: 0.94,
-                        Citations: [],
-                    },
-                ],
-                Edges: [
-                    {
-                        EdgeTypeName: 'SourcedFrom',
-                        SourceEntityName: 'MJ: Graph Concepts',
-                        SourceRecordID: 'concept:Dues Grace Period Policy',
-                        TargetEntityName: 'MJ: Content Item Chunks',
-                        TargetRecordID: 'CHK-BYLAWS-101',
-                        Weight: 1,
-                        Confidence: 1,
-                        Origin: 'Inferred',
-                        Description: 'Concept sourced from Bylaws chunk',
-                    },
-                    {
-                        EdgeTypeName: 'Mentions',
-                        SourceEntityName: 'MJ: Content Items',
-                        SourceRecordID: 'ITEM-MANUAL-101',
-                        TargetEntityName: 'MJ: Graph Concepts',
-                        TargetRecordID: 'concept:Dues Grace Period Policy',
-                        Weight: 0.94,
-                        Confidence: 0.94,
-                        Origin: 'Inferred',
-                        Description: 'Manual mentions policy concept',
-                    },
-                    {
-                        EdgeTypeName: 'BroaderThan',
-                        SourceEntityName: 'MJ: Graph Concepts',
-                        SourceRecordID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
-                        TargetEntityName: 'MJ: Graph Concepts',
-                        TargetRecordID: 'concept:Dues Grace Period Policy',
-                        Weight: 0.9,
-                        Confidence: 0.85,
-                        Origin: 'Inferred',
-                        Description: 'Parent concept Membership Governance is broader',
-                    },
-                    {
-                        EdgeTypeName: 'Describes',
-                        SourceEntityName: 'MJ: Entities',
-                        SourceRecordID: contentSourcesMeta!.ID,
-                        TargetEntityName: 'MJ: Graph Concepts',
-                        TargetRecordID: 'concept:Dues Grace Period Policy',
-                        Weight: 0.9,
-                        Confidence: 0.9,
-                        Origin: 'Inferred',
-                        Description: 'Entity describes Dues Grace Period Policy',
-                    },
-                ],
+                Concepts: validated.Concepts,
+                Edges: validated.Edges,
                 ModelResolved: true,
                 CostUSD: 0.001,
+                RejectedEntryCount: validated.Rejected.length,
             };
         },
     };

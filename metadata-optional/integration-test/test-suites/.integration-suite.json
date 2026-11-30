@@ -2231,6 +2231,17 @@
           "primaryKey": {
             "ID": "834FB70B-FFED-4D41-A97B-982E0DD3D2A3"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F2997625-E4E9-4855-926E-7FC133240867"
+          }
         }
       ]
     },

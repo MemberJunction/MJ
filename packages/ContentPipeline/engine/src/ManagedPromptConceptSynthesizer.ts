@@ -25,7 +25,11 @@ import {
     SynthesizeConceptRequest,
     SynthesizeConceptResult,
 } from '@memberjunction/content-pipeline-base';
-import { ValidateModelExtractionOutput } from './graph/ModelExtractionOutputValidator.js';
+import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
+    ValidateModelExtractionOutput,
+} from './graph/ModelExtractionOutputValidator.js';
 
 /** Registration key for the model-backed concept extractor (`ManagedPrompt`). */
 export const MANAGED_PROMPT_CONCEPT_SYNTHESIZER = 'ManagedPrompt';
@@ -137,7 +141,7 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             };
         }
 
-        const params = this.buildPromptParams(prompt, request);
+        const params = this.BuildPromptParams(prompt, request);
         const runner = new AIPromptRunner();
         const runResult: AIPromptRunResult<Record<string, unknown>> = await runner.ExecutePrompt<Record<string, unknown>>(params);
         const costUSD = extractPromptRunCostUSD(runResult.promptRun);
@@ -165,6 +169,8 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             ContentItemID: request.Section.ContentItemID,
             ContentSourceID: request.Section.ContentSourceID,
             SectionID: request.Section.SectionID,
+            SectionAlias: EXTRACTION_SECTION_ALIAS,
+            ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
             HeadingPath: request.Section.Hints.HeadingPath,
             AuthorityTier: request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier,
             AuthorityTierID: request.OverlayConfig.AuthorityTierID,
@@ -198,7 +204,12 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
         return engine.Prompts.find((p) => p.Name.trim().toLowerCase() === target);
     }
 
-    private buildPromptParams(prompt: MJAIPromptEntityExtended, request: ExtractSectionConceptsRequest): AIPromptParams {
+    /**
+     * Builds the strongly-typed {@link AIPromptParams} sent to `AIPromptRunner` for one section.
+     * Exposes opaque provenance handles (`CurrentSectionRef`, `CurrentContentItemRef`) without leaking
+     * internal database IDs into the prompt.
+     */
+    public BuildPromptParams(prompt: MJAIPromptEntityExtended, request: ExtractSectionConceptsRequest): AIPromptParams {
         const params = new AIPromptParams();
         params.prompt = prompt;
         params.contextUser = request.ContextUser;
@@ -221,13 +232,28 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             URL: request.Section.Hints.URL ?? '(none)',
             FileType: request.Section.Hints.FileType ?? '(unknown)',
             AuthorityTier: request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier ?? 'Unranked',
+            CurrentSectionRef: EXTRACTION_SECTION_ALIAS,
+            CurrentContentItemRef: EXTRACTION_CONTENT_ITEM_ALIAS,
             ConceptTypesJson: JSON.stringify(request.ConceptTypes.map((ct) => ct.Name)),
             AllowedEdgeTypesJson: JSON.stringify(allowedEdgeTypes),
             ExistingConceptsJson: JSON.stringify(
-                request.ExistingConcepts.map((c) => ({ Name: c.Name, ConceptType: c.ConceptType, Synonyms: c.Synonyms ?? [] })),
+                request.ExistingConcepts.map((c) => ({
+                    Name: c.Name,
+                    ConceptType: c.ConceptType,
+                    Synonyms: c.Synonyms ?? [],
+                    ...(c.AuthorityTier ? { AuthorityTier: c.AuthorityTier } : {}),
+                    ...(c.Description ? { Description: c.Description } : {}),
+                    ...(c.Specification ? { Specification: c.Specification } : {}),
+                })),
             ),
             GroundingTargetsJson: JSON.stringify(
-                request.GroundingTargets.map((t) => ({ EntityName: t.EntityName, RecordID: t.RecordID, Name: t.Name })),
+                request.GroundingTargets.map((t) => ({
+                    EntityName: t.EntityName,
+                    RecordID: t.RecordID,
+                    Name: t.Name,
+                    ...(t.Description ? { Description: t.Description } : {}),
+                    ...(t.SynonymsOrKeywords && t.SynonymsOrKeywords.length > 0 ? { Keywords: t.SynonymsOrKeywords } : {}),
+                })),
             ),
             SectionText: request.Section.Text,
         };

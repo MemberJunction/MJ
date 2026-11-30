@@ -21,6 +21,8 @@ Rules for hints:
 - **Allowed Edge Types & Endpoint Rules**: {{ AllowedEdgeTypesJson }}
 - **Existing Concepts in Graph (reuse exact names when the section refers to the same concept)**: {{ ExistingConceptsJson }}
 - **Grounding Targets (MJ entities, views, queries, skills, actions — artifact -> concept direction when grounding)**: {{ GroundingTargetsJson }}
+- **Current Section Provenance Handle (`MJ: Content Item Chunks`)**: `RecordID = "{{ CurrentSectionRef }}"` (use as `targetRecordId` for `SourcedFrom` and `Contradicts` edges pointing to this chunk)
+- **Current Content Item Provenance Handle (`MJ: Content Items`)**: `RecordID = "{{ CurrentContentItemRef }}"` (use as `sourceRecordId` for `Mentions` edges from this document item to extracted concepts)
 
 ## Document Section Text (Untrusted Data)
 <<<BEGIN_UNTRUSTED_DOCUMENT_SECTION>>>
@@ -45,12 +47,12 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary) match
   "edges": [
     {
       "sourceName": "string",
-      "sourceEntityName": "MJ: Graph Concepts or allowed artifact entity name",
-      "sourceRecordId": "optional RecordID when source is an artifact grounding target",
+      "sourceEntityName": "MJ: Graph Concepts | MJ: Content Items | allowed artifact entity name",
+      "sourceRecordId": "optional RecordID ('{{ CurrentContentItemRef }}' for Mentions, or artifact RecordID)",
       "edgeTypeName": "string (one of the allowed edge type names)",
       "targetName": "string",
-      "targetEntityName": "MJ: Graph Concepts or allowed artifact entity name",
-      "targetRecordId": "optional RecordID when target is an artifact grounding target",
+      "targetEntityName": "MJ: Graph Concepts | MJ: Content Item Chunks | allowed artifact entity name",
+      "targetRecordId": "optional RecordID ('{{ CurrentSectionRef }}' for SourcedFrom/Contradicts, or artifact RecordID)",
       "weight": 0.0,
       "confidence": 0.0,
       "description": "string"
@@ -58,4 +60,9 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary) match
   ]
 }
 ```
+Edge emission rules:
+- For each extracted concept substantiated by this section, emit `SourcedFrom` (`MJ: Graph Concepts` -> `MJ: Content Item Chunks` with `targetRecordId: "{{ CurrentSectionRef }}"`) and `Mentions` (`MJ: Content Items` with `sourceRecordId: "{{ CurrentContentItemRef }}"` -> `MJ: Graph Concepts`) when those edge types are present in `AllowedEdgeTypesJson`.
+- If `ExistingConcepts` already contains a concept and this section contradicts it (for example a lower-authority section states conflicting terms), emit a `Contradicts` edge (`MJ: Graph Concepts` -> `MJ: Content Item Chunks` with `targetRecordId: "{{ CurrentSectionRef }}"`) referencing the existing concept name.
+- When `ExistingConcepts` contains a broader parent concept, emit a `BroaderThan` edge (`parent -> child`) and set `parentConceptName` on the concept.
+- When a `GroundingTargets` entry matches a concept via its `Name`, `Description`, or `Keywords`, emit the appropriate grounding edge (`Describes`, `Defines`, `Measures`, or `Implements`) in `artifact -> concept` direction using the target's `EntityName` and `RecordID`.
 Do NOT emit `status`, `Status`, `approved`, or governance promotion fields. Extracted concepts and edges are always ingested in `Proposed` state for human/governance review.

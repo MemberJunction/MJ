@@ -769,4 +769,132 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
         expect(summary.CachedSectionCount).toBe(1);
         expect(summary.StoppedAtCostCap).toBe(false);
     });
+
+    it('CR-2: returns non-Complete Outcome.Retry with UnavailableReason when ExtractSection returns ModelResolved:false mid-run', async () => {
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/mid-run-fail', 'item-mid-fail'));
+        rec.Propose('Title', 'Mid-Run Unavailability Doc');
+        const c1 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'm1', 'm1'));
+        c1.Propose('Text', 'First section succeeds before outage.');
+        const c2 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'm2', 'm2'));
+        c2.Propose('Text', 'Second section fails model resolution.');
+        rec.AddChild(c1);
+        rec.AddChild(c2);
+
+        let callCount = 0;
+        const flakyExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                callCount++;
+                if (req.Section.SectionID === 'm1') {
+                    return {
+                        Concepts: [
+                            {
+                                Name: 'First Section Policy',
+                                ConceptType: 'Policy',
+                                Description: 'Extracted before outage.',
+                                Specification: 'Spec.',
+                                Synonyms: [],
+                                AuthorityTier: 'Bylaws',
+                                Confidence: 0.9,
+                                Citations: [],
+                            },
+                        ],
+                        Edges: [],
+                        ModelResolved: true,
+                        CostUSD: 0.01,
+                    };
+                }
+                return {
+                    Concepts: [],
+                    Edges: [],
+                    ModelResolved: false,
+                    UnavailableReason: 'Gemini API quota exceeded mid-run',
+                };
+            },
+        };
+
+        const outcome = await new GraphStage().Run(rec, makeStageContext(store, { ModelExtractor: flakyExtractor }));
+        expect(callCount).toBe(2);
+        expect(outcome.Status).toBe('Retry');
+        expect(outcome.Status).not.toBe('Complete');
+        expect(outcome.IsTransient).toBe(true);
+        expect(outcome.Message).toContain('Gemini API quota exceeded mid-run');
+
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.PersistedConceptCount).toBe(1);
+        expect(summary.UnavailableReason).toBe('Gemini API quota exceeded mid-run');
+
+        // Only section m1's hash was cached; m2 must NOT be marked cached so retry re-processes m2.
+        const savedHashes = store.HashesByItemAndGraph.get('item-mid-fail::graph-wave1b');
+        expect(savedHashes).toBeDefined();
+        expect(Object.keys(savedHashes ?? {})).toHaveLength(1);
+    });
+
+    it('deduplicates concept upserts across multiple sections of the same run while attaching later edges', async () => {
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/multi-sec', 'item-multi-sec'));
+        rec.Propose('Title', 'Multi-Section Policy Doc');
+        const c1 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'chk-1', 'chk-1'));
+        c1.Propose('Text', 'Bylaws establish Dues Grace Period Policy at 60 days.');
+        const c2 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'chk-2', 'chk-2'));
+        c2.Propose('Text', 'Staff SOP mentions Dues Grace Period Policy at 90 days.');
+        rec.AddChild(c1);
+        rec.AddChild(c2);
+
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                if (req.Section.SectionID === 'chk-1') {
+                    return {
+                        Concepts: [
+                            {
+                                Name: 'Dues Grace Period Policy',
+                                ConceptType: 'Policy',
+                                Description: '60 days per Bylaws.',
+                                Specification: '60 days.',
+                                Synonyms: [],
+                                AuthorityTier: 'Bylaws',
+                                Confidence: 0.95,
+                                Citations: [],
+                            },
+                        ],
+                        Edges: [],
+                        ModelResolved: true,
+                    };
+                }
+                return {
+                    Concepts: [
+                        {
+                            Name: 'Dues Grace Period Policy',
+                            ConceptType: 'Policy',
+                            Description: '90 days in SOP.',
+                            Specification: '90 days.',
+                            Synonyms: [],
+                            AuthorityTier: null,
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [
+                        {
+                            EdgeTypeName: 'RelatedTo',
+                            SourceEntityName: 'MJ: Graph Concepts',
+                            SourceRecordID: 'concept:Dues Grace Period Policy',
+                            TargetEntityName: 'MJ: Graph Concepts',
+                            TargetRecordID: 'concept:Dues Grace Period Policy',
+                            Weight: 1,
+                            Confidence: 1,
+                            Description: 'Self loop filtered out',
+                        },
+                    ],
+                    ModelResolved: true,
+                };
+            },
+        };
+
+        const outcome = await new GraphStage().Run(rec, makeStageContext(store, { ModelExtractor: extractor }));
+        expect(outcome.Status).toBe('Complete');
+        expect(store.SavedConcepts).toHaveLength(1);
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.PersistedConceptCount).toBe(1);
+    });
 });

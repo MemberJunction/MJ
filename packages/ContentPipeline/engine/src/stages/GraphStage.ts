@@ -22,12 +22,9 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { createHash } from 'node:crypto';
-import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import {
     KnowledgeHubMetadataEngine,
-    MJContentItemChunkEntity,
-    MJContentItemTagEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
@@ -35,7 +32,6 @@ import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global
 import {
     BaseConceptSynthesizer,
     BasePipelineStage,
-    ClassifiedTag,
     ContentChunkSeedInput,
     ContentSourceGraphOverlayConfig,
     DEFAULT_GRAPH_SYNTHESIZER_KEY,
@@ -65,23 +61,25 @@ import {
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
-import { WhereEqual } from '../Filters.js';
 import {
     LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER,
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
     ManagedPromptConceptSynthesizer,
 } from '../ManagedPromptConceptSynthesizer.js';
-import { ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
+import {
+    BuildGraphSectionInputs,
+    LoadChunksForGraphRecord,
+    LoadTagsForGraphRecord,
+} from '../graph/GraphStageSectionLoader.js';
+import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
+    ValidateModelExtractionOutput,
+} from '../graph/ModelExtractionOutputValidator.js';
 import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
 import { TAG_STAGE } from './TagStage.js';
 
 void ManagedPromptConceptSynthesizer;
-
-/** The authority tier a content source resolved to: name and ID, both `null` when the source is unranked. */
-interface SourceAuthorityTier {
-    readonly Name: GraphAuthorityTier | null;
-    readonly ID: string | null;
-}
 
 /** Tracks cumulative USD spend per content source across items within a single pipeline run. */
 export interface GraphExtractionCostTracker {
@@ -214,7 +212,7 @@ export interface GraphStageExecutionSummary {
         Status: MJGraphConceptEntity['Status'];
         EdgeStatus: GraphStageUpsertStatus;
         Concept: SynthesizedGraphConcept;
-        Edges: readonly SynthesizedGraphEdge[];
+        Edges: SynthesizedGraphEdge[];
         PromptRunID: string | null;
     }>;
     PersistedConceptCount: number;
@@ -226,6 +224,8 @@ export interface GraphStageExecutionSummary {
     CostCapUSD: number;
     StoppedAtCostCap: boolean;
     RejectedEntryCount: number;
+    /** Non-null when the run stopped early because the model became unavailable mid-run. */
+    UnavailableReason?: string | null;
 }
 
 /** Creates an isolated per-run {@link GraphExtractionCostTracker} suitable for `context.Configuration.GraphCostTracker`. */
@@ -313,8 +313,8 @@ export class GraphStage extends BasePipelineStage {
             );
         }
 
-        const tagNames = await this.loadTagsForRecord(record, store, context);
-        const chunks = await this.loadChunksForRecord(
+        const tagNames = await LoadTagsForGraphRecord(record, store, context);
+        const chunks = await LoadChunksForGraphRecord(
             record,
             sourceID ?? 'unscoped-source',
             tagNames,
@@ -360,7 +360,7 @@ export class GraphStage extends BasePipelineStage {
         const spendKey = sourceID ?? targetGraphID;
         const costTracker = this.resolveCostTracker(context.Configuration);
 
-        const sections = this.buildSectionInputs(record, chunks, overlayConfig);
+        const sections = BuildGraphSectionInputs(record, chunks, overlayConfig);
         const synthesizedResults: GraphStageExecutionSummary['SynthesizedResults'] = [];
         let persistedConceptCount = 0;
         let persistedEdgeCount = 0;
@@ -368,7 +368,9 @@ export class GraphStage extends BasePipelineStage {
         let modelCallCount = 0;
         let rejectedEntryCount = 0;
         let stoppedAtCostCap = false;
+        let modelUnavailableReason: string | null = null;
         let hashesChanged = false;
+        const persistedConceptIDsThisRun = new Set<string>();
 
         const runtimeExistingConcepts: ExistingGraphConceptSeed[] = [...existingConcepts];
         for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
@@ -405,11 +407,11 @@ export class GraphStage extends BasePipelineStage {
 
             const rawResult: ExtractSectionConceptsResult = await extractor.ExtractSection(extractRequest);
             if (!rawResult.ModelResolved) {
+                const reason = rawResult.UnavailableReason ?? 'no runnable AI model resolved';
                 if (modelCallCount === 0 && persistedConceptCount === 0) {
-                    return Outcome.Skipped(
-                        `GraphStage skipped: ${rawResult.UnavailableReason ?? 'no runnable AI model resolved'}`,
-                    );
+                    return Outcome.Skipped(`GraphStage skipped: ${reason}`);
                 }
+                modelUnavailableReason = reason;
                 break;
             }
 
@@ -424,6 +426,8 @@ export class GraphStage extends BasePipelineStage {
                     ContentItemID: section.ContentItemID,
                     ContentSourceID: section.ContentSourceID,
                     SectionID: section.SectionID,
+                    SectionAlias: EXTRACTION_SECTION_ALIAS,
+                    ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
                     HeadingPath: section.Hints.HeadingPath,
                     AuthorityTier: section.Hints.AuthorityTier ?? overlayConfig.AuthorityTier,
                     AuthorityTierID: overlayConfig.AuthorityTierID,
@@ -445,6 +449,7 @@ export class GraphStage extends BasePipelineStage {
                 overlayConfig.ConceptTaxonomyMode,
                 overlayConfig.MaxNewConceptsPerRun,
                 synthesizedResults,
+                persistedConceptIDsThisRun,
                 store,
                 context,
             );
@@ -461,6 +466,8 @@ export class GraphStage extends BasePipelineStage {
                         Status: created.Status,
                         Synonyms: [...created.Concept.Synonyms],
                         AuthorityTier: created.Concept.AuthorityTier,
+                        Description: created.Concept.Description,
+                        Specification: created.Concept.Specification,
                     });
                 }
             }
@@ -495,9 +502,19 @@ export class GraphStage extends BasePipelineStage {
             CostCapUSD: overlayConfig.MaxCostPerRunUSD,
             StoppedAtCostCap: stoppedAtCostCap,
             RejectedEntryCount: rejectedEntryCount,
+            ...(modelUnavailableReason ? { UnavailableReason: modelUnavailableReason } : {}),
         };
 
         record.SetExtension(GRAPH_STAGE, 'summary', summary);
+
+        if (modelUnavailableReason) {
+            const unavailableMsg =
+                `GraphStage incomplete: model became unavailable after ${modelCallCount} model call(s) ` +
+                `(${persistedConceptCount} concept(s), ${persistedEdgeCount} edge(s)): ${modelUnavailableReason}`;
+            context.Log.Warning(unavailableMsg);
+            context.ReportProgress(unavailableMsg);
+            return Outcome.Retry(unavailableMsg);
+        }
 
         if (stoppedAtCostCap) {
             const capMessage =
@@ -537,6 +554,7 @@ export class GraphStage extends BasePipelineStage {
         conceptTaxonomyMode: ResolvedGraphOverlayConfig['ConceptTaxonomyMode'],
         maxNewConceptsPerRun: number | null,
         synthesizedResults: GraphStageExecutionSummary['SynthesizedResults'],
+        persistedConceptIDsThisRun: Set<string>,
         store: IGraphOverlayStore | null,
         context: StageContext,
     ): Promise<{ ConceptCount: number; EdgeCount: number }> {
@@ -547,6 +565,10 @@ export class GraphStage extends BasePipelineStage {
         let conceptCount = 0;
 
         for (const concept of concepts) {
+            if (concept.ExistingConceptID && persistedConceptIDsThisRun.has(concept.ExistingConceptID)) {
+                resolvedConceptIDByName.set(concept.Name.trim().toLowerCase(), concept.ExistingConceptID);
+                continue;
+            }
             if (conceptTaxonomyMode === 'constrained' && !concept.ExistingConceptID) {
                 continue;
             }
@@ -571,6 +593,7 @@ export class GraphStage extends BasePipelineStage {
                 );
                 conceptCount++;
             }
+            persistedConceptIDsThisRun.add(conceptID);
             resolvedConceptIDByName.set(concept.Name.trim().toLowerCase(), conceptID);
             conceptsToPersist.push({ Concept: concept, ConceptID: conceptID, SummaryStatus: summaryStatus });
         }
@@ -626,8 +649,16 @@ export class GraphStage extends BasePipelineStage {
             });
         }
 
-        // Persist any valid edges referencing only previously existing graph concepts / artifacts.
+        // Persist and attach any remaining valid edges referencing concepts already persisted in an earlier section or graph.
         const remainingEdges = resolvedEdges.filter((_, idx) => !emittedEdgeIndices.has(idx));
+        for (const edge of remainingEdges) {
+            const ownerEntry = synthesizedResults.find(
+                (r) => r.ConceptID === edge.SourceRecordID || r.ConceptID === edge.TargetRecordID,
+            );
+            if (ownerEntry) {
+                ownerEntry.Edges.push(edge);
+            }
+        }
         if (!context.IsTest && store && remainingEdges.length > 0) {
             const anchorConceptID = conceptsToPersist[0]?.ConceptID ?? remainingEdges[0].TargetRecordID;
             edgeCount += await store.UpsertEdges(
@@ -649,41 +680,6 @@ export class GraphStage extends BasePipelineStage {
         }
         const key = rawID.slice('concept:'.length).trim().toLowerCase();
         return conceptIDByName.get(key) ?? rawID;
-    }
-
-    private buildSectionInputs(
-        record: WorkingRecord,
-        chunks: readonly ContentChunkSeedInput[],
-        overlayConfig: ResolvedGraphOverlayConfig,
-    ): GraphExtractionSectionInput[] {
-        const url = record.Identity.Key || record.GetExtension<string>('Pipeline', 'url') || null;
-        const fileType = record.GetExtension<string>('Pipeline', 'fileType') ?? record.GetExtension<string>('Pipeline', 'mimeType') ?? null;
-
-        return chunks.map((chunk, idx) => {
-            const hints = {
-                Title: chunk.ContentItemTitle ?? '(untitled)',
-                HeadingPath: chunk.HeadingPath ?? null,
-                Tags: chunk.Tags ?? [],
-                URL: url,
-                FileType: fileType,
-                AuthorityTier: chunk.AuthorityTier ?? overlayConfig.AuthorityTier,
-            };
-            return {
-                SectionID: chunk.ChunkID,
-                ContentItemID: chunk.ContentItemID,
-                ContentSourceID: chunk.ContentSourceID,
-                Text: chunk.Text,
-                Hints: hints,
-                ContentHash: computeSectionContentHash(
-                    overlayConfig.GraphID ?? '',
-                    overlayConfig.ExtractionPromptName,
-                    overlayConfig.GroundingMode,
-                    chunk.Text,
-                    hints,
-                ),
-                Sequence: chunk.Sequence ?? idx,
-            };
-        });
     }
 
     private sectionCacheKey(section: GraphExtractionSectionInput): string {
@@ -842,168 +838,4 @@ export class GraphStage extends BasePipelineStage {
             return { explicitGraphID: null, typeConfig: undefined, sourceConfig: undefined };
         }
     }
-
-    private async loadChunksForRecord(
-        record: WorkingRecord,
-        contentSourceID: string,
-        tags: readonly string[],
-        tier: SourceAuthorityTier,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-    ): Promise<ContentChunkSeedInput[]> {
-        const tierFields = { AuthorityTier: tier.Name ?? undefined, AuthorityTierID: tier.ID };
-        const itemID = record.Identity.RecordID ?? record.Identity.EphemeralID;
-        const itemTitle = (record.Get('Title') as string | null) ?? null;
-        const itemDecorator = (record.Get('Decorator') as string | null) ?? itemTitle;
-
-        // 1. Check in-memory child chunk WorkingRecords (populated when chained after SegmentStage)
-        const childChunks = record.Children.filter((child) => child.Identity.Entity === 'Content Item Chunk');
-        if (childChunks.length > 0) {
-            return childChunks
-                .map((child, idx) => {
-                    const text = (child.Get('Text') as string | null) ?? '';
-                    const decorator = (child.Get('Decorator') as string | null) ?? itemDecorator;
-                    const cols = child.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
-                    const seq = typeof cols?.Sequence === 'number' ? cols.Sequence : idx;
-                    const segTitleFromCols =
-                        typeof cols?.SegmentTitle === 'string' && cols.SegmentTitle.trim().length > 0
-                            ? cols.SegmentTitle.trim()
-                            : null;
-                    const segTitleFromExt = child.GetExtension<string>('Pipeline', 'segmentTitle');
-                    const segmentTitle =
-                        segTitleFromCols ??
-                        (typeof segTitleFromExt === 'string' && segTitleFromExt.trim().length > 0 ? segTitleFromExt.trim() : null);
-                    return {
-                        ChunkID: child.Identity.RecordID ?? child.Identity.EphemeralID,
-                        ContentItemID: itemID,
-                        ContentSourceID: contentSourceID,
-                        ContentItemTitle: itemTitle,
-                        Text: text,
-                        HeadingPath: segmentTitle ?? decorator,
-                        Sequence: seq,
-                        Tags: tags,
-                        ...tierFields,
-                    };
-                })
-                .filter((c) => c.Text.trim().length > 0);
-        }
-
-        // 2. Delegate to store if it provides a custom chunk loader
-        if (store?.LoadItemChunks && record.Identity.RecordID) {
-            return store.LoadItemChunks(
-                record.Identity.RecordID,
-                contentSourceID,
-                itemTitle,
-                tags,
-                tier.Name,
-                context.ContextUser,
-                context.Provider,
-            );
-        }
-
-        // 3. Query persisted MJ: Content Item Chunks via RunView when a RecordID is present
-        if (record.Identity.RecordID) {
-            const rv = RunView.FromMetadataProvider(context.Provider);
-            const res = await rv.RunView<MJContentItemChunkEntity>(
-                {
-                    EntityName: 'MJ: Content Item Chunks',
-                    ExtraFilter: WhereEqual({ ContentItemID: record.Identity.RecordID }),
-                    OrderBy: 'Sequence ASC',
-                    ResultType: 'simple',
-                    IgnoreMaxRows: true,
-                },
-                context.ContextUser,
-            );
-            if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
-                return res.Results.map((row, idx) => ({
-                    ChunkID: row.ID,
-                    ContentItemID: row.ContentItemID,
-                    ContentSourceID: contentSourceID,
-                    ContentItemTitle: itemTitle,
-                    Text: row.Text,
-                    HeadingPath: (row.SegmentTitle && row.SegmentTitle.trim().length > 0 ? row.SegmentTitle.trim() : null) ?? itemDecorator,
-                    Sequence: typeof row.Sequence === 'number' ? row.Sequence : idx,
-                    Tags: tags,
-                    ...tierFields,
-                }));
-            }
-        }
-
-        // 4. Fallback: if the record has extracted Text on it directly, treat it as a single chunk
-        const rawText = (record.Get('Text') as string | null) ?? null;
-        if (rawText && rawText.trim().length > 0) {
-            return [
-                {
-                    ChunkID: `${itemID}#chunk-0`,
-                    ContentItemID: itemID,
-                    ContentSourceID: contentSourceID,
-                    ContentItemTitle: itemTitle,
-                    Text: rawText,
-                    HeadingPath: itemDecorator,
-                    Sequence: 0,
-                    Tags: tags,
-                    ...tierFields,
-                },
-            ];
-        }
-
-        return [];
-    }
-
-    private async loadTagsForRecord(
-        record: WorkingRecord,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-    ): Promise<string[]> {
-        // 1. Check in-memory tags extension placed by TagStage ('Tag', 'tags')
-        const extensionTags = record.GetExtension<ClassifiedTag[]>(TAG_STAGE, 'tags');
-        if (Array.isArray(extensionTags) && extensionTags.length > 0) {
-            return extensionTags.map((t) => t.Name);
-        }
-
-        // 2. Delegate to store if it provides a custom tag loader
-        if (store?.LoadItemTags && record.Identity.RecordID) {
-            return store.LoadItemTags(record.Identity.RecordID, context.ContextUser, context.Provider);
-        }
-
-        // 3. Query persisted MJ: Content Item Tags via RunView
-        if (record.Identity.RecordID) {
-            const rv = RunView.FromMetadataProvider(context.Provider);
-            const res = await rv.RunView<MJContentItemTagEntity>(
-                {
-                    EntityName: 'MJ: Content Item Tags',
-                    ExtraFilter: WhereEqual({ ItemID: record.Identity.RecordID }),
-                    ResultType: 'simple',
-                },
-                context.ContextUser,
-            );
-            if (res.Success && Array.isArray(res.Results)) {
-                return res.Results.map((row) => row.Tag);
-            }
-        }
-
-        return [];
-    }
-}
-
-function computeSectionContentHash(
-    graphID: string,
-    promptName: string,
-    groundingMode: string,
-    text: string,
-    hints: GraphExtractionSectionInput['Hints'],
-): string {
-    const normalizedPayload = JSON.stringify({
-        graphID: graphID.trim().toLowerCase(),
-        promptName: promptName.trim(),
-        groundingMode,
-        text: text.trim(),
-        title: hints.Title.trim(),
-        headingPath: hints.HeadingPath?.trim() ?? null,
-        tags: [...hints.Tags].map((t) => t.trim()).sort(),
-        url: hints.URL?.trim() ?? null,
-        fileType: hints.FileType?.trim() ?? null,
-        authorityTier: hints.AuthorityTier ?? null,
-    });
-    return createHash('sha256').update(normalizedPayload, 'utf8').digest('hex');
 }

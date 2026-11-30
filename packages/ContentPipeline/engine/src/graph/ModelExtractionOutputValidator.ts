@@ -17,6 +17,12 @@ import {
 /** Entity name constant for Graph Concepts endpoints. */
 export const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 
+/** Opaque stable alias representing the active section chunk inside model extraction prompts. */
+export const EXTRACTION_SECTION_ALIAS = 'section:current';
+
+/** Opaque stable alias representing the owning content item inside model extraction prompts. */
+export const EXTRACTION_CONTENT_ITEM_ALIAS = 'item:current';
+
 /** Maximum characters accepted for an extracted concept name to bound prompt-injected payloads. */
 const MAX_CONCEPT_NAME_LENGTH = 250; // Bounded to match GraphConcept.Name column width and reject text dumps
 
@@ -54,6 +60,10 @@ export interface ModelExtractionValidationContext {
     readonly ContentItemID: string;
     readonly ContentSourceID: string;
     readonly SectionID: string;
+    /** Opaque alias exposed in the prompt for `SectionID` (defaults to {@link EXTRACTION_SECTION_ALIAS}). */
+    readonly SectionAlias?: string;
+    /** Opaque alias exposed in the prompt for `ContentItemID` (defaults to {@link EXTRACTION_CONTENT_ITEM_ALIAS}). */
+    readonly ContentItemAlias?: string;
     readonly HeadingPath: string | null;
     readonly AuthorityTier: SynthesizedGraphConcept['AuthorityTier'];
     readonly AuthorityTierID: string | null;
@@ -439,11 +449,14 @@ function resolveEdgeEndpoint(
         };
     }
 
-    // Provenance endpoints matching the active section chunk or owning content item
+    // Provenance endpoints matching the active section chunk or owning content item (either raw ID or opaque prompt alias)
+    const sectionAlias = normalizeLabel(context.SectionAlias ?? EXTRACTION_SECTION_ALIAS);
     if (
         normalizeLabel(entityName) === 'mj: content item chunks' &&
-        recordID &&
-        normalizeLabel(recordID) === normalizeLabel(context.SectionID)
+        ((recordID &&
+            (normalizeLabel(recordID) === normalizeLabel(context.SectionID) ||
+                normalizeLabel(recordID) === sectionAlias)) ||
+            (!recordID && displayName && normalizeLabel(displayName) === sectionAlias))
     ) {
         return {
             EntityName: 'MJ: Content Item Chunks',
@@ -451,10 +464,13 @@ function resolveEdgeEndpoint(
             DisplayName: displayName ?? context.SectionID,
         };
     }
+    const contentItemAlias = normalizeLabel(context.ContentItemAlias ?? EXTRACTION_CONTENT_ITEM_ALIAS);
     if (
         normalizeLabel(entityName) === 'mj: content items' &&
-        recordID &&
-        normalizeLabel(recordID) === normalizeLabel(context.ContentItemID)
+        ((recordID &&
+            (normalizeLabel(recordID) === normalizeLabel(context.ContentItemID) ||
+                normalizeLabel(recordID) === contentItemAlias)) ||
+            (!recordID && displayName && normalizeLabel(displayName) === contentItemAlias))
     ) {
         return {
             EntityName: 'MJ: Content Items',

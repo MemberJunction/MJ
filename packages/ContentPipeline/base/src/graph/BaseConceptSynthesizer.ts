@@ -149,6 +149,9 @@ export interface ExtractSectionConceptsRequest {
         readonly ConceptType: string;
         readonly Status?: GraphConceptStatus;
         readonly Synonyms?: readonly string[];
+        readonly AuthorityTier?: GraphAuthorityTier | null;
+        readonly Description?: string | null;
+        readonly Specification?: string | null;
     }[];
     readonly ConceptTypes: readonly {
         readonly ID: string;
@@ -159,6 +162,8 @@ export interface ExtractSectionConceptsRequest {
         readonly EntityName: string;
         readonly RecordID: string;
         readonly Name: string;
+        readonly Description?: string | null;
+        readonly SynonymsOrKeywords?: readonly string[];
     }[];
     readonly EdgeTypeRules: readonly GraphExtractionEdgeTypeRule[];
     readonly AuthorityTiers?: readonly GraphAuthorityTierDescriptor[];
