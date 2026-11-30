@@ -410,3 +410,91 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         expect(saves).toEqual([]);
     });
 });
+
+describe('EntityGraphOverlayStore.IsGraphReadableByAllTargetGraphReaders (Finding 124)', () => {
+    const GRAPH_A = '9C1E2F00-0000-4000-8000-000000000010';
+    const GRAPH_B = '9C1E2F00-0000-4000-8000-000000000020';
+    const ROLE_CONTENT = '9C1E2F00-0000-4000-8000-000000000101';
+    const ROLE_EXTRA = '9C1E2F00-0000-4000-8000-000000000102';
+    const USER_B = '9C1E2F00-0000-4000-8000-000000000202';
+
+    interface MockPermRow {
+        GraphID: string;
+        UserID: string | null;
+        RoleID: string | null;
+        PermissionLevel: 'None' | 'Read' | 'Use' | 'Approve';
+    }
+
+    function makePermProvider(rows: MockPermRow[], failRead = false): { provider: IMetadataProvider; readCount: () => number } {
+        let count = 0;
+        const itemsEntity = {
+            ID: ENTITY_IDS.Items,
+            Name: 'MJ: Content Items',
+            Permissions: [{ RoleID: ROLE_CONTENT, CanRead: true, IsDeny: false }],
+        };
+        const provider = {
+            Entities: [itemsEntity],
+            EntityByName: (name: string) => (name === 'MJ: Content Items' ? itemsEntity : undefined),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                count++;
+                if (failRead) {
+                    return { ...viewResult([]), Success: false, ErrorMessage: 'permissions db down' };
+                }
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    return viewResult(rows);
+                }
+                return viewResult([]);
+            },
+        };
+        return { provider: provider as unknown as IMetadataProvider, readCount: () => count };
+    }
+
+    it('returns true only when every content reader AND every target graph reader is covered with zero deny override, and caches the result', async () => {
+        const { provider, readCount } = makePermProvider([
+            { GraphID: GRAPH_A, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Read' },
+            { GraphID: GRAPH_B, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Use' },
+        ]);
+        const store = new EntityGraphOverlayStore();
+        expect(await store.IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, provider)).toBe(true);
+        expect(await store.IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_B, GRAPH_A], runUser, provider)).toBe(true);
+        expect(readCount()).toBe(1); // Cached across target orderings
+    });
+
+    it('returns false when Graph A is readable by all content readers but Graph B has a user or role grant not covered by Graph A', async () => {
+        const userGrant = makePermProvider([
+            { GraphID: GRAPH_A, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Read' },
+            { GraphID: GRAPH_B, UserID: USER_B, RoleID: null, PermissionLevel: 'Read' },
+        ]);
+        const store1 = new EntityGraphOverlayStore();
+        expect(await store1.IsGraphReadableByEveryContentReader(GRAPH_A, runUser, userGrant.provider)).toBe(true);
+        expect(await store1.IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, userGrant.provider)).toBe(false);
+
+        const roleGrant = makePermProvider([
+            { GraphID: GRAPH_A, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Read' },
+            { GraphID: GRAPH_B, UserID: null, RoleID: ROLE_EXTRA, PermissionLevel: 'Read' },
+        ]);
+        expect(await new EntityGraphOverlayStore().IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, roleGrant.provider)).toBe(false);
+    });
+
+    it('returns false when sourceGraphID has a user-direct None deny override or target graph has an unrestricted grant', async () => {
+        const deniedSource = makePermProvider([
+            { GraphID: GRAPH_A, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Read' },
+            { GraphID: GRAPH_A, UserID: USER_B, RoleID: null, PermissionLevel: 'None' },
+            { GraphID: GRAPH_B, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Read' },
+        ]);
+        expect(await new EntityGraphOverlayStore().IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, deniedSource.provider)).toBe(false);
+
+        const publicTarget = makePermProvider([
+            { GraphID: GRAPH_A, UserID: null, RoleID: ROLE_CONTENT, PermissionLevel: 'Read' },
+            { GraphID: GRAPH_B, UserID: null, RoleID: null, PermissionLevel: 'Read' },
+        ]);
+        expect(await new EntityGraphOverlayStore().IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, publicTarget.provider)).toBe(false);
+    });
+
+    it('throws on failed MJ: Graph Permissions read so caller logs and fails closed', async () => {
+        const { provider } = makePermProvider([], true);
+        await expect(
+            new EntityGraphOverlayStore().IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, provider),
+        ).rejects.toThrow('permissions db down');
+    });
+});

@@ -95,11 +95,17 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
             ExtraConditions: [graphCondition],
         };
 
+        const effectiveTopK = params.TopK > 0 ? params.TopK : config.Settings.PromptConceptTopK;
+        const effectiveMinScore =
+            typeof params.MinScore === 'number' && Number.isFinite(params.MinScore)
+                ? params.MinScore
+                : config.Settings.PromptConceptMinScore;
+
         const response = await config.VectorDB.MetadataFilteredQuery(
             {
                 id: config.IndexName,
                 vector: queryVector,
-                topK: params.TopK,
+                topK: effectiveTopK,
                 includeMetadata: true,
                 includeValues: false,
                 metadataFilter: filter,
@@ -120,7 +126,7 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
         const hits: SemanticConceptSearchHit[] = [];
         for (const match of matches) {
             const score = typeof match.score === 'number' && Number.isFinite(match.score) ? match.score : 0;
-            if (score < params.MinScore) {
+            if (score < effectiveMinScore) {
                 continue;
             }
             const conceptID = ExtractRecordIDFromVectorMatch(match);

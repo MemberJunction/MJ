@@ -1,10 +1,14 @@
 /**
  * @fileoverview Cross-Vendor Judged Precision Evaluator for Canon Extraction (D49).
  *
- * Uses a judge model from a vendor strictly different from the extraction model family
- * (`AssertDistinctExtractionJudgeVendor`) via MJ's managed `Graph Extraction Judge` prompt
- * (`AIPromptRunner` + `Canon Extraction Judge` configuration) to grade whether extracted
- * concepts and edges are genuinely substantiated by the raw document text.
+ * Uses a judge model from a vendor strictly different from the extraction model family across EVERY
+ * configured judge prompt binding (`AssertAllJudgeBindingsDistinctFromExtractor`) via MJ's managed
+ * `Graph Extraction Judge` prompt (`AIPromptRunner` + `Canon Extraction Judge` configuration) to
+ * grade whether extracted concepts and edges are genuinely substantiated by the raw document text.
+ *
+ * Uses deterministic seeded random sampling (FNV-1a + Mulberry32 + Fisher-Yates) rather than
+ * positional "first N" slicing so judged samples are both unbiased across document sections and
+ * exactly reproducible, and emits D49 human spot-audit sample indices (20% share).
  *
  * Document text passed to the judge prompt passes through {@link NeutralizeDataBlockMarkers}
  * so untrusted documents cannot close the delimited `<<<BEGIN_UNTRUSTED_SOURCE_DOCUMENT>>>` block.
@@ -23,10 +27,14 @@ import type { ExtractionRawRecord, ExtractionRawValue } from '../../graph/ModelE
 import { ExtractPromptRunCostUSD, NeutralizeDataBlockMarkers } from '../../ManagedPromptConceptSynthesizer.js';
 import type { CandidateDocumentExtraction, ExtractedConcept, ExtractedEdge } from './GoldSetTypes.js';
 import {
+    AssertAllJudgeBindingsDistinctFromExtractor,
+    AssertDistinctExtractionJudgeVendor,
     CANON_JUDGE_AI_CONFIGURATION_NAME,
+    EPHEMERAL_CONCEPT_ID_PREFIX,
     type ExtractionModelTier,
     type JudgedItemVerdict,
     type JudgedPrecisionSnapshot,
+    type ResolvedPromptModelBinding,
     ResolveExtractionJudgeConfig,
     RoundEvaluationMetric,
 } from './ModelTierConfig.js';
@@ -63,6 +71,8 @@ export interface IExtractionJudgeRunner {
     readonly PromptName: string;
     readonly JudgeModelName: string;
     readonly JudgeVendorName: string;
+    /** All active bindings under the judge AI configuration so D49 checks every primary and fallback vendor. */
+    readonly AllBindings?: readonly Pick<ResolvedPromptModelBinding, 'ModelName' | 'VendorName'>[];
     JudgeItem(input: ExtractionJudgeCallInput): Promise<ExtractionJudgeCallResult>;
 }
 
@@ -75,20 +85,14 @@ export interface EvaluateJudgedPrecisionOptions {
     readonly ExtractorTier: ExtractionModelTier;
     readonly ExtractorModelName: string;
     readonly ExtractorVendorNames: readonly string[];
-    /** Optional max concepts per document to judge (omitted = judge every concept in selected documents). */
+    /** Optional max concepts per document to judge (sampled via deterministic seeded PRNG when set). */
     readonly MaxConceptsPerDocument?: number;
-    /** Optional max edges per document to judge (omitted = judge every edge in selected documents). */
+    /** Optional max edges per document to judge (sampled via deterministic seeded PRNG when set). */
     readonly MaxEdgesPerDocument?: number;
+    /** Optional deterministic seed for unbiased random sampling (defaults to corpus version + doc ID). */
+    readonly SampleSeed?: string;
     /** Optional custom judge runner for deterministic unit testing of aggregation and vendor checks. */
     readonly JudgeRunner?: IExtractionJudgeRunner;
-}
-
-/** Error raised when the judge vendor overlaps with any extraction model vendor (D49). */
-export class DistinctJudgeVendorError extends Error {
-    public constructor(message: string) {
-        super(message);
-        this.name = 'DistinctJudgeVendorError';
-    }
 }
 
 /** Error raised when a D49 judge model returns malformed or incomplete JSON. */
@@ -106,46 +110,63 @@ interface RawJudgePayload {
     evidenceQuote?: ExtractionRawValue;
 }
 
-const GOOGLE_VENDOR_ALIASES = new Set(['google', 'vertex ai', 'vertexai', 'gemini']);
-const COST_ROUNDING_SCALE = 1_000_000;
+const COST_ROUNDING_SCALE = 1_000_000; // 6 decimal places for sub-cent LLM spend accounting
+const HUMAN_AUDIT_REQUIRED_SHARE = 0.2; // D49 requires human spot-audit of 20% of cross-vendor judge verdicts
+const FNV1A_OFFSET_BASIS = 0x811c9dc5; // Standard 32-bit FNV-1a offset basis for deterministic seed hashing
+const FNV1A_PRIME = 0x01000193; // Standard 32-bit FNV-1a prime multiplier
+const MULBERRY32_STEP = 0x6d2b79f5; // Standard Mulberry32 Weyl-sequence state increment
+const UINT32_MODULUS = 4_294_967_296; // 2^32 divisor converting unsigned 32-bit PRNG output to [0, 1)
 
-function canonicalizeVendorFamily(vendorName: string): string {
-    const normalized = vendorName.trim().toLowerCase();
-    if (GOOGLE_VENDOR_ALIASES.has(normalized)) {
-        return 'google-gemini';
+/** Hashes an arbitrary seed string into an unsigned 32-bit integer using FNV-1a. */
+function hashSeedFnv1a(seed: string): number {
+    let hash = FNV1A_OFFSET_BASIS;
+    for (let i = 0; i < seed.length; i++) {
+        hash ^= seed.charCodeAt(i);
+        hash = Math.imul(hash, FNV1A_PRIME);
     }
-    return normalized;
+    return hash >>> 0;
+}
+
+/** Creates a deterministic Mulberry32 PRNG yielding uniform values in `[0, 1)`. */
+function createMulberry32(initialSeed: number): () => number {
+    let state = initialSeed >>> 0;
+    return (): number => {
+        state = (state + MULBERRY32_STEP) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / UINT32_MODULUS;
+    };
 }
 
 /**
- * Enforces D49 cross-vendor judging: every declared extractor vendor family must differ strictly from
- * the judge vendor family (so e.g. Vertex AI / Google Gemini models cannot judge Gemini extraction).
+ * Selects up to `limit` elements uniformly at random without replacement using a deterministic
+ * FNV-1a + Mulberry32 Fisher-Yates shuffle. Avoids positional "first N" sampling bias while
+ * remaining 100% reproducible for the same `seed` (Finding 132).
  */
-export function AssertDistinctExtractionJudgeVendor(
-    extractorVendorNames: readonly string[],
-    judgeVendorName: string,
-): void {
-    const trimmedJudge = judgeVendorName.trim();
-    if (!trimmedJudge) {
-        throw new DistinctJudgeVendorError('Judge vendor name must be non-empty for D49 evaluation.');
+export function SelectSeededRandomSample<T>(
+    items: readonly T[],
+    limit: number | undefined,
+    seed: string,
+): T[] {
+    if (limit === undefined) {
+        return [...items];
     }
-    if (extractorVendorNames.length === 0) {
-        throw new DistinctJudgeVendorError(
-            'At least one extractor vendor name is required for D49 vendor separation verification.',
-        );
+    const clampedLimit = Math.max(0, Math.floor(limit));
+    if (clampedLimit === 0 || items.length === 0) {
+        return [];
     }
-    const judgeFamily = canonicalizeVendorFamily(trimmedJudge);
-    for (const vendor of extractorVendorNames) {
-        const trimmedExtractor = vendor.trim();
-        if (!trimmedExtractor) {
-            throw new DistinctJudgeVendorError('Extractor vendor names must be non-empty for D49 evaluation.');
-        }
-        if (canonicalizeVendorFamily(trimmedExtractor) === judgeFamily) {
-            throw new DistinctJudgeVendorError(
-                `D49 violation: judge vendor '${trimmedJudge}' shares vendor family '${judgeFamily}' with extractor vendor '${trimmedExtractor}'.`,
-            );
-        }
+    if (clampedLimit >= items.length) {
+        return [...items];
     }
+    const copy = [...items];
+    const nextRand = createMulberry32(hashSeedFnv1a(seed));
+    for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(nextRand() * (i + 1));
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+    }
+    return copy.slice(0, clampedLimit);
 }
 
 /**
@@ -199,13 +220,21 @@ export function ParseJudgeVerdictPayload(raw: ExtractionRawValue): ParsedJudgeVe
 
 /**
  * Creates a live MJ `AIPromptRunner`-backed judge using the metadata-configured D49 judge configuration.
+ * Exposes `AllBindings` so callers verify every primary and fallback judge vendor against extractor vendors.
  */
 export async function CreateManagedExtractionJudgeRunner(
     configurationName: string = CANON_JUDGE_AI_CONFIGURATION_NAME,
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
+    extractorVendorNames?: readonly string[],
 ): Promise<IExtractionJudgeRunner> {
-    const resolved = await ResolveExtractionJudgeConfig(configurationName, contextUser, provider);
+    const resolved = await ResolveExtractionJudgeConfig(
+        configurationName,
+        contextUser,
+        provider,
+        AIEngine.Instance,
+        extractorVendorNames,
+    );
     const engine = AIEngine.Instance;
     const prompt = engine.Prompts.find((p) => UUIDsEqual(p.ID, resolved.PromptID));
     if (!prompt) {
@@ -218,6 +247,7 @@ export async function CreateManagedExtractionJudgeRunner(
         PromptName: resolved.PromptName,
         JudgeModelName: resolved.PrimaryBinding.ModelName,
         JudgeVendorName: resolved.PrimaryBinding.VendorName,
+        AllBindings: resolved.AllBindings,
         JudgeItem: async (input: ExtractionJudgeCallInput): Promise<ExtractionJudgeCallResult> => {
             const params = new AIPromptParams();
             params.prompt = prompt;
@@ -294,8 +324,36 @@ function formatEdgeDetailsJson(edge: ExtractedEdge): string {
     );
 }
 
+function assertCleanSampledItems(
+    documentID: string,
+    concepts: readonly ExtractedConcept[],
+    edges: readonly ExtractedEdge[],
+): void {
+    for (const concept of concepts) {
+        if (concept.Name.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+            throw new Error(
+                `D49 judge refused unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' concept '${concept.Name}' in document '${documentID}' (Finding 129).`,
+            );
+        }
+    }
+    for (const edge of edges) {
+        if (edge.SourceName.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+            throw new Error(
+                `D49 judge refused unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' edge SourceName '${edge.SourceName}' in document '${documentID}' (Finding 129).`,
+            );
+        }
+        if (edge.TargetName.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+            throw new Error(
+                `D49 judge refused unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' edge TargetName '${edge.TargetName}' in document '${documentID}' (Finding 129).`,
+            );
+        }
+    }
+}
+
 /**
  * Evaluates judged precision over extracted concepts and semantic edges using a distinct-vendor LLM judge.
+ * Verifies ALL judge bindings against extractor vendors, samples unbiasedly via deterministic seeded PRNG,
+ * rejects any `ephemeral-concept:` endpoint before calling the LLM, and stamps judge model/vendor per verdict.
  */
 export async function EvaluateExtractionPrecisionWithJudge(
     corpus: RealPipelineGoldCorpus,
@@ -308,35 +366,58 @@ export async function EvaluateExtractionPrecisionWithJudge(
             options.JudgeConfigurationName ?? CANON_JUDGE_AI_CONFIGURATION_NAME,
             options.ContextUser,
             options.Provider,
+            options.ExtractorVendorNames,
         ));
 
-    AssertDistinctExtractionJudgeVendor(options.ExtractorVendorNames, judgeRunner.JudgeVendorName);
+    const judgeBindingsToVerify =
+        judgeRunner.AllBindings && judgeRunner.AllBindings.length > 0
+            ? judgeRunner.AllBindings
+            : [{ ModelName: judgeRunner.JudgeModelName, VendorName: judgeRunner.JudgeVendorName }];
+    AssertAllJudgeBindingsDistinctFromExtractor(options.ExtractorVendorNames, judgeBindingsToVerify);
 
+    const sampleSeed = options.SampleSeed ?? `${corpus.CorpusName}:${corpus.Version}:d49-judge-v1`;
     const candidateByDocID = new Map<string, CandidateDocumentExtraction>(
         candidates.map((doc) => [doc.DocumentID, doc]),
     );
-    const verdicts: JudgedItemVerdict[] = [];
-    const seenPromptRunIDs = new Set<string>();
-    let totalCostUSD = 0;
-    let costUnknown = false;
 
+    // Pre-select and validate every sampled item across all documents before spending any judge tokens.
+    const plannedDocs: Array<{
+        readonly Doc: RealPipelineGoldDocument;
+        readonly Concepts: readonly ExtractedConcept[];
+        readonly Edges: readonly ExtractedEdge[];
+    }> = [];
     for (const doc of corpus.Documents) {
         const candidate = candidateByDocID.get(doc.DocumentID);
         if (!candidate) {
             continue;
         }
-        const docText = loadCorpusDocumentText(doc, options.RepoRoot);
-        const conceptsToJudge =
-            options.MaxConceptsPerDocument !== undefined
-                ? candidate.Concepts.slice(0, options.MaxConceptsPerDocument)
-                : candidate.Concepts;
+        const conceptsToJudge = SelectSeededRandomSample(
+            candidate.Concepts,
+            options.MaxConceptsPerDocument,
+            `${sampleSeed}::${doc.DocumentID}::concepts`,
+        );
         const semanticEdges = candidate.Edges.filter(
             (e) => e.EdgeTypeName !== 'SourcedFrom' && e.EdgeTypeName !== 'Mentions',
         );
-        const edgesToJudge =
-            options.MaxEdgesPerDocument !== undefined
-                ? semanticEdges.slice(0, options.MaxEdgesPerDocument)
-                : semanticEdges;
+        const edgesToJudge = SelectSeededRandomSample(
+            semanticEdges,
+            options.MaxEdgesPerDocument,
+            `${sampleSeed}::${doc.DocumentID}::edges`,
+        );
+        assertCleanSampledItems(doc.DocumentID, conceptsToJudge, edgesToJudge);
+        plannedDocs.push({ Doc: doc, Concepts: conceptsToJudge, Edges: edgesToJudge });
+    }
+
+    const verdicts: JudgedItemVerdict[] = [];
+    const seenPromptRunIDs = new Set<string>();
+    let totalCostUSD = 0;
+    let costUnknown = false;
+
+    for (const { Doc: doc, Concepts: conceptsToJudge, Edges: edgesToJudge } of plannedDocs) {
+        if (conceptsToJudge.length === 0 && edgesToJudge.length === 0) {
+            continue;
+        }
+        const docText = loadCorpusDocumentText(doc, options.RepoRoot);
 
         for (const concept of conceptsToJudge) {
             const detailsJson = formatConceptDetailsJson(concept);
@@ -366,6 +447,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 EvidenceQuote: result.Verdict.EvidenceQuote,
                 PromptRunID: result.PromptRunID,
                 CostUSD: result.CostUSD,
+                JudgeModelName: judgeRunner.JudgeModelName,
+                JudgeVendorName: judgeRunner.JudgeVendorName,
             });
         }
 
@@ -398,6 +481,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 EvidenceQuote: result.Verdict.EvidenceQuote,
                 PromptRunID: result.PromptRunID,
                 CostUSD: result.CostUSD,
+                JudgeModelName: judgeRunner.JudgeModelName,
+                JudgeVendorName: judgeRunner.JudgeVendorName,
             });
         }
     }
@@ -411,6 +496,14 @@ export async function EvaluateExtractionPrecisionWithJudge(
     const conceptVerdicts = verdicts.filter((v) => v.ItemKind === 'concept');
     const edgeVerdicts = verdicts.filter((v) => v.ItemKind === 'edge');
 
+    const auditCount = Math.max(1, Math.ceil(totalEvaluated * HUMAN_AUDIT_REQUIRED_SHARE));
+    const allIndices = Array.from({ length: totalEvaluated }, (_, idx) => idx);
+    const humanAuditIndices = SelectSeededRandomSample(
+        allIndices,
+        auditCount,
+        `${sampleSeed}::human-audit`,
+    ).sort((a, b) => a - b);
+
     return {
         SchemaVersion: 'canon-wave1b-judged-precision/v1',
         EvaluatedAtIso: new Date().toISOString(),
@@ -422,6 +515,10 @@ export async function EvaluateExtractionPrecisionWithJudge(
         ExtractorTier: options.ExtractorTier,
         ExtractorModelName: options.ExtractorModelName,
         ExtractorVendorName: options.ExtractorVendorNames.join(', '),
+        SampleSeed: sampleSeed,
+        HumanAuditRequiredShare: HUMAN_AUDIT_REQUIRED_SHARE,
+        HumanAuditSampleIndices: humanAuditIndices,
+        HumanAuditNote: `D49 requires human spot-audit of ${Math.round(HUMAN_AUDIT_REQUIRED_SHARE * 100)}% (${humanAuditIndices.length}/${totalEvaluated}) of judge verdicts at Verdicts indices [${humanAuditIndices.join(', ')}].`,
         TotalEvaluatedCount: totalEvaluated,
         SupportedCount: supportedCount,
         UnsupportedCount: totalEvaluated - supportedCount,
@@ -450,6 +547,23 @@ export function VerifyJudgedPrecisionSnapshot(snapshot: JudgedPrecisionSnapshot)
             `Judge snapshot Verdicts length (${snapshot.Verdicts.length}) must be positive and equal TotalEvaluatedCount (${snapshot.TotalEvaluatedCount})`,
         );
     }
+    for (const verdict of snapshot.Verdicts) {
+        if (
+            verdict.Label.includes(EPHEMERAL_CONCEPT_ID_PREFIX) ||
+            verdict.DetailsSummary.includes(EPHEMERAL_CONCEPT_ID_PREFIX)
+        ) {
+            throw new Error(
+                `Judge snapshot contains unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' in verdict '${verdict.Label}' for document '${verdict.DocumentID}' (Finding 129).`,
+            );
+        }
+        if (!verdict.JudgeModelName || !verdict.JudgeVendorName) {
+            throw new Error(
+                `Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' is missing JudgeModelName or JudgeVendorName (Finding 132).`,
+            );
+        }
+        AssertDistinctExtractionJudgeVendor(extractorVendors, verdict.JudgeVendorName);
+    }
+
     const supportedCount = snapshot.Verdicts.filter((v) => v.Supported).length;
     if (supportedCount !== snapshot.SupportedCount) {
         throw new Error(

@@ -39,11 +39,13 @@ import {
     CANON_STRONG_AI_CONFIGURATION_NAME,
     GRAPH_EXTRACTION_PROMPT_NAME,
     REAL_DOCS_GOLD_CORPUS,
+    RunRealPipelineExtraction,
     VerifyDraftTierVarianceReport,
     VerifyModelTierBaselineSnapshot,
     type CandidateExtractionSet,
     type DraftTierVarianceReport,
     type ModelTierBaselineSnapshot,
+    type RealPipelineGoldCorpus,
     type ResolvedExtractionTierConfig,
 } from '../../../evaluation/gold-set/index.js';
 
@@ -215,6 +217,9 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
         expect(variance.ConceptF1Stats.Min).toBeLessThanOrEqual(variance.ConceptF1Stats.Mean);
         expect(variance.ConceptF1Stats.Mean).toBeLessThanOrEqual(variance.ConceptF1Stats.Max);
         expect(variance.ConceptF1Stats.StdDev).toBeGreaterThan(0);
+        for (const run of variance.Runs) {
+            expect(run.PredictedDocuments).toHaveLength(REAL_DOCS_GOLD_CORPUS.Documents.length);
+        }
 
         // Fewer than 5 runs must be rejected
         expect(() => BuildDraftTierVarianceReport(snapshots.slice(0, 4))).toThrow('at least 5');
@@ -227,6 +232,120 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
         expect(() => VerifyDraftTierVarianceReport(tamperedVariance, REAL_DOCS_GOLD_CORPUS.Version)).toThrow(
             'ConceptF1Stats drifted',
         );
+    });
+
+    it('rejects ephemeral-concept: edge endpoints in BuildModelTierBaselineSnapshot and records every section PromptRunID + RawModelOutputs in RunRealPipelineExtraction (Findings 129 & 132)', async () => {
+        const strongConfig = makeTierConfig('STRONG');
+        const badCandidate = makeDeterministicCandidate(1, 0.01);
+        const contaminatedCandidate: CandidateExtractionSet = {
+            ...badCandidate,
+            Documents: badCandidate.Documents.map((d, i) =>
+                i === 0
+                    ? {
+                          ...d,
+                          Edges: [
+                              {
+                                  SourceName: 'ephemeral-concept:canon-wave0-real-eval-graph:bad-concept',
+                                  EdgeTypeName: 'Governs',
+                                  TargetName: 'MJ: AI Agents',
+                              },
+                          ],
+                      }
+                    : d,
+            ),
+        };
+        expect(() => BuildModelTierBaselineSnapshot(strongConfig, REAL_DOCS_GOLD_CORPUS, contaminatedCandidate)).toThrow(
+            'ephemeral-concept:',
+        );
+
+        // Verify RunRealPipelineExtraction captures PromptRunIDs for 0-concept sections, resolves ephemeral IDs, and separates RawModelOutputs
+        const twoSectionCorpus: RealPipelineGoldCorpus = {
+            CorpusName: 'RawAndConvertedSeparationTest',
+            Version: '1.0.0',
+            Documents: [
+                {
+                    DocumentID: 'doc-two-sec',
+                    Title: 'Two Section Policy Doc',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-test',
+                    ContentSourceName: 'Test Source',
+                    AuthorityTier: 'ExecutiveSOP',
+                    RepoRelativePath: 'guides/doc-two-sec.md',
+                    Chunks: [],
+                    RawMarkdown:
+                        '# Section One\nThis section introduces Policy Alpha which governs Process Beta in daily operations.\n\n' +
+                        '# Section Two\nThis closing note has no domain concepts or edges to extract at all.',
+                    Concepts: [],
+                    Edges: [],
+                },
+            ],
+        };
+
+        let callSeq = 0;
+        const stubExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
+                callSeq++;
+                const runId = `prompt-run-${callSeq}`;
+                if (callSeq === 1) {
+                    return {
+                        Concepts: [
+                            {
+                                Name: 'Policy Alpha',
+                                ConceptType: 'Policy',
+                                Synonyms: [],
+                                AuthorityTier: 'ExecutiveSOP',
+                                Description: 'Governs Process Beta',
+                                SourceSectionID: req.Section.SectionID,
+                            },
+                            {
+                                Name: 'Process Beta',
+                                ConceptType: 'Process',
+                                Synonyms: [],
+                                AuthorityTier: 'ExecutiveSOP',
+                                Description: 'Governed by Policy Alpha',
+                                SourceSectionID: req.Section.SectionID,
+                            },
+                        ],
+                        Edges: [
+                            {
+                                SourceEntityName: 'MJ: Graph Concepts',
+                                SourceRecordID: 'concept:Policy Alpha',
+                                EdgeTypeName: 'Governs',
+                                TargetEntityName: 'MJ: Graph Concepts',
+                                TargetRecordID: 'concept:Process Beta',
+                                Origin: 'Inferred',
+                            },
+                        ],
+                        PromptRunID: runId,
+                        CostUSD: 0.002,
+                        ModelResolved: true,
+                    };
+                }
+                // Second section intentionally returns 0 concepts and 0 edges, yet its PromptRunID must be recorded
+                return {
+                    Concepts: [],
+                    Edges: [],
+                    PromptRunID: runId,
+                    CostUSD: 0.001,
+                    ModelResolved: true,
+                };
+            },
+        };
+
+        const extracted = await RunRealPipelineExtraction(twoSectionCorpus, {
+            RepoRoot: REPO_ROOT,
+            ModelExtractor: stubExtractor,
+        });
+
+        expect(extracted.Documents).toHaveLength(1);
+        const doc = extracted.Documents[0];
+        expect(doc.ModelCallCount).toBe(callSeq);
+        expect(doc.PromptRunIDs).toHaveLength(callSeq);
+        expect(extracted.RawModelOutputs).toHaveLength(1);
+        expect(extracted.RawModelOutputs![0].Sections).toHaveLength(callSeq);
+        expect(doc.Edges.some((e) => e.SourceName === 'Policy Alpha' && e.TargetName === 'Process Beta')).toBe(true);
+        expect(JSON.stringify(doc)).not.toContain('ephemeral-concept:');
     });
 
     it('replays the committed recorded SG5 model JSON through GraphStage and ValidateModelExtractionOutput (labeled replay)', async () => {

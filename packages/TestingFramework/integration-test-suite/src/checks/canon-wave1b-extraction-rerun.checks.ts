@@ -19,15 +19,25 @@
  *   - `canon-wave1b-extraction.W1B_13` (finding 116): graph building OFF (`GraphID = null` and `GraphID` set
  *     with `Enabled: false`) selects ZERO items in `Content Pipeline — Graph`, and a non-transient fatal
  *     section error writes `GraphFatal:<section>` so the next run makes 0 model calls for that section.
+ *   - `canon-wave1b-extraction.W1B_14` (findings 126, 127): through the real `Content Pipeline — Graph`
+ *     `ScopeFilter` on SQL Server and PostgreSQL: (a) absence of explicit opt-in flag (`GraphID` only,
+ *     unrelated `{"OtherFeature":{"Enabled":true}}`, `Enabled:false` + `EnableGraphOverlay:true`, or
+ *     malformed JSON) selects 0 items while `{"GraphOverlay":{"Enabled":true}}` selects the item;
+ *     (b) timestamp-aware state invalidation re-selects `Complete`/`Fatal` items after `ContentItem`,
+ *     `ContentSource`, `TemplateContent` (`Graph Concept Extraction`), or `canon.%` `ApplicationSetting`
+ *     edits; and (c) corrupt `GraphOverlay:RetryDelaySeconds = 'not-an-int'` never crashes selection.
  */
 
 import { randomUUID } from 'node:crypto';
 import { RunView } from '@memberjunction/core';
 import {
+    MJAIPromptEntity,
+    MJApplicationSettingEntity,
     MJContentItemAttributeEntity,
     MJContentItemEntity,
     MJGraphEdgeEntity,
     MJRecordProcessEntity,
+    MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
 import {
     BaseConceptSynthesizer,
@@ -50,6 +60,8 @@ import {
     GraphStageExecutionSummary,
     PipelineProcessor,
     RegisterPipelineWorkType,
+    SaveGraphItemComplete,
+    SaveGraphItemFatal,
 } from '@memberjunction/content-pipeline';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
 import type { ProcessRunResult } from '@memberjunction/record-set-processor-base';
@@ -63,6 +75,7 @@ import {
     type CleanupFn,
     CreateDbFixture,
     CreateDbFixtureWithoutGraph,
+    CreateFixtureGraph,
     DeleteEntitiesByFilter,
     ModelConcept,
     ModelSourcedFromSection,
@@ -77,6 +90,11 @@ import {
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
 const SETTLE_ITEM_EMBEDDING_PROCESS_ID = '01E943AE-970A-4E00-AF08-BBF5AA6B560D';
+const TIMESTAMP_TICK_MS = 25; // Ensures DB __mj_UpdatedAt strictly advances between sequential saves on SS & PG
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** What the W1B_10 stub extractor saw: the section IDs it was called for, in order. */
 interface CappedStubCalls {
@@ -665,6 +683,183 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 AssertEqual(callsBySection.get(section2ID.toLowerCase()) ?? 0, 1, 'Section 2 must be extracted on run 2');
                 const concepts = await ReadGraphConcepts(ctx, fatalFixture.Graph.ID);
                 AssertEqual(concepts.map((c) => c.Name).join(','), `Survived Section 2 ${s}`, 'Section 2 concept must persist');
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await RunCleanups(cleanups, failed);
+            }
+        },
+    },
+
+    {
+        Id: `${BUNDLE}.W1B_14`,
+        Name: 'W1B_14: Content Pipeline — Graph ScopeFilter enforces explicit opt-in (Finding 126), invalidates Complete/Fatal on item/source/prompt/setting edits, and tolerates corrupt RetryDelaySeconds (Finding 127)',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            let failed = false;
+            try {
+                const s = randomUUID().slice(0, 8);
+                const rp = await ctx.Provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', ctx.User);
+                Assert(await rp.Load(CONTENT_PIPELINE_GRAPH_PROCESS_ID), `Graph Record Process ${CONTENT_PIPELINE_GRAPH_PROCESS_ID} must exist`);
+                const scopeFilter = rp.ScopeFilter ?? '';
+                Assert(
+                    scopeFilter.includes('JSON_VALUE') && scopeFilter.includes('TRY_CAST'),
+                    `Graph ScopeFilter must include JSON_VALUE and TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
+                );
+
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+                const selectScoped = async (itemIDs: readonly string[]): Promise<string[]> => {
+                    const inList = itemIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                    const res = await rv.RunView<{ ID: string }>(
+                        { EntityName: 'MJ: Content Items', Fields: ['ID'], ExtraFilter: `(${scopeFilter}) AND ID IN (${inList})`, ResultType: 'simple', BypassCache: true },
+                        ctx.User,
+                    );
+                    Assert(res.Success, `Graph ScopeFilter RunView failed: ${res.ErrorMessage}`);
+                    return res.Results.map((r) => r.ID);
+                };
+
+                // 1. Finding 126: exact unified "graph building on" rule (absence of flag is OFF)
+                const noFlagFixture = await CreateDbFixture(ctx, cleanups, {
+                    suffix: `${s}-noflag`,
+                    chunkTexts: ['GraphID set with no opt-in flag.'],
+                    sourceConfiguration: null,
+                });
+                const unrelatedFlagFixture = await CreateDbFixture(ctx, cleanups, {
+                    suffix: `${s}-other`,
+                    chunkTexts: ['Unrelated feature Enabled: true.'],
+                    sourceConfiguration: { OtherFeature: { Enabled: true } },
+                });
+                const disabledPrecedenceFixture = await CreateDbFixture(ctx, cleanups, {
+                    suffix: `${s}-disprec`,
+                    chunkTexts: ['Enabled: false must win over EnableGraphOverlay: true.'],
+                    sourceConfiguration: { GraphOverlay: { Enabled: false, EnableGraphOverlay: true } },
+                });
+                const malformedJsonFixture = await CreateDbFixture(ctx, cleanups, {
+                    suffix: `${s}-badjson`,
+                    chunkTexts: ['Source with malformed Configuration JSON.'],
+                    sourceConfiguration: null,
+                });
+                malformedJsonFixture.Source.Configuration = '{not-valid-json';
+                Assert(await malformedJsonFixture.Source.Save(), `Failed saving malformed JSON fixture: ${malformedJsonFixture.Source.LatestResult?.CompleteMessage}`);
+
+                const enabledFixture = await CreateDbFixture(ctx, cleanups, {
+                    suffix: `${s}-on`,
+                    chunkTexts: ['Explicit GraphOverlay.Enabled = true document.'],
+                    sourceConfiguration: { GraphOverlay: { Enabled: true } },
+                });
+
+                const selectedF126 = await selectScoped([
+                    noFlagFixture.Item.ID,
+                    unrelatedFlagFixture.Item.ID,
+                    disabledPrecedenceFixture.Item.ID,
+                    malformedJsonFixture.Item.ID,
+                    enabledFixture.Item.ID,
+                ]);
+                AssertEqual(selectedF126.length, 1, `Finding 126: only the explicitly enabled source may be selected, got ${JSON.stringify(selectedF126)}`);
+                Assert(UUIDsEqual(selectedF126[0], enabledFixture.Item.ID), `Expected enabled item ${enabledFixture.Item.ID}, got ${selectedF126[0]}`);
+
+                // 2. Finding 127a: edited ContentItem invalidates Complete state
+                await sleep(TIMESTAMP_TICK_MS);
+                await SaveGraphItemComplete(enabledFixture.Item.ID, ctx.Provider, ctx.User);
+                AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 0, 'Finding 127a: Complete item must be excluded before edit');
+
+                await sleep(TIMESTAMP_TICK_MS);
+                const editableItem = await loadItem(ctx, enabledFixture.Item.ID);
+                editableItem.Checksum = randomUUID();
+                editableItem.Text = `Updated text ${s}`;
+                Assert(await editableItem.Save(), `Failed updating ContentItem: ${editableItem.LatestResult?.CompleteMessage}`);
+                AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 1, 'Finding 127a: updated ContentItem must be re-selected');
+
+                // 3. Finding 127b: changed ContentSource.Configuration (2nd target graph) invalidates refreshed Complete state
+                await sleep(TIMESTAMP_TICK_MS);
+                await SaveGraphItemComplete(enabledFixture.Item.ID, ctx.Provider, ctx.User);
+                const afterSecondComplete = await selectScoped([enabledFixture.Item.ID]);
+                if (afterSecondComplete.length !== 0) {
+                    const [attrRows, itemRow, srcRow] = await Promise.all([
+                        rv.RunView<{ ID: string; Name: string; Value: string; __mj_UpdatedAt: unknown }>({ EntityName: 'MJ: Content Item Attributes', Fields: ['ID', 'Name', 'Value', '__mj_UpdatedAt'], ExtraFilter: `ContentItemID = '${EscapeSQLString(enabledFixture.Item.ID)}'`, ResultType: 'simple' }, ctx.User),
+                        rv.RunView<{ __mj_UpdatedAt: unknown }>({ EntityName: 'MJ: Content Items', Fields: ['__mj_UpdatedAt'], ExtraFilter: `ID = '${EscapeSQLString(enabledFixture.Item.ID)}'`, ResultType: 'simple' }, ctx.User),
+                        rv.RunView<{ __mj_UpdatedAt: unknown }>({ EntityName: 'MJ: Content Sources', Fields: ['__mj_UpdatedAt'], ExtraFilter: `ID = '${EscapeSQLString(enabledFixture.Source.ID)}'`, ResultType: 'simple' }, ctx.User),
+                    ]);
+                    AssertEqual(
+                        afterSecondComplete.length,
+                        0,
+                        `Finding 127b: second SaveGraphItemComplete must refresh timestamp and exclude item (attrs=${JSON.stringify(attrRows.Results)}, item=${JSON.stringify(itemRow.Results)}, src=${JSON.stringify(srcRow.Results)})`,
+                    );
+                }
+
+                const secondGraph = await CreateFixtureGraph(ctx, cleanups, `${s}-g2`);
+                await sleep(TIMESTAMP_TICK_MS);
+                enabledFixture.Source.Configuration = JSON.stringify({
+                    GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: enabledFixture.Graph.ID }, { GraphID: secondGraph.ID }] },
+                });
+                Assert(await enabledFixture.Source.Save(), `Failed updating ContentSource.Configuration: ${enabledFixture.Source.LatestResult?.CompleteMessage}`);
+                AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 1, 'Finding 127b: source config change must re-select Complete item');
+
+                // 4. Finding 127c: edited TemplateContent for 'Graph Concept Extraction' invalidates Complete state
+                await sleep(TIMESTAMP_TICK_MS);
+                await SaveGraphItemComplete(enabledFixture.Item.ID, ctx.Provider, ctx.User);
+                AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 0, 'Finding 127c: refreshed Complete item must be excluded before prompt edit');
+
+                const promptRes = await rv.RunView<Pick<MJAIPromptEntity, 'ID' | 'TemplateID'>>(
+                    { EntityName: 'MJ: AI Prompts', Fields: ['ID', 'TemplateID'], ExtraFilter: `Name = 'Graph Concept Extraction'`, ResultType: 'simple', MaxRows: 1 },
+                    ctx.User,
+                );
+                Assert(promptRes.Success && promptRes.Results.length === 1 && promptRes.Results[0].TemplateID != null, 'Seeded Graph Concept Extraction prompt with TemplateID must exist');
+                const tcRes = await rv.RunView<MJTemplateContentEntity>(
+                    { EntityName: 'MJ: Template Contents', ExtraFilter: `TemplateID = '${EscapeSQLString(promptRes.Results[0].TemplateID!)}'`, ResultType: 'entity_object', MaxRows: 1 },
+                    ctx.User,
+                );
+                Assert(tcRes.Success && tcRes.Results.length === 1, 'TemplateContent for Graph Concept Extraction must exist');
+                const templateContent = tcRes.Results[0];
+                const originalTemplateText = templateContent.TemplateText;
+                try {
+                    await sleep(TIMESTAMP_TICK_MS);
+                    templateContent.TemplateText = `${originalTemplateText ?? ''} `;
+                    Assert(await templateContent.Save(), `Failed touching TemplateContent: ${templateContent.LatestResult?.CompleteMessage}`);
+                    AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 1, 'Finding 127c: prompt TemplateContent edit must re-select Complete item');
+                } finally {
+                    templateContent.TemplateText = originalTemplateText;
+                    Assert(await templateContent.Save(), `Failed restoring TemplateContent: ${templateContent.LatestResult?.CompleteMessage}`);
+                }
+
+                // 5. Finding 127d: Fatal item recovered by touching a canon.% ApplicationSetting
+                await sleep(TIMESTAMP_TICK_MS);
+                await SaveGraphItemFatal(enabledFixture.Item.ID, ctx.Provider, ctx.User);
+                AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 0, 'Finding 127d: Fatal item must be excluded before canon.% setting change');
+
+                const settingRes = await rv.RunView<MJApplicationSettingEntity>(
+                    { EntityName: 'MJ: Application Settings', ExtraFilter: `Name LIKE 'canon.%'`, ResultType: 'entity_object', MaxRows: 1 },
+                    ctx.User,
+                );
+                Assert(settingRes.Success && settingRes.Results.length === 1, 'At least one canon.% ApplicationSetting must exist');
+                const canonSetting = settingRes.Results[0];
+                const originalComments = canonSetting.Comments;
+                try {
+                    await sleep(TIMESTAMP_TICK_MS);
+                    canonSetting.Comments = `${originalComments ?? ''} [w1b14-touch-${s}]`.trim();
+                    Assert(await canonSetting.Save(), `Failed touching canon.% ApplicationSetting: ${canonSetting.LatestResult?.CompleteMessage}`);
+                    AssertEqual((await selectScoped([enabledFixture.Item.ID])).length, 1, 'Finding 127d: canon.% ApplicationSetting change must re-select Fatal item');
+                } finally {
+                    canonSetting.Comments = originalComments;
+                    Assert(await canonSetting.Save(), `Failed restoring canon.% ApplicationSetting: ${canonSetting.LatestResult?.CompleteMessage}`);
+                }
+
+                // 6. Finding 127e: corrupt non-integer GraphOverlay:RetryDelaySeconds must NOT crash selection
+                await DeleteEntitiesByFilter(
+                    ctx,
+                    'MJ: Content Item Attributes',
+                    `ContentItemID = '${EscapeSQLString(enabledFixture.Item.ID)}' AND Name = '${EscapeSQLString(GRAPH_STATE_ATTRIBUTE)}'`,
+                );
+                const corruptDelay = await ctx.Provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', ctx.User);
+                corruptDelay.NewRecord();
+                corruptDelay.ContentItemID = enabledFixture.Item.ID;
+                corruptDelay.Name = GRAPH_RETRY_DELAY_ATTRIBUTE;
+                corruptDelay.Value = 'not-an-int';
+                Assert(await corruptDelay.Save(), `Failed saving corrupt RetryDelaySeconds attribute: ${corruptDelay.LatestResult?.CompleteMessage}`);
+
+                const selectedWithCorruptDelay = await selectScoped([enabledFixture.Item.ID]);
+                AssertEqual(selectedWithCorruptDelay.length, 1, 'Finding 127e: corrupt non-integer RetryDelaySeconds must not crash or block selection');
             } catch (err) {
                 failed = true;
                 throw err;

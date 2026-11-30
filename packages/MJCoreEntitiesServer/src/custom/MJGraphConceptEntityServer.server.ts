@@ -4,13 +4,15 @@ import {
     BaseEntityResult,
     EntityDeleteOptions,
     EntitySaveOptions,
+    IMetadataProvider,
+    LogError,
     ServerOperationScopeManager,
     UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { GetGlobalObjectStore, RegisterClass } from '@memberjunction/global';
 import {
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
@@ -21,6 +23,50 @@ import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
+
+/**
+ * Process-wide global store key for the post-save concept vector sync hook registered by
+ * `@memberjunction/content-pipeline` (finding 121). Stored in `GetGlobalObjectStore()` so
+ * `@memberjunction/core-entities-server` and `@memberjunction/content-pipeline` stay decoupled.
+ */
+export const GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_SYNC_HOOK__';
+
+/**
+ * Fields on `MJ: Graph Concepts` whose modification alters the rendered embedding text or
+ * vector metadata and therefore triggers post-save vector synchronization.
+ */
+export const CONCEPT_VECTOR_SYNC_FIELDS = [
+    'Name',
+    'Synonyms',
+    'Description',
+    'Specification',
+    'Status',
+    'ConceptTypeID',
+] as const;
+
+/** Post-save hook contract invoked after `MJGraphConceptEntityServer.Save()` succeeds. */
+export type GraphConceptVectorSyncHandler = (
+    concept: MJGraphConceptEntity,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+) => Promise<void>;
+
+/** Registers (or clears with `null`) the post-save concept vector sync handler. */
+export function RegisterGraphConceptVectorSyncHandler(handler: GraphConceptVectorSyncHandler | null): void {
+    const g = GetGlobalObjectStore();
+    if (handler === null) {
+        delete g[GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY];
+    } else {
+        g[GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY] = handler;
+    }
+}
+
+/** Returns the currently registered post-save concept vector sync handler, if any. */
+export function GetGraphConceptVectorSyncHandler(): GraphConceptVectorSyncHandler | null {
+    const g = GetGlobalObjectStore();
+    const candidate = g[GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY];
+    return typeof candidate === 'function' ? (candidate as GraphConceptVectorSyncHandler) : null;
+}
 
 /**
  * Server-owned D42 approval stamp columns on `MJ: Graph Concepts`.
@@ -348,11 +394,39 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             }
             this.applyServerApprovalStamp();
         }
+        const shouldSyncVector = !options?.ReplayOnly && this.hasVectorSyncRelevantChanges();
         const saved = await super.Save(options);
         if (saved) {
             this._serverStampedApproval = null;
+            if (shouldSyncVector) {
+                await this.invokeVectorSyncHook();
+            }
         }
         return saved;
+    }
+
+    private hasVectorSyncRelevantChanges(): boolean {
+        if (!this.IsSaved) {
+            return true;
+        }
+        return CONCEPT_VECTOR_SYNC_FIELDS.some((fieldName) => this.GetFieldByName(fieldName)?.Dirty === true);
+    }
+
+    private async invokeVectorSyncHook(): Promise<void> {
+        const handler = GetGraphConceptVectorSyncHandler();
+        if (!handler || !this.ContextCurrentUser || !IsGraphDataProvider(this.ProviderToUse)) {
+            return;
+        }
+        try {
+            await handler(this, this.ContextCurrentUser, this.ProviderToUse);
+        } catch (err) {
+            // Do not break the concept save on a transient vector DB failure; GraphConcept.__mj_UpdatedAt
+            // stays newer than ERD.EntityRecordUpdatedAt so EnsureCanonConceptsIndexedForGraph catches it up.
+            LogError(
+                `MJGraphConceptEntityServer: post-save vector sync failed for concept '${this.ID}': ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
     }
 
     /**

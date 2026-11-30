@@ -1,7 +1,7 @@
 /**
  * @fileoverview Canon's single embedding configuration resolver, Knowledge Hub vector settings,
  * throttled administrator notification on missing configuration (D64), and the single isolated
- * rejected-concept check (AN-BC ruling #1).
+ * rejected-concept check.
  *
  * Zero model names, API keys, or vector dimensions appear in production code: the embedding model
  * comes solely from the configured `MJ: AI Prompts` row (which must set `RequireSpecificModels = true`
@@ -14,7 +14,6 @@
 import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
-    type MJAIAgentLearningCycleProposalEntity,
     type MJRoleEntity,
     type MJUserEntity,
     type MJUserNotificationEntity,
@@ -317,7 +316,11 @@ export class CanonEmbeddingConfigResolver {
             );
         }
 
-        const promptModels = (aiEngine.PromptModelsByPromptID.get(prompt.ID) ?? [])
+        const promptModels = (
+            aiEngine.PromptModelsByPromptID.get(NormalizeUUID(prompt.ID)) ??
+            aiEngine.PromptModelsByPromptID.get(prompt.ID) ??
+            aiEngine.PromptModels.filter((pm) => UUIDsEqual(pm.PromptID, prompt.ID))
+        )
             .filter((pm) => pm.Status === 'Active')
             .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
         if (promptModels.length === 0) {
@@ -492,22 +495,18 @@ export function ResetCanonAdminNoticeThrottleForTests(): void {
 }
 
 /**
- * Single isolated rejected-concept check (AN-BC ruling #1).
+ * Single isolated rejected-concept check.
  *
  * `CK_GraphConcept_Status` does not currently include `'Rejected'`, and `'Deprecated'` is NEVER
- * treated as rejected. This function checks:
- *   1. Whether the concept carries status `'Rejected'` (forward-compatible once schema adds it), and
- *   2. Whether `MJ: AI Agent Learning Cycle Proposals` has a `Status = 'Rejected'` proposal linked
- *      to any of `conceptIDs` via `AppliedGraphConceptID` or `(PrimaryScopeEntityID, PrimaryScopeRecordID)`.
- *
- * Throws on a failed database read so callers fail closed rather than silently writing over a
- * rejected concept.
+ * treated as rejected. The sponsor ruling on `'Rejected'` concept status is pending and plugs
+ * cleanly into this single function; until then it checks only whether a concept's `Status` is
+ * `'Rejected'`.
  */
 export async function LoadRejectedConceptIDs(
-    graphID: string,
-    conceptIDs: readonly string[],
-    provider: IMetadataProvider,
-    contextUser: UserInfo,
+    _graphID: string,
+    _conceptIDs: readonly string[],
+    _provider: IMetadataProvider,
+    _contextUser: UserInfo,
     concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
 ): Promise<UUIDSet> {
     const rejected = new UUIDSet();
@@ -516,49 +515,10 @@ export async function LoadRejectedConceptIDs(
             rejected.Add(c.ConceptID);
         }
     }
-
-    const uniqueIDs = [...new UUIDSet(conceptIDs)];
-    if (uniqueIDs.length === 0) {
-        return rejected;
-    }
-
-    const rv = RunView.FromMetadataProvider(provider);
-    const graphConceptsEntity = provider.EntityByName?.('MJ: Graph Concepts');
-
-    const byAppliedFilter = `${WhereEqual({ Status: 'Rejected' })} AND (${WhereAnyOf('AppliedGraphConceptID', uniqueIDs)})`;
-    const filter = graphConceptsEntity
-        ? `(${byAppliedFilter}) OR (${WhereEqual({ Status: 'Rejected', PrimaryScopeEntityID: graphConceptsEntity.ID })} AND (${WhereAnyOf('PrimaryScopeRecordID', uniqueIDs)}))`
-        : byAppliedFilter;
-
-    const result = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'AppliedGraphConceptID' | 'PrimaryScopeRecordID'>>(
-        {
-            EntityName: 'MJ: AI Agent Learning Cycle Proposals',
-            Fields: ['AppliedGraphConceptID', 'PrimaryScopeRecordID'],
-            ExtraFilter: filter,
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        },
-        contextUser,
-    );
-    if (!result.Success) {
-        const message = `LoadRejectedConceptIDs failed for GraphID '${graphID}': ${result.ErrorMessage}`;
-        LogError(message);
-        throw new Error(message);
-    }
-
-    const requested = new UUIDSet(uniqueIDs);
-    for (const row of result.Results ?? []) {
-        if (row.AppliedGraphConceptID && requested.Has(row.AppliedGraphConceptID)) {
-            rejected.Add(row.AppliedGraphConceptID);
-        }
-        if (row.PrimaryScopeRecordID && requested.Has(row.PrimaryScopeRecordID)) {
-            rejected.Add(row.PrimaryScopeRecordID);
-        }
-    }
     return rejected;
 }
 
-/** Single-concept convenience wrapper over {@link LoadRejectedConceptIDs} (AN-BC ruling #1). */
+/** Single-concept convenience wrapper over {@link LoadRejectedConceptIDs}. */
 export async function IsConceptRejected(
     concept: Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'> & { GraphID?: string },
     provider: IMetadataProvider,
@@ -689,7 +649,12 @@ async function loadVectorIndex(
         { EntityName: 'MJ: Vector Indexes', ExtraFilter: WhereEqual({ ID: indexID }), ResultType: 'entity_object', MaxRows: 1 },
         contextUser,
     );
-    return res.Success ? res.Results?.[0] : undefined;
+    if (!res.Success) {
+        const msg = `CanonEmbeddingConfig: failed to read MJ: Vector Indexes for ID '${indexID}': ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return res.Results?.[0];
 }
 
 async function loadVectorDatabase(
@@ -706,7 +671,12 @@ async function loadVectorDatabase(
         { EntityName: 'MJ: Vector Databases', ExtraFilter: WhereEqual({ ID: databaseID }), ResultType: 'entity_object', MaxRows: 1 },
         contextUser,
     );
-    return res.Success ? res.Results?.[0] : undefined;
+    if (!res.Success) {
+        const msg = `CanonEmbeddingConfig: failed to read MJ: Vector Databases for ID '${databaseID}': ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return res.Results?.[0];
 }
 
 function getAdminNoticeThrottleMap(): Map<string, number> {
@@ -719,34 +689,68 @@ function getAdminNoticeThrottleMap(): Map<string, number> {
 
 async function resolveAdministratorUserIDs(contextUser: UserInfo, provider: IMetadataProvider): Promise<string[]> {
     const rv = RunView.FromMetadataProvider(provider);
-    const roleRes = await rv.RunView<Pick<MJRoleEntity, 'ID'>>(
-        { EntityName: 'MJ: Roles', Fields: ['ID'], ExtraFilter: WhereEqual({ Name: 'Administrator' }), ResultType: 'simple', MaxRows: 1 },
+    const seen = new UUIDSet();
+    const activeAdmins: string[] = [];
+
+    // 1. Active MJ Owner users (built-in administrator user type across all MJ installs).
+    const ownerRes = await rv.RunView<Pick<MJUserEntity, 'ID' | 'IsActive'>>(
+        { EntityName: 'MJ: Users', Fields: ['ID', 'IsActive'], ExtraFilter: WhereEqual({ Type: 'Owner' }), ResultType: 'simple', IgnoreMaxRows: true },
         contextUser,
     );
-    const adminRoleID = roleRes.Success ? roleRes.Results?.[0]?.ID : undefined;
-    if (adminRoleID) {
+    if (!ownerRes.Success) {
+        const msg = `resolveAdministratorUserIDs: failed reading Owner MJ: Users: ${ownerRes.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    for (const u of ownerRes.Results ?? []) {
+        if (u.IsActive && !seen.Has(u.ID)) {
+            seen.Add(u.ID);
+            activeAdmins.push(u.ID);
+        }
+    }
+
+    // 2. Active users assigned to Administrator or Developer roles.
+    const roleRes = await rv.RunView<Pick<MJRoleEntity, 'ID'>>(
+        { EntityName: 'MJ: Roles', Fields: ['ID'], ExtraFilter: WhereAnyOf('Name', ['Administrator', 'Developer']), ResultType: 'simple', IgnoreMaxRows: true },
+        contextUser,
+    );
+    if (!roleRes.Success) {
+        const msg = `resolveAdministratorUserIDs: failed reading MJ: Roles: ${roleRes.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    const adminRoleIDs = [...new UUIDSet((roleRes.Results ?? []).map((r) => r.ID).filter(Boolean))];
+    if (adminRoleIDs.length > 0) {
         const userRoleRes = await rv.RunView<Pick<MJUserRoleEntity, 'UserID'>>(
-            { EntityName: 'MJ: User Roles', Fields: ['UserID'], ExtraFilter: WhereEqual({ RoleID: adminRoleID }), ResultType: 'simple', IgnoreMaxRows: true },
+            { EntityName: 'MJ: User Roles', Fields: ['UserID'], ExtraFilter: WhereAnyOf('RoleID', adminRoleIDs), ResultType: 'simple', IgnoreMaxRows: true },
             contextUser,
         );
-        const roleUserIDs = [...new UUIDSet((userRoleRes.Success ? (userRoleRes.Results ?? []) : []).map((r) => r.UserID).filter(Boolean))];
+        if (!userRoleRes.Success) {
+            const msg = `resolveAdministratorUserIDs: failed reading MJ: User Roles: ${userRoleRes.ErrorMessage}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        const roleUserIDs = [...new UUIDSet((userRoleRes.Results ?? []).map((r) => r.UserID).filter(Boolean))];
         if (roleUserIDs.length > 0) {
             const usersRes = await rv.RunView<Pick<MJUserEntity, 'ID' | 'IsActive'>>(
                 { EntityName: 'MJ: Users', Fields: ['ID', 'IsActive'], ExtraFilter: WhereAnyOf('ID', roleUserIDs), ResultType: 'simple', IgnoreMaxRows: true },
                 contextUser,
             );
-            const seen = new UUIDSet();
-            const activeAdmins: string[] = [];
-            for (const u of usersRes.Success ? (usersRes.Results ?? []) : []) {
+            if (!usersRes.Success) {
+                const msg = `resolveAdministratorUserIDs: failed reading MJ: Users: ${usersRes.ErrorMessage}`;
+                LogError(msg);
+                throw new Error(msg);
+            }
+            for (const u of usersRes.Results ?? []) {
                 if (u.IsActive && !seen.Has(u.ID)) {
                     seen.Add(u.ID);
                     activeAdmins.push(u.ID);
                 }
             }
-            if (activeAdmins.length > 0) {
-                return activeAdmins;
-            }
         }
+    }
+    if (activeAdmins.length > 0) {
+        return activeAdmins;
     }
     return contextUser.ID ? [contextUser.ID] : [];
 }
@@ -781,7 +785,9 @@ async function findUsersWithRecentUnreadNotice(
         contextUser,
     );
     if (!res.Success) {
-        return notified;
+        const msg = `findUsersWithRecentUnreadNotice: failed reading MJ: User Notifications: ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
     }
     for (const row of res.Results ?? []) {
         const createdMs = row.__mj_CreatedAt instanceof Date ? row.__mj_CreatedAt.getTime() : Date.parse(String(row.__mj_CreatedAt));

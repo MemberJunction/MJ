@@ -1,6 +1,6 @@
 /**
  * @fileoverview Post-extraction semantic concept matching & deterministic verdict execution
- * (D14, D15, D37, D63, finding 108, AN-BC rulings #1 and #3).
+ * (D14, D15, D37, D63, finding 108).
  *
  * For each newly proposed concept (`!concept.ExistingConceptID`):
  *   1. Embeds the concept once in Canon's vector space.
@@ -53,9 +53,15 @@ export const CONCEPT_RESOLUTION_PROMPT_NAME = 'Graph Concept Resolution';
 
 /**
  * Named edge `Attributes` key storing a candidate's differing surface name when the matcher returns
- * `same` on an active existing concept (AN-BC ruling #3: finding 108 edges-only + D15 proposed synonym).
+ * `same` on an active existing concept (finding 108 edges-only + D15 proposed synonym).
  */
 export const PROPOSED_SYNONYM_ATTRIBUTE_KEY = 'proposedSynonym';
+
+/** Default inferred edge weight for taxonomy hierarchy links (`BroaderThan` / `NarrowerThan`). */
+const HIERARCHY_EDGE_WEIGHT = 0.85; // Strong inferred hierarchy signal while staying below 1.0 curated edges
+
+/** Default inferred edge weight for contradiction links (`Contradicts`). */
+const CONTRADICTS_EDGE_WEIGHT = 0.9; // High-priority review signal so conflicting claims rank ahead of routine inferred links
 
 /** Allowed semantic resolution verdicts returned by the concept matcher model. */
 export type ConceptMatchDecision = 'same' | 'broader' | 'narrower' | 'distinct' | 'conflicts';
@@ -471,15 +477,26 @@ export async function MatchSectionConcepts(
             .filter((part) => part.length > 0)
             .join('\n');
 
-        const modelRes = await resolutionModel.ResolveConcept({
-            Candidate: candidate,
-            OfferedNeighbors: offeredForMatcher,
-            SectionContext: sectionContext,
-            OverlayConfig: overlayConfig,
-            ContextUser: context.ContextUser,
-            Provider: context.Provider,
-            Signal: context.Signal,
-        });
+        let modelRes: ConceptResolutionModelResponse;
+        try {
+            modelRes = await resolutionModel.ResolveConcept({
+                Candidate: candidate,
+                OfferedNeighbors: offeredForMatcher,
+                SectionContext: sectionContext,
+                OverlayConfig: overlayConfig,
+                ContextUser: context.ContextUser,
+                Provider: context.Provider,
+                Signal: context.Signal,
+            });
+        } catch (err) {
+            if (err instanceof GraphModelExtractionError || err instanceof TransientGraphModelExtractionError) {
+                if (err.CostUSD !== undefined || err.PromptRunID !== null) {
+                    run.ModelCallCount++;
+                    recordMatcherSpend(err.CostUSD, run, costTracker, spendKey);
+                }
+            }
+            throw err;
+        }
         run.ModelCallCount++;
         recordMatcherSpend(modelRes.CostUSD, run, costTracker, spendKey);
 
@@ -517,7 +534,7 @@ export async function MatchSectionConcepts(
                 notices.push(`concept '${candidate.Name}' matched a rejected concept and was not written`);
                 continue;
             }
-            // Active concept match (finding 108 + AN-BC ruling #3): edges only, no new row, existing untouched.
+            // Active concept match (finding 108): edges only, no new row, existing untouched.
             extraBoundConcepts.push(matchedSeed);
             const isDifferentSurfaceName = isNovelSurfaceName(candidate.Name, matchedSeed);
             const boundConcept: SynthesizedGraphConcept = {
@@ -535,6 +552,19 @@ export async function MatchSectionConcepts(
             continue;
         }
 
+        if (isMatchedRejected) {
+            // Finding 123: NEVER write any edge or ParentID referencing a rejected concept.
+            // Strip any edge touching the rejected concept and emit the candidate as a standalone concept.
+            workingEdges = dropEdgesReferencingConceptID(workingEdges, matchedSeed.ConceptID);
+            const standaloneCandidate: SynthesizedGraphConcept =
+                candidate.ParentConceptName && nameKey(candidate.ParentConceptName) === nameKey(matchedSeed.Name)
+                    ? { ...candidate, ParentConceptName: null }
+                    : candidate;
+            outConcepts.push(standaloneCandidate);
+            notices.push(`concept '${candidate.Name}' was written standalone without linking to a rejected concept`);
+            continue;
+        }
+
         if (verdict.Decision === 'broader') {
             extraBoundConcepts.push(matchedSeed);
             outConcepts.push(candidate);
@@ -544,7 +574,7 @@ export async function MatchSectionConcepts(
                 SourceRecordID: `concept:${candidate.Name}`,
                 TargetEntityName: 'MJ: Graph Concepts',
                 TargetRecordID: matchedSeed.ConceptID,
-                Weight: 0.85,
+                Weight: HIERARCHY_EDGE_WEIGHT,
                 Confidence: verdict.Confidence,
                 Origin: 'Inferred',
                 Description: verdict.Reason,
@@ -564,7 +594,7 @@ export async function MatchSectionConcepts(
                 SourceRecordID: `concept:${candidate.Name}`,
                 TargetEntityName: 'MJ: Graph Concepts',
                 TargetRecordID: matchedSeed.ConceptID,
-                Weight: 0.85,
+                Weight: HIERARCHY_EDGE_WEIGHT,
                 Confidence: verdict.Confidence,
                 Origin: 'Inferred',
                 Description: verdict.Reason,
@@ -580,7 +610,7 @@ export async function MatchSectionConcepts(
             SourceRecordID: matchedSeed.ConceptID,
             TargetEntityName: 'MJ: Content Item Chunks',
             TargetRecordID: section.SectionID,
-            Weight: 0.9,
+            Weight: CONTRADICTS_EDGE_WEIGHT,
             Confidence: verdict.Confidence,
             Origin: 'Inferred',
             Description: verdict.Reason,
@@ -593,7 +623,7 @@ export async function MatchSectionConcepts(
                 SourceRecordID: `concept:${candidate.Name}`,
                 TargetEntityName: 'MJ: Graph Concepts',
                 TargetRecordID: matchedSeed.ConceptID,
-                Weight: 0.9,
+                Weight: CONTRADICTS_EDGE_WEIGHT,
                 Confidence: verdict.Confidence,
                 Origin: 'Inferred',
                 Description: verdict.Reason,
@@ -630,10 +660,15 @@ function parseRawMatcherObject(raw: ExtractionRawValue): Record<string, Extracti
         if (trimmed.length === 0) {
             return null;
         }
-        const stripped = trimmed
-            .replace(/^```(?:json)?\s*/i, '')
-            .replace(/\s*```$/i, '')
-            .trim();
+        let stripped = trimmed;
+        if (stripped.startsWith('```')) {
+            const firstNewline = stripped.indexOf('\n');
+            stripped = firstNewline >= 0 ? stripped.slice(firstNewline + 1) : stripped.slice(3);
+            stripped = stripped.trimStart();
+        }
+        if (stripped.endsWith('```')) {
+            stripped = stripped.slice(0, -3).trimEnd();
+        }
         const parsed = SafeJSONParse<Record<string, ExtractionRawValue>>(stripped);
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
     }
@@ -687,6 +722,15 @@ function dropEdgesForConcept(
             (conceptID ? UUIDsEqual(edge.TargetRecordID, conceptID) : false);
         return !srcMatches && !tgtMatches;
     });
+}
+
+function dropEdgesReferencingConceptID(
+    edges: readonly SynthesizedGraphEdge[],
+    conceptID: string,
+): SynthesizedGraphEdge[] {
+    return edges.filter(
+        (edge) => !UUIDsEqual(edge.SourceRecordID, conceptID) && !UUIDsEqual(edge.TargetRecordID, conceptID),
+    );
 }
 
 function rewriteEdgesForSameMatch(

@@ -45,6 +45,7 @@ type ChunkRow = Pick<MJContentItemChunkEntity, 'ID' | 'ContentItemID'>;
 type ItemRow = Pick<MJContentItemEntity, 'ID' | 'ContentSourceID' | 'EntityRecordDocumentID'>;
 type RecordDocRow = Pick<MJEntityRecordDocumentEntity, 'ID' | 'EntityID' | 'RecordID'>;
 type GraphPermissionRow = Pick<MJGraphPermissionEntity, 'UserID' | 'RoleID' | 'PermissionLevel'>;
+type MultiGraphPermissionRow = Pick<MJGraphPermissionEntity, 'GraphID' | 'UserID' | 'RoleID' | 'PermissionLevel'>;
 
 /**
  * A read the readability rule needs failed. The concepts cannot be judged, so the caller fails the
@@ -143,6 +144,88 @@ export async function IsGraphReadableByEveryContentReader(
     }
     const grantedRoleIDs = new UUIDSet(grants.filter((g) => g.RoleID && GRAPH_READ_LEVELS.has(g.PermissionLevel)).map((g) => g.RoleID));
     return readerRoleIDs.every((roleID) => grantedRoleIDs.Has(roleID));
+}
+
+/**
+ * Finding 124 (D60): true ONLY when:
+ *   1. Every reader of `MJ: Content Items` may read `sourceGraphID` (with zero user-direct `'None'`
+ *      deny override on `sourceGraphID`), AND
+ *   2. Every reader (role or user) holding a Read/Use/Approve grant on ANY graph in `targetGraphIDs`
+ *      is ALSO covered by `sourceGraphID`'s non-denied Read/Use/Approve grants (and no other target
+ *      graph has an unrestricted grant with both `UserID` and `RoleID` null).
+ *
+ * Loads `MJ: Graph Permissions` across `[sourceGraphID, ...targetGraphIDs]` in one batched, paged
+ * read and throws {@link ConceptReadabilityReadError} on any failed database read so the caller
+ * logs the failure and fails closed.
+ */
+export async function IsGraphReadableByAllTargetGraphReaders(
+    sourceGraphID: string,
+    targetGraphIDs: readonly string[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const readerRoleIDs = ContentReaderRoleIDs(provider);
+    if (readerRoleIDs.length === 0) {
+        return false;
+    }
+    const uniqueGraphIDs = [...new UUIDSet([sourceGraphID, ...targetGraphIDs].filter((id) => typeof id === 'string' && id.trim().length > 0))];
+    if (uniqueGraphIDs.length === 0) {
+        return false;
+    }
+    const allGrants = await readRowsByIDs<MultiGraphPermissionRow>(
+        provider,
+        contextUser,
+        'MJ: Graph Permissions',
+        ['GraphID', 'UserID', 'RoleID', 'PermissionLevel'],
+        'GraphID',
+        uniqueGraphIDs,
+    );
+    const grantsByGraph = new UUIDMap<MultiGraphPermissionRow[]>();
+    for (const grant of allGrants) {
+        const list = grantsByGraph.Get(grant.GraphID) ?? [];
+        list.push(grant);
+        grantsByGraph.Set(grant.GraphID, list);
+    }
+
+    const sourceGrants = grantsByGraph.Get(sourceGraphID) ?? [];
+    if (sourceGrants.some((g) => g.UserID && g.PermissionLevel === 'None')) {
+        return false;
+    }
+    const sourceRoleIDs = new UUIDSet(
+        sourceGrants.filter((g) => g.RoleID && GRAPH_READ_LEVELS.has(g.PermissionLevel)).map((g) => g.RoleID!),
+    );
+    const sourceUserIDs = new UUIDSet(
+        sourceGrants.filter((g) => g.UserID && GRAPH_READ_LEVELS.has(g.PermissionLevel)).map((g) => g.UserID!),
+    );
+    if (!readerRoleIDs.every((roleID) => sourceRoleIDs.Has(roleID))) {
+        return false;
+    }
+
+    for (const targetID of uniqueGraphIDs) {
+        if (UUIDsEqual(targetID, sourceGraphID)) {
+            continue;
+        }
+        const targetGrants = grantsByGraph.Get(targetID) ?? [];
+        const targetDeniedUsers = new UUIDSet(
+            targetGrants.filter((g) => g.UserID && g.PermissionLevel === 'None').map((g) => g.UserID!),
+        );
+        for (const grant of targetGrants) {
+            if (!GRAPH_READ_LEVELS.has(grant.PermissionLevel)) {
+                continue;
+            }
+            if (!grant.UserID && !grant.RoleID) {
+                return false; // Unrestricted/public grant on target graph cannot be proven covered by sourceGraphID
+            }
+            if (grant.RoleID) {
+                if (!sourceRoleIDs.Has(grant.RoleID)) {
+                    return false;
+                }
+            } else if (grant.UserID && !targetDeniedUsers.Has(grant.UserID) && !sourceUserIDs.Has(grant.UserID)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /** Audience refs for the given item IDs. Items that cannot be read are absent; a failed read throws. */

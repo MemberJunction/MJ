@@ -29,6 +29,7 @@ import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    GraphModelExtractionError,
     type ExistingGraphConceptSeed,
     type GraphConceptTypeDescriptor,
     type ResolvedGraphOverlayConfig,
@@ -40,6 +41,7 @@ import {
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
 import {
+    MatchSectionConcepts,
     PROPOSED_SYNONYM_ATTRIBUTE_KEY,
     type ConceptResolutionModelRequest,
     type ConceptResolutionModelResponse,
@@ -57,6 +59,8 @@ import {
     type InRunConceptVectorEntry,
     type ScoredConceptCandidate,
 } from '../../graph/CanonVectorStore.js';
+import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
+import { NewExtractionRunState } from '../../stages/GraphStageRunState.js';
 import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js';
 import {
     FilterGroundingTargetsReadableByEveryContentReader,
@@ -879,5 +883,106 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         const badKey = [...groups.keys()].find((k) => k.startsWith('canon-compat|'));
         expect(badKey).toBeDefined();
         await expect(infra.Resolve(badKey!)).rejects.toThrow(/incompatible with Canon's shared vector index/);
+    });
+
+    it('blocks ALL edges and ParentID to a rejected concept on broader, narrower, and conflicts verdicts (finding 123)', async () => {
+        const store = new VectorBackedTestStore();
+        const rejectedSeed = seed('91111111-1111-4111-8111-000000000001', 'Rejected Penalty Rule', {
+            Status: 'Proposed',
+            Description: 'Rejected rule.',
+        });
+        store.SeedConcept(rejectedSeed);
+        store.RejectedIDs.Add(rejectedSeed.ConceptID);
+
+        const verdictsByName = new Map<string, ConceptResolutionModelResponse>([
+            ['Penalty Umbrella', { RawPayload: { decision: 'broader', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'broader' }, CostUSD: 0.001, PromptRunID: null }],
+            ['Penalty Subtype', { RawPayload: { decision: 'narrower', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'narrower' }, CostUSD: 0.001, PromptRunID: null }],
+            ['Penalty Counter Rule', { RawPayload: { decision: 'conflicts', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'conflicts' }, CostUSD: 0.001, PromptRunID: null }],
+        ]);
+        const harness = buildTestVectorHarness(
+            store,
+            (req) => verdictsByName.get(req.Candidate.Name) ?? { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null },
+            { ConceptMatchMinScore: 0.01 },
+        );
+        const vec = harness.embedder.EmbedTextSync('Penalty policy rules');
+        harness.conceptIndex.set(NormalizeUUID(rejectedSeed.ConceptID), { ConceptID: rejectedSeed.ConceptID, Vector: vec });
+        harness.chunkVectors.set('vec-rej-edges', vec);
+
+        const extractor = extractorReturning((req) => ({
+            Concepts: [
+                concept('Penalty Umbrella', { Description: 'Penalty policy umbrella.' }),
+                concept('Penalty Subtype', { Description: 'Penalty policy subtype.' }),
+                concept('Penalty Counter Rule', { Description: 'Penalty policy counter rule.' }),
+            ],
+            Edges: [
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Penalty Umbrella',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
+            ],
+            ModelResolved: true,
+            CostUSD: 0.002,
+        }));
+
+        const rec = makeVectorRecord('item-rej-edges', [{ id: 'sec-rej', text: 'Penalty policy rules', vectorRecordID: 'vec-rej-edges' }]);
+        const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+        expect(outcome.Status).toBe('Complete');
+
+        // Candidates persist standalone with ParentID === null and ZERO edges touching rejectedSeed!
+        const subtype = store.SavedConcepts.find((c) => c.Concept.Name === 'Penalty Subtype');
+        expect(subtype).toBeDefined();
+        expect(subtype?.ParentID).toBeNull();
+        const touchingRejected = store.SavedEdges.filter(
+            (e) =>
+                UUIDsEqual(e.Edge.SourceRecordID, rejectedSeed.ConceptID) ||
+                UUIDsEqual(e.Edge.TargetRecordID, rejectedSeed.ConceptID),
+        );
+        expect(touchingRejected).toHaveLength(0);
+    });
+
+    it('preserves matcher CostUSD when resolutionModel.ResolveConcept throws GraphModelExtractionError (finding 130)', async () => {
+        const store = new VectorBackedTestStore();
+        const neighbor = seed('92222222-2222-4222-8222-000000000001', 'Dues Grace Period');
+        store.SeedConcept(neighbor);
+        const costTracker = CreateGraphExtractionCostTracker();
+        const run = NewExtractionRunState({});
+        const ctx = makeVectorContext(
+            store,
+            buildTestVectorHarness(store, () => ({ RawPayload: null, CostUSD: 0, PromptRunID: null })).adapter,
+            extractorReturning(() => ({ Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0 })),
+        );
+        await expect(
+            MatchSectionConcepts({
+                Section: { SectionID: 'sec-err', ContentItemID: 'item-err', ContentSourceID: 'src-err', Sequence: 0, Text: 'Grace period text.', Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null } },
+                Concepts: [concept('Late Payment Window')],
+                Edges: [],
+                OfferedExistingConcepts: [],
+                OverlayConfig: { GraphID: GRAPH_ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
+                Run: run,
+                Store: store,
+                Context: ctx,
+                CostTracker: costTracker,
+                SpendKey: 'spend-err',
+                ConceptMatchTopK: 5,
+                ConceptMatchMinScore: 0.1,
+                ConceptMatchOverfetchFactor: 2,
+                EmbedConceptText: async () => [1, 0],
+                QueryNearestConcepts: async () => [{ Seed: neighbor, Score: 0.9, FromInRun: false }],
+                ResolutionModel: {
+                    ResolveConcept: async () => {
+                        throw new GraphModelExtractionError('provider failure', { CostUSD: 0.042, PromptRunID: 'pr-err' });
+                    },
+                },
+            }),
+        ).rejects.toThrow(/provider failure/);
+        expect(costTracker.GetSpend('spend-err')).toBeCloseTo(0.042, 6);
+        expect(run.ModelCallCount).toBe(1);
     });
 });

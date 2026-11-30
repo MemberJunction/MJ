@@ -14,6 +14,7 @@ import type {
     GraphConceptType,
     SchemaGroundingTarget,
     StageOutcomeStatus,
+    SynthesizedGraphConcept,
     SynthesizedGraphEdge,
     ExistingGraphConceptSeed,
 } from '@memberjunction/content-pipeline-base';
@@ -137,11 +138,32 @@ export interface CandidateDocumentExtraction {
     readonly PromptRunIDs?: readonly string[];
 }
 
+/** Raw model output captured for one section before ID-to-name conversion (Finding 129). */
+export interface RawSectionExtractionOutput {
+    readonly SectionID: string;
+    readonly PromptRunID: string | null;
+    readonly CostUSD: number | null;
+    readonly ModelResolved: boolean;
+    readonly Concepts: readonly SynthesizedGraphConcept[];
+    readonly Edges: readonly SynthesizedGraphEdge[];
+    readonly RejectedEntryCount?: number;
+    readonly RejectionReasons?: readonly string[];
+    readonly ExtractionFailed?: boolean;
+}
+
+/** Per-document raw model section outputs stored separately from converted {@link CandidateDocumentExtraction}. */
+export interface RawDocumentExtractionOutput {
+    readonly DocumentID: string;
+    readonly Sections: readonly RawSectionExtractionOutput[];
+}
+
 /** Candidate extraction run over a full corpus. */
 export interface CandidateExtractionSet {
     readonly ExtractorName: string;
     readonly Documents: readonly CandidateDocumentExtraction[];
     readonly GlobalSameAsLinks?: readonly GoldSameAsLink[];
+    /** Raw section-level model outputs kept strictly separate from converted `Documents` (Finding 129). */
+    readonly RawModelOutputs?: readonly RawDocumentExtractionOutput[];
 }
 
 /** Connected component of equivalent labels resolved via synonyms and transitive `Same As` links. */

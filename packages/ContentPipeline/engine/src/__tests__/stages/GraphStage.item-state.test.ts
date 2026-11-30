@@ -29,6 +29,7 @@ import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js
 import { GRAPH_STAGE, GraphStage } from '../../stages/GraphStage.js';
 import {
     BuildFatalSectionAttributeName,
+    ClearGraphItemState,
     ComputeGraphRetryDelaySeconds,
     GRAPH_FATAL_SECTION_PREFIX,
     GRAPH_RETRY_COUNT_ATTRIBUTE,
@@ -381,9 +382,32 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(loadedComplete.RetryCount).toBe(0);
         expect(rows.some((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
 
+        // Finding 127: second SaveGraphItemComplete refreshes the row (new ID/timestamp) even when unchanged
+        const completeIdBefore = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
+        await SaveGraphItemComplete('item-db-1', provider, user);
+        const completeIdAfter = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
+        expect(completeIdAfter).toBeDefined();
+        expect(completeIdAfter).not.toBe(completeIdBefore);
+
         await SaveGraphItemFatal('item-db-1', provider, user);
         const loadedFatal = await LoadGraphItemState('item-db-1', provider, user);
         expect(loadedFatal.State).toBe('Fatal');
+
+        // Finding 127: second SaveGraphItemFatal refreshes the row (new ID/timestamp) even when unchanged
+        const fatalIdBefore = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
+        await SaveGraphItemFatal('item-db-1', provider, user);
+        const fatalIdAfter = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
+        expect(fatalIdAfter).toBeDefined();
+        expect(fatalIdAfter).not.toBe(fatalIdBefore);
+
+        // ClearGraphItemState deletes State/RetryCount/RetryDelaySeconds while keeping GraphFatal:* hashes
+        await SaveGraphItemRetry('item-db-1', 2, provider, user);
+        await ClearGraphItemState('item-db-1', provider, user);
+        const afterClear = await LoadGraphItemState('item-db-1', provider, user);
+        expect(afterClear.State).toBeNull();
+        expect(afterClear.RetryCount).toBe(0);
+        expect(rows.some((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
+        expect(afterClear.FatalHashes.get('sec-bad')).toBe('hash-xyz');
     });
 });
 

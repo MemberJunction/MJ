@@ -14,6 +14,10 @@ import { MJGlobal } from '@memberjunction/global';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { TransientStageError } from '../Stage.types.js';
 import type {
+    GraphExtractionMediaBlock,
+    GraphExtractionModality,
+} from './GraphExtractionInputs.js';
+import type {
     GraphAuthorityTier,
     GraphAuthorityTierDescriptor,
     GraphConceptStatus,
@@ -120,6 +124,18 @@ export interface GraphExtractionSectionInput {
     readonly Sequence: number;
     /** Vector record ID stored by `EmbedStage` in Canon's shared vector index (`MJ: Content Item Chunks.VectorRecordID`). */
     readonly VectorRecordID?: string | null;
+    /** Modality of the section (`'text'`, `'image'`, `'audio'`, `'video'`, `'multimodal'`). */
+    readonly Modality?: GraphExtractionModality | null;
+    /** Optional start timestamp in milliseconds for timed audio/video sections. */
+    readonly StartMs?: number | null;
+    /** Optional end timestamp in milliseconds for timed audio/video sections. */
+    readonly EndMs?: number | null;
+    /** Optional 1-based page number for paged document/PDF sections. */
+    readonly PageNumber?: number | null;
+    /** Resolved non-text media payloads attached to this section (images, audio, video, PDF). */
+    readonly MediaBlocks?: readonly GraphExtractionMediaBlock[];
+    /** Explicit media-loading failure (e.g. oversized payload > 20 MiB) so GraphStage fails the section cleanly without caching its hash. */
+    readonly MediaLoadError?: string | null;
 }
 
 /** Request payload for {@link IGraphModelExtractor.ExtractSection}. */

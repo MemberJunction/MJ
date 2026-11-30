@@ -7,8 +7,10 @@
  *   3. {@link GraphStage} (model-backed `IGraphModelExtractor` over an in-memory {@link IGraphOverlayStore},
  *      or cleanly skipping via D58 when no model/AI configuration is provided)
  *
- * Unlike synthetic pre-chunked unit-test fixtures, this runner ingests actual repository Markdown
- * files with zero pre-chunking so Wave 1b+ extraction evaluations measure the real pipeline end-to-end.
+ * Wraps the active `IGraphModelExtractor` in a non-invasive recorder so every section's `PromptRunID`
+ * (including sections returning 0 concepts) and raw pre-conversion section outputs are captured in
+ * {@link CandidateExtractionSet.RawModelOutputs} strictly separate from converted
+ * {@link CandidateExtractionSet.Documents} (Findings 129 & 132).
  *
  * @module @memberjunction/content-pipeline
  */
@@ -24,11 +26,14 @@ import {
     ClassifyRequest,
     ClassifyResult,
     ExistingGraphConceptSeed,
+    ExtractSectionConceptsRequest,
+    ExtractSectionConceptsResult,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
     GraphExtractionEdgeTypeRule,
     GraphTypeDescriptor,
     IGraphModelExtractor,
+    ModelResolutionCheckResult,
     SchemaGroundingTarget,
     StageContext,
     StageOutcomeStatus,
@@ -37,7 +42,10 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
-import { KNOWN_GRAPH_EDGE_TYPES } from '../../ManagedPromptConceptSynthesizer.js';
+import {
+    KNOWN_GRAPH_EDGE_TYPES,
+    ManagedPromptConceptSynthesizer,
+} from '../../ManagedPromptConceptSynthesizer.js';
 import {
     GRAPH_STAGE,
     GraphStage,
@@ -54,14 +62,24 @@ import type {
     ExtractedEdge,
     GoldDocumentFixture,
     GoldSetCorpus,
+    RawDocumentExtractionOutput,
+    RawSectionExtractionOutput,
 } from './GoldSetTypes.js';
-import { type ExtractionModelTier, ResolveExtractionTierConfig } from './ModelTierConfig.js';
+import {
+    EPHEMERAL_CONCEPT_ID_PREFIX,
+    type ExtractionModelTier,
+    ResolveExtractionTierConfig,
+} from './ModelTierConfig.js';
 
 /** Registered classifier key for deterministic offline Markdown heading/topic tagging. */
 export const DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER = 'DeterministicMarkdownKeyword';
 
-/** Maximum number of deterministic document-level topic tags emitted per document. */
-const MAX_DETERMINISTIC_TAGS_PER_DOC = 3;
+const MAX_DETERMINISTIC_TAGS_PER_DOC = 3; // Caps heuristic document tags to top 3 broad domain rules
+const CLASSIFIER_SAMPLE_CHAR_LIMIT = 4000; // Inspects title + opening ~4KB of Markdown for topic tagging
+const RULE_MATCH_TAG_SCORE = 0.85; // Deterministic score assigned when a regex topic rule matches
+const FALLBACK_TAG_SCORE = 0.75; // Lower score assigned to generic fallback 'Documentation' tag
+const DEFAULT_CONCEPT_MATCH_THRESHOLD = 0.82; // Standard Canon concept match threshold for evaluation runs
+const EVAL_GRAPH_ID = 'canon-wave0-real-eval-graph';
 
 /** Broad domain topic keywords used by {@link DeterministicMarkdownKeywordClassifier} to assign document-level tags. */
 const DOCUMENT_TOPIC_RULES: ReadonlyArray<{ readonly Tag: string; readonly Pattern: RegExp }> = [
@@ -145,14 +163,14 @@ export class DeterministicMarkdownKeywordClassifier extends BaseContentClassifie
     public readonly Key = DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER;
 
     public async Classify(request: ClassifyRequest): Promise<ClassifyResult> {
-        const sample = `${request.Title ?? ''}\n${request.Text.slice(0, 4000)}`;
+        const sample = `${request.Title ?? ''}\n${request.Text.slice(0, CLASSIFIER_SAMPLE_CHAR_LIMIT)}`;
         const tags: ClassifiedTag[] = [];
 
         for (const rule of DOCUMENT_TOPIC_RULES) {
             if (rule.Pattern.test(sample)) {
                 tags.push({
                     Name: rule.Tag,
-                    Score: 0.85,
+                    Score: RULE_MATCH_TAG_SCORE,
                     Reasoning: `Document matched broad topic rule '${rule.Tag}'`,
                 });
                 if (tags.length >= MAX_DETERMINISTIC_TAGS_PER_DOC) {
@@ -164,7 +182,7 @@ export class DeterministicMarkdownKeywordClassifier extends BaseContentClassifie
         if (tags.length === 0) {
             tags.push({
                 Name: 'Documentation',
-                Score: 0.75,
+                Score: FALLBACK_TAG_SCORE,
                 Reasoning: 'Fallback broad document tag when no specific topic rule matched',
             });
         }
@@ -173,6 +191,49 @@ export class DeterministicMarkdownKeywordClassifier extends BaseContentClassifie
             Tags: tags,
             IsValidContent: true,
         };
+    }
+}
+
+/**
+ * Non-invasive observing wrapper around `IGraphModelExtractor` that captures EVERY section's
+ * `PromptRunID` (including sections yielding 0 concepts) and raw pre-conversion outputs without
+ * altering `GraphStage` behavior (Findings 129 & 132).
+ */
+class RecordingGraphModelExtractor implements IGraphModelExtractor {
+    private readonly inner: IGraphModelExtractor;
+    public readonly RawSections: RawSectionExtractionOutput[] = [];
+    public readonly PromptRunIDs: string[] = [];
+
+    public constructor(inner: IGraphModelExtractor) {
+        this.inner = inner;
+    }
+
+    public async CanResolveModel(
+        request: Pick<ExtractSectionConceptsRequest, 'OverlayConfig' | 'ContextUser' | 'Provider'>,
+    ): Promise<ModelResolutionCheckResult> {
+        return this.inner.CanResolveModel(request);
+    }
+
+    public async ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> {
+        const result = await this.inner.ExtractSection(request);
+        const promptRunID = result.PromptRunID ?? null;
+        if (promptRunID && !this.PromptRunIDs.includes(promptRunID)) {
+            this.PromptRunIDs.push(promptRunID);
+        }
+        this.RawSections.push({
+            SectionID: request.Section.SectionID,
+            PromptRunID: promptRunID,
+            CostUSD: result.CostUSD ?? null,
+            ModelResolved: result.ModelResolved,
+            Concepts: result.Concepts,
+            Edges: result.Edges,
+            ...(result.RejectedEntryCount !== undefined ? { RejectedEntryCount: result.RejectedEntryCount } : {}),
+            ...(result.RejectionReasons && result.RejectionReasons.length > 0
+                ? { RejectionReasons: [...result.RejectionReasons] }
+                : {}),
+            ...(result.ExtractionFailed !== undefined ? { ExtractionFailed: result.ExtractionFailed } : {}),
+        });
+        return result;
     }
 }
 
@@ -242,8 +303,8 @@ class RealPipelineEvalOverlayStore implements IGraphOverlayStore {
 
 /**
  * Executes the REAL three-stage ContentPipeline (`SegmentStage` -> `TagStage` -> `GraphStage`)
- * on raw Markdown documents and converts the resulting `GraphStageExecutionSummary` into a
- * {@link CandidateExtractionSet} ready for {@link ScoreGoldSetExtraction}.
+ * on raw Markdown documents and returns both converted {@link CandidateExtractionSet.Documents}
+ * (guaranteed free of `ephemeral-concept:` IDs) and raw per-section {@link CandidateExtractionSet.RawModelOutputs}.
  */
 export async function RunRealPipelineExtraction(
     corpus: RealPipelineGoldCorpus,
@@ -266,10 +327,11 @@ export async function RunRealPipelineExtraction(
         ? { ...options, AIConfigurationID: resolvedTierConfig.ConfigurationID }
         : options;
     const documents: CandidateDocumentExtraction[] = [];
+    const rawModelOutputs: RawDocumentExtractionOutput[] = [];
 
     for (const doc of corpus.Documents) {
         const rawMarkdown = loadDocumentMarkdown(doc, effectiveOptions.RepoRoot);
-        const extracted = await runThreeStagesForDocument(
+        const { Candidate, RawOutput } = await runThreeStagesForDocument(
             doc,
             rawMarkdown,
             segmentStage,
@@ -279,7 +341,8 @@ export async function RunRealPipelineExtraction(
             provider,
             effectiveOptions,
         );
-        documents.push(extracted);
+        documents.push(Candidate);
+        rawModelOutputs.push(RawOutput);
     }
 
     return {
@@ -294,6 +357,7 @@ export async function RunRealPipelineExtraction(
                     : 'Wave1b-UnconfiguredSkip'),
         Documents: documents,
         GlobalSameAsLinks: [],
+        RawModelOutputs: rawModelOutputs,
     };
 }
 
@@ -316,11 +380,14 @@ async function runThreeStagesForDocument(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options: RealPipelineRunOptions,
-): Promise<CandidateDocumentExtraction> {
+): Promise<{ readonly Candidate: CandidateDocumentExtraction; readonly RawOutput: RawDocumentExtractionOutput }> {
     const store = new RealPipelineEvalOverlayStore(
         doc.ExistingConcepts ?? [],
         doc.GroundingTargets ?? [],
     );
+    const underlyingExtractor: IGraphModelExtractor =
+        options.ModelExtractor ?? new ManagedPromptConceptSynthesizer();
+    const recorder = new RecordingGraphModelExtractor(underlyingExtractor);
 
     const record = new WorkingRecord(
         new WorkingRecordIdentity('Content Item', `canon-eval://${doc.DocumentID}`, doc.DocumentID),
@@ -339,15 +406,15 @@ async function runThreeStagesForDocument(
             ClassifierKey: DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
             GraphOverlay: {
                 EnableGraphOverlay: true,
-                GraphID: 'canon-wave0-real-eval-graph',
+                GraphID: EVAL_GRAPH_ID,
                 ConceptTaxonomyMode: 'propose-only',
                 AuthorityTier: doc.AuthorityTier,
                 GroundingMode: 'full-canon',
-                ConceptMatchThreshold: 0.82,
+                ConceptMatchThreshold: DEFAULT_CONCEPT_MATCH_THRESHOLD,
                 ...(options.AIConfigurationID ? { AIConfigurationID: options.AIConfigurationID } : {}),
             },
             GraphOverlayStore: store,
-            ...(options.ModelExtractor ? { ModelExtractor: options.ModelExtractor } : {}),
+            ModelExtractor: recorder,
         },
         IsTest: true,
         Signal: new AbortController().signal,
@@ -375,7 +442,25 @@ async function runThreeStagesForDocument(
     }
 
     const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
-    return convertGraphSummaryToCandidate(doc, summary, graphOutcome.Status, graphOutcome.Message);
+    const candidate = convertGraphSummaryToCandidate(
+        doc,
+        summary,
+        graphOutcome.Status,
+        graphOutcome.Message,
+        recorder.RawSections,
+        recorder.PromptRunIDs,
+    );
+    return {
+        Candidate: candidate,
+        RawOutput: {
+            DocumentID: doc.DocumentID,
+            Sections: recorder.RawSections,
+        },
+    };
+}
+
+function buildEphemeralConceptID(graphID: string, conceptName: string): string {
+    return `${EPHEMERAL_CONCEPT_ID_PREFIX}${graphID}:${conceptName.toLowerCase().replace(/\s+/g, '-')}`;
 }
 
 function convertGraphSummaryToCandidate(
@@ -383,6 +468,8 @@ function convertGraphSummaryToCandidate(
     summary: GraphStageExecutionSummary | undefined,
     graphStageStatus: StageOutcomeStatus,
     graphStageMessage: string | null,
+    rawSections: readonly RawSectionExtractionOutput[],
+    recordedPromptRunIDs: readonly string[],
 ): CandidateDocumentExtraction {
     if (!summary) {
         return {
@@ -392,27 +479,43 @@ function convertGraphSummaryToCandidate(
             SameAsLinks: [],
             GraphStageStatus: graphStageStatus,
             GraphStageMessage: graphStageMessage,
+            ...(recordedPromptRunIDs.length > 0 ? { PromptRunIDs: [...recordedPromptRunIDs] } : {}),
         };
     }
 
-    const targetNameByID = new Map<string, string>();
+    const graphID = summary.GraphID || EVAL_GRAPH_ID;
+    const nameByNormalizedID = new Map<string, string>();
+    const registerID = (id: string, name: string): void => {
+        if (!id) return;
+        nameByNormalizedID.set(id, name);
+        nameByNormalizedID.set(id.trim().toLowerCase(), name);
+    };
+
     for (const target of doc.GroundingTargets ?? []) {
-        targetNameByID.set(target.RecordID, target.Name);
+        registerID(target.RecordID, target.Name);
     }
-    const existingNameByID = new Map<string, string>();
     for (const existing of doc.ExistingConcepts ?? []) {
-        existingNameByID.set(existing.ConceptID, existing.Name);
+        registerID(existing.ConceptID, existing.Name);
+        registerID(buildEphemeralConceptID(graphID, existing.Name), existing.Name);
     }
-    const synthesizedNameByID = new Map<string, string>();
+    for (const rawSection of rawSections) {
+        for (const concept of rawSection.Concepts) {
+            if (concept.ExistingConceptID) {
+                registerID(concept.ExistingConceptID, concept.Name);
+            }
+            registerID(buildEphemeralConceptID(graphID, concept.Name), concept.Name);
+        }
+    }
     for (const synth of summary.SynthesizedResults) {
         if (synth.ConceptID) {
-            synthesizedNameByID.set(synth.ConceptID, synth.Concept.Name);
+            registerID(synth.ConceptID, synth.Concept.Name);
         }
+        registerID(buildEphemeralConceptID(graphID, synth.Concept.Name), synth.Concept.Name);
     }
 
     const concepts: ExtractedConcept[] = [];
     const edges: ExtractedEdge[] = [];
-    const promptRunIDSet = new Set<string>();
+    const promptRunIDSet = new Set<string>(recordedPromptRunIDs);
 
     for (const synth of summary.SynthesizedResults) {
         if (synth.PromptRunID) {
@@ -426,10 +529,12 @@ function convertGraphSummaryToCandidate(
             Origin: 'Inferred',
         });
         for (const edge of synth.Edges) {
+            const sourceName = resolveRecordIDToName(edge.SourceRecordID, nameByNormalizedID, doc.DocumentID, 'SourceName');
+            const targetName = resolveRecordIDToName(edge.TargetRecordID, nameByNormalizedID, doc.DocumentID, 'TargetName');
             edges.push({
-                SourceName: resolveRecordIDToName(edge.SourceRecordID, targetNameByID, existingNameByID, synthesizedNameByID),
+                SourceName: sourceName,
                 EdgeTypeName: edge.EdgeTypeName,
-                TargetName: resolveRecordIDToName(edge.TargetRecordID, targetNameByID, existingNameByID, synthesizedNameByID),
+                TargetName: targetName,
                 Status: synth.EdgeStatus,
                 Origin: edge.Origin ?? 'Inferred',
             });
@@ -452,19 +557,23 @@ function convertGraphSummaryToCandidate(
 
 function resolveRecordIDToName(
     recordID: string,
-    targetNameByID: ReadonlyMap<string, string>,
-    existingNameByID: ReadonlyMap<string, string>,
-    synthesizedNameByID: ReadonlyMap<string, string>,
+    nameByNormalizedID: ReadonlyMap<string, string>,
+    documentID: string,
+    fieldLabel: 'SourceName' | 'TargetName',
 ): string {
     if (recordID.startsWith('concept:')) {
         return recordID.slice('concept:'.length);
     }
-    return (
-        synthesizedNameByID.get(recordID) ??
-        targetNameByID.get(recordID) ??
-        existingNameByID.get(recordID) ??
-        recordID
-    );
+    const resolved =
+        nameByNormalizedID.get(recordID) ??
+        nameByNormalizedID.get(recordID.trim().toLowerCase()) ??
+        recordID;
+    if (resolved.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+        throw new Error(
+            `RealPipelineExtractionRunner failed to resolve ${fieldLabel} '${recordID}' to a concept Name in document '${documentID}' (Finding 129).`,
+        );
+    }
+    return resolved;
 }
 
 function createOfflineEvalUser(): UserInfo {

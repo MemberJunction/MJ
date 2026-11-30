@@ -104,7 +104,9 @@ export async function SaveGraphItemComplete(
     contextUser: UserInfo,
 ): Promise<void> {
     if (!itemID) return;
-    await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Complete', provider, contextUser, false);
+    // Refresh timestamp even when already 'Complete' so re-runs after an item/source/prompt/config
+    // edit advance GraphOverlay:State.__mj_UpdatedAt past the edit timestamp (Finding 127).
+    await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Complete', provider, contextUser, true);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
 }
@@ -133,7 +135,21 @@ export async function SaveGraphItemFatal(
     contextUser: UserInfo,
 ): Promise<void> {
     if (!itemID) return;
-    await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Fatal', provider, contextUser, false);
+    // Refresh timestamp even when already 'Fatal' so re-runs after a config/item edit advance
+    // GraphOverlay:State.__mj_UpdatedAt past the edit timestamp (Finding 127).
+    await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Fatal', provider, contextUser, true);
+    await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+}
+
+/** Deletes `GraphOverlay:State`, `GraphOverlay:RetryCount`, and `GraphOverlay:RetryDelaySeconds`. */
+export async function ClearGraphItemState(
+    itemID: string,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<void> {
+    if (!itemID) return;
+    await deleteAttribute(itemID, GRAPH_STATE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
 }

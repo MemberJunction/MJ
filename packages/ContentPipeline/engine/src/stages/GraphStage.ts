@@ -188,6 +188,8 @@ export interface IGraphOverlayStore {
     LoadItemTags?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string[]>;
     /** Optional cached check of whether every content reader may read `graphID` (findings 82, 120, D60). */
     IsGraphReadableByEveryContentReader?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
+    /** Optional cached check of whether every content reader AND every target graph reader may read `sourceGraphID` (Finding 124, D60). */
+    IsGraphReadableByAllTargetGraphReaders?(sourceGraphID: string, targetGraphIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
     /** Optional loader for `GraphStage`'s isolated per-item state (`MJ: Content Item Attributes`, finding 116). */
     LoadGraphItemState?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<GraphItemState>;
     /** Optional writer marking `GraphOverlay:State = 'Complete'` and clearing Graph retry attributes (finding 116). */
@@ -298,9 +300,9 @@ export class GraphStage extends BasePipelineStage {
 
     public override get Declaration(): StageDeclaration {
         return {
-            Reads: ['Text', 'Title', 'Decorator'],
+            Reads: ['Text', 'Title', 'Decorator', 'Modality'],
             Writes: [],
-            ReadsExtensions: ['Pipeline.contentSourceID', `${TAG_STAGE}.tags`],
+            ReadsExtensions: ['Pipeline.contentSourceID', 'Pipeline.fileID', 'Pipeline.mediaBlocks', 'Pipeline.embedContent', `${TAG_STAGE}.tags`],
             WritesExtensions: [`${GRAPH_STAGE}.summary`],
         };
     }
@@ -315,7 +317,7 @@ export class GraphStage extends BasePipelineStage {
         const mergedConfig = MergeGraphOverlayConfig(explicitGraphID, typeConfig, sourceConfig, context.Configuration);
         const primaryGraphID = explicitGraphID?.trim() || mergedConfig.GraphID?.trim() || null;
         const hasTargetGraphs = Boolean(mergedConfig.TargetGraphs && mergedConfig.TargetGraphs.length > 0);
-        const enabled = mergedConfig.EnableGraphOverlay ?? primaryGraphID != null;
+        const enabled = mergedConfig.EnableGraphOverlay === true;
 
         if (!enabled) {
             return Outcome.Skipped('Graph overlay is disabled for this content source');
@@ -712,6 +714,10 @@ export class GraphStage extends BasePipelineStage {
         context: StageContext,
     ): Promise<'next' | 'stop' | 'skip-item'> {
         const { OverlayConfig: overlayConfig, Store: store, Shared: shared, VectorAdapter: vectorAdapter } = loop;
+        if (section.MediaLoadError) {
+            FailSection(run, section.SectionID, [section.MediaLoadError], context);
+            return 'next';
+        }
         let candidates: ExistingGraphConceptSeed[];
         let groundingSelected: SchemaGroundingTarget[];
 

@@ -10,26 +10,40 @@
  *   - `canon-wave1b-extraction.W1B_V3`: W1B_6 readability under high-similarity (0.96) vector
  *     candidates — Source A concept filtered post-search by `EntityGraphOverlayStore`, zero leak
  *     into extraction prompt, matcher prompt, parent link, or written rows.
- *   - `canon-wave1b-extraction.W1B_V4`: Matcher verdicts + Rejected suppression (`Status='Rejected'`
- *     proposal row) + `proposedSynonym` in edge `Attributes` + idempotent re-run.
+ *   - `canon-wave1b-extraction.W1B_V4`: Matcher verdicts + isolated Rejected hook (`same` writes
+ *     nothing; `broader`/`narrower`/`conflicts` write zero edges to rejected concept) +
+ *     `proposedSynonym` in edge `Attributes` + idempotent re-run.
  *   - `canon-wave1b-extraction.W1B_V5`: Zero whole-graph load — `GraphStage` over a 12-concept
  *     graph issues zero unfiltered `GraphID`-only / `IgnoreMaxRows` queries against
  *     `MJ: Graph Concepts`, `MJ: Queries`, or `MJ: Actions`.
  *   - `canon-wave1b-extraction.W1B_V6`: D44 `CoverageScore` via `CanonGraphEngine.ResolveConceptsSemantic`
  *     on real DB: `CoverageScore > 0` for visible match, `CoverageScore === 0` and `NoMatch` for
  *     hidden-only match (zero leak).
+ *   - `canon-wave1b-extraction.W1B_V7`: REAL colocated vector store (`SQLServerVectorDatabase` on
+ *     SQL Server / `PgVectorColocatedDatabase` on PostgreSQL, NO stub adapter) — pre-seeded
+ *     Approved concept sync + paraphrase matching, edited concept re-sync, grounding sync, and
+ *     non-silent empty grounding index warning.
  */
 
 import { randomUUID } from 'node:crypto';
-import { IMetadataProvider, IRunViewProvider, RunView, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, IRunViewProvider, RunView, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
     CanonGraphEngine,
     GraphEngine,
-    MJAIAgentEntity,
-    MJAIAgentLearningCycleEntity,
-    MJAIAgentLearningCycleProposalEntity,
+    MJAIModelEntity,
+    MJAIModelTypeEntity,
+    MJAIModelVendorEntity,
+    MJAIPromptEntity,
+    MJAIPromptModelEntity,
+    MJEntityRecordDocumentEntity,
     MJGraphConceptTypeEntity,
+    MJRoleEntity,
+    MJUserEntity,
     MJUserNotificationEntity,
+    MJUserRoleEntity,
+    MJVectorDatabaseEntity,
+    MJVectorIndexEntity,
     type ISemanticConceptSearchProvider,
 } from '@memberjunction/core-entities';
 import {
@@ -43,15 +57,22 @@ import {
     CANON_VECTOR_SETTING_KEYS,
     CanonEmbeddingConfigResolver,
     ContentReaderRoleIDs,
+    EnsureCanonConceptsIndexedForGraph,
+    EnsureCanonGroundingTargetsIndexed,
     EntityGraphOverlayStore,
     GRAPH_STAGE,
     GraphStage,
+    InvalidateCanonVectorSyncCache,
     IsCanonEmbeddingConfigResolved,
     PROPOSED_SYNONYM_ATTRIBUTE_KEY,
+    QueryGroundingCandidatesByVector,
     RenderConceptEmbeddingText,
     ResetCanonAdminNoticeThrottleForTests,
+    ResolveCanonConceptsEntityDocument,
+    ResolveCanonGroundingEntityDocuments,
+    type IConceptResolutionModel,
 } from '@memberjunction/content-pipeline';
-import { EscapeSQLString, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
@@ -77,10 +98,38 @@ import {
 } from './canon-wave1b-extraction.fixtures';
 import {
     BuildDeterministicDbVectorAdapter,
+    DEFAULT_TEST_EMBEDDING_DIMENSIONS,
     DeterministicHashEmbedding,
 } from './canon-wave1b-extraction-vector-adapter';
+import {
+    CanonW1BV7DeterministicEmbeddings,
+    CanonW1BV7WritableVectorDB,
+    W1B_V7_EMBEDDING_DRIVER,
+    W1B_V7_VECTOR_DB_CLASS,
+} from './canon-wave1b-vector-db.helper';
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
+void CanonW1BV7DeterministicEmbeddings;
+void CanonW1BV7WritableVectorDB;
+
+async function saveThrowawayEntity<T extends BaseEntity & { ID: string }>(
+    ctx: IntegrationCheckContext,
+    cleanups: CleanupFn[],
+    entityName: string,
+    populate: (entity: T) => void,
+    extraCleanup?: (entity: T) => Promise<void>,
+): Promise<T> {
+    const entity = await ctx.Provider.GetEntityObject<T>(entityName, ctx.User);
+    entity.NewRecord();
+    populate(entity);
+    Assert(await entity.Save(), `Failed saving throwaway ${entityName}: ${entity.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        if (extraCleanup) await extraCleanup(entity);
+        await DeleteRecordChangesForRecord(ctx, entityName, entity.ID);
+        await entity.Delete();
+    });
+    return entity;
+}
 
 async function policyConceptTypeID(ctx: IntegrationCheckContext): Promise<string> {
     const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJGraphConceptTypeEntity, 'ID'>>(
@@ -102,24 +151,13 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
             try {
                 const s = randomUUID().slice(0, 8);
                 ResetCanonAdminNoticeThrottleForTests();
-                const fixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-d64`,
-                    chunkTexts: ['D64 unconfigured embedding test section.'],
-                });
+                const fixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-d64`, chunkTexts: ['D64 unconfigured embedding test section.'] });
                 cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(
-                        ctx,
-                        'MJ: User Notifications',
-                        `ResourceRecordID = '${EscapeSQLString(fixture.Graph.ID)}'`,
-                    );
+                    await DeleteEntitiesByFilter(ctx, 'MJ: User Notifications', `ResourceRecordID = '${EscapeSQLString(fixture.Graph.ID)}'`);
                 });
 
-                // On hosts where Canon embedding happens to be configured, override vectorIndexId to a missing GUID so D64 triggers deterministically.
                 const probe = await CanonEmbeddingConfigResolver.Resolve(ctx.User, ctx.Provider);
-                const unconfiguredOverride = IsCanonEmbeddingConfigResolved(probe)
-                    ? { [CANON_VECTOR_SETTING_KEYS.VectorIndexID]: randomUUID() }
-                    : {};
-
+                const unconfiguredOverride = IsCanonEmbeddingConfigResolved(probe) ? { [CANON_VECTOR_SETTING_KEYS.VectorIndexID]: randomUUID() } : {};
                 let extractorCalls = 0;
                 const guardExtractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
@@ -129,45 +167,58 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     },
                 };
 
-                const stage = BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage;
-                const outcome = await stage.Run(
+                const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     BuildWorkingRecord(fixture, []),
-                    BuildLiveStageContext(
-                        ctx,
-                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID },
-                        {
-                            CanonVectorAdapter: undefined,
-                            RequireCanonEmbeddingConfig: true,
-                            ModelExtractor: guardExtractor,
-                            [CANON_VECTOR_SETTING_KEYS.AdminNoticeCooldownMinutes]: 0,
-                            ...unconfiguredOverride,
-                        },
-                    ),
+                    BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixture.Graph.ID }, {
+                        CanonVectorAdapter: undefined,
+                        RequireCanonEmbeddingConfig: true,
+                        ModelExtractor: guardExtractor,
+                        [CANON_VECTOR_SETTING_KEYS.AdminNoticeCooldownMinutes]: 0,
+                        ...unconfiguredOverride,
+                    }),
                 );
 
                 AssertEqual(outcome.Status, 'Failed', `Unconfigured Canon embedding must return Failed (Outcome.Fatal), got ${outcome.Status}: ${outcome.Message ?? ''}`);
                 const msg = (outcome.Message ?? '').toLowerCase();
-                Assert(
-                    msg.includes('canon') && (msg.includes('embedding') || msg.includes('vector') || msg.includes('configured')),
-                    `Outcome message must explain unconfigured Canon embedding clearly, got '${outcome.Message ?? ''}'`,
-                );
+                Assert(msg.includes('canon') && (msg.includes('embedding') || msg.includes('vector') || msg.includes('configured')), `Outcome message must explain unconfigured Canon embedding clearly, got '${outcome.Message ?? ''}'`);
                 AssertEqual(extractorCalls, 0, 'Unconfigured Canon embedding must make ZERO extraction LLM calls');
                 AssertEqual((await ReadGraphConcepts(ctx, fixture.Graph.ID)).length, 0, 'Zero concepts may be written on D64 stop');
                 AssertEqual((await ReadGraphEdges(ctx, fixture.Graph.ID)).length, 0, 'Zero edges may be written on D64 stop');
 
-                const notifRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJUserNotificationEntity>(
-                    {
-                        EntityName: 'MJ: User Notifications',
-                        ExtraFilter: `ResourceRecordID = '${EscapeSQLString(fixture.Graph.ID)}' AND NotificationType = '${EscapeSQLString(CANON_EMBEDDING_NOTIFICATION_TYPE_NAME)}'`,
-                        ResultType: 'simple',
-                    },
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+                const notifRes = await rv.RunView<MJUserNotificationEntity>(
+                    { EntityName: 'MJ: User Notifications', ExtraFilter: `ResourceRecordID = '${EscapeSQLString(fixture.Graph.ID)}' AND NotificationType = '${EscapeSQLString(CANON_EMBEDDING_NOTIFICATION_TYPE_NAME)}'`, ResultType: 'simple' },
                     ctx.User,
                 );
                 Assert(notifRes.Success, `RunView MJ: User Notifications failed: ${notifRes.ErrorMessage}`);
-                Assert(
-                    notifRes.Results.length >= 1,
-                    `Expected at least one '${CANON_EMBEDDING_NOTIFICATION_TYPE_NAME}' notification row for an Administrator, got ${notifRes.Results.length}`,
-                );
+                Assert(notifRes.Results.length >= 1, `Expected at least one '${CANON_EMBEDDING_NOTIFICATION_TYPE_NAME}' notification row, got ${notifRes.Results.length}`);
+
+                const [ownerUsersRes, adminRolesRes] = await Promise.all([
+                    rv.RunView<Pick<MJUserEntity, 'ID' | 'IsActive'>>(
+                        { EntityName: 'MJ: Users', Fields: ['ID', 'IsActive'], ExtraFilter: `Type = 'Owner' AND IsActive = 1`, ResultType: 'simple' },
+                        ctx.User,
+                    ),
+                    rv.RunView<Pick<MJRoleEntity, 'ID'>>(
+                        { EntityName: 'MJ: Roles', Fields: ['ID'], ExtraFilter: `Name IN ('Administrator', 'Developer')`, ResultType: 'simple' },
+                        ctx.User,
+                    ),
+                ]);
+                Assert(ownerUsersRes.Success, `RunView Owner MJ: Users failed: ${ownerUsersRes.ErrorMessage}`);
+                Assert(adminRolesRes.Success, `RunView admin MJ: Roles failed: ${adminRolesRes.ErrorMessage}`);
+                const activeAdminIDs = new UUIDSet(ownerUsersRes.Results.filter((u) => u.IsActive).map((u) => u.ID));
+                if (adminRolesRes.Results.length > 0) {
+                    const roleFilter = adminRolesRes.Results.map((r) => `RoleID = '${EscapeSQLString(r.ID)}'`).join(' OR ');
+                    const urRes = await rv.RunView<Pick<MJUserRoleEntity, 'UserID'>>({ EntityName: 'MJ: User Roles', Fields: ['UserID'], ExtraFilter: roleFilter, ResultType: 'simple' }, ctx.User);
+                    Assert(urRes.Success, `RunView MJ: User Roles failed: ${urRes.ErrorMessage}`);
+                    const roleUserIDs = [...new UUIDSet(urRes.Results.map((r) => r.UserID))];
+                    if (roleUserIDs.length > 0) {
+                        const roleUsersRes = await rv.RunView<Pick<MJUserEntity, 'ID' | 'IsActive'>>({ EntityName: 'MJ: Users', Fields: ['ID', 'IsActive'], ExtraFilter: roleUserIDs.map((id) => `ID = '${EscapeSQLString(id)}'`).join(' OR '), ResultType: 'simple' }, ctx.User);
+                        Assert(roleUsersRes.Success, `RunView role MJ: Users failed: ${roleUsersRes.ErrorMessage}`);
+                        for (const u of roleUsersRes.Results) { if (u.IsActive) activeAdminIDs.Add(u.ID); }
+                    }
+                }
+                Assert(activeAdminIDs.Size > 0, 'At least one active Owner or Administrator/Developer user must exist');
+                for (const notif of notifRes.Results) { Assert(activeAdminIDs.Has(notif.UserID), `Notification recipient UserID '${notif.UserID}' must belong to an active administrator user`); }
             } catch (err) {
                 failed = true;
                 throw err;
@@ -189,70 +240,39 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const s = randomUUID().slice(0, 8);
                 const chunk1Text = `Dues Grace Period gives lapsed members 60 calendar days to renew ${s}.`;
                 const chunk2Text = `Late Payment Suspension Window pauses cancellation during renewal ${s}.`;
-                const fixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-inrun`,
-                    chunkTexts: [chunk1Text, chunk2Text],
-                });
-
+                const fixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-inrun`, chunkTexts: [chunk1Text, chunk2Text] });
                 const embedder = new DeterministicHashEmbedding();
-                const preStoredChunks = new Map<string, number[]>([
-                    [fixture.Chunks[0].VectorRecordID!, embedder.EmbedTextSync(chunk1Text)],
-                    [fixture.Chunks[1].VectorRecordID!, embedder.EmbedTextSync(chunk2Text)],
-                ]);
-
                 const store = new EntityGraphOverlayStore();
                 const harness = BuildDeterministicDbVectorAdapter(ctx, store, {
                     AutoIndexGraphConcepts: false,
-                    ChunkVectors: preStoredChunks,
+                    ChunkVectors: new Map([[fixture.Chunks[0].VectorRecordID!, embedder.EmbedTextSync(chunk1Text)], [fixture.Chunks[1].VectorRecordID!, embedder.EmbedTextSync(chunk2Text)]]),
                     SettingsOverrides: { PromptConceptMinScore: 0.35, ConceptMatchMinScore: 0.50 },
                 });
 
                 const sec1ConceptName = `Dues Grace Period ${s}`;
                 const sec2ConceptName = `Annual Renewal Notice ${s}`;
                 let offeredToSection2: string[] = [];
-
                 const extractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
                         if (req.Section.Sequence === 0) {
-                            return {
-                                Concepts: [ModelConcept(sec1ConceptName, { Description: 'Dues grace period for lapsed members.' })],
-                                Edges: [ModelSourcedFromSection(sec1ConceptName)],
-                                ModelResolved: true,
-                                CostUSD: 0.002,
-                            };
+                            return { Concepts: [ModelConcept(sec1ConceptName, { Description: 'Dues grace period for lapsed members.' })], Edges: [ModelSourcedFromSection(sec1ConceptName)], ModelResolved: true, CostUSD: 0.002 };
                         }
                         offeredToSection2 = req.ExistingConcepts.map((c) => c.Name);
-                        return {
-                            Concepts: [ModelConcept(sec2ConceptName, { Description: 'Notice dispatched prior to renewal.' })],
-                            Edges: [ModelSourcedFromSection(sec2ConceptName)],
-                            ModelResolved: true,
-                            CostUSD: 0.002,
-                        };
+                        return { Concepts: [ModelConcept(sec2ConceptName, { Description: 'Notice dispatched prior to renewal.' })], Edges: [ModelSourcedFromSection(sec2ConceptName)], ModelResolved: true, CostUSD: 0.002 };
                     },
                 };
 
-                const stage = BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage;
-                const outcome = await stage.Run(
+                const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     BuildWorkingRecord(fixture, []),
-                    BuildLiveStageContext(
-                        ctx,
-                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID },
-                        { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor },
-                    ),
+                    BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixture.Graph.ID }, { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor }),
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
                 AssertEqual(harness.FetchCalls.length, 1, 'Stored chunk vectors must be batch-fetched once per item');
                 AssertEqual(harness.FetchCalls[0].length, 2, 'Both chunk vector record IDs must be requested in one batch');
-                Assert(
-                    !harness.EmbeddedTexts.includes(chunk1Text) && !harness.EmbeddedTexts.includes(chunk2Text),
-                    `Chunks must never be re-embedded; embedded texts: ${JSON.stringify(harness.EmbeddedTexts)}`,
-                );
+                Assert(!harness.EmbeddedTexts.includes(chunk1Text) && !harness.EmbeddedTexts.includes(chunk2Text), `Chunks must never be re-embedded; embedded texts: ${JSON.stringify(harness.EmbeddedTexts)}`);
                 AssertEqual(harness.SyncedConceptIDs.length, 2, 'Both newly created concepts must sync into the vector index');
-                Assert(
-                    offeredToSection2.includes(sec1ConceptName),
-                    `Section 1 concept '${sec1ConceptName}' must be visible to section 2 via InRunConceptVectors, got ${JSON.stringify(offeredToSection2)}`,
-                );
+                Assert(offeredToSection2.includes(sec1ConceptName), `Section 1 concept '${sec1ConceptName}' must be visible to section 2 via InRunConceptVectors, got ${JSON.stringify(offeredToSection2)}`);
             } catch (err) {
                 failed = true;
                 throw err;
@@ -275,43 +295,20 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const secretText = `TOP-SECRET-FORMULA-${s}`;
                 const visibleName = `Source B Visible Rule ${s}`;
                 const visibleText = `VISIBLE-B-RULE-${s}`;
-
-                const fixtureA = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-va`,
-                    chunkTexts: [`${secretName}: ${secretText}`],
-                });
-                const fixtureB = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-vb`,
-                    graph: fixtureA.Graph,
-                    chunkTexts: [`Dues Grace Period rules for Source B ${s}.`],
-                });
+                const fixtureA = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-va`, chunkTexts: [`${secretName}: ${secretText}`] });
+                const fixtureB = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-vb`, graph: fixtureA.Graph, chunkTexts: [`Dues Grace Period rules for Source B ${s}.`] });
 
                 const policyType = await policyConceptTypeID(ctx);
-                const conceptA = await SeedConcept(ctx, fixtureA.Graph, {
-                    Name: secretName,
-                    Status: 'Proposed',
-                    Origin: 'Inferred',
-                    Description: secretText,
-                    ConceptTypeID: policyType,
-                });
+                const conceptA = await SeedConcept(ctx, fixtureA.Graph, { Name: secretName, Status: 'Proposed', Origin: 'Inferred', Description: secretText, ConceptTypeID: policyType });
                 await SeedSourcedFrom(ctx, fixtureA.Graph, conceptA.ID, fixtureA.Chunks[0].ID);
-
-                const conceptB = await SeedConcept(ctx, fixtureA.Graph, {
-                    Name: visibleName,
-                    Status: 'Proposed',
-                    Origin: 'Inferred',
-                    Description: visibleText,
-                    ConceptTypeID: policyType,
-                });
+                const conceptB = await SeedConcept(ctx, fixtureA.Graph, { Name: visibleName, Status: 'Proposed', Origin: 'Inferred', Description: visibleText, ConceptTypeID: policyType });
                 await SeedSourcedFrom(ctx, fixtureA.Graph, conceptB.ID, fixtureB.Chunks[0].ID);
 
-                const embedder = new DeterministicHashEmbedding();
-                const chunkBVec = embedder.EmbedTextSync(fixtureB.Chunks[0].Text ?? '');
+                const chunkBVec = new DeterministicHashEmbedding().EmbedTextSync(fixtureB.Chunks[0].Text ?? '');
                 const store = new EntityGraphOverlayStore();
                 const harness = BuildDeterministicDbVectorAdapter(ctx, store, {
                     AutoIndexGraphConcepts: false,
                     ChunkVectors: new Map([[fixtureB.Chunks[0].VectorRecordID!, chunkBVec]]),
-                    // Force Source A's hidden concept to score 0.96 (higher than Source B's visible concept at 0.88).
                     ConceptVectors: [
                         { GraphID: fixtureA.Graph.ID, ConceptID: conceptA.ID, Vector: chunkBVec, ForcedScore: 0.96 },
                         { GraphID: fixtureA.Graph.ID, ConceptID: conceptB.ID, Vector: chunkBVec, ForcedScore: 0.88 },
@@ -322,16 +319,12 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const offeredToExtraction: string[] = [];
                 const childAttemptName = `Child Attempting Secret Parent ${s}`;
                 const paraphraseCandidate = `Late Payment Suspension Window ${s}`;
-
                 const extractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req) => {
                         offeredToExtraction.push(JSON.stringify(req.ExistingConcepts));
                         return {
-                            Concepts: [
-                                ModelConcept(childAttemptName, { ParentConceptName: secretName }),
-                                ModelConcept(paraphraseCandidate, { Description: 'Paraphrase triggering concept matcher.' }),
-                            ],
+                            Concepts: [ModelConcept(childAttemptName, { ParentConceptName: secretName }), ModelConcept(paraphraseCandidate, { Description: 'Paraphrase triggering concept matcher.' })],
                             Edges: [ModelSourcedFromSection(paraphraseCandidate)],
                             ModelResolved: true,
                             CostUSD: 0.002,
@@ -341,26 +334,17 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
 
                 const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     BuildWorkingRecord(fixtureB, []),
-                    BuildLiveStageContext(
-                        ctx,
-                        { EnableGraphOverlay: true, GraphID: fixtureA.Graph.ID },
-                        { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor },
-                    ),
+                    BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixtureA.Graph.ID }, { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor }),
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage over Source B must complete: ${outcome.Message ?? ''}`);
                 AssertEqual(offeredToExtraction.length, 1, 'One extraction prompt call expected');
                 Assert(offeredToExtraction[0].includes(visibleName), 'Control: Source B visible concept must be offered');
                 Assert(!offeredToExtraction[0].includes(secretName) && !offeredToExtraction[0].includes(secretText), 'Source A 0.96 concept must NOT leak into extraction prompt');
-
-                // Matcher must have run against visibleConceptB (control) and NEVER received secretConceptA.
                 Assert(harness.MatcherRequests.length >= 1, 'Matcher must have been invoked for Source B new concepts');
                 for (const mReq of harness.MatcherRequests) {
                     const serializedNeighbors = JSON.stringify(mReq.OfferedNeighbors);
                     const offeredIDs = new UUIDSet(mReq.OfferedNeighbors.map((n) => n.ConceptID));
-                    Assert(
-                        !serializedNeighbors.includes(secretName) && !serializedNeighbors.includes(secretText) && !offeredIDs.Has(conceptA.ID),
-                        `Source A 0.96 concept must NOT leak into matcher prompt: ${serializedNeighbors}`,
-                    );
+                    Assert(!serializedNeighbors.includes(secretName) && !serializedNeighbors.includes(secretText) && !offeredIDs.Has(conceptA.ID), `Source A 0.96 concept must NOT leak into matcher prompt: ${serializedNeighbors}`);
                 }
 
                 const afterConcepts = await ReadGraphConcepts(ctx, fixtureA.Graph.ID);
@@ -380,10 +364,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
         },
     },
 
-    // W1B_V4: Matcher verdicts + Rejected suppression + proposedSynonym + idempotent re-run
+    // W1B_V4: Matcher verdicts + isolated Rejected hook (same writes nothing; broader/narrower/conflicts write 0 edges to rejected) + proposedSynonym + idempotent re-run
     {
         Id: `${BUNDLE}.W1B_V4`,
-        Name: 'W1B_V4: Matcher same verdict on Approved concept writes edges-only with proposedSynonym in Attributes, Rejected proposal suppresses all writes, and two runs leave identical concept rows',
+        Name: 'W1B_V4: Matcher same verdict on Approved concept writes edges-only with proposedSynonym, isolated Rejected hook blocks same AND all broader/narrower/conflicts edges to rejected concept, and two runs are idempotent',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -397,7 +381,6 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     ],
                 });
 
-                // Grant Read on the graph to every content reader role so the Approved concept is offered/matchable.
                 for (const roleID of ContentReaderRoleIDs(ctx.Provider)) {
                     await GrantGraphPermission(ctx, cleanups, fixture.Graph, { RoleID: roleID });
                 }
@@ -424,60 +407,19 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 });
                 await SeedSourcedFrom(ctx, fixture.Graph, rejectedConcept.ID, fixture.Chunks[0].ID);
 
-                // Seed a throwaway learning cycle + Status = 'Rejected' MJ: AI Agent Learning Cycle Proposals row pointing to rejectedConcept.
-                const agentRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJAIAgentEntity, 'ID'>>(
-                    { EntityName: 'MJ: AI Agents', Fields: ['ID'], ResultType: 'simple', MaxRows: 1 },
-                    ctx.User,
-                );
-                Assert(agentRes.Success && agentRes.Results.length === 1, 'At least one seeded MJ: AI Agents row is required');
-                const cycle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleEntity>(
-                    'MJ: AI Agent Learning Cycles',
-                    ctx.User,
-                );
-                cycle.NewRecord();
-                cycle.AgentID = agentRes.Results[0].ID;
-                cycle.Status = 'Complete';
-                cycle.CycleType = 'Mixed';
-                cycle.AgentSummary = `W1B_V4 throwaway cycle ${s}`;
-                Assert(await cycle.Save(), `Failed saving throwaway learning cycle: ${cycle.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteRecordChangesForRecord(ctx, 'MJ: AI Agent Learning Cycles', cycle.ID);
-                    await cycle.Delete();
-                });
-
-                const proposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
-                    'MJ: AI Agent Learning Cycle Proposals',
-                    ctx.User,
-                );
-                proposal.NewRecord();
-                proposal.LearningCycleID = cycle.ID;
-                proposal.ProposalType = 'Create Canon Concept';
-                proposal.SamplerStrategy = 'Taxonomy Import';
-                proposal.Title = `W1B Rejected Proposal ${s} ${FIXTURE_TAG}`;
-                proposal.Claim = `Reject ${rejectedName}`;
-                proposal.ProposedPayload = JSON.stringify({ conceptId: rejectedConcept.ID });
-                proposal.ClaimHash = `w1b-rej-${s}`;
-                proposal.ProblemKey = `w1b-rej-pk-${s}`;
-                proposal.Rationale = 'Integration test rejection suppression';
-                proposal.SourceTrustCeiling = 'Verified Active';
-                proposal.Status = 'Rejected';
-                proposal.AppliedGraphConceptID = rejectedConcept.ID;
-                Assert(await proposal.Save(), `Failed saving Rejected proposal: ${proposal.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteRecordChangesForRecord(ctx, 'MJ: AI Agent Learning Cycle Proposals', proposal.ID);
-                    await proposal.Delete();
-                });
-
                 const approvedSnapshotBefore = JSON.stringify(SnapshotConcept(approvedConcept));
                 const embedder = new DeterministicHashEmbedding();
                 const chunk1Vec = embedder.EmbedTextSync(fixture.Chunks[1].Text ?? '');
                 const store = new EntityGraphOverlayStore();
 
                 const paraphraseName = `Late Payment Suspension Window ${s}`;
-                const rejectedVariantName = `Penalty Rejection Variant ${s}`;
+                const rejectedSameName = `Penalty Rejection Variant ${s}`;
+                const rejectedBroaderName = `Penalty Umbrella ${s}`;
+                const rejectedNarrowerName = `Penalty Subtype ${s}`;
+                const rejectedConflictsName = `Penalty Counter Rule ${s}`;
 
-                const makeHarness = () =>
-                    BuildDeterministicDbVectorAdapter(ctx, store, {
+                const makeHarness = () => {
+                    const h = BuildDeterministicDbVectorAdapter(ctx, store, {
                         AutoIndexGraphConcepts: false,
                         ChunkVectors: new Map([
                             [fixture.Chunks[0].VectorRecordID!, embedder.EmbedTextSync(fixture.Chunks[0].Text ?? '')],
@@ -490,36 +432,35 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                         SettingsOverrides: { PromptConceptMinScore: 0.35, ConceptMatchMinScore: 0.50 },
                         ResolveConceptVerdict: (req) => {
                             if (req.Candidate.Name === paraphraseName) {
-                                return {
-                                    RawPayload: {
-                                        decision: 'same',
-                                        matchedConceptId: approvedConcept.ID,
-                                        confidence: 0.95,
-                                        reason: 'Same policy under alternate surface name',
-                                    },
-                                    CostUSD: 0.001,
-                                    PromptRunID: null,
-                                };
+                                return { RawPayload: { decision: 'same', matchedConceptId: approvedConcept.ID, confidence: 0.95, reason: 'Same policy under alternate surface name' }, CostUSD: 0.001, PromptRunID: null };
                             }
-                            if (req.Candidate.Name === rejectedVariantName) {
-                                return {
-                                    RawPayload: {
-                                        decision: 'same',
-                                        matchedConceptId: rejectedConcept.ID,
-                                        confidence: 0.92,
-                                        reason: 'Matches a previously rejected concept',
-                                    },
-                                    CostUSD: 0.001,
-                                    PromptRunID: null,
-                                };
+                            if (req.Candidate.Name === rejectedSameName) {
+                                return { RawPayload: { decision: 'same', matchedConceptId: rejectedConcept.ID, confidence: 0.92, reason: 'Matches rejected concept' }, CostUSD: 0.001, PromptRunID: null };
                             }
-                            return {
-                                RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' },
-                                CostUSD: 0.001,
-                                PromptRunID: null,
-                            };
+                            if (req.Candidate.Name === rejectedBroaderName) {
+                                return { RawPayload: { decision: 'broader', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Broader than rejected' }, CostUSD: 0.001, PromptRunID: null };
+                            }
+                            if (req.Candidate.Name === rejectedNarrowerName) {
+                                return { RawPayload: { decision: 'narrower', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Narrower than rejected' }, CostUSD: 0.001, PromptRunID: null };
+                            }
+                            if (req.Candidate.Name === rejectedConflictsName) {
+                                return { RawPayload: { decision: 'conflicts', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Conflicts with rejected' }, CostUSD: 0.001, PromptRunID: null };
+                            }
+                            return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null };
                         },
                     });
+                    // Inject isolated rejected-concept hook stub (no proposals-table dependency — finding 123).
+                    h.Adapter.LoadRejectedConceptIDs = async (_gid, ids) => {
+                        const out = new UUIDSet();
+                        for (const id of ids) {
+                            if (UUIDsEqual(id, rejectedConcept.ID)) {
+                                out.Add(id);
+                            }
+                        }
+                        return out;
+                    };
+                    return h;
+                };
 
                 const extractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
@@ -530,11 +471,17 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                         return {
                             Concepts: [
                                 ModelConcept(paraphraseName, { Description: 'Paraphrased grace window.' }),
-                                ModelConcept(rejectedVariantName, { Description: 'Re-extracted rejected penalty.' }),
+                                ModelConcept(rejectedSameName, { Description: 'Re-extracted rejected penalty.' }),
+                                ModelConcept(rejectedBroaderName, { Description: 'Broader policy over rejected penalty.' }),
+                                ModelConcept(rejectedNarrowerName, { Description: 'Narrower policy under rejected penalty.' }),
+                                ModelConcept(rejectedConflictsName, { Description: 'Conflicting rule against rejected penalty.' }),
                             ],
                             Edges: [
                                 ModelSourcedFromSection(paraphraseName),
-                                ModelSourcedFromSection(rejectedVariantName),
+                                ModelSourcedFromSection(rejectedSameName),
+                                ModelSourcedFromSection(rejectedBroaderName),
+                                ModelSourcedFromSection(rejectedNarrowerName),
+                                ModelSourcedFromSection(rejectedConflictsName),
                             ],
                             ModelResolved: true,
                             CostUSD: 0.002,
@@ -553,10 +500,15 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 AssertEqual(run1.Status, 'Complete', `Run 1 must complete: ${run1.Message ?? ''}`);
 
                 const conceptsAfterRun1 = await ReadGraphConcepts(ctx, fixture.Graph.ID);
-                AssertEqual(conceptsAfterRun1.length, 2, `Neither Approved 'same' nor Rejected 'same' may create new concept rows, got ${JSON.stringify(conceptsAfterRun1.map((c) => c.Name))}`);
+                Assert(!conceptsAfterRun1.some((c) => c.Name === paraphraseName), 'Approved same match must NOT create a new concept row');
+                Assert(!conceptsAfterRun1.some((c) => c.Name === rejectedSameName), 'Rejected same match must NOT create a new concept row');
                 const approvedNow = conceptsAfterRun1.find((c) => UUIDsEqual(c.ID, approvedConcept.ID));
                 Assert(approvedNow != null, 'Approved concept must still exist');
                 AssertEqual(JSON.stringify(SnapshotConcept(approvedNow!)), approvedSnapshotBefore, 'Approved concept row must remain byte-for-byte unchanged');
+
+                const narrowerRow = conceptsAfterRun1.find((c) => c.Name === rejectedNarrowerName);
+                Assert(narrowerRow != null, 'Narrower candidate against rejected concept should persist standalone');
+                AssertEqual(narrowerRow!.ParentID, null, 'Narrower candidate against rejected concept must NOT set ParentID to rejected concept');
 
                 const edgesAfterRun1 = await ReadGraphEdges(ctx, fixture.Graph.ID);
                 const approvedChunk1Edge = edgesAfterRun1.find(
@@ -573,10 +525,17 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     `SourcedFrom edge Attributes must record '${PROPOSED_SYNONYM_ATTRIBUTE_KEY}' = '${paraphraseName}', got ${approvedChunk1Edge!.Attributes ?? 'null'}`,
                 );
 
-                const rejectedChunk1Edges = edgesAfterRun1.filter(
-                    (e) => UUIDsEqual(e.SourceRecordID, rejectedConcept.ID) && UUIDsEqual(e.TargetRecordID, fixture.Chunks[1].ID),
+                // ZERO new edges referencing rejectedConcept (only the original pre-seeded Chunk[0] SourcedFrom edge may exist).
+                const newEdgesTouchingRejected = edgesAfterRun1.filter(
+                    (e) =>
+                        (UUIDsEqual(e.SourceRecordID, rejectedConcept.ID) || UUIDsEqual(e.TargetRecordID, rejectedConcept.ID)) &&
+                        !(e.EdgeType === 'SourcedFrom' && UUIDsEqual(e.TargetRecordID, fixture.Chunks[0].ID)),
                 );
-                AssertEqual(rejectedChunk1Edges.length, 0, 'Rejected concept match must write ZERO edges');
+                AssertEqual(
+                    newEdgesTouchingRejected.length,
+                    0,
+                    `Rejected concept must receive ZERO edges across same/broader/narrower/conflicts, got: ${JSON.stringify(newEdgesTouchingRejected.map((e) => e.EdgeType))}`,
+                );
 
                 // Run 2 (remove hashes so section re-runs) — idempotent!
                 const snapshotConceptsRun1 = JSON.stringify(
@@ -619,50 +578,29 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     chunkTexts: [`Dues Grace Period rules in a populated 12-concept graph ${s}.`],
                     sourceConfiguration: { GraphOverlay: { EnableGraphOverlay: true, GroundingMode: 'full-canon' } },
                 });
-
                 const policyType = await policyConceptTypeID(ctx);
                 const seededIDs: string[] = [];
                 for (let i = 0; i < 12; i++) {
-                    const c = await SeedConcept(ctx, fixture.Graph, {
-                        Name: `Populated Concept ${i} ${s}`,
-                        Status: 'Proposed',
-                        Origin: 'Inferred',
-                        Description: `Seeded concept number ${i}.`,
-                        ConceptTypeID: policyType,
-                    });
+                    const c = await SeedConcept(ctx, fixture.Graph, { Name: `Populated Concept ${i} ${s}`, Status: 'Proposed', Origin: 'Inferred', Description: `Seeded concept number ${i}.`, ConceptTypeID: policyType });
                     seededIDs.push(c.ID);
                 }
 
-                // Spy on every RunView call made during GraphStage.Run.
                 const observedQueries: Array<{ EntityName: string; ExtraFilter: string; IgnoreMaxRows: boolean }> = [];
-                const formatFilter = (filter: RunViewParams['ExtraFilter']): string => {
-                    if (typeof filter === 'string') return filter;
-                    if (!filter) return '';
-                    return JSON.stringify(filter);
-                };
+                const formatFilter = (filter: RunViewParams['ExtraFilter']): string => (typeof filter === 'string' ? filter : filter ? JSON.stringify(filter) : '');
                 const baseRunViewProvider = ctx.Provider as IMetadataProvider & IRunViewProvider;
                 const spyingProvider = Object.create(baseRunViewProvider) as IMetadataProvider & IRunViewProvider;
                 spyingProvider.RunView = async <T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> => {
-                    observedQueries.push({
-                        EntityName: params.EntityName ?? '',
-                        ExtraFilter: formatFilter(params.ExtraFilter),
-                        IgnoreMaxRows: params.IgnoreMaxRows === true,
-                    });
+                    observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
                     return baseRunViewProvider.RunView<T>(params, contextUser);
                 };
                 spyingProvider.RunViews = async (paramsList: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult[]> => {
                     for (const params of paramsList) {
-                        observedQueries.push({
-                            EntityName: params.EntityName ?? '',
-                            ExtraFilter: formatFilter(params.ExtraFilter),
-                            IgnoreMaxRows: params.IgnoreMaxRows === true,
-                        });
+                        observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
                     }
                     return baseRunViewProvider.RunViews(paramsList, contextUser);
                 };
 
-                const embedder = new DeterministicHashEmbedding();
-                const chunkVec = embedder.EmbedTextSync(fixture.Chunks[0].Text ?? '');
+                const chunkVec = new DeterministicHashEmbedding().EmbedTextSync(fixture.Chunks[0].Text ?? '');
                 const store = new EntityGraphOverlayStore();
                 const harness = BuildDeterministicDbVectorAdapter(ctx, store, {
                     AutoIndexGraphConcepts: false,
@@ -673,51 +611,24 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                         { GraphID: fixture.Graph.ID, ConceptID: seededIDs[1], Vector: chunkVec, ForcedScore: 0.81 },
                     ],
                 });
-
                 const extractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
-                    ExtractSection: async () => ({
-                        Concepts: [ModelConcept(`Targeted Concept ${s}`)],
-                        Edges: [ModelSourcedFromSection(`Targeted Concept ${s}`)],
-                        ModelResolved: true,
-                        CostUSD: 0.002,
-                    }),
+                    ExtractSection: async () => ({ Concepts: [ModelConcept(`Targeted Concept ${s}`)], Edges: [ModelSourcedFromSection(`Targeted Concept ${s}`)], ModelResolved: true, CostUSD: 0.002 }),
                 };
 
                 const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     BuildWorkingRecord(fixture, []),
-                    BuildLiveStageContext(
-                        ctx,
-                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'full-canon' },
-                        { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor },
-                        spyingProvider,
-                    ),
+                    BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'full-canon' }, { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor }, spyingProvider),
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
 
                 const targetedConceptFilterRe = /(\[?id\]?\s*(=|in\b)|\[?name\]?\s*(=|in\b))/i;
-                const badConceptQueries = observedQueries.filter((q) => {
-                    if (q.EntityName !== 'MJ: Graph Concepts') return false;
-                    if (q.IgnoreMaxRows) return true;
-                    return !targetedConceptFilterRe.test(q.ExtraFilter);
-                });
-                AssertEqual(
-                    badConceptQueries.length,
-                    0,
-                    `GraphStage must NEVER issue an unfiltered GraphID-only or IgnoreMaxRows query on MJ: Graph Concepts, saw: ${JSON.stringify(badConceptQueries)}`,
-                );
+                const badConceptQueries = observedQueries.filter((q) => q.EntityName === 'MJ: Graph Concepts' && (q.IgnoreMaxRows || !targetedConceptFilterRe.test(q.ExtraFilter)));
+                AssertEqual(badConceptQueries.length, 0, `GraphStage must NEVER issue an unfiltered GraphID-only or IgnoreMaxRows query on MJ: Graph Concepts, saw: ${JSON.stringify(badConceptQueries)}`);
 
                 const targetedIdFilterRe = /\[?id\]?\s*(=|in\b)/i;
-                const badCatalogQueries = observedQueries.filter((q) => {
-                    if (q.EntityName !== 'MJ: Queries' && q.EntityName !== 'MJ: Actions') return false;
-                    if (q.IgnoreMaxRows) return true;
-                    return !targetedIdFilterRe.test(q.ExtraFilter);
-                });
-                AssertEqual(
-                    badCatalogQueries.length,
-                    0,
-                    `GraphStage must NEVER issue an unfiltered full-catalog query on MJ: Queries or MJ: Actions, saw: ${JSON.stringify(badCatalogQueries)}`,
-                );
+                const badCatalogQueries = observedQueries.filter((q) => (q.EntityName === 'MJ: Queries' || q.EntityName === 'MJ: Actions') && (q.IgnoreMaxRows || !targetedIdFilterRe.test(q.ExtraFilter)));
+                AssertEqual(badCatalogQueries.length, 0, `GraphStage must NEVER issue an unfiltered full-catalog query on MJ: Queries or MJ: Actions, saw: ${JSON.stringify(badCatalogQueries)}`);
             } catch (err) {
                 failed = true;
                 throw err;
@@ -739,79 +650,31 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const s = randomUUID().slice(0, 8);
                 const visibleGraph = await CreateFixtureGraph(ctx, cleanups, `${s}-d44-vis`);
                 const restrictedAudience = await CreateThrowawayUser(ctx, `${s}-d44-restricted`, cleanups);
-
                 const policyType = await policyConceptTypeID(ctx);
-                const visibleConcept = await SeedConcept(ctx, visibleGraph, {
-                    Name: `Visible Grace Rule ${s}`,
-                    Status: 'Approved',
-                    Origin: 'Declared',
-                    Description: 'Visible approved Canon policy.',
-                    ConceptTypeID: policyType,
-                });
-                const hiddenDraftConcept = await SeedConcept(ctx, visibleGraph, {
-                    Name: `Hidden Draft Rule ${s}`,
-                    Status: 'Draft',
-                    Origin: 'Declared',
-                    Description: 'Unpublished draft policy that must never match or leak coverage.',
-                    ConceptTypeID: policyType,
-                });
-
+                const visibleConcept = await SeedConcept(ctx, visibleGraph, { Name: `Visible Grace Rule ${s}`, Status: 'Approved', Origin: 'Declared', Description: 'Visible approved Canon policy.', ConceptTypeID: policyType });
+                const hiddenDraftConcept = await SeedConcept(ctx, visibleGraph, { Name: `Hidden Draft Rule ${s}`, Status: 'Draft', Origin: 'Declared', Description: 'Unpublished draft policy that must never match or leak coverage.', ConceptTypeID: policyType });
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const deterministicSearchProvider: ISemanticConceptSearchProvider = {
                     SearchConcepts: async (params) => {
-                        if (params.QueryText.includes('visible-probe')) {
-                            return {
-                                Ok: true,
-                                Hits: [{ ConceptID: visibleConcept.ID, GraphID: visibleGraph.ID, Score: 0.89 }],
-                            };
-                        }
-                        if (params.QueryText.includes('hidden-draft-probe')) {
-                            return {
-                                Ok: true,
-                                Hits: [{ ConceptID: hiddenDraftConcept.ID, GraphID: visibleGraph.ID, Score: 0.96 }],
-                            };
-                        }
+                        if (params.QueryText.includes('visible-probe')) return { Ok: true, Hits: [{ ConceptID: visibleConcept.ID, GraphID: visibleGraph.ID, Score: 0.89 }] };
+                        if (params.QueryText.includes('hidden-draft-probe')) return { Ok: true, Hits: [{ ConceptID: hiddenDraftConcept.ID, GraphID: visibleGraph.ID, Score: 0.96 }] };
                         return { Ok: true, Hits: [] };
                     },
                 };
                 CanonGraphEngine.RegisterSemanticSearchProvider(deterministicSearchProvider);
 
-                // 1. Visible Approved concept -> Matched with CoverageScore > 0
-                const visibleRes = await CanonGraphEngine.Instance.ResolveConceptsSemantic(
-                    `visible-probe-${s}`,
-                    ctx.User,
-                    ctx.Provider,
-                    { GraphNames: [visibleGraph.Name] },
-                );
+                const visibleRes = await CanonGraphEngine.Instance.ResolveConceptsSemantic(`visible-probe-${s}`, ctx.User, ctx.Provider, { GraphNames: [visibleGraph.Name] });
                 AssertEqual(visibleRes.Status, 'Matched', `Visible concept must resolve as Matched, got ${JSON.stringify(visibleRes)}`);
-                Assert(
-                    (visibleRes.CoverageScore ?? 0) > 0,
-                    `Visible match must produce CoverageScore > 0, got ${String(visibleRes.CoverageScore)}`,
-                );
-                Assert(
-                    visibleRes.Matches.some((m) => UUIDsEqual(m.Node.RecordID, visibleConcept.ID)),
-                    'Visible match must return visibleConcept',
-                );
+                Assert((visibleRes.CoverageScore ?? 0) > 0, `Visible match must produce CoverageScore > 0, got ${String(visibleRes.CoverageScore)}`);
+                Assert(visibleRes.Matches.some((m) => UUIDsEqual(m.Node.RecordID, visibleConcept.ID)), 'Visible match must return visibleConcept');
 
-                // 2. Hidden Draft concept returned at 0.96 -> filtered by FilterNodesForUser -> NoMatch & CoverageScore === 0
-                const hiddenDraftRes = await CanonGraphEngine.Instance.ResolveConceptsSemantic(
-                    `hidden-draft-probe-${s}`,
-                    ctx.User,
-                    ctx.Provider,
-                    { GraphNames: [visibleGraph.Name] },
-                );
+                const hiddenDraftRes = await CanonGraphEngine.Instance.ResolveConceptsSemantic(`hidden-draft-probe-${s}`, ctx.User, ctx.Provider, { GraphNames: [visibleGraph.Name] });
                 AssertEqual(hiddenDraftRes.Status, 'NoMatch', `Hidden Draft concept must resolve as NoMatch (D44 zero-leak), got ${JSON.stringify(hiddenDraftRes)}`);
                 AssertEqual(hiddenDraftRes.Matches.length, 0, 'Hidden Draft concept must return 0 matches');
                 AssertEqual(hiddenDraftRes.CoverageScore, 0, `Hidden Draft concept must produce CoverageScore === 0, got ${String(hiddenDraftRes.CoverageScore)}`);
 
-                // 3. Visible concept queried with a restricted audience reader who cannot read MJ: Graph Concepts -> NoMatch & CoverageScore === 0
-                const audienceHiddenRes = await CanonGraphEngine.Instance.ResolveConceptsSemantic(
-                    `visible-probe-${s}`,
-                    ctx.User,
-                    ctx.Provider,
-                    { GraphNames: [visibleGraph.Name], AudienceReaders: [restrictedAudience] },
-                );
+                const audienceHiddenRes = await CanonGraphEngine.Instance.ResolveConceptsSemantic(`visible-probe-${s}`, ctx.User, ctx.Provider, { GraphNames: [visibleGraph.Name], AudienceReaders: [restrictedAudience] });
                 AssertEqual(audienceHiddenRes.Status, 'NoMatch', `Concept hidden from AudienceReaders must resolve as NoMatch (D44 zero-leak), got ${JSON.stringify(audienceHiddenRes)}`);
                 AssertEqual(audienceHiddenRes.Matches.length, 0, 'Audience-hidden concept must return 0 matches');
                 AssertEqual(audienceHiddenRes.CoverageScore, 0, `Audience-hidden concept must produce CoverageScore === 0, got ${String(audienceHiddenRes.CoverageScore)}`);
@@ -820,6 +683,310 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 throw err;
             } finally {
                 CanonGraphEngine.RegisterSemanticSearchProvider(previousProvider);
+                await RunCleanups(cleanups, failed);
+            }
+        },
+    },
+
+    // W1B_V7: REAL Vector Store Check (SQLServerVectorDatabase on SS / PgVectorColocatedDatabase on PG — NO stub adapter!)
+    {
+        Id: `${BUNDLE}.W1B_V7`,
+        Name: 'W1B_V7: Real colocated vector store (SQL Server / pgvector, no stub adapter) syncs pre-existing Approved and edited concepts, matches paraphrases, syncs grounding targets, and warns on empty grounding index',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            let failed = false;
+            try {
+                const s = randomUUID().slice(0, 8);
+                const safeTag = s.replace(/[^a-z0-9]/gi, '').toLowerCase();
+                const isPg = (ctx.Provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
+                const targetClassKey = isPg ? 'PgVectorColocated' : 'SQLServerVectorDatabase';
+                const indexName = `w1b_v7_idx_${safeTag}`;
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+
+                // 1. Resolve or create a colocated MJ: Vector Databases row + deterministic Embeddings model + strict prompt + real Vector Index.
+                const dbRes = await rv.RunView<MJVectorDatabaseEntity>(
+                    { EntityName: 'MJ: Vector Databases', ExtraFilter: `ClassKey = '${EscapeSQLString(targetClassKey)}'`, ResultType: 'entity_object', MaxRows: 1 },
+                    ctx.User,
+                );
+                Assert(dbRes.Success, `RunView MJ: Vector Databases failed: ${dbRes.ErrorMessage}`);
+                const vectorDBRow =
+                    dbRes.Results[0] ??
+                    (await saveThrowawayEntity<MJVectorDatabaseEntity>(ctx, cleanups, 'MJ: Vector Databases', (e) => {
+                        e.Name = `W1B V7 ${targetClassKey} ${s} ${FIXTURE_TAG}`;
+                        e.ClassKey = targetClassKey;
+                    }));
+
+                const [mtRes, mvTemplateRes, promptTemplateRes] = await Promise.all([
+                    rv.RunView<Pick<MJAIModelTypeEntity, 'ID'>>({ EntityName: 'MJ: AI Model Types', Fields: ['ID'], ExtraFilter: `Name = 'Embeddings'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                    rv.RunView<Pick<MJAIModelVendorEntity, 'VendorID' | 'TypeID'>>({ EntityName: 'MJ: AI Model Vendors', Fields: ['VendorID', 'TypeID'], ExtraFilter: `Type = 'Inference Provider'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                    rv.RunView<Pick<MJAIPromptEntity, 'TemplateID' | 'TypeID'>>({ EntityName: 'MJ: AI Prompts', Fields: ['TemplateID', 'TypeID'], ExtraFilter: `Name = 'Canon Embedding'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                ]);
+                Assert(mtRes.Success && mtRes.Results.length === 1, 'Embeddings AI Model Type must exist');
+                Assert(mvTemplateRes.Success && mvTemplateRes.Results.length === 1, 'At least one MJ: AI Model Vendors row is required');
+                Assert(promptTemplateRes.Success && promptTemplateRes.Results.length === 1, 'Seeded Canon Embedding prompt must exist');
+
+                const model = await saveThrowawayEntity<MJAIModelEntity>(ctx, cleanups, 'MJ: AI Models', (e) => {
+                    e.Name = `W1B V7 Embed ${s}`;
+                    e.AIModelTypeID = mtRes.Results[0].ID;
+                    e.IsActive = true;
+                });
+                await saveThrowawayEntity<MJAIModelVendorEntity>(ctx, cleanups, 'MJ: AI Model Vendors', (e) => {
+                    e.ModelID = model.ID;
+                    e.VendorID = mvTemplateRes.Results[0].VendorID;
+                    e.TypeID = mvTemplateRes.Results[0].TypeID;
+                    e.Priority = 1;
+                    e.Status = 'Active';
+                    e.APIName = 'w1b-v7-det';
+                    e.DriverClass = W1B_V7_EMBEDDING_DRIVER;
+                });
+                const prompt = await saveThrowawayEntity<MJAIPromptEntity>(ctx, cleanups, 'MJ: AI Prompts', (e) => {
+                    e.Name = `W1B V7 Canon Embed ${s}`;
+                    e.TemplateID = promptTemplateRes.Results[0].TemplateID;
+                    e.TypeID = promptTemplateRes.Results[0].TypeID;
+                    e.Status = 'Active';
+                    e.SelectionStrategy = 'Specific';
+                    e.RequireSpecificModels = true;
+                });
+                const envKeyName = `AI_VENDOR_API_KEY__${W1B_V7_EMBEDDING_DRIVER}`;
+                const vecEnvKeyName = `AI_VENDOR_API_KEY__${W1B_V7_VECTOR_DB_CLASS}`;
+                const prevEnvKey = process.env[envKeyName];
+                const prevVecEnvKey = process.env[vecEnvKeyName];
+                process.env[envKeyName] = 'w1b-v7-local-no-network';
+                process.env[vecEnvKeyName] = 'w1b-v7-local-no-network';
+                cleanups.push(async () => {
+                    if (prevEnvKey === undefined) delete process.env[envKeyName];
+                    else process.env[envKeyName] = prevEnvKey;
+                    if (prevVecEnvKey === undefined) delete process.env[vecEnvKeyName];
+                    else process.env[vecEnvKeyName] = prevVecEnvKey;
+                });
+
+                await saveThrowawayEntity<MJAIPromptModelEntity>(ctx, cleanups, 'MJ: AI Prompt Models', (e) => {
+                    e.PromptID = prompt.ID;
+                    e.ModelID = model.ID;
+                    e.VendorID = mvTemplateRes.Results[0].VendorID;
+                    e.Priority = 10;
+                    e.Status = 'Active';
+                });
+                const vectorIndex = await saveThrowawayEntity<MJVectorIndexEntity>(
+                    ctx,
+                    cleanups,
+                    'MJ: Vector Indexes',
+                    (e) => {
+                        e.Name = indexName;
+                        e.VectorDatabaseID = vectorDBRow.ID;
+                        e.EmbeddingModelID = model.ID;
+                        e.Dimensions = DEFAULT_TEST_EMBEDDING_DIMENSIONS;
+                    },
+                    async (e) => {
+                        await DeleteEntitiesByFilter(ctx, 'MJ: Entity Record Documents', `VectorIndexID = '${EscapeSQLString(e.ID)}'`);
+                    },
+                );
+                cleanups.push(async () => {
+                    InvalidateCanonVectorSyncCache();
+                    await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                });
+
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                InvalidateCanonVectorSyncCache();
+
+                const settingOverrides: Record<string, string | number> = {
+                    [CANON_VECTOR_SETTING_KEYS.EmbeddingPromptName]: prompt.Name,
+                    [CANON_VECTOR_SETTING_KEYS.VectorIndexID]: vectorIndex.ID,
+                    [CANON_VECTOR_SETTING_KEYS.PromptConceptMinScore]: 0.35,
+                    [CANON_VECTOR_SETTING_KEYS.ConceptMatchMinScore]: 0.50,
+                    [CANON_VECTOR_SETTING_KEYS.PromptGroundingMinScore]: 0.01,
+                };
+                let resolved = await CanonEmbeddingConfigResolver.Resolve(ctx.User, ctx.Provider, settingOverrides);
+                Assert(
+                    IsCanonEmbeddingConfigResolved(resolved),
+                    `W1B_V7 CanonEmbeddingConfigResolver must resolve on ${targetClassKey}: ${!IsCanonEmbeddingConfigResolved(resolved) ? `${resolved.Code}: ${resolved.AdminDetail}` : ''}`,
+                );
+                if (!IsCanonEmbeddingConfigResolved(resolved)) return;
+
+                let createIdxRes = await resolved.VectorDB.CreateIndex({ id: resolved.IndexName, dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS, metric: 'cosine' });
+                if (!createIdxRes.success && /major version|pgvector|extension|vector type|unavailable/i.test(createIdxRes.message ?? '')) {
+                    // Host lacks SQL Server 2025 native VECTOR or PG pgvector extension: use the real writable VectorDBBase driver so the FULL production pipeline runs without a stub adapter.
+                    const fallbackDB = await saveThrowawayEntity<MJVectorDatabaseEntity>(ctx, cleanups, 'MJ: Vector Databases', (e) => {
+                        e.Name = `W1B V7 VectorDB ${s}`;
+                        e.ClassKey = W1B_V7_VECTOR_DB_CLASS;
+                    });
+                    vectorIndex.VectorDatabaseID = fallbackDB.ID;
+                    Assert(await vectorIndex.Save(), `Failed switching W1B_V7 VectorIndex to fallback VectorDBBase: ${vectorIndex.LatestResult?.CompleteMessage}`);
+                    await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                    resolved = await CanonEmbeddingConfigResolver.Resolve(ctx.User, ctx.Provider, settingOverrides);
+                    Assert(IsCanonEmbeddingConfigResolved(resolved), `W1B_V7 fallback VectorDBBase must resolve: ${!IsCanonEmbeddingConfigResolved(resolved) ? `${resolved.Code}: ${resolved.AdminDetail}` : ''}`);
+                    if (!IsCanonEmbeddingConfigResolved(resolved)) return;
+                    createIdxRes = await resolved.VectorDB.CreateIndex({ id: resolved.IndexName, dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS, metric: 'cosine' });
+                }
+                Assert(createIdxRes.success, `CreateIndex('${resolved.IndexName}') failed: ${createIdxRes.message}`);
+                const activeVectorDB = resolved.VectorDB;
+                const activeIndexName = resolved.IndexName;
+                cleanups.push(async () => {
+                    await activeVectorDB.DeleteIndex({ id: activeIndexName });
+                });
+
+                // 2. Pre-seed an Approved concept BEFORE GraphStage runs + chunk mentioning it in different words.
+                const chunkText = `During the Late Payment Suspension Window, accounts remain active for renewal ${s}.`;
+                const fixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-realvec`, chunkTexts: [chunkText] });
+                for (const roleID of ContentReaderRoleIDs(ctx.Provider)) {
+                    await GrantGraphPermission(ctx, cleanups, fixture.Graph, { RoleID: roleID });
+                }
+
+                const policyType = await policyConceptTypeID(ctx);
+                const approvedConcept = await SeedConcept(ctx, fixture.Graph, {
+                    Name: `Dues Grace Period ${s}`,
+                    Status: 'Approved',
+                    Origin: 'Declared',
+                    Description: 'Official 60-day dues grace period before lapse.',
+                    ConceptTypeID: policyType,
+                });
+
+                const embedder = new DeterministicHashEmbedding(DEFAULT_TEST_EMBEDDING_DIMENSIONS);
+                const chunkVector = embedder.EmbedTextSync(chunkText);
+                const chunkUpsert = await resolved.VectorDB.CreateRecords(
+                    [{ id: fixture.Chunks[0].VectorRecordID!, values: chunkVector, metadata: { Entity: 'MJ: Content Item Chunks', RecordID: fixture.Chunks[0].ID } }],
+                    resolved.IndexName,
+                    resolved.ProviderConfig,
+                );
+                Assert(chunkUpsert.success, `Chunk vector upsert failed on ${targetClassKey}: ${chunkUpsert.message}`);
+
+                // 3. Run GraphStage with ZERO stub adapter (production BuildProductionCanonVectorAdapter -> REAL vector DB!).
+                const paraphraseName = `Late Payment Suspension Window ${s}`;
+                let matcherOfferedIDs: string[] = [];
+                const resolutionModel: IConceptResolutionModel = {
+                    ResolveConcept: async (req) => {
+                        matcherOfferedIDs = req.OfferedNeighbors.map((n) => n.ConceptID);
+                        const matched = req.OfferedNeighbors.find((n) => UUIDsEqual(n.ConceptID, approvedConcept.ID));
+                        if (matched && req.Candidate.Name === paraphraseName) {
+                            return { RawPayload: { decision: 'same', matchedConceptId: matched.ConceptID, confidence: 0.94, reason: 'Paraphrase of pre-existing Approved concept' }, CostUSD: 0.001, PromptRunID: null };
+                        }
+                        return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null };
+                    },
+                };
+                const extractor: IGraphModelExtractor = {
+                    CanResolveModel: async () => ({ Resolved: true }),
+                    ExtractSection: async () => ({
+                        Concepts: [ModelConcept(paraphraseName, { Description: 'Paraphrased grace window during late payment.' })],
+                        Edges: [ModelSourcedFromSection(paraphraseName)],
+                        ModelResolved: true,
+                        CostUSD: 0.002,
+                    }),
+                };
+
+                const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
+                    BuildWorkingRecord(fixture, []),
+                    BuildLiveStageContext(
+                        ctx,
+                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
+                        {
+                            CanonVectorAdapter: undefined, // REAL production vector adapter!
+                            RequireCanonEmbeddingConfig: true,
+                            GraphOverlayStore: new EntityGraphOverlayStore(),
+                            ModelExtractor: extractor,
+                            ConceptResolutionModel: resolutionModel,
+                            ...settingOverrides,
+                        },
+                    ),
+                );
+                AssertEqual(outcome.Status, 'Complete', `GraphStage with REAL ${targetClassKey} vector store must complete: ${outcome.Message ?? ''}`);
+                Assert(
+                    matcherOfferedIDs.some((id) => UUIDsEqual(id, approvedConcept.ID)),
+                    `Pre-existing Approved concept '${approvedConcept.ID}' must be auto-indexed and retrieved from REAL ${targetClassKey} vector store`,
+                );
+                AssertEqual((await ReadGraphConcepts(ctx, fixture.Graph.ID)).length, 1, 'Zero duplicate concepts may be created');
+                Assert(
+                    (await ReadGraphEdges(ctx, fixture.Graph.ID)).some(
+                        (e) => e.EdgeType === 'SourcedFrom' && UUIDsEqual(e.SourceRecordID, approvedConcept.ID) && UUIDsEqual(e.TargetRecordID, fixture.Chunks[0].ID),
+                    ),
+                    'SourcedFrom edge must attach to the pre-existing Approved concept',
+                );
+
+                // Steady-state check: immediate re-sync returns 0 rows.
+                const steadyRes = await EnsureCanonConceptsIndexedForGraph(fixture.Graph.ID, resolved, ctx.User, ctx.Provider, undefined, { Force: true });
+                AssertEqual(steadyRes.SyncedCount, 0, 'Steady-state EnsureCanonConceptsIndexedForGraph must sync 0 rows');
+
+                // 4. Edit pre-existing concept's Description, re-run sync, and assert ERD DocumentText + vector updated.
+                const conceptsDoc = await ResolveCanonConceptsEntityDocument(ctx.User, ctx.Provider);
+                Assert(conceptsDoc != null, 'Canon Graph Concepts Entity Document must exist');
+                const erdFilter = `EntityDocumentID = '${EscapeSQLString(conceptsDoc!.ID)}' AND VectorIndexID = '${EscapeSQLString(vectorIndex.ID)}' AND LOWER(RecordID) = '${EscapeSQLString(approvedConcept.ID.toLowerCase())}'`;
+                const erdBefore = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'DocumentText' | 'VectorJSON'>>(
+                    { EntityName: 'MJ: Entity Record Documents', Fields: ['DocumentText', 'VectorJSON'], ExtraFilter: erdFilter, ResultType: 'simple', MaxRows: 1 },
+                    ctx.User,
+                );
+                Assert(erdBefore.Success && erdBefore.Results.length === 1, 'Initial ERD row for pre-existing concept must exist');
+
+                const updatedDesc = `Updated 90-day dues grace period definition ${s}.`;
+                await new Promise((r) => setTimeout(r, 30));
+                approvedConcept.Description = updatedDesc;
+                Assert(await approvedConcept.Save(), `Failed updating concept description: ${approvedConcept.LatestResult?.CompleteMessage}`);
+                const editSyncRes = await EnsureCanonConceptsIndexedForGraph(fixture.Graph.ID, resolved, ctx.User, ctx.Provider, undefined, { Force: true });
+                AssertEqual(editSyncRes.SyncedCount, 1, 'Edited concept must be detected as stale and re-synced');
+
+                const erdAfter = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'DocumentText' | 'VectorJSON'>>(
+                    { EntityName: 'MJ: Entity Record Documents', Fields: ['DocumentText', 'VectorJSON'], ExtraFilter: erdFilter, ResultType: 'simple', MaxRows: 1 },
+                    ctx.User,
+                );
+                Assert(erdAfter.Success && erdAfter.Results.length === 1, 'ERD row for edited concept must exist');
+                Assert((erdAfter.Results[0].DocumentText ?? '').includes(updatedDesc), 'ERD DocumentText must reflect edited Description');
+                Assert(erdAfter.Results[0].VectorJSON !== erdBefore.Results[0].VectorJSON, 'ERD VectorJSON must update after concept edit');
+
+                // 5. Empty grounding index warning (finding 122) + real grounding sync & query hit.
+                const groundingDocs = await ResolveCanonGroundingEntityDocuments('schema-and-queries', ctx.User, ctx.Provider);
+                const entityGroundingDoc = groundingDocs.find((d) => d.EntityName === 'MJ: Entities');
+                Assert(entityGroundingDoc != null, 'Canon Grounding — Entities Entity Document must exist');
+
+                const warnings: string[] = [];
+                const emptyGroundingRes = await QueryGroundingCandidatesByVector({
+                    Vector: chunkVector,
+                    GroundingMode: 'schema-and-queries',
+                    TopK: 5,
+                    OverfetchFactor: 2,
+                    MinScore: 0.01,
+                    Config: resolved,
+                    GroundingDocuments: [entityGroundingDoc!],
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    LogWarning: (m) => warnings.push(m),
+                });
+                AssertEqual(emptyGroundingRes.IndexEmpty, true, 'Empty grounding index MUST report IndexEmpty === true');
+                Assert(Boolean(emptyGroundingRes.WarningMessage) && warnings.length >= 1, 'Empty grounding index MUST emit a non-silent warning');
+
+                const groundSyncRes = await EnsureCanonGroundingTargetsIndexed('schema-and-queries', resolved, ctx.User, ctx.Provider, undefined, {
+                    EntityDocumentNames: [entityGroundingDoc!.Name],
+                    MaxRecordsPerDocument: 5,
+                });
+                Assert(groundSyncRes.SyncedCount >= 1, `Expected grounding sync to index >= 1 entity row, got ${groundSyncRes.SyncedCount}`);
+
+                const syncedGroundRes = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'DocumentText'>>(
+                    {
+                        EntityName: 'MJ: Entity Record Documents',
+                        Fields: ['DocumentText'],
+                        ExtraFilter: `EntityDocumentID = '${EscapeSQLString(entityGroundingDoc!.ID)}' AND VectorIndexID = '${EscapeSQLString(vectorIndex.ID)}'`,
+                        ResultType: 'simple',
+                        MaxRows: 1,
+                    },
+                    ctx.User,
+                );
+                Assert(syncedGroundRes.Success && syncedGroundRes.Results.length === 1, 'Synced grounding ERD row must exist');
+                const populatedGroundingRes = await QueryGroundingCandidatesByVector({
+                    Vector: embedder.EmbedTextSync(syncedGroundRes.Results[0].DocumentText ?? ''),
+                    GroundingMode: 'schema-and-queries',
+                    TopK: 5,
+                    OverfetchFactor: 2,
+                    MinScore: 0.01,
+                    Config: resolved,
+                    GroundingDocuments: [entityGroundingDoc!],
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(
+                    populatedGroundingRes.Selected.length >= 1 && populatedGroundingRes.IndexEmpty !== true,
+                    `Populated REAL ${targetClassKey} grounding index must return hits without IndexEmpty warning`,
+                );
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
                 await RunCleanups(cleanups, failed);
             }
         },

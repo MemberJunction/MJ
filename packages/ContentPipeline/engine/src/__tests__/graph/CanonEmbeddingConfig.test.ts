@@ -1,6 +1,6 @@
 /**
  * @fileoverview Unit tests for Canon's single embedding configuration resolver (D64),
- * throttled administrator notification, isolated rejected-concept check (AN-BC ruling #1),
+ * throttled administrator notification, isolated rejected-concept check,
  * semantic concept search provider fail-closed behavior, and static source check verifying
  * zero hardcoded embedding model names or vector dimensions in production code.
  */
@@ -337,37 +337,81 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(sendSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('LoadRejectedConceptIDs / IsConceptRejected uses MJ: AI Agent Learning Cycle Proposals and NEVER treats Deprecated as rejected (AN-BC ruling #1)', async () => {
+    it('LoadRejectedConceptIDs / IsConceptRejected checks ONLY Status === Rejected, never queries Learning Cycle Proposals, and NEVER treats Deprecated as rejected (finding 123)', async () => {
         const rejectedConceptID = '90000000-0000-4000-8000-000000000001';
         const deprecatedConceptID = '90000000-0000-4000-8000-000000000002';
-        const activeConceptID = '90000000-0000-4000-8000-000000000003';
-        const provider = makeProvider({
-            'MJ: AI Agent Learning Cycle Proposals': [
-                { AppliedGraphConceptID: rejectedConceptID, PrimaryScopeRecordID: null },
-            ],
-        });
+        const proposedConceptID = '90000000-0000-4000-8000-000000000003';
+        const activeConceptID = '90000000-0000-4000-8000-000000000004';
+        let runViewCalls = 0;
+        const provider = {
+            ...makeProvider({
+                'MJ: AI Agent Learning Cycle Proposals': [
+                    { AppliedGraphConceptID: proposedConceptID, PrimaryScopeRecordID: null },
+                ],
+            }),
+            RunView: async () => {
+                runViewCalls++;
+                return ok([]);
+            },
+        } as IMetadataProvider;
 
         const rejectedSet = await LoadRejectedConceptIDs(
             GRAPH_ID,
-            [rejectedConceptID, deprecatedConceptID, activeConceptID],
+            [rejectedConceptID, deprecatedConceptID, proposedConceptID, activeConceptID],
             provider,
             USER,
             [
-                { ConceptID: rejectedConceptID, Status: 'Proposed' },
+                { ConceptID: rejectedConceptID, Status: 'Rejected' as unknown as 'Proposed' },
                 { ConceptID: deprecatedConceptID, Status: 'Deprecated' },
+                { ConceptID: proposedConceptID, Status: 'Proposed' },
                 { ConceptID: activeConceptID, Status: 'Approved' },
             ],
         );
+        expect(runViewCalls).toBe(0);
         expect(rejectedSet.Has(rejectedConceptID)).toBe(true);
         expect(rejectedSet.Has(deprecatedConceptID)).toBe(false);
+        expect(rejectedSet.Has(proposedConceptID)).toBe(false);
         expect(rejectedSet.Has(activeConceptID)).toBe(false);
 
         expect(
             await IsConceptRejected({ ConceptID: deprecatedConceptID, Status: 'Deprecated', GraphID: GRAPH_ID }, provider, USER),
         ).toBe(false);
         expect(
-            await IsConceptRejected({ ConceptID: rejectedConceptID, Status: 'Proposed', GraphID: GRAPH_ID }, provider, USER),
+            await IsConceptRejected({ ConceptID: proposedConceptID, Status: 'Proposed', GraphID: GRAPH_ID }, provider, USER),
+        ).toBe(false);
+        expect(
+            await IsConceptRejected({ ConceptID: rejectedConceptID, Status: 'Rejected' as unknown as 'Proposed', GraphID: GRAPH_ID }, provider, USER),
         ).toBe(true);
+    });
+
+    it('surfaces failed RunView reads in loadVectorIndex and does not fall back to contextUser when admin role lookup fails (finding 130)', async () => {
+        setupAIEngineMocks({
+            vectorIndex: null,
+            settingOverrides: { [CANON_VECTOR_SETTING_KEYS.VectorIndexID]: VECTOR_INDEX_ID },
+        });
+        await expect(
+            CanonEmbeddingConfigResolver.Resolve(USER, makeProvider({}, 'MJ: Vector Indexes')),
+        ).rejects.toThrow(/failed to read MJ: Vector Indexes/);
+
+        vi.restoreAllMocks();
+        setupAIEngineMocks({ prompt: null });
+        const failure = await CanonEmbeddingConfigResolver.Resolve(USER, makeProvider());
+        expect(IsCanonEmbeddingConfigResolved(failure)).toBe(false);
+        if (IsCanonEmbeddingConfigResolved(failure)) return;
+
+        vi.spyOn(NotificationEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const sendSpy = vi.spyOn(NotificationEngine.Instance, 'SendNotification').mockResolvedValue({
+            success: true,
+            deliveryChannels: { inApp: true, email: false, sms: false },
+        });
+        const res = await NotifyAdminsCanonEmbeddingUnconfigured({
+            Failure: failure,
+            GraphID: GRAPH_ID,
+            ContextUser: USER,
+            Provider: makeProvider({}, 'MJ: Roles'),
+        });
+        expect(sendSpy).not.toHaveBeenCalled();
+        expect(res.NotifiedUserIDs).toEqual([]);
     });
 });
 

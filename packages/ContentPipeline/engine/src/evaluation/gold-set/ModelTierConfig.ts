@@ -1,17 +1,22 @@
 /**
- * @fileoverview Metadata-driven AI Configuration & Prompt-Model Tier Resolution for Canon Extraction (D57 / D49).
+ * @fileoverview Metadata-driven AI Configuration, Prompt-Model Tier Resolution & Evaluation Targets
+ * for Canon Extraction (D57 / D49 / D50 / D59).
  *
- * Resolves `STRONG` and `DRAFT` extraction tiers and the cross-vendor D49 `Canon Extraction Judge`
- * configuration strictly from MemberJunction's `MJ: AI Configurations`, `MJ: AI Prompts`, and
- * `MJ: AI Prompt Models` metadata via `AIEngine`. Contains zero hard-coded model names, vendor names,
- * API keys, or numeric effort levels so swapping a tier's model or effort is purely a metadata edit.
+ * Resolves `STRONG` and `DRAFT` extraction tiers, the cross-vendor D49 `Canon Extraction Judge`
+ * configuration, and D50/D59/D49 numeric evaluation targets strictly from MemberJunction metadata
+ * (`MJ: AI Configurations`, `MJ: AI Prompts`, `MJ: AI Prompt Models`, and `MJ: Application Settings`)
+ * via `AIEngine` and `ApplicationSettingEngine`. Contains zero hard-coded model names, vendor names,
+ * API keys, or numeric effort levels so swapping a tier's model, effort, or target floor is purely
+ * a metadata edit.
  *
  * @module @memberjunction/content-pipeline
  */
 
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { ApplicationSettingEngine } from '@memberjunction/core-entities';
 import { IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
+import { CANON_KNOWLEDGE_HUB_APP_NAME } from '../../graph/CanonEmbeddingConfig.js';
 import { GOLD_SET_SCORER_VERSION, ScoreGoldSetExtraction } from './GoldSetScorer.js';
 import type {
     CandidateDocumentExtraction,
@@ -19,6 +24,7 @@ import type {
     GoldSetCorpus,
     GoldSetScoreReport,
     GoldSetScorerOptions,
+    RawDocumentExtractionOutput,
 } from './GoldSetTypes.js';
 
 /** Canon extraction model tier identifier (D57). */
@@ -33,11 +39,53 @@ export const CANON_JUDGE_AI_CONFIGURATION_NAME = 'Canon Extraction Judge';
 export const GRAPH_EXTRACTION_PROMPT_NAME = 'Graph Concept Extraction';
 export const GRAPH_EXTRACTION_JUDGE_PROMPT_NAME = 'Graph Extraction Judge';
 
+/** Prefix of internal ephemeral concept IDs that must NEVER appear in converted evaluation outputs (Finding 129). */
+export const EPHEMERAL_CONCEPT_ID_PREFIX = 'ephemeral-concept:';
+
+/** Exact `MJ: Application Settings` keys governing D50/D59/D49 Canon evaluation target floors (Finding 128). */
+export const CANON_EVAL_TARGET_SETTING_KEYS = {
+    TargetConceptRecall: 'canon.eval.targetConceptRecall',
+    TargetEdgeRecall: 'canon.eval.targetEdgeRecall',
+    TargetJudgedPrecision: 'canon.eval.targetJudgedPrecision',
+} as const;
+
+/** Resolved D50/D59/D49 evaluation target floors read from `MJ: Application Settings`. */
+export interface CanonEvalTargets {
+    readonly TargetConceptRecall: number;
+    readonly TargetEdgeRecall: number;
+    readonly TargetJudgedPrecision: number;
+}
+
+const DEFAULT_TARGET_CONCEPT_RECALL = 0.70; // D50/D59 strong-tier gold-set concept recall floor if setting not yet synced
+const DEFAULT_TARGET_EDGE_RECALL = 0.50; // D50/D59 strong-tier gold-set semantic edge recall floor if setting not yet synced
+const DEFAULT_TARGET_JUDGED_PRECISION = 0.80; // D49 cross-vendor judged precision floor if setting not yet synced
+
+/** Fallback D50/D59/D49 target floors used only when `MJ: Application Settings` has not been synced yet. */
+export const DEFAULT_CANON_EVAL_TARGETS: CanonEvalTargets = {
+    TargetConceptRecall: DEFAULT_TARGET_CONCEPT_RECALL,
+    TargetEdgeRecall: DEFAULT_TARGET_EDGE_RECALL,
+    TargetJudgedPrecision: DEFAULT_TARGET_JUDGED_PRECISION,
+};
+
+/** Minimal structural subset of `ApplicationSettingEngine` for deterministic unit testing of target resolution. */
+export interface CanonEvalSettingSource {
+    Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void>;
+    GetSetting(settingName: string, applicationId?: string): string | undefined;
+}
+
 /** Maps each extraction tier identifier to its canonical AI Configuration name. */
 export const CANON_TIER_CONFIGURATION_NAMES: Readonly<Record<ExtractionModelTier, string>> = {
     STRONG: CANON_STRONG_AI_CONFIGURATION_NAME,
     DRAFT: CANON_DRAFT_AI_CONFIGURATION_NAME,
 };
+
+/** Error raised when any judge prompt binding shares a vendor family with any extraction vendor (D49). */
+export class DistinctJudgeVendorError extends Error {
+    public constructor(message: string) {
+        super(message);
+        this.name = 'DistinctJudgeVendorError';
+    }
+}
 
 /** Resolved prompt-model row bound to an AI Configuration or universal fallback. */
 export interface ResolvedPromptModelBinding {
@@ -82,7 +130,7 @@ export interface CorpusRunSpendTelemetry {
     readonly PromptRunIDs: readonly string[];
 }
 
-/** Persisted model-path baseline snapshot (Wave 1b.2) holding both metrics and every raw prediction for exact replay. */
+/** Persisted model-path baseline snapshot (Wave 1b.2) holding converted predictions and separate raw model outputs. */
 export interface ModelTierBaselineSnapshot {
     readonly SchemaVersion: 'canon-wave1b-model-baseline/v1';
     readonly RecordedAtIso: string;
@@ -102,6 +150,8 @@ export interface ModelTierBaselineSnapshot {
     readonly SpendTelemetry: CorpusRunSpendTelemetry;
     readonly ScoreReport: GoldSetScoreReport;
     readonly PredictedDocuments: readonly CandidateDocumentExtraction[];
+    /** Raw section-level model outputs preserved separately from converted `PredictedDocuments` (Finding 129). */
+    readonly RawModelOutputs?: readonly RawDocumentExtractionOutput[];
 }
 
 /** Summary entry for one individual DRAFT-tier run inside the multi-run variance artifact. */
@@ -117,6 +167,10 @@ export interface DraftTierRunEntry {
     readonly PredictedConceptCount: number;
     readonly PredictedEdgeCount: number;
     readonly SpendTelemetry: CorpusRunSpendTelemetry;
+    /** Full converted predictions for this DRAFT run for exact replayability (Finding 132). */
+    readonly PredictedDocuments?: readonly CandidateDocumentExtraction[];
+    /** Raw section-level model outputs for this DRAFT run stored separately from `PredictedDocuments`. */
+    readonly RawModelOutputs?: readonly RawDocumentExtractionOutput[];
 }
 
 /** Summary distribution across numeric metric values (`min`, `max`, `mean`, `stddev`). */
@@ -161,6 +215,10 @@ export interface JudgedItemVerdict {
     readonly EvidenceQuote: string | null;
     readonly PromptRunID: string | null;
     readonly CostUSD: number | null;
+    /** Concrete judge model that produced this verdict (Finding 132). */
+    readonly JudgeModelName: string;
+    /** Concrete judge vendor that produced this verdict (Finding 132). */
+    readonly JudgeVendorName: string;
 }
 
 /** Persisted D49 cross-vendor judged precision artifact (`wave1b-judged-precision.json`). */
@@ -175,6 +233,14 @@ export interface JudgedPrecisionSnapshot {
     readonly ExtractorTier: ExtractionModelTier;
     readonly ExtractorModelName: string;
     readonly ExtractorVendorName: string;
+    /** Deterministic PRNG seed used to select the judged sample without positional bias (Finding 132). */
+    readonly SampleSeed: string;
+    /** Required share of judge verdicts slated for D49 human spot-audit (e.g. 0.2 = 20%). */
+    readonly HumanAuditRequiredShare: number;
+    /** Deterministic 0-based indices into `Verdicts` selected for D49 human audit. */
+    readonly HumanAuditSampleIndices: readonly number[];
+    /** Human-readable D49 audit guidance recorded alongside the indices. */
+    readonly HumanAuditNote: string;
     readonly TotalEvaluatedCount: number;
     readonly SupportedCount: number;
     readonly UnsupportedCount: number;
@@ -192,6 +258,173 @@ export interface JudgedPrecisionSnapshot {
 const METRIC_ROUNDING_SCALE = 10_000; // 4 decimal places for reproducible JSON precision comparisons
 const COST_ROUNDING_SCALE = 1_000_000; // 6 decimal places for sub-cent LLM spend accounting
 const MIN_DRAFT_VARIANCE_RUNS = 5; // D59 mandates at least five draft-tier runs to measure variance and spread
+const SPEND_DRIFT_TOLERANCE_USD = 1e-5; // Sub-hundredth-cent float tolerance when summing per-doc USD costs
+const GOOGLE_VENDOR_ALIASES = new Set(['google', 'vertex ai', 'vertexai', 'gemini']);
+
+/** Canonicalizes vendor aliases into a single vendor family identifier for D49 cross-vendor checks. */
+export function CanonicalizeExtractionVendorFamily(vendorName: string): string {
+    const normalized = vendorName.trim().toLowerCase();
+    if (GOOGLE_VENDOR_ALIASES.has(normalized)) {
+        return 'google-gemini';
+    }
+    return normalized;
+}
+
+/**
+ * Enforces D49 cross-vendor judging: every declared extractor vendor family must differ strictly from
+ * the judge vendor family (so e.g. Vertex AI / Google Gemini models cannot judge Gemini extraction).
+ */
+export function AssertDistinctExtractionJudgeVendor(
+    extractorVendorNames: readonly string[],
+    judgeVendorName: string,
+): void {
+    const trimmedJudge = judgeVendorName.trim();
+    if (!trimmedJudge) {
+        throw new DistinctJudgeVendorError('Judge vendor name must be non-empty for D49 evaluation.');
+    }
+    if (extractorVendorNames.length === 0) {
+        throw new DistinctJudgeVendorError(
+            'At least one extractor vendor name is required for D49 vendor separation verification.',
+        );
+    }
+    const judgeFamily = CanonicalizeExtractionVendorFamily(trimmedJudge);
+    for (const vendor of extractorVendorNames) {
+        const trimmedExtractor = vendor.trim();
+        if (!trimmedExtractor) {
+            throw new DistinctJudgeVendorError('Extractor vendor names must be non-empty for D49 evaluation.');
+        }
+        if (CanonicalizeExtractionVendorFamily(trimmedExtractor) === judgeFamily) {
+            throw new DistinctJudgeVendorError(
+                `D49 violation: judge vendor '${trimmedJudge}' shares vendor family '${judgeFamily}' with extractor vendor '${trimmedExtractor}'.`,
+            );
+        }
+    }
+}
+
+/**
+ * Verifies EVERY judge prompt-model binding (primary and all fallback bindings) against every
+ * extractor vendor family so no fallback judge binding can silently fall back onto the extractor's
+ * own vendor family (Finding 132).
+ */
+export function AssertAllJudgeBindingsDistinctFromExtractor(
+    extractorVendorNames: readonly string[],
+    judgeBindings: readonly Pick<ResolvedPromptModelBinding, 'ModelName' | 'VendorName'>[],
+): void {
+    if (judgeBindings.length === 0) {
+        throw new DistinctJudgeVendorError('At least one judge prompt-model binding is required for D49 evaluation.');
+    }
+    for (const binding of judgeBindings) {
+        try {
+            AssertDistinctExtractionJudgeVendor(extractorVendorNames, binding.VendorName);
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            throw new DistinctJudgeVendorError(
+                `Judge binding '${binding.ModelName}' (${binding.VendorName}) failed D49 check: ${detail}`,
+            );
+        }
+    }
+}
+
+/**
+ * Guards against internal `ephemeral-concept:` IDs leaking into converted extraction concepts or edges
+ * (Finding 129). Throws with the exact offending DocumentID and value.
+ */
+export function AssertNoEphemeralConceptIDsInDocuments(
+    documents: readonly CandidateDocumentExtraction[],
+    contextLabel: string,
+): void {
+    for (const doc of documents) {
+        for (const concept of doc.Concepts) {
+            if (concept.Name.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+                throw new Error(
+                    `${contextLabel}: unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' concept Name '${concept.Name}' in document '${doc.DocumentID}'.`,
+                );
+            }
+        }
+        for (const edge of doc.Edges) {
+            if (edge.SourceName.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+                throw new Error(
+                    `${contextLabel}: unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' edge SourceName '${edge.SourceName}' on '${edge.EdgeTypeName}' in document '${doc.DocumentID}'.`,
+                );
+            }
+            if (edge.TargetName.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+                throw new Error(
+                    `${contextLabel}: unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' edge TargetName '${edge.TargetName}' on '${edge.EdgeTypeName}' in document '${doc.DocumentID}'.`,
+                );
+            }
+        }
+    }
+}
+
+/**
+ * Resolves D50/D59/D49 Canon evaluation target floors from `MJ: Application Settings` (`Knowledge Hub`),
+ * overlaying any explicit `configOverrides` and falling back to documented defaults if not yet synced.
+ */
+export async function ResolveCanonEvalTargets(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+    configOverrides?: Readonly<Record<string, string | number | undefined>>,
+    settingSource: CanonEvalSettingSource = ApplicationSettingEngine.Instance,
+): Promise<CanonEvalTargets> {
+    const khAppID = resolveKnowledgeHubApplicationID(provider);
+    let activeSource: CanonEvalSettingSource | null = null;
+    try {
+        await settingSource.Config(false, contextUser, provider);
+        activeSource = settingSource;
+    } catch {
+        // Minimal unit-test providers without Application Settings fall back cleanly to defaults + overrides.
+        activeSource = null;
+    }
+
+    const readRateTarget = (key: string, fallback: number): number => {
+        const overrideVal = parseUnitIntervalNumber(configOverrides?.[key]);
+        if (overrideVal !== null) {
+            return overrideVal;
+        }
+        const stored = activeSource?.GetSetting(key, khAppID) ?? activeSource?.GetSetting(key);
+        const storedVal = parseUnitIntervalNumber(stored);
+        if (storedVal !== null) {
+            return storedVal;
+        }
+        return fallback;
+    };
+
+    return {
+        TargetConceptRecall: readRateTarget(
+            CANON_EVAL_TARGET_SETTING_KEYS.TargetConceptRecall,
+            DEFAULT_CANON_EVAL_TARGETS.TargetConceptRecall,
+        ),
+        TargetEdgeRecall: readRateTarget(
+            CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall,
+            DEFAULT_CANON_EVAL_TARGETS.TargetEdgeRecall,
+        ),
+        TargetJudgedPrecision: readRateTarget(
+            CANON_EVAL_TARGET_SETTING_KEYS.TargetJudgedPrecision,
+            DEFAULT_CANON_EVAL_TARGETS.TargetJudgedPrecision,
+        ),
+    };
+}
+
+function resolveKnowledgeHubApplicationID(provider: IMetadataProvider | undefined): string | undefined {
+    const apps = provider?.Applications ?? [];
+    const target = CANON_KNOWLEDGE_HUB_APP_NAME.toLowerCase();
+    return apps.find((a) => a.Name?.trim().toLowerCase() === target)?.ID;
+}
+
+function parseUnitIntervalNumber(value: string | number | undefined): number | null {
+    let parsed: number;
+    if (typeof value === 'number') {
+        parsed = value;
+    } else if (typeof value === 'string' && value.trim().length > 0) {
+        parsed = Number(value.trim());
+    } else {
+        return null;
+    }
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+        return null;
+    }
+    return parsed;
+}
 
 /** Rounds numeric evaluation metrics deterministically to 4 decimal places. */
 export function RoundEvaluationMetric(value: number): number {
@@ -267,6 +500,7 @@ export function BuildModelTierBaselineSnapshot(
     scorerOptions: GoldSetScorerOptions = { ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'] },
     recordedAtIso: string = new Date().toISOString(),
 ): ModelTierBaselineSnapshot {
+    AssertNoEphemeralConceptIDsInDocuments(candidate.Documents, `BuildModelTierBaselineSnapshot(${tierConfig.Tier})`);
     const scoreReport = ScoreGoldSetExtraction(corpus, candidate, scorerOptions);
     const spendTelemetry = AggregateCorpusSpendTelemetry(candidate.Documents);
     return {
@@ -288,13 +522,15 @@ export function BuildModelTierBaselineSnapshot(
         SpendTelemetry: spendTelemetry,
         ScoreReport: scoreReport,
         PredictedDocuments: candidate.Documents,
+        ...(candidate.RawModelOutputs ? { RawModelOutputs: candidate.RawModelOutputs } : {}),
     };
 }
 
 /**
- * Deterministic replay verifier (Reviewer Finding 20 carry-over): re-scores the persisted predictions
- * in a {@link ModelTierBaselineSnapshot} against `corpus` with `ScoreGoldSetExtraction` and throws if
- * any recorded metric or spend call count drifts. Requires no model call.
+ * Deterministic replay verifier (Reviewer Finding 20 carry-over & Finding 129 guard): re-scores the
+ * persisted converted predictions in a {@link ModelTierBaselineSnapshot} against `corpus` with
+ * `ScoreGoldSetExtraction` and throws if any recorded metric, spend call count, or concept ID
+ * conversion drifts. Requires no model call.
  */
 export function VerifyModelTierBaselineSnapshot(
     baseline: ModelTierBaselineSnapshot,
@@ -323,6 +559,7 @@ export function VerifyModelTierBaselineSnapshot(
     if (baseline.SpendTelemetry.ModelCallCount <= 0) {
         throw new Error(`Baseline '${baseline.Tier}' must record > 0 model calls`);
     }
+    AssertNoEphemeralConceptIDsInDocuments(baseline.PredictedDocuments, `VerifyModelTierBaselineSnapshot(${baseline.Tier})`);
 
     const candidate: CandidateExtractionSet = {
         ExtractorName: baseline.ExtractorName,
@@ -352,7 +589,7 @@ export function VerifyModelTierBaselineSnapshot(
             `${baseline.Tier} baseline ModelCallCount drifted: recorded ${baseline.SpendTelemetry.ModelCallCount}, recomputed ${recomputedSpend.ModelCallCount}`,
         );
     }
-    if (Math.abs(recomputedSpend.TotalCostUSD - baseline.SpendTelemetry.TotalCostUSD) > 1e-5) {
+    if (Math.abs(recomputedSpend.TotalCostUSD - baseline.SpendTelemetry.TotalCostUSD) > SPEND_DRIFT_TOLERANCE_USD) {
         throw new Error(
             `${baseline.Tier} baseline TotalCostUSD drifted: recorded ${baseline.SpendTelemetry.TotalCostUSD}, recomputed ${recomputedSpend.TotalCostUSD}`,
         );
@@ -361,7 +598,7 @@ export function VerifyModelTierBaselineSnapshot(
     return rescored;
 }
 
-/** Builds a persisted {@link DraftTierVarianceReport} from `>= 5` DRAFT-tier baseline snapshots. */
+/** Builds a persisted {@link DraftTierVarianceReport} from `>= 5` DRAFT-tier baseline snapshots (storing all runs' predictions). */
 export function BuildDraftTierVarianceReport(
     draftSnapshots: readonly ModelTierBaselineSnapshot[],
     generatedAtIso: string = new Date().toISOString(),
@@ -372,19 +609,24 @@ export function BuildDraftTierVarianceReport(
         );
     }
     const first = draftSnapshots[0];
-    const runs: DraftTierRunEntry[] = draftSnapshots.map((snap, index) => ({
-        RunIndex: index + 1,
-        RecordedAtIso: snap.RecordedAtIso,
-        ConceptPrecision: snap.ScoreReport.MicroConceptMetrics.Precision,
-        ConceptRecall: snap.ScoreReport.MicroConceptMetrics.Recall,
-        ConceptF1: snap.ScoreReport.MicroConceptMetrics.F1,
-        EdgePrecision: snap.ScoreReport.MicroEdgeMetrics.Precision,
-        EdgeRecall: snap.ScoreReport.MicroEdgeMetrics.Recall,
-        EdgeF1: snap.ScoreReport.MicroEdgeMetrics.F1,
-        PredictedConceptCount: snap.ScoreReport.MicroConceptMetrics.PredictedCount,
-        PredictedEdgeCount: snap.ScoreReport.MicroEdgeMetrics.PredictedCount,
-        SpendTelemetry: snap.SpendTelemetry,
-    }));
+    const runs: DraftTierRunEntry[] = draftSnapshots.map((snap, index) => {
+        AssertNoEphemeralConceptIDsInDocuments(snap.PredictedDocuments, `BuildDraftTierVarianceReport(run #${index + 1})`);
+        return {
+            RunIndex: index + 1,
+            RecordedAtIso: snap.RecordedAtIso,
+            ConceptPrecision: snap.ScoreReport.MicroConceptMetrics.Precision,
+            ConceptRecall: snap.ScoreReport.MicroConceptMetrics.Recall,
+            ConceptF1: snap.ScoreReport.MicroConceptMetrics.F1,
+            EdgePrecision: snap.ScoreReport.MicroEdgeMetrics.Precision,
+            EdgeRecall: snap.ScoreReport.MicroEdgeMetrics.Recall,
+            EdgeF1: snap.ScoreReport.MicroEdgeMetrics.F1,
+            PredictedConceptCount: snap.ScoreReport.MicroConceptMetrics.PredictedCount,
+            PredictedEdgeCount: snap.ScoreReport.MicroEdgeMetrics.PredictedCount,
+            SpendTelemetry: snap.SpendTelemetry,
+            PredictedDocuments: snap.PredictedDocuments,
+            ...(snap.RawModelOutputs ? { RawModelOutputs: snap.RawModelOutputs } : {}),
+        };
+    });
     const rawTotalSpend = runs.reduce((acc, r) => acc + r.SpendTelemetry.TotalCostUSD, 0);
     return {
         SchemaVersion: 'canon-wave1b-draft-variance/v1',
@@ -435,6 +677,11 @@ export function VerifyDraftTierVarianceReport(
     if (!variance.AnyCostUnknown && variance.TotalSpendUSD <= 0) {
         throw new Error(`DRAFT variance TotalSpendUSD must be positive when costs are known (got ${variance.TotalSpendUSD})`);
     }
+    for (const run of variance.Runs) {
+        if (run.PredictedDocuments) {
+            AssertNoEphemeralConceptIDsInDocuments(run.PredictedDocuments, `VerifyDraftTierVarianceReport(run #${run.RunIndex})`);
+        }
+    }
 
     const statChecks: ReadonlyArray<readonly [string, MetricDistributionStats, MetricDistributionStats]> = [
         ['ConceptF1Stats', variance.ConceptF1Stats, ComputeMetricDistribution(variance.Runs.map((r) => r.ConceptF1))],
@@ -451,7 +698,7 @@ export function VerifyDraftTierVarianceReport(
     }
 
     const sumSpend = variance.Runs.reduce((acc, r) => acc + r.SpendTelemetry.TotalCostUSD, 0);
-    if (Math.abs(variance.TotalSpendUSD - sumSpend) > 1e-5) {
+    if (Math.abs(variance.TotalSpendUSD - sumSpend) > SPEND_DRIFT_TOLERANCE_USD) {
         throw new Error(`DRAFT variance TotalSpendUSD (${variance.TotalSpendUSD}) does not match sum of runs (${sumSpend})`);
     }
 }
@@ -508,21 +755,28 @@ export async function ResolveExtractionTierConfig(
 }
 
 /**
- * Resolves the D49 cross-vendor judge AI Configuration and managed prompt bindings from `AIEngine.Instance`.
+ * Resolves the D49 cross-vendor judge AI Configuration and ALL managed prompt bindings from `AIEngine.Instance`.
+ * When `extractorVendorNames` is supplied, verifies EVERY binding in `AllBindings` (primary and fallbacks)
+ * against `extractorVendorNames` via {@link AssertAllJudgeBindingsDistinctFromExtractor} (Finding 132).
  */
 export async function ResolveExtractionJudgeConfig(
     configurationName: string = CANON_JUDGE_AI_CONFIGURATION_NAME,
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
     metadataSource: ExtractionMetadataSource = AIEngine.Instance,
+    extractorVendorNames?: readonly string[],
 ): Promise<ResolvedExtractionJudgeConfig> {
-    return resolveConfigAndPromptBindings(
+    const resolved = await resolveConfigAndPromptBindings(
         configurationName,
         GRAPH_EXTRACTION_JUDGE_PROMPT_NAME,
         contextUser,
         provider,
         metadataSource,
     );
+    if (extractorVendorNames && extractorVendorNames.length > 0) {
+        AssertAllJudgeBindingsDistinctFromExtractor(extractorVendorNames, resolved.AllBindings);
+    }
+    return resolved;
 }
 
 async function resolveConfigAndPromptBindings(

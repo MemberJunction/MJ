@@ -114,7 +114,7 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY])]);
         const { fixture, record } = await render({ editMode: true });
 
-        const toggle = query<HTMLButtonElement>(fixture, 'button.go-switch');
+        const toggle = query(fixture, 'button.go-switch') as HTMLButtonElement | null;
         expect(toggle).not.toBeNull();
         expect(toggle?.getAttribute('aria-checked')).toBe('false');
         expect(query(fixture, '.go-status-banner')).not.toBeNull();
@@ -131,11 +131,11 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY, TIER_REF])]);
         const { fixture, record } = await render({ editMode: true });
 
-        const selectEl = query<HTMLSelectElement>(fixture, '.go-add-bar select')!;
+        const selectEl = query(fixture, '.go-add-bar select') as HTMLSelectElement;
         selectEl.value = GRAPH_A.ID;
         selectEl.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        query<HTMLButtonElement>(fixture, '.go-add-bar button')!.click();
+        (query(fixture, '.go-add-bar button') as HTMLButtonElement).click();
         fixture.detectChanges();
 
         expect(record.GraphID).toBe(GRAPH_A.ID);
@@ -146,7 +146,7 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         selectEl.value = GRAPH_B.ID;
         selectEl.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        query<HTMLButtonElement>(fixture, '.go-add-bar button')!.click();
+        (query(fixture, '.go-add-bar button') as HTMLButtonElement).click();
         fixture.detectChanges();
 
         expect(queryAll(fixture, '.go-target-card')).toHaveLength(2);
@@ -198,10 +198,10 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
             record: { GraphID: GRAPH_A.ID },
         });
 
-        expect(query<HTMLButtonElement>(fixture, 'button.go-switch')?.disabled).toBe(true);
+        expect((query(fixture, 'button.go-switch') as HTMLButtonElement | null)?.disabled).toBe(true);
         expect(query(fixture, '.go-add-bar')).toBeNull();
         expect(query(fixture, '.go-target-actions')).toBeNull();
-        expect(query<HTMLInputElement>(fixture, '#go-max-cost-usd')?.disabled).toBe(true);
+        expect((query(fixture, '#go-max-cost-usd') as HTMLInputElement | null)?.disabled).toBe(true);
     });
 
     it('renders an error banner when loading lookups fails', async () => {

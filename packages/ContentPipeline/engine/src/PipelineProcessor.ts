@@ -136,7 +136,9 @@ export class PipelineProcessor implements IRecordProcessor {
     /** Run the stages over a hydrated record, commit children then the record (unless a test), return the outcome. */
     private async processHydrated(working: WorkingRecord, record: RecordRef, context: RecordProcessorContext, started: number): Promise<RecordResult> {
         try {
-            let outcome = await this.runStages(working, context, record.RecordID);
+            const stageRun = await this.runStages(working, context, record.RecordID);
+            let outcome = stageRun.Outcome;
+            const producingStage = stageRun.Stage;
             let syncOrphans: Orphan[] = [];
             if (outcome.Status === 'Complete' && working.Entity === 'Content Source' && IsSyncMode(this.config.Configuration)) {
                 const syncCheck = await this.evaluateSyncWalk(working, context);
@@ -164,7 +166,7 @@ export class PipelineProcessor implements IRecordProcessor {
             } else if (outcome.Status === 'Skipped') {
                 await this.sweepOrphans(working, context);
             }
-            const committed = await this.persist(working, outcome, context);
+            const committed = await this.persist(working, outcome, context, producingStage);
             await this.settleOwningItems([working], context);
             return this.toRecordResult(outcome, started, committed, children, working.Children.length);
         } catch (error) {
@@ -197,14 +199,14 @@ export class PipelineProcessor implements IRecordProcessor {
                 break; // the rest are left out of the results, unreached and still ready
             }
             try {
-                const outcome = await this.runStages(working, context, record.RecordID);
+                const { Outcome: outcome, Stage: producingStage } = await this.runStages(working, context, record.RecordID);
                 worked.push(working);
                 if (outcome.Status === 'Complete') {
                     ready.Set(record.RecordID, { RecordID: record.RecordID, Working: working });
                 } else {
                     // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
                     // Left alone, the record would be selected again by every run.
-                    results.set(record.RecordID, this.toRecordResult(outcome, started, await this.persist(working, outcome, context)));
+                    results.set(record.RecordID, this.toRecordResult(outcome, started, await this.persist(working, outcome, context, producingStage)));
                 }
             } catch (error) {
                 results.set(record.RecordID, this.toRecordResult(this.classify(error), started, null));
@@ -302,24 +304,30 @@ export class PipelineProcessor implements IRecordProcessor {
      * the in-place record (or its expanded same-entity children for archives/multi-block items); a stage on a
      * different entity runs over the children produced by earlier stages.
      */
-    private async runStages(working: WorkingRecord, context: RecordProcessorContext, key: string): Promise<StageOutcome> {
+    private async runStages(
+        working: WorkingRecord,
+        context: RecordProcessorContext,
+        key: string,
+    ): Promise<{ Outcome: StageOutcome; Stage: BasePipelineStage }> {
         let last: StageOutcome = Outcome.Complete();
+        let producingStage: BasePipelineStage = this.stages[0];
         let current: WorkingRecord[] = [working];
         for (const stage of this.stages) {
             const targets = current.filter((c) => c.Entity === stage.Entity && !c.IsComplete);
             if (targets.length === 0) {
-                return last; // nothing of this entity was produced — not a failure
+                return { Outcome: last, Stage: producingStage }; // nothing of this entity was produced — not a failure
             }
+            producingStage = stage;
             await this.openStatus(key, stage.Name);
             last = await this.runStageOver(stage, targets, context, key);
             if (last.Status !== 'Complete') {
-                return last;
+                return { Outcome: last, Stage: stage };
             }
             current = targets.flatMap((t) =>
                 t.Children.some((c) => c.Entity === t.Entity) ? [...t.Children] : [t, ...t.Children],
             );
         }
-        return last;
+        return { Outcome: last, Stage: producingStage };
     }
 
     /**
@@ -397,11 +405,20 @@ export class PipelineProcessor implements IRecordProcessor {
      * until the backoff has passed. A record the run was stopped on is not committed at all: it did not fail,
      * so it is ready for the next run straight away.
      */
-    private async persist(working: WorkingRecord, outcome: StageOutcome, context: RecordProcessorContext): Promise<string[] | null> {
+    private async persist(
+        working: WorkingRecord,
+        outcome: StageOutcome,
+        context: RecordProcessorContext,
+        producingStage: BasePipelineStage = this.lastStage,
+    ): Promise<string[] | null> {
         if (this.config.IsTest) {
             return null;
         }
-        if (this.lastStage.IsolatesRetryState) {
+        // Finding 133: check whether the stage that produced this outcome isolates retry state
+        // (and when every stage in the chain isolates retry state), rather than only checking
+        // `lastStage`, so mixed chains neither drop a normal stage's failure/retry nor overwrite
+        // RetryCount/RetryAfter for an isolated stage's outcome.
+        if (producingStage.IsolatesRetryState || this.stages.every((s) => s.IsolatesRetryState)) {
             return null;
         }
         if (working.GetExtension<boolean>('Pipeline', 'purged')) {
@@ -410,13 +427,14 @@ export class PipelineProcessor implements IRecordProcessor {
         if (outcome.Status !== 'Complete' && context.Signal?.aborted) {
             return null;
         }
-        const status = this.statusFor(outcome);
+        const statusStage = this.lastStage.IsolatesRetryState ? producingStage : this.lastStage;
+        const status = this.statusFor(outcome, statusStage);
         const retry = status === null && outcome.Status !== 'Complete' ? this.retryBackoff : undefined;
         if (status === null && !retry) {
             return null;
         }
         const committer = this.storage.Committer(context.Provider, context.ContextUser);
-        const result = await committer.Commit(working, this.lastStage.StatusField, status, outcome.Status === 'Complete', retry);
+        const result = await committer.Commit(working, statusStage.StatusField, status, outcome.Status === 'Complete', retry);
         return [...result.ColumnsWritten];
     }
 
@@ -777,16 +795,16 @@ export class PipelineProcessor implements IRecordProcessor {
      * The status to commit for the last stage, or `null` to leave it alone. A Retry leaves it alone: the record
      * stays ready for the stage, and its retry schedule decides when it runs again. Only a Fatal outcome is Failed.
      */
-    private statusFor(outcome: StageOutcome): string | null {
+    private statusFor(outcome: StageOutcome, stage: BasePipelineStage = this.lastStage): string | null {
         switch (outcome.Status) {
             case 'Complete':
-                return this.lastStage.CompleteStatus;
+                return stage.CompleteStatus;
             case 'Skipped':
-                return this.lastStage.StatusForOutcome('Skipped');
+                return stage.StatusForOutcome('Skipped');
             case 'Retry':
                 return null;
             default:
-                return this.lastStage.StatusForOutcome('Failed');
+                return stage.StatusForOutcome('Failed');
         }
     }
 

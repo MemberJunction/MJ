@@ -311,6 +311,7 @@ export * from './checks/canon-wave1b-extraction-safety.checks';
 export * from './checks/canon-wave1b-extraction-rerun.checks';
 export * from './checks/canon-wave1b-vectors.checks';
 export * from './checks/canon-wave1b-per-source-graphs.checks';
+export * from './checks/canon-wave1b-multimodal.checks';
 export * from './checks/canon-wave1b-extraction-live.checks';
 export * from './checks/canon-wave1b-extraction-replay.checks';
 export * from './checks/canon-answer-eval-live.checks';

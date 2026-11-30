@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT205 - Canon Wave 1b Multimodal Extraction, Media Hashing, and Injection Defense",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 1b Slice 1b.4 (D66; W1B_M1-W1B_M4) against SQL Server and PostgreSQL. W1B_M1 verifies a persisted MJ: Files diagram PNG on an image Content Item flows through SegmentStage (MediaPassthrough chunk), EmbedStage (ContentMediaLoader -> VectorRecordID), and GraphStage to persist a Proposed concept with SourcedFrom targeting the persisted diagram chunk. W1B_M2 verifies unchanged PNG bytes skip with 0 model calls and mutated PNG bytes re-extract (1 call). W1B_M3 verifies prompt-injection PNG replay output attempting status=Approved + forbidden tag synonym writes zero Approved rows and strips the tag. W1B_M4 verifies zero orphan rows after full teardown.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All four Canon Wave 1b Slice 1b.4 multimodal checks (W1B_M1-W1B_M4) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1b-multimodal"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "A91C74D1-567A-4083-BA6D-D74E48A8E40C"
+  }
+}

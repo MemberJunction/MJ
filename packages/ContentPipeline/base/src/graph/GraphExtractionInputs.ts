@@ -9,6 +9,27 @@
 
 import type { GraphAuthorityTier, GraphConceptStatus, GraphConceptType } from './GraphOverlay.types.js';
 
+/** Typed non-text content block kind carried into multimodal concept extraction and embedding. */
+export type GraphExtractionMediaBlockType = 'image_url' | 'audio_url' | 'video_url' | 'file_url';
+
+/** Content modality of a document item or section (`MJ: Content Item Chunks.Modality`). */
+export type GraphExtractionModality = 'text' | 'image' | 'audio' | 'video' | 'multimodal';
+
+/** Resolved non-text media payload attached to a section for multimodal model extraction and content hashing. */
+export interface GraphExtractionMediaBlock {
+    readonly Type: GraphExtractionMediaBlockType;
+    readonly MimeType: string;
+    /** Inline `data:<mime>;base64,<b64>` URI or remote `https://` URI. */
+    readonly Content: string;
+    /** Lowercase hex SHA-256 digest of the raw media bytes (or remote URI) for skip-unchanged caching. */
+    readonly ContentSHA256: string;
+    readonly FileName?: string;
+    readonly ByteLength?: number;
+    readonly StartMs?: number | null;
+    readonly EndMs?: number | null;
+    readonly PageNumber?: number | null;
+}
+
 /** Input representation of a segmented `MJ: Content Item Chunk` with its parent item's tags and source metadata. */
 export interface ContentChunkSeedInput {
     readonly ChunkID: string;
@@ -29,6 +50,18 @@ export interface ContentChunkSeedInput {
     readonly EffectiveDate?: Date | null;
     /** Vector record ID stored by `EmbedStage` in Canon's shared vector index (`MJ: Content Item Chunks.VectorRecordID`). */
     readonly VectorRecordID?: string | null;
+    /** Modality of the chunk (`'text'`, `'image'`, `'audio'`, `'video'`, `'multimodal'`). */
+    readonly Modality?: GraphExtractionModality | null;
+    /** Optional start timestamp in milliseconds for timed audio/video chunks. */
+    readonly StartMs?: number | null;
+    /** Optional end timestamp in milliseconds for timed audio/video chunks. */
+    readonly EndMs?: number | null;
+    /** Optional 1-based page number for paged document/PDF chunks. */
+    readonly PageNumber?: number | null;
+    /** Resolved non-text media payloads attached to this chunk (images, audio, video, PDF). */
+    readonly MediaBlocks?: readonly GraphExtractionMediaBlock[];
+    /** Explicit media-loading failure (e.g. oversized payload > 20 MiB) so GraphStage fails the section cleanly without caching its hash. */
+    readonly MediaLoadError?: string | null;
 }
 
 /** Existing `MJ: Graph Concepts` row in the target `GraphID`. */

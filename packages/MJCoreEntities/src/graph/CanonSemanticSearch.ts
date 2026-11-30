@@ -1,19 +1,25 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
+import { ApplicationSettingEngine } from '../engines/ApplicationSettingEngine';
 import { FormatGraphNodeKey, type GraphNodeRef } from './BaseGraphEdgeProvider';
 import { GraphEngine } from './GraphEngine';
 import type { ConceptMatch, ConceptResolution } from '../engines/CanonGraphEngine';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
+const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const SEMANTIC_SEARCH_PROVIDER_STORE_KEY = '___MJ_CANON_SEMANTIC_CONCEPT_SEARCH_PROVIDER';
 
-/** Default partial-credit multiplier for `Ambiguous` terms in D44 coverage scoring. */
-export const DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT = 0.5;
-/** Default top-K candidate count requested from {@link ISemanticConceptSearchProvider}. */
-export const DEFAULT_SEMANTIC_CONCEPT_TOP_K = 15;
-/** Default minimum cosine similarity floor passed to {@link ISemanticConceptSearchProvider}. */
-export const DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE = 0.35;
+const SETTING_SEMANTIC_TOP_K = 'canon.vector.promptConceptTopK';
+const SETTING_SEMANTIC_MIN_SCORE = 'canon.vector.promptConceptMinScore';
+const SETTING_COVERAGE_AMBIGUOUS_WEIGHT = 'canon.vector.coverageAmbiguousWeight';
+
+/** Default partial-credit multiplier for `Ambiguous` terms in D44 coverage scoring (overridable via `canon.vector.coverageAmbiguousWeight`). */
+export const DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT = 0.5; // Half credit when a term matches multiple visible concepts equally
+/** Default top-K candidate count requested from {@link ISemanticConceptSearchProvider} (overridable via `canon.vector.promptConceptTopK`). */
+export const DEFAULT_SEMANTIC_CONCEPT_TOP_K = 15; // Bounds vector retrieval fan-out before post-search visibility filtering
+/** Default minimum cosine similarity floor passed to {@link ISemanticConceptSearchProvider} (overridable via `canon.vector.promptConceptMinScore`). */
+export const DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE = 0.35; // Drops unrelated low-similarity tail hits while admitting paraphrases
 
 /** One semantic vector hit returned by {@link ISemanticConceptSearchProvider}. */
 export interface SemanticConceptSearchHit {
@@ -161,10 +167,11 @@ export async function ExecuteSemanticConceptResolution(
         return { Status: 'NoMatch', Matches: [], Candidates: [], CoverageScore: 0 };
     }
 
-    const topK = input.Options?.TopK ?? DEFAULT_SEMANTIC_CONCEPT_TOP_K;
-    const minScore = input.Options?.MinScore ?? DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE;
+    const configured = await readSemanticSearchSettings(input.ContextUser, input.Provider);
+    const topK = input.Options?.TopK ?? configured.TopK;
+    const minScore = input.Options?.MinScore ?? configured.MinScore;
     const includeProposed = input.Options?.IncludeProposed === true;
-    const ambiguousWeight = input.Options?.AmbiguousWeight ?? DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT;
+    const ambiguousWeight = input.Options?.AmbiguousWeight ?? configured.AmbiguousWeight;
 
     let searchResult: SemanticConceptSearchResult;
     try {
@@ -268,4 +275,41 @@ function deduplicateScopedHits(
     return Array.from(byConceptId.Values()).sort(
         (a, b) => b.Score - a.Score || (a.ConceptID < b.ConceptID ? -1 : a.ConceptID > b.ConceptID ? 1 : 0),
     );
+}
+
+async function readSemanticSearchSettings(
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ TopK: number; MinScore: number; AmbiguousWeight: number }> {
+    const defaults = {
+        TopK: DEFAULT_SEMANTIC_CONCEPT_TOP_K,
+        MinScore: DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE,
+        AmbiguousWeight: DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT,
+    };
+    const apps = provider.Applications ?? [];
+    const khAppId = apps.find((a) => a.Name?.trim().toLowerCase() === KNOWLEDGE_HUB_APP_NAME.toLowerCase())?.ID;
+    if (!khAppId) {
+        return defaults;
+    }
+    try {
+        await ApplicationSettingEngine.Instance.Config(false, contextUser, provider);
+    } catch {
+        return defaults;
+    }
+    const readNumber = (key: string, fallback: number, min: number, max?: number): number => {
+        const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
+        if (typeof raw !== 'string' || raw.trim().length === 0) {
+            return fallback;
+        }
+        const parsed = Number(raw.trim());
+        if (!Number.isFinite(parsed) || parsed < min || (max !== undefined && parsed > max)) {
+            return fallback;
+        }
+        return parsed;
+    };
+    return {
+        TopK: Math.floor(readNumber(SETTING_SEMANTIC_TOP_K, defaults.TopK, 1)),
+        MinScore: readNumber(SETTING_SEMANTIC_MIN_SCORE, defaults.MinScore, 0, 1),
+        AmbiguousWeight: readNumber(SETTING_COVERAGE_AMBIGUOUS_WEIGHT, defaults.AmbiguousWeight, 0, 1),
+    };
 }

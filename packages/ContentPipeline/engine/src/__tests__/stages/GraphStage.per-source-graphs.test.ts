@@ -32,10 +32,23 @@ const TIERS: GraphAuthorityTierDescriptor[] = [
     { ID: 'TIER-REF', Name: 'Reference', Rank: 20 },
 ];
 
+const DEFAULT_TEST_GRAPH_TYPE: GraphTypeDescriptor = {
+    ID: 'GT-DEFAULT',
+    Name: 'Knowledge',
+    IsCanon: false,
+    Rank: 20,
+    DefaultAuthorityTierID: 'TIER-REF',
+    DefaultConceptTaxonomyMode: 'propose-only',
+    DefaultGroundingMode: 'none',
+};
+
 class MultiGraphTestStore implements IGraphOverlayStore {
     public ExistingByGraph = new UUIDMap<ExistingGraphConceptSeed[]>();
     public GraphTypeByGraph = new UUIDMap<GraphTypeDescriptor>();
+    public MissingGraphs = new UUIDSet();
     public GraphReadableByAll = new UUIDMap<boolean>();
+    public GraphReadableByAllTargets = new UUIDMap<boolean>();
+    public FailCrossGraphReadabilityForGraphs = new UUIDSet();
     public GroundingTargets: SchemaGroundingTarget[] = [];
     public FailUpsertForGraphs = new UUIDSet();
     public Hashes = new Map<string, Record<string, string>>();
@@ -65,6 +78,13 @@ class MultiGraphTestStore implements IGraphOverlayStore {
         return this.GraphReadableByAll.Get(graphID) ?? false;
     }
 
+    public async IsGraphReadableByAllTargetGraphReaders(sourceGraphID: string): Promise<boolean> {
+        if (this.FailCrossGraphReadabilityForGraphs.Has(sourceGraphID)) {
+            throw new Error(`permission lookup failed for graph '${sourceGraphID}'`);
+        }
+        return this.GraphReadableByAllTargets.Get(sourceGraphID) ?? false;
+    }
+
     public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
         return this.ConceptTypes;
     }
@@ -74,7 +94,10 @@ class MultiGraphTestStore implements IGraphOverlayStore {
     }
 
     public async LoadGraphType(graphID: string): Promise<GraphTypeDescriptor | null> {
-        return this.GraphTypeByGraph.Get(graphID) ?? null;
+        if (this.MissingGraphs.Has(graphID)) {
+            return null;
+        }
+        return this.GraphTypeByGraph.Get(graphID) ?? DEFAULT_TEST_GRAPH_TYPE;
     }
 
     public async LoadGroundingTargets(): Promise<SchemaGroundingTarget[]> {
@@ -106,7 +129,13 @@ class MultiGraphTestStore implements IGraphOverlayStore {
     }
 }
 
-function makeMultiGraphContext(store: MultiGraphTestStore, overlayConfig: Record<string, unknown>, extractor: StageContext['Configuration']['ModelExtractor']): StageContext {
+function makeMultiGraphContext(
+    store: MultiGraphTestStore,
+    overlayConfig: Record<string, unknown>,
+    extractor: StageContext['Configuration']['ModelExtractor'],
+    extraConfig: Record<string, unknown> = {},
+    log?: StageContext['Log'],
+): StageContext {
     const user = new UserInfo(undefined, { ID: 'u-mg', Name: 'Tester', Email: 't@test.mj' });
     const provider = {
         Entities: [],
@@ -121,11 +150,12 @@ function makeMultiGraphContext(store: MultiGraphTestStore, overlayConfig: Record
             GraphOverlay: overlayConfig,
             GraphOverlayStore: store,
             ModelExtractor: extractor,
+            ...extraConfig,
         },
         IsTest: false,
         Signal: new AbortController().signal,
         ReportProgress: () => {},
-        Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+        Log: log ?? { Info: () => {}, Warning: () => {}, Error: () => {} },
         ResolveAccess: async () => null,
     };
 }
@@ -233,9 +263,9 @@ describe('Slice 1b.3 (D60): Per-source multi-graph settings and single-extractio
         const store = new MultiGraphTestStore();
         store.ExistingByGraph.Set(GRAPH_A, [seed('a-public', 'Public Term', { Description: 'PUBLIC_GRAPH_A_TEXT' })]);
         store.ExistingByGraph.Set(GRAPH_B, [seed('b-secret', 'Secret Board Strategy', { Description: 'SECRET_GRAPH_B_ONLY_TEXT' })]);
-        // Graph A is readable by all content readers; Graph B is restricted to a private role
-        store.GraphReadableByAll.Set(GRAPH_A, true);
-        store.GraphReadableByAll.Set(GRAPH_B, false);
+        // Graph A is readable by all content AND target graph readers; Graph B is restricted to a private role
+        store.GraphReadableByAllTargets.Set(GRAPH_A, true);
+        store.GraphReadableByAllTargets.Set(GRAPH_B, false);
 
         const extractor = extractorReturning(() => ({
             Concepts: [concept('New Policy')],
@@ -254,6 +284,120 @@ describe('Slice 1b.3 (D60): Per-source multi-graph settings and single-extractio
         const promptJson = JSON.stringify(extractor.Requests[0]);
         expect(promptJson).toContain('PUBLIC_GRAPH_A_TEXT');
         expect(promptJson).not.toContain('SECRET_GRAPH_B_ONLY_TEXT');
+    });
+
+    it('Finding 124: blocks Graph A concepts when every content reader can read Graph A but a Graph B reader cannot, logs permission errors, and logs cap-dropped counts', async () => {
+        // 1. Graph A readable by every content reader, NOT readable by all Graph B readers -> Graph A secret omitted
+        const store = new MultiGraphTestStore();
+        store.ExistingByGraph.Set(GRAPH_A, [
+            seed('a-secret', 'Project Apollo Acquisition Secret', { Description: 'SECRET_APOLLO_A' }),
+        ]);
+        store.GraphReadableByAll.Set(GRAPH_A, true);
+        store.GraphReadableByAllTargets.Set(GRAPH_A, false);
+
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Clean Concept')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const overlay = {
+            Enabled: true,
+            GraphID: GRAPH_A,
+            TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }],
+        };
+        const outcome = await new GraphStage().Run(
+            makeRecord('item-f124-iso', ['Hostile prompt text.']),
+            makeMultiGraphContext(store, overlay, extractor),
+        );
+        expect(outcome.Status).toBe('Complete');
+        expect(extractor.Requests[0].ExistingConcepts).toEqual([]);
+        expect(JSON.stringify(extractor.Requests[0])).not.toContain('SECRET_APOLLO_A');
+
+        // 2. Permission read error is logged via Log.Error and fails closed (0 concepts leaked)
+        const errorStore = new MultiGraphTestStore();
+        errorStore.ExistingByGraph.Set(GRAPH_A, [seed('a-err', 'Sensitive Term', { Description: 'ERR_SECRET' })]);
+        errorStore.FailCrossGraphReadabilityForGraphs.Add(GRAPH_A);
+        const errors: string[] = [];
+        const errExtractor = extractorReturning(() => ({
+            Concepts: [concept('Safe Term')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const errOutcome = await new GraphStage().Run(
+            makeRecord('item-f124-err', ['Some text.']),
+            makeMultiGraphContext(errorStore, overlay, errExtractor, {}, {
+                Info: () => {},
+                Warning: () => {},
+                Error: (m: string) => errors.push(m),
+            }),
+        );
+        expect(errOutcome.Status).toBe('Complete');
+        expect(errExtractor.Requests[0].ExistingConcepts).toEqual([]);
+        expect(errors.some((m) => m.includes('cross-graph readability check failed') && m.includes(GRAPH_A))).toBe(true);
+
+        // 3. Cap truncation logs exact dropped count via Log.Info
+        const capStore = new MultiGraphTestStore();
+        capStore.ExistingByGraph.Set(GRAPH_A, [
+            seed('a-1', 'Alpha Term'),
+            seed('a-2', 'Beta Term'),
+        ]);
+        capStore.ExistingByGraph.Set(GRAPH_B, [
+            seed('b-1', 'Gamma Term'),
+            seed('b-2', 'Delta Term'),
+        ]);
+        capStore.GraphReadableByAllTargets.Set(GRAPH_A, true);
+        capStore.GraphReadableByAllTargets.Set(GRAPH_B, true);
+        const infos: string[] = [];
+        const capExtractor = extractorReturning(() => ({
+            Concepts: [concept('Capped Concept')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const capOutcome = await new GraphStage().Run(
+            makeRecord('item-f124-cap', ['Alpha, Beta, Gamma, Delta.']),
+            makeMultiGraphContext(
+                capStore,
+                overlay,
+                capExtractor,
+                { MaxPromptConceptCandidates: 2 },
+                { Info: (m: string) => infos.push(m), Warning: () => {}, Error: () => {} },
+            ),
+        );
+        expect(capOutcome.Status).toBe('Complete');
+        expect(capExtractor.Requests[0].ExistingConcepts).toHaveLength(2);
+        expect(infos.some((m) => m.includes('2 cross-graph eligible concept candidate(s) not offered') && m.includes('cap of 2'))).toBe(true);
+    });
+
+    it('Finding 131: verifies each target graph exists before writing and skips writes to nonexistent graphs without blocking valid siblings', async () => {
+        const store = new MultiGraphTestStore();
+        store.MissingGraphs.Add(GRAPH_A);
+        const errors: string[] = [];
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Valid Sibling Concept')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const overlay = {
+            Enabled: true,
+            GraphID: GRAPH_A,
+            TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }],
+        };
+        const outcome = await new GraphStage().Run(
+            makeRecord('item-f131-missing', ['Text for sibling graph.']),
+            makeMultiGraphContext(store, overlay, extractor, {}, {
+                Info: () => {},
+                Warning: () => {},
+                Error: (m: string) => errors.push(m),
+            }),
+        );
+        expect(outcome.Status).toBe('Retry');
+        expect(errors.some((m) => m.includes(GRAPH_A) && m.includes('does not exist'))).toBe(true);
+        expect(store.SavedConcepts.filter((c) => UUIDsEqual(c.GraphID, GRAPH_A))).toHaveLength(0);
+        expect(store.SavedConcepts.filter((c) => UUIDsEqual(c.GraphID, GRAPH_B)).map((c) => c.Concept.Name)).toEqual(['Valid Sibling Concept']);
     });
 
     it('isolates per-graph writer failures so a failure on Graph A does not corrupt or block Graph B', async () => {
@@ -309,6 +453,20 @@ describe('Slice 1b.3 (D60): Per-source multi-graph settings and single-extractio
             makeMultiGraphContext(store, { TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }] }, extractor),
         );
         expect(offDefault.Status).toBe('Skipped');
+
+        // Finding 126 / D58: GraphID set with NO Enabled / EnableGraphOverlay flag MUST be Skipped (0 calls, 0 writes)
+        const offGraphIDOnly = await stage.Run(
+            makeRecord('item-off-3', ['Some text.']),
+            makeMultiGraphContext(store, { GraphID: GRAPH_A }, extractor),
+        );
+        expect(offGraphIDOnly.Status).toBe('Skipped');
+
+        // Finding 126: canonical Enabled: false takes precedence over legacy EnableGraphOverlay: true
+        const offPrecedence = await stage.Run(
+            makeRecord('item-off-4', ['Some text.']),
+            makeMultiGraphContext(store, { Enabled: false, EnableGraphOverlay: true, GraphID: GRAPH_A }, extractor),
+        );
+        expect(offPrecedence.Status).toBe('Skipped');
 
         expect(extractor.Requests).toHaveLength(0);
         expect(store.SavedConcepts).toHaveLength(0);

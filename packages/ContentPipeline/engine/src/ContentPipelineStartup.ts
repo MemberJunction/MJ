@@ -40,11 +40,9 @@ export class ContentPipelineStartup extends BaseSingleton<ContentPipelineStartup
         void AutotagUpload;
         void RegisterCanonSemanticConceptSearchProvider;
         RegisterPipelineWorkType();
-        // Do not unconditionally register the semantic search provider on unconfigured hosts:
-        // per D64, a host that has not turned on Canon vector indexing sees no error on existing
-        // name-based Get Graph Context lookups (CW7/L1_3). Hosts enabling Canon vector resolution
-        // call RegisterCanonSemanticConceptSearchProvider(); GraphStage and ResolveConceptsSemantic
-        // always enforce D64 fail-closed + admin notification when unconfigured.
+        // Slice 4.3 owns question-term semantic resolution on Get Graph Context (D44, D63).
+        // Keep RegisterCanonSemanticConceptSearchProvider exported for configured hosts and Wave 4.3;
+        // do not register it at startup in Wave 1b so existing Get Graph Context paths remain intact.
         // Indexes saved artifacts into the Content Sources configured for them; does nothing when
         // no source sets Configuration.Artifacts.
         ArtifactGraphIndexer.Instance.Start();

@@ -23,7 +23,7 @@ import {
     MJGraphEntity,
     MJGraphTypeEntity,
 } from '@memberjunction/core-entities';
-import { IndexByUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     FindAuthorityTier,
@@ -43,6 +43,7 @@ import {
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
 import {
     type ConceptReadabilityMemo,
+    IsGraphReadableByAllTargetGraphReaders as CheckGraphReadableByAllTargetGraphReaders,
     IsGraphReadableByEveryContentReader as CheckGraphReadableByEveryContentReader,
     LoadConceptsReadableByItemReaders,
 } from './EntityConceptReadabilityReader.js';
@@ -82,6 +83,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private authorityTiersCache: GraphAuthorityTierDescriptor[] | null = null;
     private graphTypeByGraphIDCache = new UUIDMap<GraphTypeDescriptor | null>();
     private graphReadableByGraphIDCache = new UUIDMap<boolean>();
+    private graphReadableByTargetsCache = new Map<string, boolean>();
     private allEdgeTypeRows: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>> = [];
     private edgeTypesByNameByGraphCache = new UUIDMap<Map<string, string>>();
     private edgeTypeRulesByGraphCache = new UUIDMap<GraphExtractionEdgeTypeRule[]>();
@@ -234,6 +236,32 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         }
         const readable = await CheckGraphReadableByEveryContentReader(graphID, contextUser, provider);
         this.graphReadableByGraphIDCache.Set(graphID, readable);
+        return readable;
+    }
+
+    /**
+     * Cached check of whether every content reader AND every reader of any graph in `targetGraphIDs`
+     * may read `sourceGraphID` with zero deny override (Finding 124, D60). Throws on failed DB read.
+     */
+    public async IsGraphReadableByAllTargetGraphReaders(
+        sourceGraphID: string,
+        targetGraphIDs: readonly string[],
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        const normalizedTargets = [...new UUIDSet(targetGraphIDs)].map((id) => NormalizeUUID(id)).sort();
+        const cacheKey = `${NormalizeUUID(sourceGraphID)}::${normalizedTargets.join(',')}`;
+        const cached = this.graphReadableByTargetsCache.get(cacheKey);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const readable = await CheckGraphReadableByAllTargetGraphReaders(
+            sourceGraphID,
+            targetGraphIDs,
+            contextUser,
+            provider,
+        );
+        this.graphReadableByTargetsCache.set(cacheKey, readable);
         return readable;
     }
 

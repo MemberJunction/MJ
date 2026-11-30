@@ -115,6 +115,7 @@ import {
     IsGovernedConceptFieldName,
     IsPipelinePolicyApprovedConceptCreate,
     MJGraphConceptEntityServer,
+    RegisterGraphConceptVectorSyncHandler,
     type ConceptFieldStateView,
     type GraphConceptApprovalInput,
 } from '../custom/MJGraphConceptEntityServer.server';
@@ -757,6 +758,53 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         asInternal(curatorMissing).FieldState = { Status: { Dirty: false, OldValue: undefined, NotLoaded: true } };
         expect(await curatorMissing.Delete()).toBe(true);
         expect(asInternal(curatorMissing).DeleteCalls).toBe(1);
+    });
+
+    it('invokes registered post-save vector sync hook on create and relevant field edits without breaking Save on hook errors (finding 121)', async () => {
+        const syncedIDs: string[] = [];
+        try {
+            RegisterGraphConceptVectorSyncHandler(async (c) => {
+                syncedIDs.push(c.ID);
+            });
+
+            // 1. Create triggers vector sync hook
+            const created = makeConcept('Draft', staff);
+            created.ID = 'concept-create-1';
+            expect(await created.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1']);
+
+            // 2. Update with dirty Description triggers vector sync hook
+            const edited = makeConcept('Approved', curator);
+            edited.ID = 'concept-edit-1';
+            markSaved(edited, 'Approved');
+            asInternal(edited).FieldState['Description'] = { Dirty: true, OldValue: 'old' };
+            expect(await edited.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
+
+            // 3. Update with only unrelated dirty field (EffectiveFrom) skips vector sync hook
+            const unrelated = makeConcept('Approved', curator);
+            unrelated.ID = 'concept-unrelated-1';
+            markSaved(unrelated, 'Approved');
+            asInternal(unrelated).FieldState['EffectiveFrom'] = { Dirty: true, OldValue: null };
+            expect(await unrelated.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
+
+            // 4. ReplayOnly skips vector sync hook
+            const replay = makeConcept('Approved', curator);
+            replay.ID = 'concept-replay-1';
+            expect(await replay.Save({ ReplayOnly: true })).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
+
+            // 5. Transient hook error is logged and NEVER breaks Save()
+            RegisterGraphConceptVectorSyncHandler(async () => {
+                throw new Error('vector DB temporarily offline');
+            });
+            const resilient = makeConcept('Draft', staff);
+            resilient.ID = 'concept-resilient-1';
+            expect(await resilient.Save()).toBe(true);
+        } finally {
+            RegisterGraphConceptVectorSyncHandler(null);
+        }
     });
 });
 

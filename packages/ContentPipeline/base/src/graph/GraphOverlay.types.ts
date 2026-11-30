@@ -406,7 +406,7 @@ export function ResolveTargetGraphConfigs(
         seen.Add(id);
     }
 
-    const enabled = merged.EnableGraphOverlay ?? (primaryID != null);
+    const enabled = merged.EnableGraphOverlay === true;
     return orderedEntries.map((entry) => {
         const targetMerged = buildTargetMergedConfig(merged, entry, enabled);
         const rawMeta = lookupGraphMetadata(metadataByGraphID, entry.GraphID);
@@ -465,7 +465,7 @@ function finalizeSingleTarget(
     const isCanon = graphType ? graphType.IsCanon : (merged.IsCanon ?? false);
     const tier = resolveConfiguredTier(merged, graphType, metadata.AuthorityTiers ?? []);
     return {
-        EnableGraphOverlay: merged.EnableGraphOverlay ?? merged.GraphID != null,
+        EnableGraphOverlay: merged.EnableGraphOverlay === true,
         GraphID: merged.GraphID ?? null,
         TargetGraphs: targetGraphs,
         TargetGraphType: graphType?.Name ?? merged.TargetGraphType ?? null,
@@ -562,9 +562,15 @@ function resolveConfiguredTier(
 function readOverlayLayer(cfg: Readonly<Record<string, unknown>>): Record<string, unknown> {
     const optionsObj = cfg.Options as Record<string, unknown> | undefined;
     const overlay = (cfg.GraphOverlay ?? optionsObj?.GraphOverlay ?? cfg) as Record<string, unknown>;
+    const resolvedEnabled =
+        typeof overlay.Enabled === 'boolean'
+            ? overlay.Enabled
+            : typeof overlay.EnableGraphOverlay === 'boolean'
+              ? overlay.EnableGraphOverlay
+              : undefined;
     return {
         ...overlay,
-        EnableGraphOverlay: overlay.EnableGraphOverlay ?? overlay.Enabled,
+        EnableGraphOverlay: resolvedEnabled,
         AuthorityTier: overlay.AuthorityTier ?? overlay.DefaultAuthorityTier,
         AuthorityTierID: overlay.AuthorityTierID ?? overlay.DefaultAuthorityTierID,
         MaxCostPerRunUSD: overlay.MaxCostPerRunUSD ?? overlay.CostCapUSD,

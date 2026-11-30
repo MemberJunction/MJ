@@ -1,16 +1,19 @@
 ---
-"@memberjunction/ai-vectordb": patch
-"@memberjunction/ai-vectors-pinecone": patch
-"@memberjunction/ai-vectors-qdrant": patch
-"@memberjunction/ai-vectors-sqlserver": patch
-"@memberjunction/ai-vectors-pgvector": patch
-"@memberjunction/core-entities": patch
-"@memberjunction/core-actions": patch
-"@memberjunction/content-autotagging": patch
-"@memberjunction/content-pipeline-base": patch
-"@memberjunction/content-pipeline": patch
-"@memberjunction/ng-core-entity-forms": patch
-"@memberjunction/integration-test-suite": patch
+"@memberjunction/ai-vectordb": minor
+"@memberjunction/ai-vectors-pinecone": minor
+"@memberjunction/ai-vectors-qdrant": minor
+"@memberjunction/ai-vectors-sqlserver": minor
+"@memberjunction/ai-vectors-pgvector": minor
+"@memberjunction/ai-gemini": minor
+"@memberjunction/postgresql-dataprovider": minor
+"@memberjunction/core-entities": minor
+"@memberjunction/core-entities-server": minor
+"@memberjunction/core-actions": minor
+"@memberjunction/content-autotagging": minor
+"@memberjunction/content-pipeline-base": minor
+"@memberjunction/content-pipeline": minor
+"@memberjunction/ng-core-entity-forms": minor
+"@memberjunction/integration-test-suite": minor
 ---
 
 Canon Wave 1b (Findings 116–120, Slice 6.1, Slice 1b.2, Slice 1b.3):

@@ -17,6 +17,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
+import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
 import {
     IsCanonStateAdmitted,
     ResolveStaleMemberPolicy,
@@ -116,6 +117,7 @@ const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPHS_ENTITY = 'MJ: Graphs';
 const GRAPH_TYPES_ENTITY = 'MJ: Graph Types';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
 const RECORD_CHANGES_ENTITY = 'MJ: Record Changes';
 
 interface RecordChangeSnapshotRow {
@@ -1829,7 +1831,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 LogError(`GraphEngine: reading ${buckets[i].Entity.Name} nodes failed: ${res?.ErrorMessage ?? 'no result'}`);
                 continue; // unreadable means invisible
             }
-            await this.addReturnedRows(buckets[i], res.Results, provider, includeProposed, stalePolicy, visible);
+            await this.addReturnedRows(buckets[i], res.Results, principal, provider, includeProposed, stalePolicy, visible);
         }
     }
 
@@ -1842,6 +1844,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         if (isConceptEntity(bucket.Entity)) {
             fields.add('Status'); // a concept's visibility depends on its review status
+            fields.add('GraphID'); // a concept's visibility also depends on per-graph Read permission (MJ: Graph Permissions)
             if (bucket.Entity.Fields?.some((f) => f.Name === 'Description')) {
                 fields.add('Description');
             }
@@ -1869,9 +1872,35 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         };
     }
 
+    private async loadReadableGraphIdsForPrincipal(
+        principal: UserInfo,
+        provider: GraphDataProvider,
+    ): Promise<UUIDSet | null> {
+        if (principal.Type?.trim().toLowerCase() === 'owner') {
+            return null;
+        }
+        if (!provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+            return null;
+        }
+        try {
+            const permProvider = new GraphPermissionProvider();
+            const resources = await permProvider.GetUserResources(principal, 'Graphs', provider);
+            return new UUIDSet(
+                resources
+                    .filter((r) => r.Actions.includes('Read'))
+                    .map((r) => r.ResourceID),
+            );
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphEngine: checking ${GRAPH_PERMISSIONS_ENTITY} failed for user '${principal.ID}'; hiding graph concepts: ${msg}`);
+            return new UUIDSet();
+        }
+    }
+
     private async addReturnedRows(
         bucket: DataNodeBucket,
         rows: Array<GraphSnapshotRecord>,
+        principal: UserInfo,
         provider: GraphDataProvider,
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
@@ -1880,6 +1909,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
+        const readableGraphIds = isConcept && rows.length > 0 ? await this.loadReadableGraphIdsForPrincipal(principal, provider) : null;
         // Adapter-required fields (including approval fingerprints and definition columns).
         // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
         // the returned row omits that field, the recomputed fingerprint will not match
@@ -1897,6 +1927,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             const row = rowByKey.get(item.Key);
             if (!row) {
                 continue; // not returned to this principal: entity permission or row-level security
+            }
+            if (readableGraphIds !== null) {
+                const graphId = row['GraphID'];
+                if (typeof graphId !== 'string' || !readableGraphIds.Has(graphId)) {
+                    continue; // principal lacks Read permission on this concept's graph (MJ: Graph Permissions)
+                }
             }
             const evaluation = adapter ? await adapter.Evaluate(row, { Provider: provider }) : null;
             CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, bucket.Entity.Name, item.Ref.RecordID, provider);

@@ -423,3 +423,61 @@ describe('PipelineProcessor — finalizeBatch per-record commit isolation', () =
         expect(saves).toEqual(['C1=Complete', 'C2=Failed', 'C3=Complete']);
     });
 });
+
+let isolatedBehaviour: (record: WorkingRecord, context: StageContext) => Promise<StageOutcome> = async () =>
+    Outcome.Complete();
+
+@RegisterClass(BasePipelineStage, 'ProcTestIsolatedStage')
+class ProcTestIsolatedStage extends BasePipelineStage {
+    public readonly Name = 'ProcTestIsolatedStage';
+    public readonly Entity: WorkingRecordEntity = 'Content Item';
+    public readonly StatusField = null;
+    public override get IsolatesRetryState(): boolean {
+        return true;
+    }
+    public async Run(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
+        return isolatedBehaviour(record, context);
+    }
+}
+
+describe('PipelineProcessor — IsolatesRetryState in mixed stage chains (Finding 133)', () => {
+    beforeEach(() => {
+        isolatedBehaviour = async () => Outcome.Complete();
+    });
+
+    it('persists a normal stage Retry/Fatal even when followed by an IsolatesRetryState stage', async () => {
+        behaviour = async () => Outcome.Retry('extract timed out');
+        const retryRes = await build({ Stages: ['ProcTestStage', 'ProcTestIsolatedStage'] }).ProcessRecord(ref(), rsContext);
+        expect(retryRes.Status).toBe('Failed');
+        expect(commit).toHaveBeenCalledWith(expect.anything(), 'ExtractionStatus', null, false, DEFAULT_BACKOFF);
+
+        commit.mockClear();
+        behaviour = async () => Outcome.Fatal('extract permanent 404');
+        const fatalRes = await build({ Stages: ['ProcTestStage', 'ProcTestIsolatedStage'] }).ProcessRecord(ref(), rsContext);
+        expect(fatalRes.Status).toBe('Failed');
+        expect(commit).toHaveBeenCalledWith(expect.anything(), 'ExtractionStatus', 'Failed', false, undefined);
+    });
+
+    it('does NOT commit RetryCount/RetryAfter when the IsolatesRetryState stage produces the outcome (whether first or last)', async () => {
+        // Isolated stage is last and runs after normal stage succeeds
+        isolatedBehaviour = async () => Outcome.Retry('graph budget hit');
+        const resLast = await build({ Stages: ['ProcTestStage', 'ProcTestIsolatedStage'] }).ProcessRecord(ref(), rsContext);
+        expect(resLast.Status).toBe('Failed');
+        expect(commit).not.toHaveBeenCalled();
+
+        // Isolated stage is first and returns Retry
+        commit.mockClear();
+        isolatedBehaviour = async () => Outcome.Retry('isolated first retry');
+        const resFirst = await build({ Stages: ['ProcTestIsolatedStage', 'ProcTestStage'] }).ProcessRecord(ref(), rsContext);
+        expect(resFirst.Status).toBe('Failed');
+        expect(commit).not.toHaveBeenCalled();
+    });
+
+    it('persists normally when an IsolatesRetryState stage succeeds and a following normal stage produces the outcome', async () => {
+        isolatedBehaviour = async () => Outcome.Complete();
+        behaviour = async () => Outcome.Complete();
+        const res = await build({ Stages: ['ProcTestIsolatedStage', 'ProcTestStage'] }).ProcessRecord(ref(), rsContext);
+        expect(res.Status).toBe('Succeeded');
+        expect(commit).toHaveBeenCalledWith(expect.anything(), 'ExtractionStatus', 'Complete', true, undefined);
+    });
+});

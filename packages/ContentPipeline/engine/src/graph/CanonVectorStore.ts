@@ -352,15 +352,65 @@ export interface QueryGroundingCandidatesParams {
     readonly GroundingDocuments: readonly ResolvedCanonEntityDocument[];
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
+    /** Optional stage/caller logger notified when Canon's grounding index is empty or missing. */
+    readonly LogWarning?: (message: string) => void;
+}
+
+/** Result of {@link QueryGroundingCandidatesByVector}, including non-silent empty-index reporting (finding 122). */
+export interface QueryGroundingCandidatesResult {
+    readonly Selected: SchemaGroundingTarget[];
+    readonly DroppedCount: number;
+    /** True when Canon's grounding vector index has zero indexed rows (or no active grounding docs). */
+    readonly IndexEmpty?: boolean;
+    /** Non-silent diagnostic warning emitted when `IndexEmpty` is true. */
+    readonly WarningMessage?: string;
+}
+
+/**
+ * Counts how many `MJ: Entity Record Documents` rows exist for `groundingDocs` in `vectorIndexID`.
+ * Used by {@link QueryGroundingCandidatesByVector} to distinguish a genuinely empty grounding index
+ * from an unrelated chunk (finding 122). Throws on a failed database read.
+ */
+export async function CountIndexedGroundingRows(
+    groundingDocs: readonly Pick<ResolvedCanonEntityDocument, 'ID'>[],
+    vectorIndexID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<number> {
+    if (groundingDocs.length === 0) {
+        return 0;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const docIDs = groundingDocs.map((d) => d.ID);
+    const filter = `${WhereEqual({ VectorIndexID: vectorIndexID })} AND (${WhereAnyOf('EntityDocumentID', docIDs)})`;
+    const res = await rv.RunView(
+        {
+            EntityName: 'MJ: Entity Record Documents',
+            ExtraFilter: filter,
+            ResultType: 'count_only',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        const msg = `CountIndexedGroundingRows failed for VectorIndexID '${vectorIndexID}': ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return typeof res.TotalRowCount === 'number' ? res.TotalRowCount : (res.RowCount ?? 0);
 }
 
 /**
  * Queries Canon's grounding Entity Documents in Canon's vector space using the chunk's stored vector,
  * then applies {@link FilterGroundingTargetsReadableByEveryContentReader} strictly to the returned IDs.
+ *
+ * When `GroundingMode !== 'none'` and no active grounding documents exist or the vector query returns
+ * zero matches against an empty grounding index, logs a clear warning and sets `IndexEmpty: true` /
+ * `WarningMessage` rather than silently returning an empty list (finding 122).
  */
 export async function QueryGroundingCandidatesByVector(
     params: QueryGroundingCandidatesParams,
-): Promise<{ Selected: SchemaGroundingTarget[]; DroppedCount: number }> {
+): Promise<QueryGroundingCandidatesResult> {
     const {
         Vector: chunkVector,
         GroundingMode: groundingMode,
@@ -371,10 +421,20 @@ export async function QueryGroundingCandidatesByVector(
         GroundingDocuments: groundingDocs,
         ContextUser: contextUser,
         Provider: provider,
+        LogWarning: logWarning,
     } = params;
 
-    if (groundingMode === 'none' || topK <= 0 || chunkVector.length === 0 || groundingDocs.length === 0) {
+    if (groundingMode === 'none' || topK <= 0 || chunkVector.length === 0) {
         return { Selected: [], DroppedCount: 0 };
+    }
+
+    if (groundingDocs.length === 0) {
+        const warning =
+            `Canon grounding search returned 0 candidates for mode '${groundingMode}': ` +
+            `no active Canon Grounding Entity Documents were found in 'MJ: Entity Documents'.`;
+        LogError(warning);
+        logWarning?.(warning);
+        return { Selected: [], DroppedCount: 0, IndexEmpty: true, WarningMessage: warning };
     }
 
     const overfetchK = Math.max(topK, topK * Math.max(1, overfetchFactor));
@@ -401,9 +461,10 @@ export async function QueryGroundingCandidatesByVector(
         throw new Error(`QueryGroundingCandidatesByVector failed on index '${config.IndexName}': ${response.message || 'vector query failed'}`);
     }
 
+    const rawMatches = extractQueryMatches(response.data);
     const candidateRefs: GroundingCandidateRef[] = [];
     const seenKeys = new Set<string>();
-    for (const match of extractQueryMatches(response.data)) {
+    for (const match of rawMatches) {
         const score = typeof match.score === 'number' && Number.isFinite(match.score) ? match.score : 0;
         if (score < minScore) {
             continue;
@@ -422,6 +483,18 @@ export async function QueryGroundingCandidatesByVector(
     }
 
     if (candidateRefs.length === 0) {
+        if (rawMatches.length === 0) {
+            const indexedCount = await CountIndexedGroundingRows(groundingDocs, config.VectorIndex.ID, contextUser, provider);
+            if (indexedCount === 0) {
+                const docNames = groundingDocs.map((d) => d.Name).join(', ');
+                const warning =
+                    `Canon grounding vector index '${config.IndexName}' (${config.VectorIndex.ID}) has 0 indexed grounding rows ` +
+                    `for mode '${groundingMode}' (${docNames}). Sync Canon grounding targets to enable schema/query grounding.`;
+                LogError(warning);
+                logWarning?.(warning);
+                return { Selected: [], DroppedCount: 0, IndexEmpty: true, WarningMessage: warning };
+            }
+        }
         return { Selected: [], DroppedCount: 0 };
     }
 
@@ -490,7 +563,7 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
 
     const compositeKey = CompositeKey.FromID(concept.ConceptID).ToConcatenatedString(); // first-pk-ok: single PK ID
     const vectorID = BuildEntityDocumentVectorID(canonDoc.ID, concept.ConceptID, canonDoc.VectorIdStrategy);
-    const templateContentID = await resolveActiveTemplateContentID(canonDoc.TemplateID, contextUser, provider);
+    const templateContentID = await ResolveActiveTemplateContentID(canonDoc.TemplateID, contextUser, provider);
 
     const metadata: RecordMetadata = {
         RecordID: compositeKey,
@@ -499,6 +572,8 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
         ...(templateContentID ? { TemplateID: templateContentID } : {}),
         GraphID: NormalizeUUID(graphID),
         Status: status,
+        Name: concept.Name,
+        ConceptType: concept.ConceptType,
     };
 
     const record: VectorRecord = {
@@ -511,7 +586,7 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
         throw new Error(`SyncConceptVector vector upsert failed for concept '${concept.ConceptID}': ${upsertRes.message || 'unknown error'}`);
     }
 
-    await upsertEntityRecordDocument({
+    await UpsertCanonEntityRecordDocument({
         EntityID: canonDoc.EntityID,
         EntityDocumentID: canonDoc.ID,
         RecordID: concept.ConceptID,
@@ -526,6 +601,43 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
     return vector;
 }
 
+/** Embeds a batch of texts through `AIEmbeddingRunner` pinned strictly to Canon's embedding model & dimensions. */
+export async function EmbedTextsForCanon(
+    texts: readonly string[],
+    config: CanonEmbeddingConfigResolved,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    signal?: AbortSignal,
+    description = 'Canon semantic vector operation',
+): Promise<number[][]> {
+    if (texts.length === 0) {
+        return [];
+    }
+    const runner = new AIEmbeddingRunner();
+    const res = await runner.RunEmbedding({
+        Texts: [...texts],
+        PromptID: config.Prompt.ID,
+        PromptName: config.Prompt.Name,
+        ModelID: config.ModelID,
+        Dimensions: config.Dimensions,
+        ContextUser: contextUser,
+        Provider: provider,
+        CancellationToken: signal,
+        Description: description,
+    });
+    if (!res.Success || !Array.isArray(res.Vectors) || res.Vectors.length !== texts.length) {
+        throw new Error(
+            `Canon embedding call failed: ${res.ErrorMessage ?? `expected ${texts.length} vector(s), got ${res.Vectors?.length ?? 0}`}`,
+        );
+    }
+    for (let i = 0; i < res.Vectors.length; i++) {
+        if (!res.Vectors[i] || res.Vectors[i].length === 0) {
+            throw new Error(`Canon embedding call returned an empty vector at index ${i}`);
+        }
+    }
+    return res.Vectors;
+}
+
 /** Embeds a single text string through `AIEmbeddingRunner` pinned strictly to Canon's embedding model & dimensions. */
 export async function EmbedSingleTextForCanon(
     text: string,
@@ -534,22 +646,8 @@ export async function EmbedSingleTextForCanon(
     provider: IMetadataProvider,
     signal?: AbortSignal,
 ): Promise<number[]> {
-    const runner = new AIEmbeddingRunner();
-    const res = await runner.RunEmbedding({
-        Texts: [text],
-        PromptID: config.Prompt.ID,
-        PromptName: config.Prompt.Name,
-        ModelID: config.ModelID,
-        Dimensions: config.Dimensions,
-        ContextUser: contextUser,
-        Provider: provider,
-        CancellationToken: signal,
-        Description: 'Canon semantic vector operation',
-    });
-    if (!res.Success || !res.Vectors?.[0] || res.Vectors[0].length === 0) {
-        throw new Error(`Canon embedding call failed: ${res.ErrorMessage ?? 'no embedding vector returned'}`);
-    }
-    return res.Vectors[0];
+    const vectors = await EmbedTextsForCanon([text], config, contextUser, provider, signal);
+    return vectors[0];
 }
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────
@@ -710,7 +808,12 @@ async function loadActiveEntityDocumentsByName(
             },
             contextUser,
         );
-        if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
+        if (!res.Success) {
+            const msg = `loadActiveEntityDocumentsByName failed for [${names.join(', ')}]: ${res.ErrorMessage}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        if (Array.isArray(res.Results) && res.Results.length > 0) {
             const seen = new UUIDSet(rows.map((r) => r.ID));
             for (const row of res.Results) {
                 if (!seen.Has(row.ID)) {
@@ -739,7 +842,8 @@ function parseVectorIdStrategy(configuration: string | null | undefined): 'hash'
     return parsed?.vectorIdStrategy === 'recordId' ? 'recordId' : 'hash';
 }
 
-async function resolveActiveTemplateContentID(
+/** Resolves the highest-priority active `MJ: Template Contents` ID for a template, if any. */
+export async function ResolveActiveTemplateContentID(
     templateID: string | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
@@ -758,14 +862,20 @@ async function resolveActiveTemplateContentID(
         },
         contextUser,
     );
-    if (!res.Success || !Array.isArray(res.Results)) {
+    if (!res.Success) {
+        const msg = `ResolveActiveTemplateContentID failed for TemplateID '${templateID}': ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    if (!Array.isArray(res.Results)) {
         return null;
     }
     const active = res.Results.find((c) => c.IsActive) ?? res.Results[0];
     return active?.ID ?? null;
 }
 
-async function upsertEntityRecordDocument(params: {
+/** Input to {@link UpsertCanonEntityRecordDocument}. */
+export interface UpsertCanonEntityRecordDocumentParams {
     readonly EntityID: string;
     readonly EntityDocumentID: string;
     readonly RecordID: string;
@@ -773,9 +883,17 @@ async function upsertEntityRecordDocument(params: {
     readonly VectorID: string;
     readonly Vector: readonly number[];
     readonly VectorIndexID: string;
+    /** Optional timestamp floor (e.g. `max(record.__mj_UpdatedAt, now)`) so steady-state freshness checks stay true. */
+    readonly EntityRecordUpdatedAt?: Date;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
-}): Promise<void> {
+}
+
+/**
+ * Upserts one `MJ: Entity Record Documents` row matching Canon's vector index and document schema.
+ * Throws on either `RunView` read failure or `Save()` failure (finding 130 — never swallows DB errors).
+ */
+export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityRecordDocumentParams): Promise<void> {
     const rv = RunView.FromMetadataProvider(params.Provider);
     const existingRes = await rv.RunView<MJEntityRecordDocumentEntity>(
         {
@@ -784,15 +902,22 @@ async function upsertEntityRecordDocument(params: {
                 EntityID: params.EntityID,
                 EntityDocumentID: params.EntityDocumentID,
                 RecordID: params.RecordID,
+                VectorIndexID: params.VectorIndexID,
             }),
             ResultType: 'entity_object',
             MaxRows: 1,
+            BypassCache: true,
         },
         params.ContextUser,
     );
+    if (!existingRes.Success) {
+        const msg = `UpsertCanonEntityRecordDocument: lookup failed for RecordID '${params.RecordID}': ${existingRes.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
 
     let erd: MJEntityRecordDocumentEntity;
-    if (existingRes.Success && Array.isArray(existingRes.Results) && existingRes.Results.length > 0) {
+    if (Array.isArray(existingRes.Results) && existingRes.Results.length > 0) {
         erd = existingRes.Results[0];
     } else {
         erd = await params.Provider.GetEntityObject<MJEntityRecordDocumentEntity>('MJ: Entity Record Documents', params.ContextUser);
@@ -806,13 +931,15 @@ async function upsertEntityRecordDocument(params: {
     erd.VectorJSON = JSON.stringify(params.Vector);
     erd.VectorBinary = Float32VectorToBase64(params.Vector);
     erd.VectorIndexID = params.VectorIndexID;
-    erd.EntityRecordUpdatedAt = new Date();
+    erd.EntityRecordUpdatedAt = params.EntityRecordUpdatedAt ?? new Date();
     erd.EntityDocumentID = params.EntityDocumentID;
 
     const saved = await erd.Save({ SaveReturnMode: 'datestamps_only' });
     if (!saved) {
-        LogError(
-            `SyncConceptVector: failed to save MJ: Entity Record Documents for RecordID '${params.RecordID}': ${erd.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
+        const msg =
+            `UpsertCanonEntityRecordDocument: failed to save MJ: Entity Record Documents for RecordID '${params.RecordID}': ` +
+            `${erd.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
     }
 }

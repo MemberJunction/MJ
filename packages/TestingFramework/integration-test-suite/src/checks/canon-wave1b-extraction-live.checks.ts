@@ -1,50 +1,39 @@
 /**
- * @fileoverview Integration check bundle `'canon-wave1b-extraction-live'` (`IT202`, D35 / D49 / D57 / D59):
+ * @fileoverview Integration check bundle `'canon-wave1b-extraction-live'` (`IT202`, D35 / D49 / D50 / D57 / D59):
  * Exercises the REAL production extraction and D49 judge path against live configured LLMs exclusively
  * inside the D35 weekly live tier (`Integration Tests — Live Model`, `RequiresLiveModel: true`).
  *
- * Strictly adheres to AC-1B2-1 & Reviewer Finding 90:
+ * Strictly adheres to AC-1B2-1, Finding 90, Finding 128, and Finding 132:
  *   - Resolves `STRONG`, `DRAFT`, and D49 `Canon Extraction Judge` solely via MJ AI Configuration +
  *     `MJ: AI Prompt Models` metadata (`ResolveExtractionTierConfig` / `ResolveExtractionJudgeConfig`).
- *   - Contains ZERO hard-coded model names, vendor names, effort levels, API keys, or invented cost.
- *   - Uses production `GraphStage` + `ManagedPromptConceptSynthesizer` (`AIPromptRunner.ExecutePrompt`),
- *     never direct driver calls or regex template rendering.
- *   - DRAFT-tier live extraction executes for reporting telemetry only (non-gating per D59).
+ *   - Resolves D50/D59/D49 quality target floors (`canon.eval.targetConceptRecall`,
+ *     `canon.eval.targetEdgeRecall`, `canon.eval.targetJudgedPrecision`) solely via
+ *     `ResolveCanonEvalTargets` (`MJ: Application Settings`).
+ *   - Contains ZERO hard-coded model names, vendor names, effort levels, API keys, or target floors.
+ *   - `STRONG_GOLD_SET_LIVE` runs all 10 real gold-set guides through `RunRealPipelineExtraction`,
+ *     scores with `ScoreGoldSetExtraction`, persists full predictions + raw outputs + report JSON
+ *     to `CANON_LIVE_EVAL_OUTPUT_DIR`, and asserts configured concept & edge recall floors.
+ *   - `DRAFT_REPORTING_LIVE` runs on a real gold guide with gold edges for non-gating D59 telemetry.
+ *   - `JUDGE_LIVE` runs the D49 cross-vendor judge on real gold-doc STRONG predictions and asserts
+ *     `JudgedPrecision >= targets.TargetJudgedPrecision` from config.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LogStatus } from '@memberjunction/core';
 import {
-    BasePipelineStage,
-    ClassifiedTag,
-    ContentChunkSeedInput,
-    ExistingGraphConceptSeed,
-    GraphExtractionEdgeTypeRule,
-    SchemaGroundingTarget,
-    StageContext,
-    SynthesizedGraphConcept,
-    SynthesizedGraphEdge,
-    WorkingRecord,
-    WorkingRecordIdentity,
-} from '@memberjunction/content-pipeline-base';
-import {
-    AssertDistinctExtractionJudgeVendor,
+    AggregateCorpusSpendTelemetry,
+    AssertAllJudgeBindingsDistinctFromExtractor,
     EvaluateExtractionPrecisionWithJudge,
-    GRAPH_STAGE,
-    GraphStage,
-    GraphStageExecutionSummary,
-    IGraphOverlayStore,
-    KNOWN_GRAPH_EDGE_TYPES,
-    ManagedPromptConceptSynthesizer,
     REAL_DOCS_GOLD_CORPUS,
+    ResolveCanonEvalTargets,
     ResolveExtractionJudgeConfig,
     ResolveExtractionTierConfig,
     RunRealPipelineExtraction,
     ScoreGoldSetExtraction,
-    TAG_STAGE,
-    type ExtractionModelTier,
+    VerifyJudgedPrecisionSnapshot,
     type RealPipelineGoldCorpus,
+    type RealPipelineGoldDocument,
 } from '@memberjunction/content-pipeline';
 import {
     Assert,
@@ -55,66 +44,15 @@ import {
 } from '@memberjunction/testing-integration';
 
 const BUNDLE = 'canon-wave1b-extraction-live';
-
-class LiveSg5OverlayStore implements IGraphOverlayStore {
-    public ExistingConcepts: ExistingGraphConceptSeed[] = [];
-    public GroundingTargets: SchemaGroundingTarget[] = [];
-    public Chunks: ContentChunkSeedInput[] = [];
-    public PersistedConcepts: Array<{ ID: string; Status: string; Concept: SynthesizedGraphConcept }> = [];
-    public PersistedEdges: Array<{ ConceptID: string; Status: string; Edge: SynthesizedGraphEdge }> = [];
-
-    public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
-        return this.ExistingConcepts;
-    }
-
-    public async FilterConceptsReadableByItemReaders(
-        _graphID: string,
-        _isCanonGraph: boolean,
-        _contentItemID: string,
-        concepts: readonly ExistingGraphConceptSeed[],
-    ): Promise<ExistingGraphConceptSeed[]> {
-        return [...concepts];
-    }
-
-    public async LoadGroundingTargets(): Promise<SchemaGroundingTarget[]> {
-        return this.GroundingTargets;
-    }
-
-    public async LoadEdgeTypeRules(): Promise<GraphExtractionEdgeTypeRule[]> {
-        return [...KNOWN_GRAPH_EDGE_TYPES];
-    }
-
-    public async LoadItemChunks(): Promise<ContentChunkSeedInput[]> {
-        return this.Chunks;
-    }
-
-    public async UpsertConcept(
-        _graphID: string,
-        concept: SynthesizedGraphConcept,
-        status: NonNullable<SynthesizedGraphConcept['ExistingStatus']>,
-    ): Promise<string> {
-        const id = concept.ExistingConceptID ?? `concept-${this.PersistedConcepts.length + 1}`;
-        this.PersistedConcepts.push({ ID: id, Status: status, Concept: concept });
-        return id;
-    }
-
-    public async UpsertEdges(
-        _graphID: string,
-        conceptID: string,
-        edges: readonly SynthesizedGraphEdge[],
-        status: 'Proposed' | 'Approved',
-    ): Promise<number> {
-        for (const e of edges) {
-            this.PersistedEdges.push({ ConceptID: conceptID, Status: status, Edge: e });
-        }
-        return edges.length;
-    }
-}
+const MAX_REPO_SEARCH_DEPTH = 10; // Directory-walk cap when locating repository root
+const SINGLE_DOC_GOLD_ID = 'real-doc-03-ai-usage-cost-analytics'; // Concise gold guide containing both gold concepts and gold edges
+const JUDGE_LIVE_MAX_CONCEPTS = 5; // Samples 5 concepts on the live gold guide for D49 precision check
+const JUDGE_LIVE_MAX_EDGES = 5; // Samples 5 semantic edges on the live gold guide for D49 precision check
 
 function locateRepoRoot(): string {
     let dir = process.cwd();
     const sentinel = join('packages', 'ContentPipeline', 'engine', 'src', 'evaluation', 'gold-set', 'RealDocsGoldCorpus.ts');
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < MAX_REPO_SEARCH_DEPTH; i++) {
         if (existsSync(join(dir, sentinel))) {
             return dir;
         }
@@ -123,149 +61,112 @@ function locateRepoRoot(): string {
     throw new Error(`Could not locate MJ repository root from ${process.cwd()}`);
 }
 
-async function runSg5WithProductionTier(
-    ctx: IntegrationCheckContext,
-    tier: ExtractionModelTier,
-): Promise<{
-    readonly Store: LiveSg5OverlayStore;
-    readonly Summary: GraphStageExecutionSummary;
-    readonly ModelName: string;
-    readonly VendorName: string;
-}> {
-    void ManagedPromptConceptSynthesizer;
-    const stage = BasePipelineStage.Resolve(GRAPH_STAGE);
-    Assert(stage instanceof GraphStage, 'BasePipelineStage.Resolve("Graph") must return GraphStage');
-
-    const resolvedTier = await ResolveExtractionTierConfig(tier, ctx.User, ctx.Provider);
-    const contentSourcesMeta = ctx.Provider.Entities.find((e) => e.Name === 'MJ: Content Sources');
-    Assert(contentSourcesMeta !== undefined, 'MJ: Content Sources must exist in Provider.Entities');
-
-    const store = new LiveSg5OverlayStore();
-    store.ExistingConcepts = [
-        {
-            ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
-            Name: 'Membership Governance',
-            ConceptType: 'Domain',
-            Status: 'Approved',
-            AuthorityTier: 'Bylaws',
-        },
-    ];
-    store.GroundingTargets = [
-        {
-            EntityName: 'MJ: Entities',
-            RecordID: contentSourcesMeta!.ID,
-            Name: 'Content Source Retention Policy',
-            Description: contentSourcesMeta!.Description,
-            SynonymsOrKeywords: ['Dues Grace Period Policy'],
-        },
-    ];
-    store.Chunks = [
-        {
-            ChunkID: 'CHK-BYLAWS-101',
-            ContentItemID: 'ITEM-MANUAL-101',
-            ContentSourceID: 'SRC-BYLAWS',
-            ContentItemTitle: 'Association Bylaws',
-            HeadingPath: 'Membership Governance > Section 4.2 Dues Grace Period Policy',
-            Text: 'Per Association Bylaws, the Dues Grace Period Policy grants 60 days past due date before suspension.',
-            Tags: ['Dues Grace Period Policy'],
-            AuthorityTier: 'Bylaws',
-        },
-        {
-            ChunkID: 'CHK-SOP-202',
-            ContentItemID: 'ITEM-MANUAL-101',
-            ContentSourceID: 'SRC-DEPT-SOP',
-            ContentItemTitle: 'Staff Billing Handbook',
-            HeadingPath: 'Membership Governance > Section 2.1 Dues Grace Period Policy',
-            Text: 'In daily practice, the Dues Grace Period Policy grants 90 days past due date before suspension.',
-            Tags: ['Dues Grace Period Policy'],
-            AuthorityTier: 'DepartmentPractice',
-        },
-    ];
-
-    const record = new WorkingRecord(
-        new WorkingRecordIdentity('Content Item', 'https://canon.test/bylaws.pdf', 'ITEM-MANUAL-101'),
-    );
-    record.Propose('Title', 'Association Bylaws & Billing Handbook', 0.95, 'Extract');
-    const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
-    record.SetExtension(TAG_STAGE, 'tags', tags);
-
-    const stageCtx: StageContext = {
-        ContextUser: ctx.User,
-        Provider: ctx.Provider,
-        Configuration: {
-            GraphOverlay: {
-                EnableGraphOverlay: true,
-                GraphID: 'GRAPH-CANON-IT202',
-                TargetGraphType: 'Canon',
-                IsCanon: true,
-                AuthorityTier: 'Bylaws',
-                GroundingMode: 'full-canon',
-                AIConfigurationID: resolvedTier.ConfigurationID,
-            },
-            GraphOverlayStore: store,
-        },
-        IsTest: false,
-        Signal: new AbortController().signal,
-        ReportProgress: () => {},
-        Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
-        ResolveAccess: async () => null,
-    };
-
-    const outcome = await stage!.Run(record, stageCtx);
-    AssertEqual(outcome.Status, 'Complete', `GraphStage live ${tier} outcome must be Complete (msg: ${outcome.Message ?? 'none'})`);
-
-    const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
-    Assert(summary !== undefined, 'GraphStageExecutionSummary must be set on record extension');
-    Assert(
-        summary!.ModelCallCount === 2,
-        `Live ${tier} extraction must invoke model once per chunk (got ${summary!.ModelCallCount})`,
-    );
-
-    return {
-        Store: store,
-        Summary: summary!,
-        ModelName: resolvedTier.PrimaryBinding.ModelName,
-        VendorName: resolvedTier.PrimaryBinding.VendorName,
-    };
+function resolveEvalOutputDir(repoRoot: string): string {
+    const dir = process.env['CANON_LIVE_EVAL_OUTPUT_DIR']?.trim() || join(repoRoot, '.canon-eval-runs');
+    mkdirSync(dir, { recursive: true });
+    return dir;
 }
 
-async function checkSg5StrongLiveModelExtraction(ctx: IntegrationCheckContext): Promise<void> {
-    const { Store: store, Summary: summary, ModelName: modelName } = await runSg5WithProductionTier(ctx, 'STRONG');
+function writeTimestampedEvalArtifact(repoRoot: string, prefix: string, payload: object): string {
+    const outputDir = resolveEvalOutputDir(repoRoot);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const outPath = join(outputDir, `${prefix}-${stamp}.json`);
+    writeFileSync(outPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    return outPath;
+}
 
-    Assert(summary.PersistedConceptCount >= 1, `Live STRONG extraction (${modelName}) must persist >= 1 concept`);
-    const graceConcept = store.PersistedConcepts.find((c) => c.Concept.Name.toLowerCase().includes('grace'));
-    Assert(graceConcept !== undefined, `Expected Dues Grace Period Policy concept in live ${modelName} output`);
-    AssertEqual(graceConcept!.Status, 'Proposed', 'Canon concept Status');
-    AssertEqual(graceConcept!.Concept.AuthorityTier, 'Bylaws', 'Canon concept AuthorityTier');
-    AssertEqual(graceConcept!.Concept.ParentConceptName, 'Membership Governance', 'ParentConceptName');
+function selectGoldDocWithEdges(): RealPipelineGoldDocument {
+    const preferred = REAL_DOCS_GOLD_CORPUS.Documents.find((d) => d.DocumentID === SINGLE_DOC_GOLD_ID);
+    const selected = preferred ?? REAL_DOCS_GOLD_CORPUS.Documents.find((d) => d.Edges.length > 0);
+    Assert(selected !== undefined && selected.Edges.length > 0, 'REAL_DOCS_GOLD_CORPUS must contain a gold document with >= 1 gold edge');
+    return selected!;
+}
 
-    const edgeTypes = new Set<string>(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Describes', 'Contradicts']) {
-        Assert(
-            edgeTypes.has(requiredEdge),
-            `Live STRONG (${modelName}) synthesized edges must include '${requiredEdge}', got [${Array.from(edgeTypes).join(', ')}]`,
+async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): Promise<void> {
+    const repoRoot = locateRepoRoot();
+    const resolvedStrong = await ResolveExtractionTierConfig('STRONG', ctx.User, ctx.Provider);
+    const targets = await ResolveCanonEvalTargets(ctx.User, ctx.Provider);
+
+    const extracted = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
+        RepoRoot: repoRoot,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        ModelTier: 'STRONG',
+        AIConfigurationID: resolvedStrong.ConfigurationID,
+        ExtractorName: `IT202-STRONG-GoldSet-${resolvedStrong.PrimaryBinding.ModelName}`,
+    });
+
+    AssertEqual(
+        extracted.Documents.length,
+        REAL_DOCS_GOLD_CORPUS.Documents.length,
+        'STRONG_GOLD_SET_LIVE must process all 10 gold-set documents',
+    );
+    for (const doc of extracted.Documents) {
+        AssertEqual(
+            doc.GraphStageStatus,
+            'Complete',
+            `Live STRONG GraphStage status for '${doc.DocumentID}' (msg: ${doc.GraphStageMessage ?? 'none'})`,
         );
+        Assert((doc.ModelCallCount ?? 0) > 0, `Live STRONG run for '${doc.DocumentID}' must invoke the configured model`);
     }
+
+    const report = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, extracted, {
+        ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+    });
+    const spend = AggregateCorpusSpendTelemetry(extracted.Documents);
+
+    const artifactPath = writeTimestampedEvalArtifact(repoRoot, 'strong-gold-set-live', {
+        RecordedAtIso: new Date().toISOString(),
+        Tier: 'STRONG',
+        ConfigurationName: resolvedStrong.ConfigurationName,
+        ConfigurationID: resolvedStrong.ConfigurationID,
+        PrimaryModelName: resolvedStrong.PrimaryBinding.ModelName,
+        PrimaryVendorName: resolvedStrong.PrimaryBinding.VendorName,
+        EffortLevel: resolvedStrong.PrimaryBinding.EffortLevel,
+        Targets: targets,
+        SpendTelemetry: spend,
+        ScoreReport: report,
+        PredictedDocuments: extracted.Documents,
+        RawModelOutputs: extracted.RawModelOutputs ?? [],
+    });
+
+    LogStatus(
+        `[IT202 STRONG_GOLD_SET_LIVE] Model=${resolvedStrong.PrimaryBinding.ModelName} ` +
+            `Calls=${spend.ModelCallCount} CostUSD=${spend.TotalCostUSD} ` +
+            `ConceptRecall=${report.MicroConceptMetrics.Recall} (target>=${targets.TargetConceptRecall}) ` +
+            `EdgeRecall=${report.MicroEdgeMetrics.Recall} (target>=${targets.TargetEdgeRecall}) ` +
+            `Artifact=${artifactPath}`,
+    );
+
+    Assert(
+        report.MicroConceptMetrics.Recall >= targets.TargetConceptRecall,
+        `STRONG_GOLD_SET_LIVE concept recall ${report.MicroConceptMetrics.Recall} is below configured target ${targets.TargetConceptRecall} (canon.eval.targetConceptRecall). Artifact: ${artifactPath}`,
+    );
+    Assert(
+        report.MicroEdgeMetrics.Recall >= targets.TargetEdgeRecall,
+        `STRONG_GOLD_SET_LIVE edge recall ${report.MicroEdgeMetrics.Recall} is below configured target ${targets.TargetEdgeRecall} (canon.eval.targetEdgeRecall). Artifact: ${artifactPath}`,
+    );
 }
 
 async function checkDraftLiveReportingNonGating(ctx: IntegrationCheckContext): Promise<void> {
     const repoRoot = locateRepoRoot();
     const resolvedDraft = await ResolveExtractionTierConfig('DRAFT', ctx.User, ctx.Provider);
+    const goldDoc = selectGoldDocWithEdges();
 
-    // Run a concise 1-guide live DRAFT extraction through Segment -> Tag -> Graph for D59 telemetry reporting.
     const singleDocCorpus: RealPipelineGoldCorpus = {
         ...REAL_DOCS_GOLD_CORPUS,
-        Documents: [REAL_DOCS_GOLD_CORPUS.Documents[1]],
+        Documents: [goldDoc],
     };
     const extracted = await RunRealPipelineExtraction(singleDocCorpus, {
         RepoRoot: repoRoot,
         ContextUser: ctx.User,
         Provider: ctx.Provider,
         ModelTier: 'DRAFT',
+        AIConfigurationID: resolvedDraft.ConfigurationID,
         ExtractorName: `IT202-DRAFT-Report-${resolvedDraft.PrimaryBinding.ModelName}`,
     });
 
-    AssertEqual(extracted.Documents.length, 1, 'Live DRAFT reporting must execute 1 document');
+    AssertEqual(extracted.Documents.length, 1, 'Live DRAFT reporting must execute 1 gold document');
     const doc = extracted.Documents[0];
     AssertEqual(doc.GraphStageStatus, 'Complete', `Live DRAFT GraphStage status (msg: ${doc.GraphStageMessage ?? 'none'})`);
     Assert((doc.ModelCallCount ?? 0) > 0, 'Live DRAFT reporting must actually invoke the configured model');
@@ -273,107 +174,109 @@ async function checkDraftLiveReportingNonGating(ctx: IntegrationCheckContext): P
     const report = ScoreGoldSetExtraction(singleDocCorpus, extracted, {
         ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
     });
+    const artifactPath = writeTimestampedEvalArtifact(repoRoot, 'draft-reporting-live', {
+        RecordedAtIso: new Date().toISOString(),
+        Tier: 'DRAFT',
+        DocumentID: goldDoc.DocumentID,
+        GoldConceptCount: goldDoc.Concepts.length,
+        GoldEdgeCount: goldDoc.Edges.length,
+        ConfigurationName: resolvedDraft.ConfigurationName,
+        PrimaryModelName: resolvedDraft.PrimaryBinding.ModelName,
+        ScoreReport: report,
+        PredictedDocuments: extracted.Documents,
+        RawModelOutputs: extracted.RawModelOutputs ?? [],
+    });
+
     // D59: Draft tier is strictly reporting-only (non-gating on quality threshold).
     LogStatus(
-        `[IT202 DRAFT Reporting Only — Non-Gating] Model=${resolvedDraft.PrimaryBinding.ModelName} ` +
+        `[IT202 DRAFT Reporting Only — Non-Gating] Doc=${goldDoc.DocumentID} ` +
+            `Model=${resolvedDraft.PrimaryBinding.ModelName} ` +
             `Calls=${doc.ModelCallCount ?? 0} CostUSD=${doc.AccumulatedCostUSD ?? 0} ` +
             `Concepts=${doc.Concepts.length} Edges=${doc.Edges.length} ` +
-            `ConceptF1=${report.MicroConceptMetrics.F1} EdgeF1=${report.MicroEdgeMetrics.F1}`,
+            `ConceptRecall=${report.MicroConceptMetrics.Recall} EdgeRecall=${report.MicroEdgeMetrics.Recall} ` +
+            `Artifact=${artifactPath}`,
     );
 }
 
 async function checkD49CrossVendorJudgeLive(ctx: IntegrationCheckContext): Promise<void> {
     const repoRoot = locateRepoRoot();
     const resolvedStrong = await ResolveExtractionTierConfig('STRONG', ctx.User, ctx.Provider);
-    const resolvedJudge = await ResolveExtractionJudgeConfig(undefined, ctx.User, ctx.Provider);
+    const strongVendorNames = resolvedStrong.AllBindings.map((b) => b.VendorName);
+    const resolvedJudge = await ResolveExtractionJudgeConfig(undefined, ctx.User, ctx.Provider, undefined, strongVendorNames);
+    const targets = await ResolveCanonEvalTargets(ctx.User, ctx.Provider);
 
-    AssertDistinctExtractionJudgeVendor(
-        resolvedStrong.AllBindings.map((b) => b.VendorName),
-        resolvedJudge.PrimaryBinding.VendorName,
-    );
+    AssertAllJudgeBindingsDistinctFromExtractor(strongVendorNames, resolvedJudge.AllBindings);
 
-    const { Store: store } = await runSg5WithProductionTier(ctx, 'STRONG');
-    Assert(store.PersistedConcepts.length >= 1, 'Live extraction must yield at least one concept for D49 judging');
-
-    const evalCorpus: RealPipelineGoldCorpus = {
-        CorpusName: 'IT202-SG5-LiveJudge',
-        Version: '1.0.0',
-        Documents: [
-            {
-                DocumentID: 'ITEM-MANUAL-101',
-                Title: 'Association Bylaws & Billing Handbook',
-                Domain: 'Governance & Policy',
-                ContentSourceID: 'SRC-BYLAWS',
-                ContentSourceName: 'Association Bylaws & Billing Handbook',
-                AuthorityTier: 'Bylaws',
-                RepoRelativePath: 'guides/AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md',
-                Chunks: [],
-                RawMarkdown:
-                    '# Association Bylaws\nPer Association Bylaws, the Dues Grace Period Policy grants 60 days past due date before suspension.\n' +
-                    '# Staff Billing Handbook\nIn daily practice, the Dues Grace Period Policy grants 90 days past due date before suspension.',
-                Concepts: [],
-                Edges: [],
-            },
-        ],
+    const goldDoc = selectGoldDocWithEdges();
+    const singleDocCorpus: RealPipelineGoldCorpus = {
+        ...REAL_DOCS_GOLD_CORPUS,
+        Documents: [goldDoc],
     };
+    const extracted = await RunRealPipelineExtraction(singleDocCorpus, {
+        RepoRoot: repoRoot,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        ModelTier: 'STRONG',
+        AIConfigurationID: resolvedStrong.ConfigurationID,
+        ExtractorName: `IT202-STRONG-ForJudge-${resolvedStrong.PrimaryBinding.ModelName}`,
+    });
 
-    const judged = await EvaluateExtractionPrecisionWithJudge(
-        evalCorpus,
-        [
-            {
-                DocumentID: 'ITEM-MANUAL-101',
-                Concepts: store.PersistedConcepts.map((c) => ({
-                    Name: c.Concept.Name,
-                    ConceptType: c.Concept.ConceptType,
-                    Synonyms: c.Concept.Synonyms,
-                })),
-                Edges: store.PersistedEdges.filter(
-                    (e) => e.Edge.EdgeTypeName !== 'SourcedFrom' && e.Edge.EdgeTypeName !== 'Mentions',
-                )
-                    .slice(0, 1)
-                    .map((e) => ({
-                        SourceName: store.PersistedConcepts[0]?.Concept.Name ?? e.Edge.SourceRecordID,
-                        EdgeTypeName: e.Edge.EdgeTypeName,
-                        TargetName: e.Edge.TargetRecordID,
-                    })),
-            },
-        ],
-        {
-            RepoRoot: repoRoot,
-            ContextUser: ctx.User,
-            Provider: ctx.Provider,
-            ExtractorTier: 'STRONG',
-            ExtractorModelName: resolvedStrong.PrimaryBinding.ModelName,
-            ExtractorVendorNames: resolvedStrong.AllBindings.map((b) => b.VendorName),
-            MaxConceptsPerDocument: 2,
-            MaxEdgesPerDocument: 0,
-        },
+    const extractedDoc = extracted.Documents[0];
+    AssertEqual(extractedDoc.GraphStageStatus, 'Complete', 'STRONG extraction for D49 judge must complete cleanly');
+    Assert(extractedDoc.Concepts.length >= 1, 'Live gold-doc STRONG extraction must yield at least one concept for D49 judging');
+
+    const judged = await EvaluateExtractionPrecisionWithJudge(singleDocCorpus, extracted.Documents, {
+        RepoRoot: repoRoot,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        ExtractorTier: 'STRONG',
+        ExtractorModelName: resolvedStrong.PrimaryBinding.ModelName,
+        ExtractorVendorNames: strongVendorNames,
+        MaxConceptsPerDocument: JUDGE_LIVE_MAX_CONCEPTS,
+        MaxEdgesPerDocument: JUDGE_LIVE_MAX_EDGES,
+    });
+    VerifyJudgedPrecisionSnapshot(judged);
+
+    const artifactPath = writeTimestampedEvalArtifact(repoRoot, 'judge-live', {
+        RecordedAtIso: new Date().toISOString(),
+        DocumentID: goldDoc.DocumentID,
+        Targets: targets,
+        JudgedSnapshot: judged,
+        PredictedDocuments: extracted.Documents,
+        RawModelOutputs: extracted.RawModelOutputs ?? [],
+    });
+
+    LogStatus(
+        `[IT202 JUDGE_LIVE] Doc=${goldDoc.DocumentID} Judge=${judged.JudgeModelName} (${judged.JudgeVendorName}) ` +
+            `Evaluated=${judged.TotalEvaluatedCount} Supported=${judged.SupportedCount} ` +
+            `JudgedPrecision=${judged.JudgedPrecision} (target>=${targets.TargetJudgedPrecision}) ` +
+            `CostUSD=${judged.TotalJudgeCostUSD} Artifact=${artifactPath}`,
     );
 
-    Assert(judged.TotalEvaluatedCount >= 1, 'D49 judge must evaluate at least one live extracted concept');
+    Assert(judged.TotalEvaluatedCount >= 1, 'D49 judge must evaluate at least one live extracted item');
     Assert(judged.PromptRunIDs.length >= 1, 'D49 judge must create real MJ: AI Prompt Runs telemetry');
     Assert(
-        judged.JudgedPrecision >= 0 && judged.JudgedPrecision <= 1,
-        `D49 JudgedPrecision must be within [0, 1], got ${judged.JudgedPrecision}`,
+        judged.JudgedPrecision >= targets.TargetJudgedPrecision,
+        `JUDGE_LIVE judged precision ${judged.JudgedPrecision} is below configured target ${targets.TargetJudgedPrecision} (canon.eval.targetJudgedPrecision). Artifact: ${artifactPath}`,
     );
 }
 
 export const CanonWave1bExtractionLiveChecks: NamedCheck[] = [
     {
-        Id: `${BUNDLE}.SG5_LIVE`,
-        Name: 'SG5_LIVE: Live STRONG tier extraction resolved via AI Configuration over SG5 fixture satisfies provenance, grounding, and Contradicts assertions',
+        Id: `${BUNDLE}.STRONG_GOLD_SET_LIVE`,
+        Name: 'STRONG_GOLD_SET_LIVE: Live STRONG tier extraction over all 10 gold-set guides asserts configured D50/D59 concept and edge recall targets',
         RequiresLiveModel: true,
-        Fn: checkSg5StrongLiveModelExtraction,
+        Fn: checkStrongGoldSetLiveExtraction,
     },
     {
         Id: `${BUNDLE}.DRAFT_REPORTING_LIVE`,
-        Name: 'DRAFT_REPORTING_LIVE: Live DRAFT tier extraction resolved via AI Configuration invokes model cleanly for non-gating D59 reporting',
+        Name: 'DRAFT_REPORTING_LIVE: Live DRAFT tier extraction on a real gold guide with gold edges logs non-gating D59 telemetry',
         RequiresLiveModel: true,
         Fn: checkDraftLiveReportingNonGating,
     },
     {
         Id: `${BUNDLE}.JUDGE_LIVE`,
-        Name: 'JUDGE_LIVE: Live D49 cross-vendor extraction judge (distinct non-Google AI Configuration) evaluates extracted STRONG concepts against source text',
+        Name: 'JUDGE_LIVE: Live D49 cross-vendor extraction judge evaluates real gold-doc STRONG predictions and asserts configured judged precision target',
         RequiresLiveModel: true,
         Fn: checkD49CrossVendorJudgeLive,
     },

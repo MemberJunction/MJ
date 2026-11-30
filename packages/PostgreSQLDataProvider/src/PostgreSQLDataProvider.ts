@@ -1238,18 +1238,21 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Translates the SQL Server date/time functions that show up in hand-written
+     * Translates the SQL Server scalar functions that show up in hand-written
      * `ExtraFilter` / `OrderBy` clauses across the codebase into their PostgreSQL
-     * equivalents. PG has no `GETUTCDATE`/`GETDATE`/`DATEADD` and there is no shim
-     * function, so an untranslated clause errors with
-     * `function getutcdate() does not exist`. This is the framework backstop —
-     * app-layer call sites should prefer dialect-neutral literals, but any clause
-     * that still carries these forms is rewritten here. Covers the forms actually
-     * used in MJ filters:
-     *   - `GETUTCDATE()`           -> `(NOW() AT TIME ZONE 'UTC')`
-     *   - `SYSDATETIMEOFFSET()`    -> `NOW()`
-     *   - `GETDATE()`              -> `CURRENT_TIMESTAMP`
-     *   - `DATEADD(unit, n, expr)` -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
+     * equivalents. PG has no `GETUTCDATE`/`GETDATE`/`DATEADD`/`ISJSON`/`JSON_VALUE`/
+     * `TRY_CAST`/`TRY_CONVERT` and there is no shim function, so an untranslated
+     * clause errors on PG. This is the framework backstop — app-layer call sites
+     * should prefer dialect-neutral literals, but any clause that still carries
+     * these forms is rewritten here:
+     *   - `GETUTCDATE()`               -> `(NOW() AT TIME ZONE 'UTC')`
+     *   - `SYSDATETIMEOFFSET()`        -> `NOW()`
+     *   - `GETDATE()`                  -> `CURRENT_TIMESTAMP`
+     *   - `ISJSON(expr)`               -> PG 16+ `pg_input_is_valid` object/array check returning 1/0/NULL
+     *   - `JSON_VALUE(expr, '$.a.b')`  -> PG 16+ `pg_input_is_valid`-guarded `jsonb #>> ARRAY['a', 'b']`
+     *   - `TRY_CAST(expr AS INT)` /
+     *     `TRY_CONVERT(INT, expr)`     -> regex-guarded integer cast returning NULL on non-integers
+     *   - `DATEADD(unit, n, expr)`     -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
      *
      * Public so it can be unit-tested directly (same convention as
      * `autoQuoteIdentifiers`).
@@ -1262,6 +1265,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         out = out.replace(/\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
         out = out.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
         out = out.replace(/\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        // JSON & TRY_CAST/TRY_CONVERT run before DATEADD so expressions like
+        // `DATEADD(second, TRY_CAST("Value" AS INT), "__mj_UpdatedAt")` translate cleanly in one pass.
+        out = this.translateIsJson(out);
+        out = this.translateJsonValue(out);
+        out = this.translateTryCastAndConvert(out);
         out = this.translateDateAdd(out);
         return out;
     }
@@ -1269,6 +1277,188 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     /** @deprecated Use {@link TranslateTSQLDateFunctions}. */
     public translateTSQLDateFunctions(sql: string): string {
         return this.TranslateTSQLDateFunctions(sql);
+    }
+
+    /**
+     * Returns true when `targetIndex` falls inside a single-quoted SQL string literal
+     * (respecting SQL `''` escapes), so function-name regexes never rewrite string data.
+     */
+    private isInsideSingleQuotedLiteral(sql: string, targetIndex: number): boolean {
+        let inString = false;
+        for (let i = 0; i < targetIndex; i++) {
+            if (sql[i] === "'") {
+                if (inString && sql[i + 1] === "'") {
+                    i++; // escaped quote inside literal
+                } else {
+                    inString = !inString;
+                }
+            }
+        }
+        return inString;
+    }
+
+    /**
+     * Rewrites `ISJSON(expr)` into a PostgreSQL 16+ `pg_input_is_valid(..., 'jsonb')`-guarded
+     * check returning `1` for valid JSON objects/arrays, `0` otherwise, and `NULL` for `NULL`
+     * inputs (matching SQL Server's `ISJSON` semantics without ever throwing on malformed JSON).
+     */
+    private translateIsJson(sql: string): string {
+        const re = /\bISJSON\s*\(/gi;
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 1) {
+                continue;
+            }
+            const expr = this.translateIsJson(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const replacement = `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN left(btrim((${expr})::text), 1) IN ('{', '[') AND pg_input_is_valid((${expr})::text, 'jsonb') THEN 1 ELSE 0 END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` into a PostgreSQL 16+
+     * `pg_input_is_valid`-guarded `jsonb #>> ARRAY['key1', 'key2']` extraction.
+     * Returns text (`'true'`/`'false'` for booleans, matching SQL Server's `JSON_VALUE`),
+     * and `NULL` on NULL, missing path, or malformed JSON. Complex JSON paths outside
+     * simple dot-separated object keys are left verbatim.
+     */
+    private translateJsonValue(sql: string): string {
+        const re = /\bJSON_VALUE\s*\(/gi;
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 2) {
+                continue;
+            }
+            const pathMatch = /^N?'\$\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)'$/i.exec(parsed.args[1].trim());
+            if (!pathMatch) {
+                continue;
+            }
+            const expr = this.translateJsonValue(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const arrayElements = pathMatch[1]
+                .split('.')
+                .map((seg) => `'${seg}'`)
+                .join(', ');
+            const replacement = `(CASE WHEN pg_input_is_valid((${expr})::text, 'jsonb') THEN ((${expr})::jsonb #>> ARRAY[${arrayElements}]) ELSE NULL END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites `TRY_CAST(expr AS INT|INTEGER|BIGINT|SMALLINT)` and
+     * `TRY_CONVERT(INT|INTEGER|BIGINT|SMALLINT, expr)` into a regex-guarded PG cast
+     * returning `NULL` on non-integer text (matching `SQLConverter`'s `ConvertTryConvert`).
+     * Unsupported target types are left verbatim.
+     */
+    private translateTryCastAndConvert(sql: string): string {
+        let out = this.translateTryCast(sql);
+        out = this.translateTryConvert(out);
+        return out;
+    }
+
+    private translateTryCast(sql: string): string {
+        const re = /\bTRY_CAST\s*\(/gi;
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 1) {
+                continue;
+            }
+            const asMatch = /^([\s\S]+?)\s+AS\s+("?[A-Za-z_][A-Za-z0-9_]*"?)\s*$/i.exec(parsed.args[0]);
+            if (!asMatch) {
+                continue;
+            }
+            const pgType = this.mapTryCastIntegerType(asMatch[2]);
+            if (!pgType) {
+                continue;
+            }
+            const expr = this.translateTryCastAndConvert(asMatch[1].trim());
+            const replacement = `(CASE WHEN btrim((${expr})::text) ~ '^[+-]?[0-9]+$' THEN (${expr})::${pgType} ELSE NULL END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    private translateTryConvert(sql: string): string {
+        const re = /\bTRY_CONVERT\s*\(/gi;
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length < 2) {
+                continue;
+            }
+            const pgType = this.mapTryCastIntegerType(parsed.args[0]);
+            if (!pgType) {
+                continue;
+            }
+            const expr = this.translateTryCastAndConvert(parsed.args[1].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const replacement = `(CASE WHEN btrim((${expr})::text) ~ '^[+-]?[0-9]+$' THEN (${expr})::${pgType} ELSE NULL END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    private mapTryCastIntegerType(rawType: string): string | null {
+        const normalized = rawType.trim().replace(/^"|"$/g, '').toUpperCase();
+        switch (normalized) {
+            case 'INT':
+            case 'INTEGER':
+                return 'INTEGER';
+            case 'BIGINT':
+                return 'BIGINT';
+            case 'SMALLINT':
+                return 'SMALLINT';
+            default:
+                return null;
+        }
     }
 
     /**
@@ -1283,6 +1473,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
+            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+                continue;
+            }
             const openParen = m.index + m[0].length - 1; // index of '('
             const parsed = this.splitBalancedArgs(sql, openParen);
             if (!parsed || parsed.args.length !== 3) {

@@ -102,10 +102,15 @@ describe('GraphOverlay.types multi-graph resolution (Slice 1b.3 / D60)', () => {
         expect(disabledViaLegacyKey.EnableGraphOverlay).toBe(false);
     });
 
-    it('defaults EnableGraphOverlay to false when neither Enabled nor GraphID is set (even if TargetGraphs is present)', () => {
+    it('defaults EnableGraphOverlay to false when neither Enabled nor EnableGraphOverlay is set (even if GraphID or TargetGraphs is present — Finding 126 / D58)', () => {
         const empty = ResolveGraphOverlayConfig(null, {});
         expect(empty.EnableGraphOverlay).toBe(false);
         expect(empty.TargetGraphs).toEqual([]);
+
+        const graphIDOnly = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {});
+        expect(graphIDOnly.EnableGraphOverlay).toBe(false);
+        expect(graphIDOnly.GraphID).toBe(GRAPH_A_UPPER);
+        expect(graphIDOnly.TargetGraphs.every((t) => t.EnableGraphOverlay === false)).toBe(true);
 
         const targetsOnly = ResolveGraphOverlayConfig(null, {
             GraphOverlay: {
@@ -113,6 +118,26 @@ describe('GraphOverlay.types multi-graph resolution (Slice 1b.3 / D60)', () => {
             },
         });
         expect(targetsOnly.EnableGraphOverlay).toBe(false);
+    });
+
+    it('gives canonical Enabled precedence over legacy EnableGraphOverlay within a layer (Finding 126)', () => {
+        const enabledFalseWins = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {
+            GraphOverlay: {
+                Enabled: false,
+                EnableGraphOverlay: true,
+                GraphID: GRAPH_A_UPPER,
+            },
+        });
+        expect(enabledFalseWins.EnableGraphOverlay).toBe(false);
+
+        const enabledTrueWins = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {
+            GraphOverlay: {
+                Enabled: true,
+                EnableGraphOverlay: false,
+                GraphID: GRAPH_A_UPPER,
+            },
+        });
+        expect(enabledTrueWins.EnableGraphOverlay).toBe(true);
     });
 
     it('supports per-target overrides for AuthorityTierID, ConceptMatchThreshold, and explicit null clears', () => {

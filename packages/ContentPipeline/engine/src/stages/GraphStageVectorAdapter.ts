@@ -8,7 +8,7 @@
 
 import { LogError } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
-import { SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ContentSourceGraphOverlayConfig,
     ExistingGraphConceptSeed,
@@ -40,6 +40,10 @@ import {
     SyncConceptVector,
     type ResolvedCanonEntityDocument,
 } from '../graph/CanonVectorStore.js';
+import {
+    EnsureCanonConceptsIndexedForGraph,
+    EnsureCanonGroundingTargetsIndexed,
+} from '../graph/CanonVectorSyncService.js';
 import {
     DEFAULT_MAX_PROMPT_GROUNDING_TARGETS,
     PROMPT_CONCEPT_CANDIDATE_CAP_KEY,
@@ -79,6 +83,8 @@ export function BuildProductionCanonVectorAdapter(
 ): ICanonVectorPipelineAdapter {
     let conceptsDocPromise: Promise<ResolvedCanonEntityDocument | null> | null = null;
     const groundingDocsByMode = new Map<string, Promise<ResolvedCanonEntityDocument[]>>();
+    const conceptSyncByGraphID = new Map<string, Promise<void>>();
+    const groundingSyncByMode = new Map<string, Promise<void>>();
 
     const getConceptsDoc = (): Promise<ResolvedCanonEntityDocument | null> => {
         conceptsDocPromise ??= ResolveCanonConceptsEntityDocument(context.ContextUser, context.Provider);
@@ -94,12 +100,57 @@ export function BuildProductionCanonVectorAdapter(
         return pending;
     };
 
+    const ensureGraphConceptsIndexed = (graphID: string): Promise<void> => {
+        const key = NormalizeUUID(graphID);
+        let pending = conceptSyncByGraphID.get(key);
+        if (!pending) {
+            pending = EnsureCanonConceptsIndexedForGraph(
+                graphID,
+                config,
+                context.ContextUser,
+                context.Provider,
+                context.Signal,
+            )
+                .then(() => undefined)
+                .catch((err) => {
+                    conceptSyncByGraphID.delete(key);
+                    throw err;
+                });
+            conceptSyncByGraphID.set(key, pending);
+        }
+        return pending;
+    };
+
+    const ensureGroundingTargetsIndexed = (mode: ResolvedGraphOverlayConfig['GroundingMode']): Promise<void> => {
+        if (mode === 'none') {
+            return Promise.resolve();
+        }
+        let pending = groundingSyncByMode.get(mode);
+        if (!pending) {
+            pending = EnsureCanonGroundingTargetsIndexed(
+                mode,
+                config,
+                context.ContextUser,
+                context.Provider,
+                context.Signal,
+            )
+                .then(() => undefined)
+                .catch((err) => {
+                    groundingSyncByMode.delete(mode);
+                    throw err;
+                });
+            groundingSyncByMode.set(mode, pending);
+        }
+        return pending;
+    };
+
     return {
         Settings: config.Settings,
         ResolutionModel: resolveConceptResolutionModel(context.Configuration),
         FetchChunkVectors: (vectorRecordIDs) =>
             FetchStoredVectors(config.VectorDB, config.IndexName, vectorRecordIDs, config.ProviderConfig),
         QueryConceptCandidates: async (graphID, vector, topK, overfetchFactor, minScore, inRunConceptVectors) => {
+            await ensureGraphConceptsIndexed(graphID);
             const conceptsDoc = await getConceptsDoc();
             return QueryConceptCandidatesByVector({
                 GraphID: graphID,
@@ -116,6 +167,7 @@ export function BuildProductionCanonVectorAdapter(
             });
         },
         QueryGroundingCandidates: async (chunkVector, groundingMode, topK, overfetchFactor, minScore) => {
+            await ensureGroundingTargetsIndexed(groundingMode);
             const groundingDocs = await getGroundingDocs(groundingMode);
             return QueryGroundingCandidatesByVector({
                 Vector: chunkVector,
@@ -127,6 +179,7 @@ export function BuildProductionCanonVectorAdapter(
                 GroundingDocuments: groundingDocs,
                 ContextUser: context.ContextUser,
                 Provider: context.Provider,
+                LogWarning: (message) => context.Log.Warning(message),
             });
         },
         EmbedConceptText: (text) =>

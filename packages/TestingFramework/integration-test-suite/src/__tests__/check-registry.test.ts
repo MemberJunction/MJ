@@ -148,6 +148,7 @@ import { AgentExtensionsAndConfigCascadeChecks } from '../checks/agent-extension
 import { GeminiDecisionsChecks } from '../checks/gemini-decisions.checks';
 import { CanonWave1bExtractionReplayChecks } from '../checks/canon-wave1b-extraction-replay.checks';
 import { CanonWave1bPerSourceGraphsChecks } from '../checks/canon-wave1b-per-source-graphs.checks';
+import { CanonWave1bMultimodalChecks } from '../checks/canon-wave1b-multimodal.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -359,7 +360,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['user-impersonation', UserImpersonationChecks, 5], // UI1-UI5 end-to-end grant/enable/mint/read/refused-write/end, all 8 refusals, HTTP/WS expiry, Started/Ended/Denied audit + failed-audit rollback, normal session/API-key regression (IT194)
         ['agent-extensions-and-config-cascade', AgentExtensionsAndConfigCascadeChecks, 5], // AEC1-AEC5 MJ: AI Agent Step Types + StepTypeID FK + custom BaseAgentStepHandler, 3-table IAgentConfiguration cascade & narrow-only clamping, bidirectional Save() sync, admin-only helperPlugins / code-only seam rejection, #6852 UI-role RLS & sandbox (IT195)
         ['canon-wave1b-extraction-replay', CanonWave1bExtractionReplayChecks, 5], // W1B_R1-W1B_R5 tier metadata resolution, config indirection, STRONG/DRAFT replay parity, >=5 DRAFT variance & D49 judge validation, labeled SG5 replay (IT203)
-        ['canon-wave1b-per-source-graphs', CanonWave1bPerSourceGraphsChecks, 2], // W1B_G1-W1B_G2 single-extraction multi-graph fan-out, per-graph authority tiers, cross-graph reader isolation, and off-switch silence (IT204)
+        ['canon-wave1b-per-source-graphs', CanonWave1bPerSourceGraphsChecks, 3], // W1B_G1-W1B_G3 single-extraction multi-graph fan-out, per-graph authority tiers, cross-graph reader isolation, hostile-doc prompt isolation, and off-switch silence (IT204)
+        ['canon-wave1b-multimodal', CanonWave1bMultimodalChecks, 4], // W1B_M1-W1B_M4 persisted MJ: Files diagram PNG -> SegmentStage (MediaPassthrough) -> EmbedStage -> GraphStage, skip-unchanged media hash, prompt-injection defense, and zero-orphan teardown (IT205)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -456,10 +458,11 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1-push': 4,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
-        'canon-wave1b-extraction': 20,
+        'canon-wave1b-extraction': 22,
         'canon-wave1b-extraction-live': 3,
         'canon-wave1b-extraction-replay': 5,
-        'canon-wave1b-per-source-graphs': 2,
+        'canon-wave1b-multimodal': 4,
+        'canon-wave1b-per-source-graphs': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -734,7 +737,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(304);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(305);
     });
 });
 
@@ -1362,7 +1365,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-answer-eval-live.CAEL1',
         'canon-wave1b-extraction-live.DRAFT_REPORTING_LIVE',
         'canon-wave1b-extraction-live.JUDGE_LIVE',
-        'canon-wave1b-extraction-live.SG5_LIVE',
+        'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',

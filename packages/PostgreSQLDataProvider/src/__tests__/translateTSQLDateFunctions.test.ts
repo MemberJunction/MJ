@@ -88,5 +88,107 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             expect(t("Note = 'a, b (c)' AND t > GETUTCDATE()"))
                 .toBe("Note = 'a, b (c)' AND t > (NOW() AT TIME ZONE 'UTC')");
         });
+
+        it('does not translate function-like tokens inside single-quoted string literals', () => {
+            expect(t("Note = 'JSON_VALUE(x, ''$.a'') AND ISJSON(y) AND TRY_CAST(z AS INT)'"))
+                .toBe("Note = 'JSON_VALUE(x, ''$.a'') AND ISJSON(y) AND TRY_CAST(z AS INT)'");
+        });
+    });
+
+    describe('ISJSON', () => {
+        it('translates ISJSON(expr) to a pg_input_is_valid object/array guard preserving NULL', () => {
+            expect(t('ISJSON("Configuration") = 1'))
+                .toBe(`(CASE WHEN ("Configuration") IS NULL THEN NULL WHEN left(btrim(("Configuration")::text), 1) IN ('{', '[') AND pg_input_is_valid(("Configuration")::text, 'jsonb') THEN 1 ELSE 0 END) = 1`);
+        });
+
+        it('is case-insensitive', () => {
+            expect(t('isjson(cfg) = 1'))
+                .toBe(`(CASE WHEN (cfg) IS NULL THEN NULL WHEN left(btrim((cfg)::text), 1) IN ('{', '[') AND pg_input_is_valid((cfg)::text, 'jsonb') THEN 1 ELSE 0 END) = 1`);
+        });
+    });
+
+    describe('JSON_VALUE', () => {
+        it('translates single-level dot path', () => {
+            expect(t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`))
+                .toBe(`(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`);
+        });
+
+        it('translates nested dot path with = true and IS NULL checks', () => {
+            const sql = `JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true' OR (JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') IS NULL AND JSON_VALUE("Configuration", '$.GraphOverlay.EnableGraphOverlay') = 'true')`;
+            expect(t(sql)).toBe(
+                `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'` +
+                ` OR ((CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) IS NULL` +
+                ` AND (CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'EnableGraphOverlay']) ELSE NULL END) = 'true')`,
+            );
+        });
+
+        it('leaves complex unsupported JSON paths verbatim', () => {
+            expect(t(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`))
+                .toBe(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`);
+        });
+    });
+
+    describe('TRY_CAST and TRY_CONVERT', () => {
+        it('translates TRY_CAST(expr AS INT) and TRY_CAST(expr AS INTEGER)', () => {
+            expect(t('TRY_CAST("Value" AS INT) IS NOT NULL'))
+                .toBe(`(CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END) IS NOT NULL`);
+            expect(t('TRY_CAST("Value" AS INTEGER)'))
+                .toBe(`(CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END)`);
+        });
+
+        it('translates TRY_CONVERT(INT, expr) and preserves negative/signed regex', () => {
+            expect(t(`TRY_CONVERT(INT, '-42')`))
+                .toBe(`(CASE WHEN btrim(('-42')::text) ~ '^[+-]?[0-9]+$' THEN ('-42')::INTEGER ELSE NULL END)`);
+            expect(t(`TRY_CONVERT(BIGINT, "Count")`))
+                .toBe(`(CASE WHEN btrim(("Count")::text) ~ '^[+-]?[0-9]+$' THEN ("Count")::BIGINT ELSE NULL END)`);
+        });
+
+        it('composes TRY_CAST inside DATEADD in one pass', () => {
+            expect(t('DATEADD(second, TRY_CAST("Value" AS INT), "__mj_UpdatedAt") > SYSDATETIMEOFFSET()'))
+                .toBe(`("__mj_UpdatedAt" + ((CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END)) * INTERVAL '1 second') > NOW()`);
+        });
+
+        it('leaves unsupported TRY_CAST target types verbatim', () => {
+            expect(t('TRY_CAST("Value" AS XML)')).toBe('TRY_CAST("Value" AS XML)');
+        });
+    });
+
+    describe('combined Content Pipeline — Graph ScopeFilter', () => {
+        it('translates the full ScopeFilter cleanly and survives AutoQuoteIdentifiers without quoting ARRAY or pg_input_is_valid', () => {
+            const rawFilter =
+                `(SegmentationStatus = 'Complete') AND (EmbeddingStatus = 'Complete') AND (DeleteStatus IS NULL)` +
+                ` AND ContentSourceID IN (SELECT [ID] FROM [__mj].[ContentSource] WHERE ISJSON([Configuration]) = 1` +
+                ` AND (JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') = 'true'` +
+                ` OR (JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') IS NULL AND JSON_VALUE([Configuration], '$.GraphOverlay.EnableGraphOverlay') = 'true')))` +
+                ` AND ID NOT IN (SELECT a.[ContentItemID] FROM [__mj].[ContentItemAttribute] a` +
+                ` INNER JOIN [__mj].[ContentItem] ci ON ci.[ID] = a.[ContentItemID]` +
+                ` INNER JOIN [__mj].[ContentSource] cs ON cs.[ID] = ci.[ContentSourceID]` +
+                ` WHERE a.[Name] = 'GraphOverlay:State' AND a.[Value] IN ('Complete', 'Fatal')` +
+                ` AND a.[__mj_UpdatedAt] >= ci.[__mj_UpdatedAt] AND a.[__mj_UpdatedAt] >= cs.[__mj_UpdatedAt]` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPrompt] p WHERE p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') AND p.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[TemplateContent] tc INNER JOIN [__mj].[AIPrompt] p ON p.[TemplateID] = tc.[TemplateID] WHERE p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') AND tc.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationSetting] s WHERE s.[Name] LIKE 'canon.%' AND s.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[VectorIndex] vi WHERE vi.[__mj_UpdatedAt] > a.[__mj_UpdatedAt]))` +
+                ` AND ID NOT IN (SELECT [ContentItemID] FROM [__mj].[ContentItemAttribute]` +
+                ` WHERE [Name] = 'GraphOverlay:RetryDelaySeconds' AND TRY_CAST([Value] AS INT) IS NOT NULL` +
+                ` AND DATEADD(second, TRY_CAST([Value] AS INT), [__mj_UpdatedAt]) > SYSDATETIMEOFFSET())`;
+
+            // Simulate TransformExternalSQLClause: bracket->double-quote then TranslateTSQLDateFunctions
+            const bracketQuoted = rawFilter.replace(/\[(\w[\w\s]*)\]/g, '"$1"');
+            const translated = t(bracketQuoted);
+            expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|DATEADD|SYSDATETIMEOFFSET)\b/i);
+            expect(translated).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
+            expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
+            expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'EnableGraphOverlay']`);
+            expect(translated).toContain(`btrim(("Value")::text) ~ '^[+-]?[0-9]+$'`);
+            expect(translated).toContain(`INTERVAL '1 second') > NOW()`);
+
+            // AutoQuoteIdentifiers (called by ExecuteSQL) must NOT corrupt ARRAY, INTEGER, or pg_input_is_valid
+            const autoQuoted = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentItems" WHERE ${translated}`);
+            expect(autoQuoted).not.toContain('"ARRAY"');
+            expect(autoQuoted).not.toContain('"INTEGER"');
+            expect(autoQuoted).not.toContain('"pg_input_is_valid"');
+            expect(autoQuoted).toContain(`ARRAY['GraphOverlay', 'Enabled']`);
+        });
     });
 });

@@ -2,18 +2,22 @@
  * @fileoverview Integration check bundle `'canon-wave1b-extraction-replay'` (`IT203`, D57 / D49 / AC-1B2-3..5):
  * Deterministic real-database & replay checks running in CI on BOTH SQL Server and PostgreSQL:
  *
- *   - `canon-wave1b-extraction-replay.W1B_R1` — Metadata tier resolution on live DB: active STRONG,
- *     DRAFT, and D49 JUDGE AI Configurations + prompt-model bindings resolve strictly from metadata
- *     using unified active models (zero deprecated split-effort rows) and distinct judge vendor.
+ *   - `canon-wave1b-extraction-replay.W1B_R1` — Metadata tier & eval target resolution on live DB:
+ *     active STRONG, DRAFT, and D49 JUDGE AI Configurations + prompt-model bindings resolve strictly
+ *     from metadata using unified active models (zero deprecated split-effort rows), ALL judge
+ *     bindings are distinct from ALL extractor vendors, and D50/D59/D49 target settings resolve.
  *   - `canon-wave1b-extraction-replay.W1B_R2` — Configuration-only tier indirection: swapping an AI
  *     Configuration ID switches which prompt-model tier `ManagedPromptConceptSynthesizer` resolves
  *     with zero code changes and zero hard-coded model names, vendor keys, or effort literals.
- *   - `canon-wave1b-extraction-replay.W1B_R3` — Exact replay re-scoring (Reviewer Finding 20):
+ *   - `canon-wave1b-extraction-replay.W1B_R3` — Exact replay re-scoring (Findings 20 & 129):
  *     re-scores persisted `STRONG` (`wave1b-model-baseline-strong.json`) and `DRAFT`
- *     (`wave1b-model-baseline-draft.json`) predictions through `VerifyModelTierBaselineSnapshot`
- *     asserting exact metric and spend parity while historical Wave 0 baselines remain preserved.
+ *     (`wave1b-model-baseline-draft.json`) predictions through `VerifyModelTierBaselineSnapshot`,
+ *     asserting exact metric/spend parity, ZERO `ephemeral-concept:` leaks, separate non-empty
+ *     `RawModelOutputs`, and preserved historical Wave 0 baselines.
  *   - `canon-wave1b-extraction-replay.W1B_R4` — Multi-run DRAFT variance (`>= 5` runs with
- *     min/max/mean/stddev + total spend) and D49 cross-vendor judged precision artifact validation.
+ *     min/max/mean/stddev + total spend) and D49 cross-vendor judged precision artifact validation
+ *     asserting ZERO `ephemeral-concept:` strings and exact 1:1 provenance matching against
+ *     `wave1b-model-baseline-strong.json`'s `PredictedDocuments`.
  *   - `canon-wave1b-extraction-replay.W1B_R5` — Explicitly labeled `'replay'` verification of the
  *     recorded SG5 model fixture (`sg5-gemini4-hydrogen-replay.json`) through `GraphStage` +
  *     `ValidateModelExtractionOutput`, including template SHA-256 verification against the repo prompt.
@@ -40,10 +44,11 @@ import {
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
 import {
-    AssertDistinctExtractionJudgeVendor,
+    AssertAllJudgeBindingsDistinctFromExtractor,
     CANON_DRAFT_AI_CONFIGURATION_NAME,
     CANON_JUDGE_AI_CONFIGURATION_NAME,
     CANON_STRONG_AI_CONFIGURATION_NAME,
+    EPHEMERAL_CONCEPT_ID_PREFIX,
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
     GRAPH_STAGE,
@@ -53,6 +58,7 @@ import {
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
     ManagedPromptConceptSynthesizer,
     REAL_DOCS_GOLD_CORPUS,
+    ResolveCanonEvalTargets,
     ResolveExtractionJudgeConfig,
     ResolveExtractionTierConfig,
     TAG_STAGE,
@@ -73,11 +79,12 @@ import {
 } from '@memberjunction/testing-integration';
 
 const BUNDLE = 'canon-wave1b-extraction-replay';
+const MAX_REPO_SEARCH_DEPTH = 10; // Directory-walk cap when locating repository root
 
 function locateRepoRoot(): string {
     let dir = process.cwd();
     const sentinel = join('packages', 'ContentPipeline', 'engine', 'src', 'evaluation', 'gold-set', 'RealDocsGoldCorpus.ts');
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < MAX_REPO_SEARCH_DEPTH; i++) {
         if (existsSync(join(dir, sentinel))) {
             return dir;
         }
@@ -151,7 +158,17 @@ interface RecordedSg5Fixture {
 async function checkDbMetadataTierResolution(ctx: IntegrationCheckContext): Promise<void> {
     const strong = await ResolveExtractionTierConfig('STRONG', ctx.User, ctx.Provider);
     const draft = await ResolveExtractionTierConfig('DRAFT', ctx.User, ctx.Provider);
-    const judge = await ResolveExtractionJudgeConfig(CANON_JUDGE_AI_CONFIGURATION_NAME, ctx.User, ctx.Provider);
+    const allExtractorVendors = [
+        ...strong.AllBindings.map((b) => b.VendorName),
+        ...draft.AllBindings.map((b) => b.VendorName),
+    ];
+    const judge = await ResolveExtractionJudgeConfig(
+        CANON_JUDGE_AI_CONFIGURATION_NAME,
+        ctx.User,
+        ctx.Provider,
+        undefined,
+        allExtractorVendors,
+    );
 
     AssertEqual(strong.ConfigurationName, CANON_STRONG_AI_CONFIGURATION_NAME, 'STRONG configuration name');
     AssertEqual(draft.ConfigurationName, CANON_DRAFT_AI_CONFIGURATION_NAME, 'DRAFT configuration name');
@@ -175,9 +192,20 @@ async function checkDbMetadataTierResolution(ctx: IntegrationCheckContext): Prom
         );
     }
 
-    AssertDistinctExtractionJudgeVendor(
-        [...strong.AllBindings.map((b) => b.VendorName), ...draft.AllBindings.map((b) => b.VendorName)],
-        judge.PrimaryBinding.VendorName,
+    AssertAllJudgeBindingsDistinctFromExtractor(allExtractorVendors, judge.AllBindings);
+
+    const targets = await ResolveCanonEvalTargets(ctx.User, ctx.Provider);
+    Assert(
+        targets.TargetConceptRecall > 0 && targets.TargetConceptRecall <= 1,
+        `TargetConceptRecall must be in (0, 1], got ${targets.TargetConceptRecall}`,
+    );
+    Assert(
+        targets.TargetEdgeRecall > 0 && targets.TargetEdgeRecall <= 1,
+        `TargetEdgeRecall must be in (0, 1], got ${targets.TargetEdgeRecall}`,
+    );
+    Assert(
+        targets.TargetJudgedPrecision > 0 && targets.TargetJudgedPrecision <= 1,
+        `TargetJudgedPrecision must be in (0, 1], got ${targets.TargetJudgedPrecision}`,
     );
 }
 
@@ -248,8 +276,25 @@ async function checkBaselineReplayExactParity(): Promise<void> {
     ] as const) {
         const baselinePath = join(goldSetDir, fileName);
         Assert(existsSync(baselinePath), `Required model-path baseline file must exist: ${fileName}`);
-        const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as ModelTierBaselineSnapshot;
+        const rawText = readFileSync(baselinePath, 'utf8');
+        const baseline = JSON.parse(rawText) as ModelTierBaselineSnapshot;
+        Assert(
+            !JSON.stringify(baseline.PredictedDocuments).includes(EPHEMERAL_CONCEPT_ID_PREFIX) &&
+                !JSON.stringify(baseline.ScoreReport).includes(EPHEMERAL_CONCEPT_ID_PREFIX),
+            `${fileName} PredictedDocuments and ScoreReport must contain zero '${EPHEMERAL_CONCEPT_ID_PREFIX}' strings (Finding 129)`,
+        );
         VerifyModelTierBaselineSnapshot(baseline, REAL_DOCS_GOLD_CORPUS, tier);
+
+        Assert(
+            Array.isArray(baseline.RawModelOutputs) && baseline.RawModelOutputs.length === baseline.PredictedDocuments.length,
+            `${fileName} must store non-empty RawModelOutputs separately alongside PredictedDocuments (${baseline.PredictedDocuments.length} docs, Finding 129)`,
+        );
+        for (const rawDoc of baseline.RawModelOutputs ?? []) {
+            Assert(
+                rawDoc.Sections.length > 0,
+                `${fileName} RawModelOutputs for '${rawDoc.DocumentID}' must contain >= 1 raw section output`,
+            );
+        }
     }
 
     Assert(existsSync(join(goldSetDir, 'wave0-baseline.json')), 'Historical wave0-baseline.json must remain intact');
@@ -265,13 +310,61 @@ async function checkDraftVarianceAndJudgeArtifacts(): Promise<void> {
 
     const variancePath = join(goldSetDir, 'wave1b-draft-tier-variance.json');
     Assert(existsSync(variancePath), 'Required DRAFT variance artifact wave1b-draft-tier-variance.json must exist');
-    const variance = JSON.parse(readFileSync(variancePath, 'utf8')) as DraftTierVarianceReport;
+    const varianceRawText = readFileSync(variancePath, 'utf8');
+    const variance = JSON.parse(varianceRawText) as DraftTierVarianceReport;
     VerifyDraftTierVarianceReport(variance, REAL_DOCS_GOLD_CORPUS.Version);
+    for (const run of variance.Runs) {
+        if (run.PredictedDocuments) {
+            Assert(
+                !JSON.stringify(run.PredictedDocuments).includes(EPHEMERAL_CONCEPT_ID_PREFIX),
+                `wave1b-draft-tier-variance.json run #${run.RunIndex} PredictedDocuments must contain zero '${EPHEMERAL_CONCEPT_ID_PREFIX}' strings`,
+            );
+            AssertEqual(
+                run.PredictedDocuments.length,
+                REAL_DOCS_GOLD_CORPUS.Documents.length,
+                `DRAFT variance run #${run.RunIndex} PredictedDocuments length`,
+            );
+        }
+    }
+
+    const strongPath = join(goldSetDir, 'wave1b-model-baseline-strong.json');
+    Assert(existsSync(strongPath), 'Required STRONG baseline wave1b-model-baseline-strong.json must exist');
+    const strongBaseline = JSON.parse(readFileSync(strongPath, 'utf8')) as ModelTierBaselineSnapshot;
 
     const judgePath = join(goldSetDir, 'wave1b-judged-precision.json');
     Assert(existsSync(judgePath), 'Required D49 judge artifact wave1b-judged-precision.json must exist');
-    const judge = JSON.parse(readFileSync(judgePath, 'utf8')) as JudgedPrecisionSnapshot;
+    const judgeRawText = readFileSync(judgePath, 'utf8');
+    Assert(
+        !judgeRawText.includes(EPHEMERAL_CONCEPT_ID_PREFIX),
+        `wave1b-judged-precision.json must contain zero '${EPHEMERAL_CONCEPT_ID_PREFIX}' strings (Finding 129)`,
+    );
+    const judge = JSON.parse(judgeRawText) as JudgedPrecisionSnapshot;
     VerifyJudgedPrecisionSnapshot(judge);
+
+    // Every judged concept & edge must match an actual converted concept/edge in STRONG PredictedDocuments (Finding 129).
+    const strongDocByID = new Map(strongBaseline.PredictedDocuments.map((d) => [d.DocumentID, d]));
+    for (const verdict of judge.Verdicts) {
+        const strongDoc = strongDocByID.get(verdict.DocumentID);
+        Assert(
+            strongDoc !== undefined,
+            `Judged verdict references unknown DocumentID '${verdict.DocumentID}' not found in wave1b-model-baseline-strong.json`,
+        );
+        if (verdict.ItemKind === 'concept') {
+            const matchedConcept = strongDoc!.Concepts.some((c) => c.Name === verdict.Label);
+            Assert(
+                matchedConcept,
+                `Judged concept '${verdict.Label}' in '${verdict.DocumentID}' does not match any concept in wave1b-model-baseline-strong.json PredictedDocuments (Finding 129)`,
+            );
+        } else {
+            const matchedEdge = strongDoc!.Edges.some(
+                (e) => `${e.SourceName} --[${e.EdgeTypeName}]--> ${e.TargetName}` === verdict.Label,
+            );
+            Assert(
+                matchedEdge,
+                `Judged edge '${verdict.Label}' in '${verdict.DocumentID}' does not match any edge in wave1b-model-baseline-strong.json PredictedDocuments (Finding 129)`,
+            );
+        }
+    }
 }
 
 async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void> {
@@ -423,7 +516,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
 export const CanonWave1bExtractionReplayChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.W1B_R1`,
-        Name: 'W1B_R1: STRONG, DRAFT, and D49 JUDGE AI Configurations resolve strictly from live DB metadata without deprecated split-effort models',
+        Name: 'W1B_R1: STRONG, DRAFT, and D49 JUDGE AI Configurations + eval targets resolve strictly from live DB metadata with all judge bindings distinct from extractor vendors',
         Fn: checkDbMetadataTierResolution,
     },
     {
@@ -433,12 +526,12 @@ export const CanonWave1bExtractionReplayChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.W1B_R3`,
-        Name: 'W1B_R3: Replay re-scoring of persisted STRONG and DRAFT baselines reproduces recorded metrics identically alongside preserved Wave 0 history',
+        Name: 'W1B_R3: Replay re-scoring of persisted STRONG and DRAFT baselines reproduces metrics identically with zero ephemeral-concept leaks and separate RawModelOutputs',
         Fn: checkBaselineReplayExactParity,
     },
     {
         Id: `${BUNDLE}.W1B_R4`,
-        Name: 'W1B_R4: Committed >=5 DRAFT-tier runs report min/max/mean/stddev + total spend and D49 judge snapshot proves distinct non-Google vendor',
+        Name: 'W1B_R4: Committed >=5 DRAFT-tier runs and D49 judge snapshot contain zero ephemeral-concept strings and match STRONG PredictedDocuments 1:1',
         Fn: checkDraftVarianceAndJudgeArtifacts,
     },
     {

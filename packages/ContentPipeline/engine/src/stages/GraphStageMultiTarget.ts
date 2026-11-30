@@ -11,7 +11,6 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { createHash } from 'node:crypto';
 import { UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     ContentChunkSeedInput,
@@ -20,7 +19,6 @@ import {
     ExtractSectionConceptsResult,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
-    GraphExtractionEdgeTypeRule,
     GraphExtractionSectionInput,
     GraphModelExtractionError,
     IGraphModelExtractor,
@@ -38,9 +36,20 @@ import { BuildGraphSectionInputs, ResolveExtractionPromptFingerprint } from '../
 import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
 import { CostFromExtractionError, type GraphExtractionCostTracker, ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
 import { PROMPT_CONCEPT_CANDIDATE_CAP_KEY, ResolvePromptConceptCandidateCap } from './GraphPromptCandidates.js';
-import type { GraphStageExecutionSummary, IGraphOverlayStore } from './GraphStage.js';
+import type { IGraphOverlayStore } from './GraphStage.js';
 import { type GraphItemState, NormalizeFatalSectionKey } from './GraphStageItemState.js';
-import { BuildExecutionSummary, type ExtractionRunState, FailSection, FinalGraphOutcome, NewExtractionRunState } from './GraphStageRunState.js';
+import {
+    BuildMultiTargetSummary,
+    CombineTargetOutcomes,
+    ComputeCombinedSectionHash,
+    FilterGroundingForMode,
+    HasRemainingSectionForAnyBucket,
+    MergeEdgeTypeRules,
+    PickBroadestGroundingMode,
+    SectionCacheKey,
+    StripCrossGraphConceptBindings,
+} from './GraphStageMultiTargetHelpers.js';
+import { BuildExecutionSummary, type ExtractionRunState, FailSection, NewExtractionRunState } from './GraphStageRunState.js';
 import {
     type ICanonVectorPipelineAdapter,
     type SectionRunInputs,
@@ -90,6 +99,25 @@ interface TargetExecutionBucket {
     readonly Run: ExtractionRunState;
     readonly LegacyInMemoryConcepts?: ExistingGraphConceptSeed[];
     readonly ConceptMatchMinScoreOverride?: number;
+    readonly MissingGraphReason?: string;
+}
+
+interface MultiTargetSectionLoopState {
+    readonly Buckets: readonly TargetExecutionBucket[];
+    readonly AllTargetGraphIDs: readonly string[];
+    readonly TargetConfigs: readonly ResolvedGraphOverlayConfig[];
+    readonly PrimaryConfig: ResolvedGraphOverlayConfig;
+    readonly AuthorityTiers: readonly GraphAuthorityTierDescriptor[];
+    readonly Store: IGraphOverlayStore | null;
+    readonly VectorAdapter: ICanonVectorPipelineAdapter | null;
+    readonly Extractor: IGraphModelExtractor;
+    readonly CostTracker: GraphExtractionCostTracker;
+    readonly SpendKey: string;
+    readonly ItemState: GraphItemState;
+    readonly StoredChunkVectors: ReadonlyMap<string, number[]>;
+    readonly NewFatalSectionHashes: Map<string, string>;
+    SharedModelCallCount: number;
+    readonly Context: StageContext;
 }
 
 /**
@@ -202,258 +230,48 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     }
 
     const sectionCount = buckets[0]?.Sections.length ?? 0;
-    let storedChunkVectors = new Map<string, number[]>();
-    if (vectorAdapter && sectionCount > 0) {
-        const neededVectorIDs = new Set<string>();
-        for (let idx = 0; idx < sectionCount; idx++) {
-            const combinedHash = computeCombinedSectionHash(buckets, idx);
-            const baseSec = buckets[0].Sections[idx];
-            if (itemState.FatalHashes.get(NormalizeFatalSectionKey(baseSec.SectionID)) === combinedHash) {
-                continue;
-            }
-            const needsAny = buckets.some((b) => b.CachedHashes[sectionCacheKey(b.Sections[idx])] !== b.Sections[idx].ContentHash);
-            if (needsAny && baseSec.VectorRecordID && baseSec.VectorRecordID.trim().length > 0) {
-                neededVectorIDs.add(baseSec.VectorRecordID);
-            }
-        }
-        if (neededVectorIDs.size > 0) {
-            try {
-                storedChunkVectors = await vectorAdapter.FetchChunkVectors([...neededVectorIDs]);
-            } catch (err) {
-                const message = `GraphStage could not fetch stored chunk vectors for item '${itemID}': ${err instanceof Error ? err.message : String(err)}`;
-                context.Log.Error(message);
-                context.ReportProgress(message);
-                const retryOutcome = Outcome.Retry(message);
-                await PersistGraphItemOutcome({
-                    Record: record,
-                    Store: store,
-                    Context: context,
-                    ItemState: itemState,
-                    NewFatalSectionHashes: new Map(),
-                    Outcome: retryOutcome,
-                    FirstError: null,
-                    HasRemainingWork: true,
-                });
-                return retryOutcome;
-            }
-        }
+    const chunkVectorsOrRetry = await fetchMultiTargetChunkVectors(
+        itemID,
+        buckets,
+        sectionCount,
+        itemState,
+        vectorAdapter,
+        record,
+        store,
+        context,
+    );
+    if (chunkVectorsOrRetry instanceof StageOutcome) {
+        return chunkVectorsOrRetry;
     }
 
-    const newFatalSectionHashes = new Map<string, string>();
-    let sharedModelCallCount = 0;
+    const loopState: MultiTargetSectionLoopState = {
+        Buckets: buckets,
+        AllTargetGraphIDs: buckets.map((b) => b.GraphID),
+        TargetConfigs: targetConfigs,
+        PrimaryConfig: primaryConfig,
+        AuthorityTiers: authorityTiers,
+        Store: store,
+        VectorAdapter: vectorAdapter,
+        Extractor: extractor,
+        CostTracker: costTracker,
+        SpendKey: spendKey,
+        ItemState: itemState,
+        StoredChunkVectors: chunkVectorsOrRetry,
+        NewFatalSectionHashes: new Map<string, string>(),
+        SharedModelCallCount: 0,
+        Context: context,
+    };
+
     let interruption: StageOutcome | null = null;
     let firstError: Error | null = null;
     let stoppedAtIndex = sectionCount;
 
     try {
         for (let idx = 0; idx < sectionCount; idx++) {
-            if (context.Signal.aborted) {
-                interruption = Outcome.Retry('cancelled during graph concept extraction');
-                stoppedAtIndex = idx;
-                break;
-            }
-            const baseSection = buckets[0].Sections[idx];
-            const cacheKey = sectionCacheKey(baseSection);
-            const combinedHash = computeCombinedSectionHash(buckets, idx);
-            const fatalKey = NormalizeFatalSectionKey(baseSection.SectionID);
-
-            if (itemState.FatalHashes.get(fatalKey) === combinedHash) {
-                for (const bucket of buckets) {
-                    bucket.Run.FatalSkippedSectionCount++;
-                }
-                continue;
-            }
-
-            const pendingBuckets = buckets.filter((b) => b.CachedHashes[cacheKey] !== b.Sections[idx].ContentHash);
-            for (const bucket of buckets) {
-                if (bucket.CachedHashes[cacheKey] === bucket.Sections[idx].ContentHash) {
-                    bucket.Run.CachedSectionCount++;
-                }
-            }
-            if (pendingBuckets.length === 0) {
-                continue;
-            }
-
-            if (costTracker.IsCostUnknown?.(spendKey)) {
-                for (const b of pendingBuckets) {
-                    b.Run.CostUnknown = true;
-                    b.Run.SectionsLeft = true;
-                }
-                stoppedAtIndex = idx;
-                break;
-            }
-            if (costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD) {
-                for (const b of pendingBuckets) {
-                    b.Run.StoppedAtCostCap = true;
-                    b.Run.SectionsLeft = true;
-                }
-                stoppedAtIndex = idx;
-                break;
-            }
-
-            const chunkVector = vectorAdapter ? LookupFetchedVector(storedChunkVectors, baseSection.VectorRecordID) : undefined;
-            if (vectorAdapter && (!baseSection.VectorRecordID || !chunkVector)) {
-                for (const b of pendingBuckets) {
-                    FailSection(
-                        b.Run,
-                        baseSection.SectionID,
-                        ['section chunk has no stored vector in Canon vector index; re-run Embed before Graph extraction'],
-                        context,
-                    );
-                }
-                continue;
-            }
-
-            // Select readable existing candidates independently per target graph (isolated per graph).
-            const activeBuckets: TargetExecutionBucket[] = [];
-            const candidatesByGraph = new UUIDMap<ExistingGraphConceptSeed[]>();
-            for (const b of pendingBuckets) {
-                try {
-                    const targetCandidates = vectorAdapter
-                        ? await SelectVectorPromptCandidates(b.Sections[idx], chunkVector!, vectorAdapter, b.Run, b.Config, store, context)
-                        : await SelectLegacyInMemoryCandidates(b.Sections[idx], b.LegacyInMemoryConcepts ?? [], b.Run, b.Config, store, context);
-                    candidatesByGraph.Set(b.GraphID, targetCandidates);
-                    activeBuckets.push(b);
-                } catch (err) {
-                    FailSection(
-                        b.Run,
-                        baseSection.SectionID,
-                        [`existing concepts could not be retrieved or checked for this section's readers: ${err instanceof Error ? err.message : String(err)}`],
-                        context,
-                    );
-                }
-            }
-            if (activeBuckets.length === 0) {
-                continue;
-            }
-
-            // Finding 82 + D60: ONLY concepts readable by every reader across target graphs (or created
-            // in this same item run from this same document) may enter the shared extraction prompt.
-            const sharedCandidates = await selectCrossGraphSafePromptCandidates(activeBuckets, candidatesByGraph, store, context);
-
-            const broadestGroundingMode = pickBroadestGroundingMode(activeBuckets.map((b) => b.Config.GroundingMode));
-            let sharedGroundingTargets: SchemaGroundingTarget[] = [];
-            try {
-                sharedGroundingTargets = await selectSharedGroundingTargets(
-                    baseSection,
-                    chunkVector,
-                    broadestGroundingMode,
-                    vectorAdapter,
-                    activeBuckets,
-                    context,
-                );
-            } catch (err) {
-                for (const b of activeBuckets) {
-                    FailSection(
-                        b.Run,
-                        baseSection.SectionID,
-                        [`grounding targets could not be read for this section: ${err instanceof Error ? err.message : String(err)}`],
-                        context,
-                    );
-                }
-                continue;
-            }
-
-            const sharedEdgeRules = mergeEdgeTypeRules(activeBuckets.map((b) => b.Shared.EdgeTypeRules));
-            const sharedOverlayForPrompt: ResolvedGraphOverlayConfig = {
-                ...primaryConfig,
-                GroundingMode: broadestGroundingMode,
-                TargetGraphs: targetConfigs,
-            };
-
-            // STRICTLY ONE extraction model call per section across all target graphs (D60).
-            const rawResult = await callSharedExtractor(
-                extractor,
-                {
-                    GraphID: primaryConfig.GraphID!,
-                    OverlayConfig: sharedOverlayForPrompt,
-                    Section: baseSection,
-                    ExistingConcepts: sharedCandidates,
-                    ConceptTypes: activeBuckets[0].Shared.ConceptTypes,
-                    GroundingTargets: sharedGroundingTargets,
-                    EdgeTypeRules: sharedEdgeRules,
-                    AuthorityTiers: authorityTiers,
-                    ContextUser: context.ContextUser,
-                    Provider: context.Provider,
-                    Signal: context.Signal,
-                    ReportProgress: (m) => context.ReportProgress(m),
-                },
-                activeBuckets,
-                costTracker,
-                spendKey,
-                combinedHash,
-                newFatalSectionHashes,
-                () => {
-                    sharedModelCallCount++;
-                },
-            );
-
-            if (!rawResult.ModelResolved) {
-                if (rawResult.CostUSD !== undefined) {
-                    sharedModelCallCount++;
-                }
-                const reason = rawResult.UnavailableReason ?? 'no runnable AI model resolved';
-                for (const b of activeBuckets) {
-                    b.Run.UnavailableReason = reason;
-                }
-                const totalPersisted = buckets.reduce((sum, b) => sum + b.Run.PersistedConceptCount, 0);
-                if (sharedModelCallCount === 0 && totalPersisted === 0) {
-                    interruption = Outcome.Skipped(`GraphStage skipped: ${reason}`);
-                }
-                stoppedAtIndex = idx;
-                break;
-            }
-            sharedModelCallCount++;
-            for (const b of activeBuckets) {
-                b.Run.ModelCallCount++;
-            }
-
-            // Strip any primary-graph existing-concept IDs so each target binds strictly against its own graph.
-            const neutralResult = stripCrossGraphConceptBindings(rawResult, sharedCandidates);
-
-            // Independent per-target fan-out: failure on Graph A never corrupts or blocks Graph B.
-            for (const b of activeBuckets) {
-                const targetCandidates = candidatesByGraph.Get(b.GraphID) ?? [];
-                const targetGrounding = filterGroundingForMode(sharedGroundingTargets, b.Config.GroundingMode);
-                try {
-                    const succeeded = await ValidateAndPersistSection(
-                        {
-                            Section: b.Sections[idx],
-                            Result: neutralResult,
-                            Candidates: targetCandidates,
-                            GroundingTargets: targetGrounding,
-                        },
-                        b.Shared,
-                        b.Config,
-                        b.Run,
-                        store,
-                        context,
-                        {
-                            VectorAdapter: vectorAdapter,
-                            CostTracker: costTracker,
-                            SpendKey: spendKey,
-                            ConceptMatchMinScoreOverride: b.ConceptMatchMinScoreOverride,
-                            LegacyInMemoryConcepts: b.LegacyInMemoryConcepts,
-                        },
-                    );
-                    if (succeeded) {
-                        b.Run.NextHashes[cacheKey] = b.Sections[idx].ContentHash;
-                        b.Run.HashesChanged = true;
-                    }
-                } catch (targetErr) {
-                    const reason = targetErr instanceof Error ? targetErr.message : String(targetErr);
-                    FailSection(b.Run, b.Sections[idx].SectionID, [`target graph '${b.GraphID}' persistence failed: ${reason}`], context);
-                }
-            }
-
-            const hasMore = hasRemainingSectionForAnyBucket(buckets, idx, itemState.FatalHashes, newFatalSectionHashes);
-            const anyUnknownCost = activeBuckets.some((b) => b.Run.CostUnknown);
-            if (hasMore && (anyUnknownCost || costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD)) {
-                for (const b of buckets) {
-                    b.Run.StoppedAtCostCap = !anyUnknownCost;
-                    b.Run.SectionsLeft = true;
-                }
-                stoppedAtIndex = idx + 1;
+            const step = await processMultiTargetSection(loopState, idx);
+            if (step.Kind === 'stop') {
+                interruption = step.Interruption;
+                stoppedAtIndex = step.StoppedAtIndex;
                 break;
             }
         }
@@ -462,6 +280,357 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     }
 
     // Finding 92: persist completed hashes per target graph regardless of how the loop exited.
+    firstError = await persistMultiTargetHashes(itemID, buckets, record, store, context, firstError);
+
+    if (interruption?.Status === 'Skipped') {
+        return interruption;
+    }
+
+    const accumulatedCostUSD = costTracker.GetSpend(spendKey);
+    const targetSummaries = buckets.map((b) => BuildExecutionSummary(b.Run, b.GraphID, b.Config, sectionCount, accumulatedCostUSD));
+    const aggregateSummary = BuildMultiTargetSummary(targetSummaries, targetConfigs, loopState.SharedModelCallCount, accumulatedCostUSD);
+    record.SetExtension(GRAPH_STAGE_EXTENSION_NS, 'summary', aggregateSummary);
+
+    const hasRemainingWork =
+        stoppedAtIndex < sectionCount &&
+        HasRemainingSectionForAnyBucket(buckets, stoppedAtIndex - 1, itemState.FatalHashes, loopState.NewFatalSectionHashes);
+    const finalOutcome = firstError
+        ? null
+        : (interruption ?? CombineTargetOutcomes(buckets, targetSummaries, loopState.SharedModelCallCount, accumulatedCostUSD, context));
+
+    await PersistGraphItemOutcome({
+        Record: record,
+        Store: store,
+        Context: context,
+        ItemState: itemState,
+        NewFatalSectionHashes: loopState.NewFatalSectionHashes,
+        Outcome: finalOutcome,
+        FirstError: firstError,
+        HasRemainingWork: hasRemainingWork,
+    });
+
+    if (firstError) {
+        throw firstError;
+    }
+    return finalOutcome!;
+}
+
+async function fetchMultiTargetChunkVectors(
+    itemID: string,
+    buckets: readonly TargetExecutionBucket[],
+    sectionCount: number,
+    itemState: GraphItemState,
+    vectorAdapter: ICanonVectorPipelineAdapter | null,
+    record: WorkingRecord,
+    store: IGraphOverlayStore | null,
+    context: StageContext,
+): Promise<Map<string, number[]> | StageOutcome> {
+    if (!vectorAdapter || sectionCount === 0) {
+        return new Map<string, number[]>();
+    }
+    const neededVectorIDs = new Set<string>();
+    for (let idx = 0; idx < sectionCount; idx++) {
+        const combinedHash = ComputeCombinedSectionHash(buckets, idx);
+        const baseSec = buckets[0].Sections[idx];
+        if (itemState.FatalHashes.get(NormalizeFatalSectionKey(baseSec.SectionID)) === combinedHash) {
+            continue;
+        }
+        const needsAny = buckets.some(
+            (b) => !b.MissingGraphReason && b.CachedHashes[SectionCacheKey(b.Sections[idx])] !== b.Sections[idx].ContentHash,
+        );
+        if (needsAny && baseSec.VectorRecordID && baseSec.VectorRecordID.trim().length > 0) {
+            neededVectorIDs.add(baseSec.VectorRecordID);
+        }
+    }
+    if (neededVectorIDs.size === 0) {
+        return new Map<string, number[]>();
+    }
+    try {
+        return await vectorAdapter.FetchChunkVectors([...neededVectorIDs]);
+    } catch (err) {
+        const message = `GraphStage could not fetch stored chunk vectors for item '${itemID}': ${err instanceof Error ? err.message : String(err)}`;
+        context.Log.Error(message);
+        context.ReportProgress(message);
+        const retryOutcome = Outcome.Retry(message);
+        await PersistGraphItemOutcome({
+            Record: record,
+            Store: store,
+            Context: context,
+            ItemState: itemState,
+            NewFatalSectionHashes: new Map(),
+            Outcome: retryOutcome,
+            FirstError: null,
+            HasRemainingWork: true,
+        });
+        return retryOutcome;
+    }
+}
+
+async function processMultiTargetSection(
+    state: MultiTargetSectionLoopState,
+    idx: number,
+): Promise<{ Kind: 'next' } | { Kind: 'stop'; Interruption: StageOutcome | null; StoppedAtIndex: number }> {
+    const { Buckets: buckets, PrimaryConfig: primaryConfig, CostTracker: costTracker, SpendKey: spendKey, Context: context } = state;
+    if (context.Signal.aborted) {
+        return { Kind: 'stop', Interruption: Outcome.Retry('cancelled during graph concept extraction'), StoppedAtIndex: idx };
+    }
+    const baseSection = buckets[0].Sections[idx];
+    const cacheKey = SectionCacheKey(baseSection);
+    const combinedHash = ComputeCombinedSectionHash(buckets, idx);
+    const fatalKey = NormalizeFatalSectionKey(baseSection.SectionID);
+
+    if (state.ItemState.FatalHashes.get(fatalKey) === combinedHash) {
+        for (const bucket of buckets) {
+            bucket.Run.FatalSkippedSectionCount++;
+        }
+        return { Kind: 'next' };
+    }
+
+    const pendingBuckets: TargetExecutionBucket[] = [];
+    for (const bucket of buckets) {
+        if (bucket.MissingGraphReason) {
+            FailSection(bucket.Run, baseSection.SectionID, [bucket.MissingGraphReason], context);
+        } else if (bucket.CachedHashes[cacheKey] === bucket.Sections[idx].ContentHash) {
+            bucket.Run.CachedSectionCount++;
+        } else {
+            pendingBuckets.push(bucket);
+        }
+    }
+    if (pendingBuckets.length === 0) {
+        return { Kind: 'next' };
+    }
+
+    if (costTracker.IsCostUnknown?.(spendKey)) {
+        for (const b of pendingBuckets) {
+            b.Run.CostUnknown = true;
+            b.Run.SectionsLeft = true;
+        }
+        return { Kind: 'stop', Interruption: null, StoppedAtIndex: idx };
+    }
+    if (costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD) {
+        for (const b of pendingBuckets) {
+            b.Run.StoppedAtCostCap = true;
+            b.Run.SectionsLeft = true;
+        }
+        return { Kind: 'stop', Interruption: null, StoppedAtIndex: idx };
+    }
+
+    if (baseSection.MediaLoadError) {
+        for (const b of pendingBuckets) {
+            FailSection(b.Run, baseSection.SectionID, [baseSection.MediaLoadError], context);
+        }
+        return { Kind: 'next' };
+    }
+
+    const chunkVector = state.VectorAdapter ? LookupFetchedVector(state.StoredChunkVectors, baseSection.VectorRecordID) : undefined;
+    if (state.VectorAdapter && (!baseSection.VectorRecordID || !chunkVector)) {
+        for (const b of pendingBuckets) {
+            FailSection(
+                b.Run,
+                baseSection.SectionID,
+                ['section chunk has no stored vector in Canon vector index; re-run Embed before Graph extraction'],
+                context,
+            );
+        }
+        return { Kind: 'next' };
+    }
+
+    const { ActiveBuckets: activeBuckets, CandidatesByGraph: candidatesByGraph } = await selectPerTargetCandidates(
+        pendingBuckets,
+        idx,
+        chunkVector,
+        state.VectorAdapter,
+        state.Store,
+        context,
+    );
+    if (activeBuckets.length === 0) {
+        return { Kind: 'next' };
+    }
+
+    // Finding 124 + D60: ONLY concepts readable by every content reader AND every target graph reader
+    // (or created earlier in this same item run) may enter the shared extraction prompt.
+    const sharedCandidates = await selectCrossGraphSafePromptCandidates(
+        baseSection.SectionID,
+        activeBuckets,
+        state.AllTargetGraphIDs,
+        candidatesByGraph,
+        state.Store,
+        context,
+    );
+
+    const broadestGroundingMode = PickBroadestGroundingMode(activeBuckets.map((b) => b.Config.GroundingMode));
+    let sharedGroundingTargets: SchemaGroundingTarget[] = [];
+    try {
+        sharedGroundingTargets = await selectSharedGroundingTargets(
+            baseSection,
+            chunkVector,
+            broadestGroundingMode,
+            state.VectorAdapter,
+            activeBuckets,
+            context,
+        );
+    } catch (err) {
+        for (const b of activeBuckets) {
+            FailSection(
+                b.Run,
+                baseSection.SectionID,
+                [`grounding targets could not be read for this section: ${err instanceof Error ? err.message : String(err)}`],
+                context,
+            );
+        }
+        return { Kind: 'next' };
+    }
+
+    const sharedOverlayForPrompt: ResolvedGraphOverlayConfig = {
+        ...primaryConfig,
+        GroundingMode: broadestGroundingMode,
+        TargetGraphs: state.TargetConfigs,
+    };
+
+    // STRICTLY ONE extraction model call per section across all target graphs (D60).
+    const rawResult = await callSharedExtractor(
+        state.Extractor,
+        {
+            GraphID: primaryConfig.GraphID!,
+            OverlayConfig: sharedOverlayForPrompt,
+            Section: baseSection,
+            ExistingConcepts: sharedCandidates,
+            ConceptTypes: activeBuckets[0].Shared.ConceptTypes,
+            GroundingTargets: sharedGroundingTargets,
+            EdgeTypeRules: MergeEdgeTypeRules(activeBuckets.map((b) => b.Shared.EdgeTypeRules)),
+            AuthorityTiers: state.AuthorityTiers,
+            ContextUser: context.ContextUser,
+            Provider: context.Provider,
+            Signal: context.Signal,
+            ReportProgress: (m) => context.ReportProgress(m),
+        },
+        activeBuckets,
+        costTracker,
+        spendKey,
+        combinedHash,
+        state.NewFatalSectionHashes,
+        () => {
+            state.SharedModelCallCount++;
+        },
+    );
+
+    if (!rawResult.ModelResolved) {
+        if (rawResult.CostUSD !== undefined) {
+            state.SharedModelCallCount++;
+        }
+        const reason = rawResult.UnavailableReason ?? 'no runnable AI model resolved';
+        for (const b of activeBuckets) {
+            b.Run.UnavailableReason = reason;
+        }
+        const totalPersisted = buckets.reduce((sum, b) => sum + b.Run.PersistedConceptCount, 0);
+        const interruption =
+            state.SharedModelCallCount === 0 && totalPersisted === 0 ? Outcome.Skipped(`GraphStage skipped: ${reason}`) : null;
+        return { Kind: 'stop', Interruption: interruption, StoppedAtIndex: idx };
+    }
+    state.SharedModelCallCount++;
+    for (const b of activeBuckets) {
+        b.Run.ModelCallCount++;
+    }
+
+    // Strip any existing-concept ID bindings so each target resolves strictly against its own graph.
+    const neutralResult = StripCrossGraphConceptBindings(rawResult, sharedCandidates);
+    await fanOutSectionToTargets(activeBuckets, idx, cacheKey, neutralResult, candidatesByGraph, sharedGroundingTargets, state);
+
+    const hasMore = HasRemainingSectionForAnyBucket(buckets, idx, state.ItemState.FatalHashes, state.NewFatalSectionHashes);
+    const anyUnknownCost = activeBuckets.some((b) => b.Run.CostUnknown);
+    if (hasMore && (anyUnknownCost || costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD)) {
+        for (const b of buckets) {
+            b.Run.StoppedAtCostCap = !anyUnknownCost;
+            b.Run.SectionsLeft = true;
+        }
+        return { Kind: 'stop', Interruption: null, StoppedAtIndex: idx + 1 };
+    }
+    return { Kind: 'next' };
+}
+
+async function selectPerTargetCandidates(
+    pendingBuckets: readonly TargetExecutionBucket[],
+    idx: number,
+    chunkVector: readonly number[] | undefined,
+    vectorAdapter: ICanonVectorPipelineAdapter | null,
+    store: IGraphOverlayStore | null,
+    context: StageContext,
+): Promise<{ ActiveBuckets: TargetExecutionBucket[]; CandidatesByGraph: UUIDMap<ExistingGraphConceptSeed[]> }> {
+    const activeBuckets: TargetExecutionBucket[] = [];
+    const candidatesByGraph = new UUIDMap<ExistingGraphConceptSeed[]>();
+    for (const b of pendingBuckets) {
+        try {
+            const targetCandidates = vectorAdapter
+                ? await SelectVectorPromptCandidates(b.Sections[idx], chunkVector!, vectorAdapter, b.Run, b.Config, store, context)
+                : await SelectLegacyInMemoryCandidates(b.Sections[idx], b.LegacyInMemoryConcepts ?? [], b.Run, b.Config, store, context);
+            candidatesByGraph.Set(b.GraphID, targetCandidates);
+            activeBuckets.push(b);
+        } catch (err) {
+            FailSection(
+                b.Run,
+                b.Sections[idx].SectionID,
+                [`existing concepts could not be retrieved or checked for this section's readers: ${err instanceof Error ? err.message : String(err)}`],
+                context,
+            );
+        }
+    }
+    return { ActiveBuckets: activeBuckets, CandidatesByGraph: candidatesByGraph };
+}
+
+/** Independent per-target fan-out: failure on Graph A never corrupts or blocks Graph B. */
+async function fanOutSectionToTargets(
+    activeBuckets: readonly TargetExecutionBucket[],
+    idx: number,
+    cacheKey: string,
+    neutralResult: ExtractSectionConceptsResult,
+    candidatesByGraph: UUIDMap<ExistingGraphConceptSeed[]>,
+    sharedGroundingTargets: readonly SchemaGroundingTarget[],
+    state: MultiTargetSectionLoopState,
+): Promise<void> {
+    for (const b of activeBuckets) {
+        const targetCandidates = candidatesByGraph.Get(b.GraphID) ?? [];
+        const targetGrounding = FilterGroundingForMode(sharedGroundingTargets, b.Config.GroundingMode);
+        try {
+            const succeeded = await ValidateAndPersistSection(
+                {
+                    Section: b.Sections[idx],
+                    Result: neutralResult,
+                    Candidates: targetCandidates,
+                    GroundingTargets: targetGrounding,
+                },
+                b.Shared,
+                b.Config,
+                b.Run,
+                state.Store,
+                state.Context,
+                {
+                    VectorAdapter: state.VectorAdapter,
+                    CostTracker: state.CostTracker,
+                    SpendKey: state.SpendKey,
+                    ConceptMatchMinScoreOverride: b.ConceptMatchMinScoreOverride,
+                    LegacyInMemoryConcepts: b.LegacyInMemoryConcepts,
+                },
+            );
+            if (succeeded) {
+                b.Run.NextHashes[cacheKey] = b.Sections[idx].ContentHash;
+                b.Run.HashesChanged = true;
+            }
+        } catch (targetErr) {
+            const reason = targetErr instanceof Error ? targetErr.message : String(targetErr);
+            FailSection(b.Run, b.Sections[idx].SectionID, [`target graph '${b.GraphID}' persistence failed: ${reason}`], state.Context);
+        }
+    }
+}
+
+async function persistMultiTargetHashes(
+    itemID: string,
+    buckets: readonly TargetExecutionBucket[],
+    record: WorkingRecord,
+    store: IGraphOverlayStore | null,
+    context: StageContext,
+    existingError: Error | null,
+): Promise<Error | null> {
+    let firstError = existingError;
     for (const b of buckets) {
         if (b.Run.HashesChanged) {
             try {
@@ -473,36 +642,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
             }
         }
     }
-
-    if (interruption?.Status === 'Skipped') {
-        return interruption;
-    }
-
-    const accumulatedCostUSD = costTracker.GetSpend(spendKey);
-    const targetSummaries = buckets.map((b) => BuildExecutionSummary(b.Run, b.GraphID, b.Config, sectionCount, accumulatedCostUSD));
-    const aggregateSummary = buildMultiTargetSummary(targetSummaries, targetConfigs, sharedModelCallCount, accumulatedCostUSD);
-    record.SetExtension(GRAPH_STAGE_EXTENSION_NS, 'summary', aggregateSummary);
-
-    const hasRemainingWork = stoppedAtIndex < sectionCount && hasRemainingSectionForAnyBucket(buckets, stoppedAtIndex - 1, itemState.FatalHashes, newFatalSectionHashes);
-    const finalOutcome = firstError
-        ? null
-        : (interruption ?? combineTargetOutcomes(buckets, targetSummaries, sharedModelCallCount, accumulatedCostUSD, context));
-
-    await PersistGraphItemOutcome({
-        Record: record,
-        Store: store,
-        Context: context,
-        ItemState: itemState,
-        NewFatalSectionHashes: newFatalSectionHashes,
-        Outcome: finalOutcome,
-        FirstError: firstError,
-        HasRemainingWork: hasRemainingWork,
-    });
-
-    if (firstError) {
-        throw firstError;
-    }
-    return finalOutcome!;
+    return firstError;
 }
 
 async function loadTargetBuckets(
@@ -525,14 +665,25 @@ async function loadTargetBuckets(
     const buckets: TargetExecutionBucket[] = [];
     for (const cfg of targetConfigs) {
         const graphID = cfg.GraphID!;
-        const edgeTypeRules = store?.LoadEdgeTypeRules
-            ? await store.LoadEdgeTypeRules(graphID, context.ContextUser, context.Provider)
-            : [];
-        const cachedHashes = await loadTargetSectionHashMap(itemID, graphID, record, store, context);
+        // Finding 131: verify each target graph exists before loading per-graph data or writing to it.
+        let missingGraphReason: string | undefined;
+        if (store?.LoadGraphType) {
+            const graphType = await store.LoadGraphType(graphID, context.ContextUser, context.Provider);
+            if (!graphType) {
+                missingGraphReason = `target graph '${graphID}' does not exist in MJ: Graphs`;
+                context.Log.Error(`GraphStage: ${missingGraphReason}; skipping writes to it`);
+            }
+        }
+
+        const edgeTypeRules =
+            !missingGraphReason && store?.LoadEdgeTypeRules
+                ? await store.LoadEdgeTypeRules(graphID, context.ContextUser, context.Provider)
+                : [];
+        const cachedHashes = !missingGraphReason ? await loadTargetSectionHashMap(itemID, graphID, record, store, context) : {};
 
         let legacyConcepts: ExistingGraphConceptSeed[] | undefined;
         let legacyGroundingTargets: SchemaGroundingTarget[] | undefined;
-        if (isLegacyInMemory && store) {
+        if (!missingGraphReason && isLegacyInMemory && store) {
             if (store.LoadExistingConcepts) {
                 legacyConcepts = [...(await store.LoadExistingConcepts(graphID, context.ContextUser, context.Provider))];
             }
@@ -563,20 +714,24 @@ async function loadTargetBuckets(
             Run: NewExtractionRunState(cachedHashes),
             ...(legacyConcepts ? { LegacyInMemoryConcepts: legacyConcepts } : {}),
             ...(explicitThresholds.Has(graphID) ? { ConceptMatchMinScoreOverride: explicitThresholds.Get(graphID) } : {}),
+            ...(missingGraphReason ? { MissingGraphReason: missingGraphReason } : {}),
         });
     }
     return buckets;
 }
 
 /**
- * Finding 82 + D60 cross-graph candidate isolation for the single shared extraction prompt:
+ * Finding 124 (1b.3, D60) cross-graph candidate isolation for the single shared extraction prompt:
  * pre-existing concepts from target graph G enter the shared prompt ONLY when G is explicitly
- * proven readable by every content reader (`store.IsGraphReadableByEveryContentReader(G) === true`).
- * Concepts created earlier in this SAME item run from the current document are always safe because
- * every target graph is already ingesting this item.
+ * proven readable by every content reader AND every reader of every target graph in `targetGraphIDs`
+ * (`store.IsGraphReadableByAllTargetGraphReaders(G, targetGraphIDs) === true`). Fails closed if
+ * unimplemented or on any error (logging the error). Concepts created earlier in this SAME item run
+ * from the current document remain eligible because every target graph is already ingesting this item.
  */
 async function selectCrossGraphSafePromptCandidates(
+    sectionID: string,
     activeBuckets: readonly TargetExecutionBucket[],
+    targetGraphIDs: readonly string[],
     candidatesByGraph: UUIDMap<ExistingGraphConceptSeed[]>,
     store: IGraphOverlayStore | null,
     context: StageContext,
@@ -585,39 +740,48 @@ async function selectCrossGraphSafePromptCandidates(
     if (cap <= 0) {
         return [];
     }
-    const combined: ExistingGraphConceptSeed[] = [];
+    const eligible: ExistingGraphConceptSeed[] = [];
     const seenIDs = new UUIDSet();
     for (const bucket of activeBuckets) {
         const candidates = candidatesByGraph.Get(bucket.GraphID) ?? [];
         if (candidates.length === 0) {
             continue;
         }
-        let graphReadableByAll = false;
-        if (store?.IsGraphReadableByEveryContentReader) {
+        let graphReadableByAllTargets = false;
+        if (store?.IsGraphReadableByAllTargetGraphReaders) {
             try {
-                graphReadableByAll = await store.IsGraphReadableByEveryContentReader(
+                graphReadableByAllTargets = await store.IsGraphReadableByAllTargetGraphReaders(
                     bucket.GraphID,
+                    targetGraphIDs,
                     context.ContextUser,
                     context.Provider,
                 );
-            } catch {
-                graphReadableByAll = false; // Fail closed: never leak candidates across graphs on permission read error
+            } catch (err) {
+                const reason = err instanceof Error ? err.message : String(err);
+                context.Log.Error(
+                    `GraphStage: cross-graph readability check failed for graph '${bucket.GraphID}' on section '${sectionID}'; omitting its pre-existing concepts from the shared prompt: ${reason}`,
+                );
+                graphReadableByAllTargets = false; // Fail closed: never leak candidates across graphs on permission read error
             }
         }
         for (const candidate of candidates) {
             if (seenIDs.Has(candidate.ConceptID)) {
                 continue;
             }
-            if (graphReadableByAll || bucket.Run.CreatedConceptIDs.Has(candidate.ConceptID)) {
+            if (graphReadableByAllTargets || bucket.Run.CreatedConceptIDs.Has(candidate.ConceptID)) {
                 seenIDs.Add(candidate.ConceptID);
-                combined.push(candidate);
-                if (combined.length >= cap) {
-                    return combined;
-                }
+                eligible.push(candidate);
             }
         }
     }
-    return combined;
+    const chosen = eligible.slice(0, cap);
+    const dropped = eligible.length - chosen.length;
+    if (dropped > 0) {
+        context.Log.Info(
+            `GraphStage: section '${sectionID}': ${dropped} cross-graph eligible concept candidate(s) not offered; the cap of ${cap} was reached`,
+        );
+    }
+    return chosen;
 }
 
 async function selectSharedGroundingTargets(
@@ -653,85 +817,6 @@ async function selectSharedGroundingTargets(
         }
     }
     return SelectLegacyInMemoryGroundingTargets(section, mergedTargets, groundingMode, context);
-}
-
-function filterGroundingForMode(
-    targets: readonly SchemaGroundingTarget[],
-    mode: ResolvedGraphOverlayConfig['GroundingMode'],
-): SchemaGroundingTarget[] {
-    if (mode === 'none' || targets.length === 0) {
-        return [];
-    }
-    if (mode === 'full-canon') {
-        return [...targets];
-    }
-    return targets.filter(
-        (t) =>
-            t.EntityName === 'MJ: Entities' ||
-            t.EntityName === 'MJ: Entity Alternate Base Views' ||
-            t.EntityName === 'MJ: Queries',
-    );
-}
-
-function pickBroadestGroundingMode(modes: readonly ResolvedGraphOverlayConfig['GroundingMode'][]): ResolvedGraphOverlayConfig['GroundingMode'] {
-    if (modes.includes('full-canon')) {
-        return 'full-canon';
-    }
-    if (modes.includes('schema-and-queries')) {
-        return 'schema-and-queries';
-    }
-    return 'none';
-}
-
-function mergeEdgeTypeRules(ruleLists: readonly (readonly GraphExtractionEdgeTypeRule[])[]): GraphExtractionEdgeTypeRule[] {
-    const merged: GraphExtractionEdgeTypeRule[] = [];
-    const seen = new Set<string>();
-    for (const list of ruleLists) {
-        for (const rule of list) {
-            const key = rule.EdgeTypeName.trim().toLowerCase();
-            if (!seen.has(key)) {
-                seen.add(key);
-                merged.push(rule);
-            }
-        }
-    }
-    return merged;
-}
-
-/**
- * Strips any existing-concept ID bindings attached during the shared extraction call so each target
- * graph resolves concepts and edges strictly against its OWN existing concepts.
- */
-function stripCrossGraphConceptBindings(
-    result: ExtractSectionConceptsResult,
-    sharedCandidates: readonly ExistingGraphConceptSeed[],
-): ExtractSectionConceptsResult {
-    const nameByConceptID = new UUIDMap<string>();
-    for (const c of sharedCandidates) {
-        nameByConceptID.Set(c.ConceptID, c.Name);
-    }
-    for (const c of result.Concepts) {
-        if (c.ExistingConceptID) {
-            nameByConceptID.Set(c.ExistingConceptID, c.Name);
-        }
-    }
-    const rewriteID = (rawID: string): string => {
-        const name = nameByConceptID.Get(rawID);
-        return name ? `concept:${name}` : rawID;
-    };
-    return {
-        ...result,
-        Concepts: result.Concepts.map((c) => ({
-            ...c,
-            ExistingConceptID: undefined,
-            ExistingStatus: undefined,
-        })),
-        Edges: result.Edges.map((e) => ({
-            ...e,
-            SourceRecordID: rewriteID(e.SourceRecordID),
-            TargetRecordID: rewriteID(e.TargetRecordID),
-        })),
-    };
 }
 
 async function callSharedExtractor(
@@ -786,37 +871,6 @@ function recordMultiTargetSpend(
     costTracker.AddSpend(spendKey, cost);
 }
 
-function computeCombinedSectionHash(buckets: readonly TargetExecutionBucket[], idx: number): string {
-    const parts = buckets.map((b) => `${b.GraphID.toLowerCase()}:${b.Sections[idx]?.ContentHash ?? ''}`);
-    return createHash('sha256').update(parts.join('|'), 'utf8').digest('hex');
-}
-
-function hasRemainingSectionForAnyBucket(
-    buckets: readonly TargetExecutionBucket[],
-    currentIdx: number,
-    existingFatal: ReadonlyMap<string, string>,
-    newFatal: ReadonlyMap<string, string>,
-): boolean {
-    const total = buckets[0]?.Sections.length ?? 0;
-    for (let i = Math.max(0, currentIdx + 1); i < total; i++) {
-        const baseSec = buckets[0].Sections[i];
-        const fatalKey = NormalizeFatalSectionKey(baseSec.SectionID);
-        const combinedHash = computeCombinedSectionHash(buckets, i);
-        if (existingFatal.get(fatalKey) === combinedHash || newFatal.get(fatalKey) === combinedHash) {
-            continue;
-        }
-        const cacheKey = sectionCacheKey(baseSec);
-        if (buckets.some((b) => b.CachedHashes[cacheKey] !== b.Sections[i].ContentHash)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-function sectionCacheKey(section: GraphExtractionSectionInput): string {
-    return `sec-${section.Sequence}:${section.SectionID}`;
-}
-
 async function loadTargetSectionHashMap(
     itemID: string,
     graphID: string,
@@ -842,57 +896,4 @@ async function saveTargetSectionHashMap(
     if (!context.IsTest && store?.SaveExtractionSectionHashes && record.Identity.RecordID) {
         await store.SaveExtractionSectionHashes(record.Identity.RecordID, graphID, hashes, context.ContextUser, context.Provider);
     }
-}
-
-function buildMultiTargetSummary(
-    targetSummaries: readonly GraphStageExecutionSummary[],
-    targetConfigs: readonly ResolvedGraphOverlayConfig[],
-    sharedModelCallCount: number,
-    accumulatedCostUSD: number,
-): GraphStageExecutionSummary {
-    const primary = targetSummaries[0];
-    return {
-        GraphID: primary.GraphID,
-        OverlayConfig: {
-            ...primary.OverlayConfig,
-            TargetGraphs: targetConfigs,
-        },
-        SynthesizedResults: targetSummaries.flatMap((s) => s.SynthesizedResults),
-        PersistedConceptCount: targetSummaries.reduce((sum, s) => sum + s.PersistedConceptCount, 0),
-        PersistedEdgeCount: targetSummaries.reduce((sum, s) => sum + s.PersistedEdgeCount, 0),
-        ProcessedSectionCount: Math.max(...targetSummaries.map((s) => s.ProcessedSectionCount), 0),
-        CachedSectionCount: Math.min(...targetSummaries.map((s) => s.CachedSectionCount)),
-        ModelCallCount: sharedModelCallCount,
-        AccumulatedCostUSD: accumulatedCostUSD,
-        CostCapUSD: primary.CostCapUSD,
-        StoppedAtCostCap: targetSummaries.some((s) => s.StoppedAtCostCap),
-        CostUnknown: targetSummaries.some((s) => s.CostUnknown),
-        RejectedEntryCount: targetSummaries.reduce((sum, s) => sum + s.RejectedEntryCount, 0),
-        RejectionReasons: targetSummaries.flatMap((s) => s.RejectionReasons),
-        FailedSections: targetSummaries.flatMap((s) => s.FailedSections),
-        TargetSummaries: [...targetSummaries],
-        ...(primary.UnavailableReason ? { UnavailableReason: primary.UnavailableReason } : {}),
-    };
-}
-
-function combineTargetOutcomes(
-    buckets: readonly TargetExecutionBucket[],
-    targetSummaries: readonly GraphStageExecutionSummary[],
-    sharedModelCallCount: number,
-    accumulatedCostUSD: number,
-    context: StageContext,
-): StageOutcome {
-    const outcomes = buckets.map((b) => FinalGraphOutcome(b.Run, b.Config, accumulatedCostUSD, b.GraphID, context));
-    const retry = outcomes.find((o) => o.Status === 'Retry');
-    if (retry) {
-        return retry;
-    }
-    if (outcomes.every((o) => o.Status === 'Failed')) {
-        return outcomes[0];
-    }
-    const totalConcepts = targetSummaries.reduce((sum, s) => sum + s.PersistedConceptCount, 0);
-    const totalEdges = targetSummaries.reduce((sum, s) => sum + s.PersistedEdgeCount, 0);
-    const message = `extracted into ${buckets.length} target graph(s) (${sharedModelCallCount} shared model call(s), ${totalConcepts} persisted concept(s), ${totalEdges} edge(s))`;
-    context.ReportProgress(message);
-    return Outcome.Complete(message);
 }
