@@ -23,7 +23,7 @@ import {
     type CanonFingerprintRecordRequest,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { RegisterClass } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
 import { MJComponentEntityServer } from '../MJComponentEntityServer.server';
 import { MJDashboardEntityServer } from '../MJDashboardEntityServer.server';
 import { MJQueryEntityServer } from '../MJQueryEntityServer.server';
@@ -57,8 +57,9 @@ export class CanonFingerprintRecorderServer extends BaseCanonFingerprintRecorder
     /** Background recordings waiting for a slot, first in, first out. `Resolve(true)` hands over a slot; `Resolve(false)` starts it outside the cap. */
     private static readonly writeWaiters: Array<{ Key: string; Resolve: (holdsSlot: boolean) => void }> = [];
 
+    /** The same key `CanonFingerprintRecording` uses for the item (`NormalizeUUID`), so the two cannot drift. */
     private static keyOf(entityName: string, recordId: string): string {
-        return `${entityName.trim().toLowerCase()}|${recordId.trim().toLowerCase()}`;
+        return `${entityName.trim().toLowerCase()}|${NormalizeUUID(recordId.trim())}`;
     }
 
     /**
