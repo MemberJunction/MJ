@@ -84,10 +84,14 @@ import { DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-b
 import { HomeDashboardSwitcherComponent } from './home-dashboard-switcher.component';
 import {
     BuildDefaultHomeCardGridConfig,
-    HOME_CARD_GRID_USER_OVERLAY_SETTING,
     HOME_PINNED_SHORTCUTS_WIDGET_CLASS,
     HOME_QUICK_ACCESS_WIDGET_CLASS,
 } from './home-layered-layout';
+import {
+    DASHBOARD_USER_STATES_ENTITY_NAME,
+    ParseCardGridUserStateJson,
+} from '../DashboardEditor/dashboard-user-state-storage';
+import type { MJDashboardUserStateEntity } from '@memberjunction/core-entities';
 
 vi.mock('../shared/dashboards-app.helpers', async importOriginal => ({
     ...(await importOriginal<typeof import('../shared/dashboards-app.helpers')>()),
@@ -256,7 +260,10 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         vi.restoreAllMocks();
     });
 
-    async function renderHomeWithCatalog(settingsMap: Record<string, string>) {
+    async function renderHomeWithCatalog(
+        settingsMap: Record<string, string>,
+        persistedUserStates: Array<{ ID: string; DashboardID: string; UserID: string; UserState: string | null; Save: ReturnType<typeof vi.fn<() => Promise<boolean>>> }> = [],
+    ) {
         const runtimeSpecRows = [
             {
                 ID: 'comp-tsx-1',
@@ -310,6 +317,18 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         });
         Object.assign(provider, {
             GetEntityRecordNames: vi.fn(async (_inputs: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> => []),
+            GetEntityObject: vi.fn(async <T>(entityName: string): Promise<T> => {
+                if (entityName === DASHBOARD_USER_STATES_ENTITY_NAME) {
+                    return {
+                        ID: `home-user-state-${persistedUserStates.length + 1}`,
+                        DashboardID: '',
+                        UserID: '',
+                        UserState: null as string | null,
+                        Save: vi.fn(async () => true),
+                    } as unknown as T;
+                }
+                throw new Error(`Unexpected entity requested: ${entityName}`);
+            }),
         });
 
         const dashChanges$ = new Subject<never>();
@@ -318,6 +337,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         vi.spyOn(dashEngine, 'GetAccessibleDashboards').mockReturnValue([]);
         vi.spyOn(dashEngine, 'CanUserEditDashboard').mockReturnValue(true);
         vi.spyOn(dashEngine, 'DashboardCategories', 'get').mockReturnValue([] as MJDashboardCategoryEntity[]);
+        vi.spyOn(dashEngine, 'DashboardUserStates', 'get').mockReturnValue(persistedUserStates as unknown as MJDashboardUserStateEntity[]);
         vi.spyOn(dashEngine, 'IsPermissionConstrained', 'get').mockReturnValue(false);
         vi.spyOn(dashEngine, 'Dashboards', 'get').mockReturnValue([] as MJDashboardEntity[]);
         vi.spyOn(dashEngine, 'DataChange$', 'get').mockReturnValue(dashChanges$.asObservable());
@@ -498,13 +518,14 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         return { fixture, setSettingDebouncedSpy, provider };
     }
 
-    it('renders + Add Widget & Widget Catalog Picker with UI primitives, filters, search, kind badges, UserInfoEngine roundtrip reload, and clean removal/reset (zero localStorage)', async () => {
+    it('renders + Add Widget & Widget Catalog Picker with UI primitives, filters, search, kind badges, MJ: Dashboard User States roundtrip reload, and clean removal/reset (zero localStorage)', async () => {
         const localStorageSetSpy = vi.spyOn(Storage.prototype, 'setItem');
         const localStorageGetSpy = vi.spyOn(Storage.prototype, 'getItem');
         const persistedSettings: Record<string, string> = {};
+        const persistedUserStates: Array<{ ID: string; DashboardID: string; UserID: string; UserState: string | null; Save: ReturnType<typeof vi.fn<() => Promise<boolean>>> }> = [];
 
         // 1. First render: enter Customize mode and open Widget Catalog Picker
-        const firstSession = await renderHomeWithCatalog(persistedSettings);
+        const firstSession = await renderHomeWithCatalog(persistedSettings, persistedUserStates);
         const f1 = firstSession.fixture;
 
         Click(f1, '.home-card-grid-customize-btn');
@@ -586,21 +607,19 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
             targetIndex: 1,
             orderedIds: ['base-pins', runtimePlacementId, 'base-qa', addedPlacements[0].PlacementId],
         });
+        await settle();
         f1.detectChanges();
 
-        expect(firstSession.setSettingDebouncedSpy).toHaveBeenCalledWith(
-            HOME_CARD_GRID_USER_OVERLAY_SETTING,
-            expect.stringContaining('"addedPlacements"'),
-            expect.anything(),
-        );
-        expect(persistedSettings[HOME_CARD_GRID_USER_OVERLAY_SETTING]).toBeDefined();
+        expect(persistedUserStates).toHaveLength(1);
+        const savedUserState = ParseCardGridUserStateJson(persistedUserStates[0].UserState);
+        expect(savedUserState.overlay.addedPlacements).toHaveLength(2);
         expect(localStorageSetSpy).not.toHaveBeenCalled();
         expect(localStorageGetSpy).not.toHaveBeenCalled();
 
-        // 3. Simulate full page reload with persisted UserInfoEngine state
+        // 3. Simulate full page reload with persisted MJ: Dashboard User States
         f1.destroy();
         TestBed.resetTestingModule();
-        const reloadedSession = await renderHomeWithCatalog(persistedSettings);
+        const reloadedSession = await renderHomeWithCatalog(persistedSettings, persistedUserStates);
         const f2 = reloadedSession.fixture;
 
         const reloadedItems = QueryAll(f2, '.card-grid-item');
@@ -623,13 +642,16 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         expect(QueryAll(f2, '.card-grid-item')).toHaveLength(3);
         expect(f2.componentInstance.CustomizableCardGridPlacements.some(p => p.PlacementId === runtimePlacementId)).toBe(false);
 
-        // 5. Reset to default clears remaining added widget & HomeApp.CardGridUserOverlay
-        Click(f2, '.home-card-grid-reset-btn');
+        // 5. Reset to default via Customize layer bar + Confirm Reset dialog clears remaining added widget
+        Click(f2, '.layer-reset-btn');
+        f2.detectChanges();
+        Click(f2, '.layer-reset-confirm-btn');
         await settle();
         f2.detectChanges();
 
         expect(QueryAll(f2, '.card-grid-item')).toHaveLength(2);
-        expect(persistedSettings[HOME_CARD_GRID_USER_OVERLAY_SETTING]).toBeUndefined();
+        const resetUserState = ParseCardGridUserStateJson(persistedUserStates[0].UserState);
+        expect(resetUserState.overlay).toEqual({ placements: {} });
         expect(localStorageSetSpy).not.toHaveBeenCalled();
     });
 });

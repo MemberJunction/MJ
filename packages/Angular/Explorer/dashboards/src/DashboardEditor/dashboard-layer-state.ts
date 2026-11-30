@@ -386,12 +386,13 @@ export function ToggleBasePlacementLock(
     );
 }
 
-/** Reorders placements in Org Default or a specific Role Layout according to `orderedIds`. */
+/** Reorders placements in Org Default or a specific Role Layout according to `orderedIds` and optional row-break overrides. */
 export function ReorderBasePlacements(
     cardGrid: CardGridLayoutConfig | null | undefined,
     target: 'global' | 'role',
     roleId: string | null,
     orderedIds: readonly string[],
+    startNewRowOverrides?: Readonly<Record<string, boolean>>,
 ): CardGridLayoutConfig {
     return mutateBaseLayerPlacements(cardGrid, target, roleId, placements => {
         const orderIndex = new Map<string, number>();
@@ -400,10 +401,14 @@ export function ReorderBasePlacements(
         let fallbackOrder = orderedIds.length + 1;
         const updated = placements.map(p => {
             const explicitOrder = orderIndex.get(p.placementId);
-            return {
+            const hasRowBreakOverride = startNewRowOverrides !== undefined
+                && Object.prototype.hasOwnProperty.call(startNewRowOverrides, p.placementId);
+            const nextPlacement: CardGridPlacement & { startNewRow?: boolean } = {
                 ...p,
                 order: explicitOrder !== undefined ? explicitOrder : fallbackOrder++,
+                ...(hasRowBreakOverride ? { startNewRow: startNewRowOverrides[p.placementId] } : {}),
             };
+            return nextPlacement;
         });
 
         updated.sort((a, b) => a.order - b.order);

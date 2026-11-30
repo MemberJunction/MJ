@@ -16,17 +16,15 @@ import {
     AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
     ApplyCardGridReorderOrder,
+    CleanupPlacementsUserState,
     CleanupPlacementUserState,
-    ClearCardGridUserOverrides,
     DiscoverPluggableWidgets,
     ExtractPanelsFromLayout,
-    LoadCardGridUserOverrides,
     RemoveCardGridUserWidget,
     RemovePartConfirmOptions,
     ResetCardGridToDefault,
     ResolveDashboardLayoutMode,
     ResolveLayeredCardGridLayout,
-    SaveCardGridUserOverrides,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
     CardGridLayoutConfig,
@@ -74,12 +72,30 @@ import type {
     DashboardRoleLookupRow,
     DashboardRoleOption,
 } from './dashboard-layer-state';
+import {
+    AppendLayoutVersion,
+    ApplyStartNewRowOverridesToUserOverrides,
+    BuildDefaultSnapshotName,
+    CloneCardGridOverrides,
+    FindLayoutVersion,
+    FormatVersionChangeSummary,
+    LoadDashboardCardGridUserState,
+    ReadCachedDashboardLastRenderThumbnail,
+    RemoveLayoutVersion,
+    SaveDashboardCardGridUserState,
+    SaveDashboardLastRenderThumbnail,
+} from './dashboard-user-state-storage';
+import type { DashboardLayoutVersion } from './dashboard-user-state-storage';
+import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 
 /** The entity of the dashboard records DashboardEngine caches. */
 const DASHBOARDS_ENTITY_NAME = 'MJ: Dashboards';
 
 /** How long Save waits for the dashboard screenshot. After that it saves without a new one. */
 const SAVE_SCREENSHOT_TIMEOUT_MS = 1500;
+
+/** Debounce delay after clean View-Mode render before capturing a background last-render thumbnail. */
+const VIEW_THUMBNAIL_DEBOUNCE_MS = 1800;
 
 /** Why a Save stopped: asked whether to replace a save made elsewhere, the user chose Keep editing. */
 const KEPT_EDITING = 'The user kept editing: the dashboard was saved elsewhere.';
@@ -193,6 +209,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     // ── View ──────────────────────────────────────────────────
     @ViewChild('body', { static: true }) private bodyRef!: ElementRef<HTMLDivElement>;
     @ViewChild('viewerHost', { read: ViewContainerRef, static: true }) private viewerHost!: ViewContainerRef;
+    @ViewChild('layerBar') private layerBar?: DashboardLayerBarComponent;
 
     // ── State ─────────────────────────────────────────────────
     /** True while the editor is in admin/dashboard edit mode. */
@@ -245,6 +262,10 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     public RolesLoading = false;
     /** Placements in the currently active editing layer (for Lock/Unlock or hidden restore). */
     public LayerPlacements: DashboardLayerPlacementItem[] = [];
+    /** Saved personal layout snapshots persisted in `MJ: Dashboard User States`. */
+    public SavedVersions: DashboardLayoutVersion[] = [];
+    /** ID of the currently restored/saved personal layout snapshot, if any. */
+    public ActiveVersionId: string | null = null;
 
     // ── Inline Card Grid Widget Gallery State ─────────────────
     /** True while the Card Grid Widget Gallery drawer is open. */
@@ -283,6 +304,10 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     private readonly destroy$ = new Subject<void>();
     /** Ends the subscriptions to the current viewer's events. */
     private readonly viewerChanged$ = new Subject<void>();
+    /** Debounced timer for clean View-Mode last-render thumbnail capture. */
+    private viewThumbnailTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Dashboard IDs already captured during this editor session to avoid redundant writes on tab switches. */
+    private readonly capturedThumbnailDashboardIds = new Set<string>();
 
     // ── Read-only state for hosts ─────────────────────────────
     /** The shown dashboard: the instance DashboardEngine holds. Null before a load. */
@@ -297,6 +322,17 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     public get IsCardGridMode(): boolean { return this.CurrentLayoutMode === 'card-grid'; }
     /** True when either Admin Edit mode or Personal Card Grid Customize mode is active. */
     public get IsCardGridInteractiveEdit(): boolean { return this.IsCardGridMode && (this.IsEditing || this.IsCustomizingPersonal); }
+    /** Tooltip and accessible label for the quiet View-mode Customize button. */
+    public get CustomizeButtonTooltip(): string {
+        if (this.OverrideBreakdown.HasCustomizations) {
+            const count = this.OverrideBreakdown.TotalCount;
+            return `Personal layout active · ${count} ${count === 1 ? 'customization' : 'customizations'}`;
+        }
+        if (this.BaseScope === 'role') {
+            return `Role layout active (${this.BaseRoleName || 'Assigned Role'}) — click to customize`;
+        }
+        return 'Customize layout';
+    }
     /** Filtered widgets for the inline Card Grid Widget Gallery. */
     public get FilteredGalleryWidgets(): WidgetDiscoveryMetadata[] {
         const query = this.WidgetGallerySearch.trim().toLowerCase();
@@ -407,9 +443,10 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.applyStartInEditMode();
         SafeDetectChanges(this.cdr);
         this.Loaded.emit(dashboard);
+        this.scheduleViewModeThumbnailCapture(dashboard, false);
     }
 
-    /** Hydrates Card Grid mode & personal overrides from `UserInfoEngine` after the viewer loads a dashboard. */
+    /** Hydrates Card Grid mode, personal overrides, and saved versions from `MJ: Dashboard User States`. */
     private async initializeCardGridStateFromViewer(dashboard: MJDashboardEntity, viewer: DashboardViewerComponent): Promise<void> {
         const cfg = typeof viewer.getConfig === 'function' ? viewer.getConfig() : null;
         this.CurrentLayoutMode = ResolveDashboardLayoutMode(cfg);
@@ -418,10 +455,17 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.layoutModeChangedInSession = false;
 
         if (this.CurrentLayoutMode === 'card-grid') {
-            this.personalOverrides = await LoadCardGridUserOverrides(dashboard.ID, this.ProviderToUse);
+            const state = await LoadDashboardCardGridUserState(dashboard.ID, this.ProviderToUse);
+            this.personalOverrides = state.overlay;
+            this.SavedVersions = state.versions;
+            this.ActiveVersionId = state.activeVersionId;
             this.syncViewerCardGridBindings(viewer, true);
         } else {
             this.personalOverrides = { placements: {} };
+        this.SavedVersions = [];
+        this.ActiveVersionId = null;
+            this.SavedVersions = [];
+            this.ActiveVersionId = null;
         }
         this.refreshLayerBarState();
     }
@@ -463,7 +507,12 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             void this.ToggleWidgetGallery();
         });
         viewer.CardGridResetRequested?.pipe(takeUntil(this.viewerChanged$)).subscribe(() => {
-            void this.ResetPersonalOverrides();
+            if (this.layerBar) {
+                this.layerBar.OpenResetDialog();
+                SafeDetectChanges(this.cdr);
+            } else {
+                void this.ResetPersonalOverrides({ SaveSnapshot: true, SnapshotName: '' });
+            }
         });
         viewer.CardGridDoneCustomizing?.pipe(takeUntil(this.viewerChanged$)).subscribe(() => {
             this.OnCardGridDoneCustomizing();
@@ -484,6 +533,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
      * progress.
      */
     private dropViewer(): boolean {
+        this.cancelViewModeThumbnailCapture();
         const wasEditing = this.IsEditing;
         this.viewerChanged$.next();
         this.closePartDialogs();
@@ -497,6 +547,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.SelectedRoleName = null;
         this.SelectedRoleHasLayout = false;
         this.personalOverrides = { placements: {} };
+        this.SavedVersions = [];
+        this.ActiveVersionId = null;
         this.draftCardGrid = null;
         this.hasCardGridDraftChanges = false;
         this.layoutModeChangedInSession = false;
@@ -779,15 +831,26 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     }
 
     // ── Card Grid Canvas Events (Personal & Admin Targets) ────
-    /** Handles direct-manipulation card drag-reorder from `<mj-dashboard-viewer>`. */
-    public async OnCardGridPlacementReordered(event: { placementId: string; targetIndex: number; orderedIds: string[] }): Promise<void> {
+    /** Handles direct-manipulation card drag-reorder (including optional 2D row breaks) from `<mj-dashboard-viewer>`. */
+    public async OnCardGridPlacementReordered(event: {
+        placementId: string;
+        targetIndex: number;
+        orderedIds: string[];
+        startNewRowOverrides?: Record<string, boolean>;
+    }): Promise<void> {
         if (!this.IsCardGridMode || this.IsSaving) return;
         const cardGrid = this.activeCardGridConfig();
         if (!cardGrid) return;
 
         if (this.isEditingAdminBaseLayer()) {
             const target = this.EditTarget === 'role' ? 'role' : 'global';
-            const nextCardGrid = ReorderBasePlacements(cardGrid, target, this.SelectedRoleId, event.orderedIds);
+            const nextCardGrid = ReorderBasePlacements(
+                cardGrid,
+                target,
+                this.SelectedRoleId,
+                event.orderedIds,
+                event.startNewRowOverrides,
+            );
             this.commitBaseCardGridDraft(nextCardGrid);
             return;
         }
@@ -798,8 +861,12 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             event.orderedIds,
             this.currentUserRoleIds(),
         );
-        if (res.Applied) {
-            await this.persistPersonalOverrides(res.Overrides);
+        if (res.Applied || event.startNewRowOverrides) {
+            const merged = ApplyStartNewRowOverridesToUserOverrides(
+                res.Applied ? res.Overrides : this.personalOverrides,
+                event.startNewRowOverrides,
+            );
+            await this.persistPersonalOverrides(merged);
         }
     }
 
@@ -855,10 +922,10 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     }
 
     /**
-     * Resets ONLY the current user's personal Card Grid overrides via `UserInfoEngine`
-     * (never touches Org Default or Role Layouts).
+     * Resets ONLY the current user's personal Card Grid overrides in `MJ: Dashboard User States`
+     * (never touches Org Default or Role Layouts), optionally saving a snapshot first.
      */
-    public async ResetPersonalOverrides(): Promise<void> {
+    public async ResetPersonalOverrides(event?: ConfirmResetOverridesEvent): Promise<void> {
         if (!this.IsCardGridMode || this.IsSaving || !this._dashboard) return;
         const cardGrid = this.activeCardGridConfig();
         const resetResult = ResetCardGridToDefault(cardGrid, {
@@ -866,20 +933,108 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             surface: cardGrid?.surface ?? 'dashboard',
             existingOverrides: this.personalOverrides,
         });
-        await ClearCardGridUserOverrides(
-            this._dashboard.ID,
+
+        let nextVersions = this.SavedVersions;
+        const shouldSaveSnapshot = event?.SaveSnapshot === true && this.OverrideBreakdown.HasCustomizations;
+        if (shouldSaveSnapshot) {
+            const snapshotName = event.SnapshotName.trim() || BuildDefaultSnapshotName(true);
+            nextVersions = AppendLayoutVersion(this.SavedVersions, {
+                name: snapshotName,
+                autoSaved: !event.SnapshotName.trim(),
+                summary: FormatVersionChangeSummary(this.OverrideBreakdown),
+                overlay: this.personalOverrides,
+            });
+        }
+
+        await CleanupPlacementsUserState(
             resetResult.ClearedPlacementIds,
+            this._dashboard.ID,
             this.ProviderToUse,
         );
         this.personalOverrides = resetResult.EmptyOverrides;
+        this.SavedVersions = nextVersions;
+        this.ActiveVersionId = null;
+
+        await SaveDashboardCardGridUserState(
+            this._dashboard.ID,
+            {
+                overlay: this.personalOverrides,
+                versions: this.SavedVersions,
+                activeVersionId: null,
+                updatedAt: new Date().toISOString(),
+            },
+            this.ProviderToUse,
+        );
+
         if (this.viewer) {
             this.syncViewerCardGridBindings(this.viewer, true);
         }
         this.refreshLayerBarState();
+        const baseLabel = this.BaseScope === 'role' ? `Role (${this.BaseRoleName})` : 'Org Default';
         MJNotificationService.Instance.CreateSimpleNotification(
-            `Reset your layout to ${this.BaseScope === 'role' ? `Role (${this.BaseRoleName})` : 'Org Default'}.`,
+            shouldSaveSnapshot
+                ? `Saved snapshot & reset your layout to ${baseLabel}.`
+                : `Reset your layout to ${baseLabel}.`,
             'info',
-            2500,
+            3000,
+        );
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Saves a named snapshot of the user's current personal layout to `MJ: Dashboard User States`. */
+    public async OnSaveVersionRequested(rawName: string): Promise<void> {
+        if (!this.IsCardGridMode || this.IsSaving || !this._dashboard) return;
+        const name = rawName.trim() || BuildDefaultSnapshotName(false);
+        const summary = FormatVersionChangeSummary(this.OverrideBreakdown);
+        const nextVersions = AppendLayoutVersion(this.SavedVersions, {
+            name,
+            autoSaved: false,
+            summary,
+            overlay: this.personalOverrides,
+        });
+        this.SavedVersions = nextVersions;
+        this.ActiveVersionId = nextVersions[0]?.id ?? null;
+
+        await SaveDashboardCardGridUserState(
+            this._dashboard.ID,
+            {
+                overlay: this.personalOverrides,
+                versions: this.SavedVersions,
+                activeVersionId: this.ActiveVersionId,
+                updatedAt: new Date().toISOString(),
+            },
+            this.ProviderToUse,
+        );
+        MJNotificationService.Instance.CreateSimpleNotification(`Saved layout snapshot "${name}".`, 'success', 2500);
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Restores a previously saved personal layout snapshot from `MJ: Dashboard User States`. */
+    public async OnRestoreVersionRequested(versionId: string): Promise<void> {
+        if (!this.IsCardGridMode || this.IsSaving || !this._dashboard) return;
+        const match = FindLayoutVersion(this.SavedVersions, versionId);
+        if (!match) return;
+        this.ActiveVersionId = match.id;
+        await this.persistPersonalOverrides(CloneCardGridOverrides(match.overlay), false);
+        MJNotificationService.Instance.CreateSimpleNotification(`Restored layout "${match.name}".`, 'success', 2500);
+    }
+
+    /** Deletes a saved personal layout snapshot from `MJ: Dashboard User States`. */
+    public async OnDeleteVersionRequested(versionId: string): Promise<void> {
+        if (!this.IsCardGridMode || this.IsSaving || !this._dashboard) return;
+        this.SavedVersions = RemoveLayoutVersion(this.SavedVersions, versionId);
+        if (this.ActiveVersionId === versionId) {
+            this.ActiveVersionId = null;
+        }
+        await SaveDashboardCardGridUserState(
+            this._dashboard.ID,
+            {
+                overlay: this.personalOverrides,
+                versions: this.SavedVersions,
+                activeVersionId: this.ActiveVersionId,
+                updatedAt: new Date().toISOString(),
+            },
+            this.ProviderToUse,
         );
         SafeDetectChanges(this.cdr);
     }
@@ -1117,6 +1272,110 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.refreshLayerBarState();
         SafeDetectChanges(this.cdr);
         if (wasEditing) this.EditingChange.emit(false);
+        if (this._dashboard) {
+            this.scheduleViewModeThumbnailCapture(this._dashboard, true);
+        }
+    }
+
+    /**
+     * Captures a clean View-Mode last-render thumbnail (debounced, throttled once per dashboard per session,
+     * never while editing, and skipped when the body has zero dimensions such as in headless jsdom).
+     * Persists into `MJ: Dashboard User States` (`UserState.lastRenderThumbnail`), and when the user can edit
+     * with no personal overrides and the dashboard thumbnail is missing/stale, updates `MJ: Dashboards.Thumbnail`.
+     */
+    private scheduleViewModeThumbnailCapture(dashboard: MJDashboardEntity, forceRecapture: boolean): void {
+        this.cancelViewModeThumbnailCapture();
+        if (this.IsEditing || this.IsCustomizingPersonal || this.IsSaving) return;
+        const normalizedId = dashboard.ID?.trim().toLowerCase();
+        if (!normalizedId) return;
+        if (!forceRecapture && this.capturedThumbnailDashboardIds.has(normalizedId)) return;
+
+        const bodyEl = this.bodyRef?.nativeElement;
+        if (!bodyEl) return;
+        const rect = bodyEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        this.viewThumbnailTimer = setTimeout(() => {
+            this.viewThumbnailTimer = null;
+            void this.captureViewModeThumbnailNow(dashboard, normalizedId);
+        }, VIEW_THUMBNAIL_DEBOUNCE_MS);
+    }
+
+    private cancelViewModeThumbnailCapture(): void {
+        if (this.viewThumbnailTimer !== null) {
+            clearTimeout(this.viewThumbnailTimer);
+            this.viewThumbnailTimer = null;
+        }
+    }
+
+    /** Runs a single non-blocking View-Mode thumbnail capture for gallery previews. */
+    public async CaptureViewModeThumbnail(): Promise<string | null> {
+        const dashboard = this._dashboard;
+        if (!dashboard || this.IsEditing || this.IsCustomizingPersonal || this.IsSaving) return null;
+        const normalizedId = dashboard.ID?.trim().toLowerCase();
+        if (!normalizedId) return null;
+        return this.captureViewModeThumbnailNow(dashboard, normalizedId);
+    }
+
+    private async captureViewModeThumbnailNow(dashboard: MJDashboardEntity, normalizedId: string): Promise<string | null> {
+        if (this._dashboard !== dashboard || this.IsEditing || this.IsCustomizingPersonal || this.IsSaving) {
+            return null;
+        }
+        const bodyEl = this.bodyRef?.nativeElement;
+        if (!bodyEl) return null;
+        const rect = bodyEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+
+        try {
+            const viewer = this.viewer;
+            if (!viewer) return null;
+            const cfg = typeof viewer.getConfig === 'function' ? viewer.getConfig() : null;
+            const hasContent = this.CurrentLayoutMode === 'card-grid'
+                ? HasAnyCardGridPlacements(this.draftCardGrid ?? cfg?.cardGrid)
+                : ExtractPanelsFromLayout(cfg?.layout ?? null).length > 0;
+            if (!hasContent) return null;
+
+            const dataUrl = await this.pinService.CaptureThumbnail(bodyEl, SAVE_SCREENSHOT_TIMEOUT_MS);
+            if (!dataUrl || this._dashboard !== dashboard || this.IsEditing || this.IsCustomizingPersonal) {
+                return null;
+            }
+            const previousThumb = ReadCachedDashboardLastRenderThumbnail(
+                dashboard.ID,
+                this.ProviderToUse.CurrentUser?.ID,
+            );
+            const previousCapturedMs = previousThumb?.capturedAt ? Date.parse(previousThumb.capturedAt) : NaN;
+
+            this.capturedThumbnailDashboardIds.add(normalizedId);
+            await SaveDashboardLastRenderThumbnail(dashboard.ID, dataUrl, this.ProviderToUse);
+
+            // Also refresh shared MJ: Dashboards.Thumbnail for owners/editors with no personal overrides when missing or stale
+            if (
+                this.CanEdit
+                && !this.OverrideBreakdown.HasCustomizations
+                && !this.IsSaving
+                && !dashboard.IsSaving
+                && this.shouldUpdateSharedDashboardThumbnail(dashboard, previousCapturedMs)
+            ) {
+                dashboard.Thumbnail = dataUrl;
+                try {
+                    await dashboard.Save();
+                } catch {
+                    // Non-blocking background refresh — ignore if entity save fails
+                }
+            }
+            return dataUrl;
+        } catch {
+            return null;
+        }
+    }
+
+    private shouldUpdateSharedDashboardThumbnail(dashboard: MJDashboardEntity, previousCapturedMs: number): boolean {
+        if (!dashboard.Thumbnail?.trim()) return true;
+        const updatedAt = dashboard.__mj_UpdatedAt;
+        if (updatedAt instanceof Date && Number.isFinite(previousCapturedMs) && updatedAt.getTime() > previousCapturedMs) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1520,11 +1779,26 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         SafeDetectChanges(this.cdr);
     }
 
-    /** Saves updated personal overrides to `UserInfoEngine` and refreshes viewer + Layer Bar. */
-    private async persistPersonalOverrides(nextOverrides: CardGridUserOverrides): Promise<void> {
+    /** Saves updated personal overrides to `MJ: Dashboard User States` and refreshes viewer + Layer Bar. */
+    private async persistPersonalOverrides(
+        nextOverrides: CardGridUserOverrides,
+        clearActiveVersion = true,
+    ): Promise<void> {
         this.personalOverrides = nextOverrides;
+        if (clearActiveVersion) {
+            this.ActiveVersionId = null;
+        }
         if (this._dashboard) {
-            await SaveCardGridUserOverrides(this._dashboard.ID, nextOverrides, this.ProviderToUse);
+            await SaveDashboardCardGridUserState(
+                this._dashboard.ID,
+                {
+                    overlay: this.personalOverrides,
+                    versions: this.SavedVersions,
+                    activeVersionId: this.ActiveVersionId,
+                    updatedAt: new Date().toISOString(),
+                },
+                this.ProviderToUse,
+            );
         }
         if (this.viewer) {
             this.syncViewerCardGridBindings(this.viewer, true);

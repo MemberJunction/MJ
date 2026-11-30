@@ -6,7 +6,13 @@ import { Subject } from 'rxjs';
 import { CompositeKey, RunView, UserRoleInfo } from '@memberjunction/core';
 import type { EngineDataChangeEvent, IMetadataProvider } from '@memberjunction/core';
 import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
-import type { DashboardUserPermissions, MJDashboardCategoryEntity, MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
+import type {
+    DashboardUserPermissions,
+    MJDashboardCategoryEntity,
+    MJDashboardEntity,
+    MJDashboardPartTypeEntity,
+    MJDashboardUserStateEntity,
+} from '@memberjunction/core-entities';
 import { DashboardFavoritesService, HomeAppPinService } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -19,7 +25,6 @@ import {
 } from '@memberjunction/ng-ui-components';
 import {
     BaseDashboardPart,
-    BuildCardGridOverridesStorageKey,
     DashboardPartDialogComponent,
     DashboardPropertiesDialogComponent,
     PropertyDefaultEditorComponent,
@@ -50,6 +55,12 @@ import { DashboardEditorComponent } from './dashboard-editor.component';
 import { DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 import { DashboardViewerFactory } from './dashboard-viewer-factory';
 import { GLOBAL_LAYER_PREVIEW_SENTINEL_ROLE_ID } from './dashboard-layer-state';
+import {
+    DASHBOARD_USER_STATES_ENTITY_NAME,
+    MergeCardGridUserStateJson,
+    ParseCardGridUserStateJson,
+    ParseLastRenderThumbnailJson,
+} from './dashboard-user-state-storage';
 
 const USER_ID = 'user-1';
 const DASHBOARD_ID = 'dash-card-grid-1';
@@ -68,6 +79,29 @@ const SAMPLE_COMPILED_WIDGET: WidgetDiscoveryMetadata = {
     DefaultColSpan: 6,
     DefaultRowSpan: 2,
 };
+
+interface FakeDashboardUserState {
+    ID: string;
+    DashboardID: string;
+    UserID: string;
+    UserState: string | null;
+    Save: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+}
+
+function createFakeUserState(
+    dashboardId: string,
+    userId: string,
+    userState: string | null = null,
+    id = 'state-1',
+): FakeDashboardUserState {
+    return {
+        ID: id,
+        DashboardID: dashboardId,
+        UserID: userId,
+        UserState: userState,
+        Save: vi.fn(async () => true),
+    };
+}
 
 function createCardGridConfig(): DashboardConfig {
     const cardGrid: CardGridLayoutConfig = {
@@ -183,6 +217,7 @@ function createDashboardDouble(config: DashboardConfig, id = DASHBOARD_ID, name 
         Description: 'Company KPIs',
         UIConfigDetails: savedJson,
         Thumbnail: null as string | null,
+        __mj_UpdatedAt: new Date('2026-11-30T10:00:00.000Z'),
         LatestResult: null as { Success: boolean; CompleteMessage: string } | null,
         IsSaving: false,
         Save: vi.fn(async (): Promise<boolean> => {
@@ -228,7 +263,12 @@ function createCardGridViewerDouble() {
         error: new EventEmitter<{ message: string; error?: Error }>(),
         configChanged: new EventEmitter<DashboardConfigChangedEvent>(),
         PanelInteraction: new EventEmitter<PanelInteractionEvent>(),
-        CardGridPlacementReordered: new EventEmitter<{ placementId: string; targetIndex: number; orderedIds: string[] }>(),
+        CardGridPlacementReordered: new EventEmitter<{
+            placementId: string;
+            targetIndex: number;
+            orderedIds: string[];
+            startNewRowOverrides?: Record<string, boolean>;
+        }>(),
         CardGridPlacementResized: new EventEmitter<{ placementId: string; colSpan: number; rowSpan?: number }>(),
         CardGridAddWidgetRequested: new EventEmitter<void>(),
         CardGridResetRequested: new EventEmitter<void>(),
@@ -299,17 +339,25 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         canEdit?: boolean;
         userRoleIds?: string[];
         initialOverrides?: CardGridUserOverrides;
+        captureThumbnailDataUrl?: string;
     } = {}) {
         const dashboard = createDashboardDouble(options.config ?? createCardGridConfig());
         const viewer = createCardGridViewerDouble();
-
-        const initialSettings: Record<string, string> = {};
+        const userStates: FakeDashboardUserState[] = [];
         if (options.initialOverrides) {
-            const key = BuildCardGridOverridesStorageKey(dashboard.ID);
-            if (key) initialSettings[key] = JSON.stringify(options.initialOverrides);
+            userStates.push(createFakeUserState(
+                dashboard.ID,
+                USER_ID,
+                MergeCardGridUserStateJson(null, {
+                    overlay: options.initialOverrides,
+                    versions: [],
+                    activeVersionId: null,
+                    updatedAt: '2026-11-30T11:00:00.000Z',
+                }),
+            ));
         }
-        const settingsStore = createUserSettingsStoreDouble(initialSettings);
 
+        const settingsStore = createUserSettingsStoreDouble();
         vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(settingsStore as unknown as UserInfoEngine);
         vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue(settingsStore as unknown as UserInfoEngine);
 
@@ -328,6 +376,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
             Dashboards: [dashboard],
             DashboardCategories: [],
             DashboardPartTypes: [],
+            DashboardUserStates: userStates as unknown as MJDashboardUserStateEntity[],
             GetDashboardPermissions: vi.fn(() => permissions),
             DataChange$: new Subject<EngineDataChangeEvent>(),
         };
@@ -374,7 +423,15 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
                 ),
             },
         });
+        const getEntityObjectSpy = vi.fn(async <T>(entityName: string): Promise<T> => {
+            if (entityName === DASHBOARD_USER_STATES_ENTITY_NAME) {
+                return createFakeUserState('', '', null, `created-${userStates.length + 1}`) as T;
+            }
+            throw new Error(`Unexpected entity requested: ${entityName}`);
+        });
+        Object.assign(baseProvider, { GetEntityObject: getEntityObjectSpy });
 
+        const captureThumbnailSpy = vi.fn(async () => options.captureThumbnailDataUrl);
         const confirm = {
             Confirm: vi.fn(async () => true),
             ConfirmDelete: vi.fn(async () => true),
@@ -415,7 +472,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
                     },
                 },
                 { provide: DashboardFavoritesService, useValue: favorites },
-                { provide: HomeAppPinService, useValue: { CaptureThumbnail: vi.fn(async () => undefined) } },
+                { provide: HomeAppPinService, useValue: { CaptureThumbnail: captureThumbnailSpy } },
                 { provide: MJConfirmService, useValue: confirm },
             ],
             inputs: {
@@ -429,7 +486,17 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         await flushMicrotasks();
         fixture.detectChanges();
 
-        return { fixture, editor: fixture.componentInstance, dashboard, viewer, settingsStore, notifications, runViewSpy };
+        return {
+            fixture,
+            editor: fixture.componentInstance,
+            dashboard,
+            viewer,
+            userStates,
+            settingsStore,
+            notifications,
+            runViewSpy,
+            captureThumbnailSpy,
+        };
     }
 
     it('switches a Golden Layout dashboard into Card Grid Canvas mode, scaffolds globalLayout, saves, and switches back non-destructively', async () => {
@@ -477,42 +544,52 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         expect(viewer.getConfig()?.cardGrid).toBeDefined();
     });
 
-    it('lets read-only users customize their personal Card Grid layer via viewer events and Widget Gallery, persisting only to UserInfoEngine, and reset without touching org/role layouts', async () => {
-        const { fixture, editor, dashboard, viewer, settingsStore } = await setupEditor({
+    it('keeps View Mode quiet with a subtle Customize indicator, persists personal overrides & versions to MJ: Dashboard User States, and supports Confirm Reset with auto-snapshot + Restore', async () => {
+        const { fixture, editor, dashboard, viewer, userStates, settingsStore } = await setupEditor({
             config: createCardGridConfig(),
             canEdit: false,
             userRoleIds: [ROLE_SALES_ID],
         });
 
-        // View mode: shows Customize (no Edit) and shows Role base pill
+        // Quiet View Mode: shows Customize (no Edit), hides layer bar completely
         expect(Query(fixture, '.dashboard-editor-edit')).toBeNull();
         expect(Query(fixture, '.dashboard-editor-customize')).not.toBeNull();
-        expect(Text(fixture, '.layer-pill--base')).toBe('Base: Role — Sales');
-        expect(Text(fixture, '.layer-pill--personal')).toBe('Your Layer: Unmodified');
+        expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
+        expect(Query(fixture, '.customize-active-dot')).toBeNull();
 
-        // Enter personal Customize mode
+        // Enter personal Customize mode -> layer bar reveals Role base + Your Layer
         Click(fixture, '.dashboard-editor-customize');
         fixture.detectChanges();
         expect(editor.IsCustomizingPersonal).toBe(true);
         expect(viewer.IsEditing).toBe(true);
         expect(Query(fixture, '.layer-target-switcher')).toBeNull(); // non-admins don't see admin switcher
+        expect(Text(fixture, '.layer-pill--base')).toBe('Base: Role — Sales');
+        expect(Text(fixture, '.layer-pill--personal')).toBe('Your Layer: Unmodified');
 
-        // 2D resize (colSpan + rowSpan) via viewer event -> persists to UserInfoEngine, NOT MJ: Dashboards
+        // 2D resize (colSpan + rowSpan) -> persists to MJ: Dashboard User States, NOT UserInfoEngine, NOT MJ: Dashboards
         viewer.CardGridPlacementResized.emit({ placementId: 'p-pipeline', colSpan: 12, rowSpan: 3 });
         await flushMicrotasks();
         fixture.detectChanges();
-        expect(settingsStore.SetSetting).toHaveBeenCalled();
+        expect(userStates).toHaveLength(1);
+        expect(userStates[0].Save).toHaveBeenCalled();
+        expect(settingsStore.SetSetting).not.toHaveBeenCalled();
         expect(dashboard.Save).not.toHaveBeenCalled();
-        const storageKey = BuildCardGridOverridesStorageKey(dashboard.ID)!;
-        const storedPersonal = JSON.parse(settingsStore.map.get(storageKey) ?? '{}') as CardGridUserOverrides;
-        expect(storedPersonal.placements['p-pipeline']?.colSpan).toBe(12);
-        expect(storedPersonal.placements['p-pipeline']?.rowSpan).toBe(3);
+        const storedAfterResize = ParseCardGridUserStateJson(userStates[0].UserState);
+        expect(storedAfterResize.overlay.placements['p-pipeline']?.colSpan).toBe(12);
+        expect(storedAfterResize.overlay.placements['p-pipeline']?.rowSpan).toBe(3);
         expect(Text(fixture, '.layer-pill--personal')).toBe('Your Layer: +1 customization');
 
-        // Reorder via viewer event
-        viewer.CardGridPlacementReordered.emit({ placementId: 'p-quota', targetIndex: 0, orderedIds: ['p-quota', 'p-pipeline'] });
+        // Reorder with 2D row-break override (startNewRowOverrides)
+        viewer.CardGridPlacementReordered.emit({
+            placementId: 'p-quota',
+            targetIndex: 0,
+            orderedIds: ['p-quota', 'p-pipeline'],
+            startNewRowOverrides: { 'p-pipeline': true },
+        });
         await flushMicrotasks();
         fixture.detectChanges();
+        const storedAfterReorder = ParseCardGridUserStateJson(userStates[0].UserState);
+        expect((storedAfterReorder.overlay.placements['p-pipeline'] as { startNewRow?: boolean }).startNewRow).toBe(true);
 
         // Open Widget Gallery via viewer floating bar event & add widget
         viewer.CardGridAddWidgetRequested.emit();
@@ -532,19 +609,84 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         fixture.detectChanges();
         expect(editor.OverrideBreakdown.AddedCount).toBe(2);
 
-        // Reset to Role Default via Reset button -> deletes user overrides only; dashboard untouched
-        Click(fixture, '.layer-reset-btn');
+        // Save a named version via Versions popover
+        Click(fixture, '.layer-versions-btn');
+        fixture.detectChanges();
+        const versionInput = Query(fixture, '.versions-name-input') as HTMLInputElement;
+        versionInput.value = 'Sales Q4 Focus';
+        versionInput.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        Click(fixture, '.versions-save-btn');
         await flushMicrotasks();
         fixture.detectChanges();
-        expect(settingsStore.DeleteSetting).toHaveBeenCalled();
-        expect(editor.OverrideBreakdown.HasCustomizations).toBe(false);
-        expect(dashboard.Save).not.toHaveBeenCalled();
+        expect(editor.SavedVersions).toHaveLength(1);
+        expect(editor.SavedVersions[0].name).toBe('Sales Q4 Focus');
 
-        // Done via viewer floating bar exits personal Customize mode
+        // Exit Customize mode -> Quiet View Mode now shows subtle dot + count pill + tooltip on Customize button
         viewer.CardGridDoneCustomizing.emit();
         fixture.detectChanges();
         expect(editor.IsCustomizingPersonal).toBe(false);
-        expect(viewer.IsEditing).toBe(false);
+        expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
+        expect(Query(fixture, '.customize-active-dot')).not.toBeNull();
+        expect(Text(fixture, '.customize-count-pill')).toBe(String(editor.OverrideBreakdown.TotalCount));
+        expect(Attr(fixture, '.dashboard-editor-customize', 'title')).toContain('Personal layout active');
+
+        // Re-enter Customize mode -> Reset opens Confirm Reset dialog (checked-by-default auto-snapshot)
+        Click(fixture, '.dashboard-editor-customize');
+        fixture.detectChanges();
+        Click(fixture, '.layer-reset-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, '.layer-reset-dialog')).not.toBeNull();
+
+        Click(fixture, '.layer-reset-confirm-btn');
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(editor.OverrideBreakdown.HasCustomizations).toBe(false);
+        expect(dashboard.Save).not.toHaveBeenCalled();
+        // Auto-snapshot before reset + earlier named version = 2 saved versions persisted
+        expect(editor.SavedVersions).toHaveLength(2);
+        expect(editor.SavedVersions[0].autoSaved).toBe(true);
+
+        // Restore the auto-saved snapshot via Versions popover
+        Click(fixture, '.layer-versions-btn');
+        fixture.detectChanges();
+        const autoVersionId = editor.SavedVersions[0].id;
+        Click(fixture, `.version-row[data-version-id="${autoVersionId}"] .version-restore-btn`);
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(editor.OverrideBreakdown.AddedCount).toBe(2);
+    });
+
+    it('captures View-Mode last-render thumbnail into MJ: Dashboard User States and refreshes missing shared Dashboard.Thumbnail', async () => {
+        const thumbDataUrl = 'data:image/jpeg;base64,CLEANVIEWTHUMB';
+        const { editor, dashboard, userStates, captureThumbnailSpy } = await setupEditor({
+            config: createCardGridConfig(),
+            canEdit: true,
+            captureThumbnailDataUrl: thumbDataUrl,
+        });
+
+        // Give body element realistic dimensions (jsdom defaults to 0x0)
+        vi.spyOn(editor.BodyElement, 'getBoundingClientRect').mockReturnValue({
+            width: 1200,
+            height: 800,
+            top: 0,
+            left: 0,
+            bottom: 800,
+            right: 1200,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        });
+
+        const captured = await editor.CaptureViewModeThumbnail();
+        expect(captured).toBe(thumbDataUrl);
+        expect(captureThumbnailSpy).toHaveBeenCalledTimes(1);
+        expect(userStates).toHaveLength(1);
+        expect(ParseLastRenderThumbnailJson(userStates[0].UserState)?.dataUrl).toBe(thumbDataUrl);
+        // Owner with no personal overrides and missing Thumbnail also refreshes MJ: Dashboards.Thumbnail
+        expect(dashboard.Thumbnail).toBe(thumbDataUrl);
+        expect(dashboard.Save).toHaveBeenCalledTimes(1);
     });
 
     it('lets admins edit Org Default with Lock/Unlock controls and persist directly to MJ: Dashboards.UIConfigDetails', async () => {

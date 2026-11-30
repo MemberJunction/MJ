@@ -2,13 +2,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { RenderComponentFixture, Click, Query, QueryAll, Text, Attr } from '@memberjunction/ng-test-utils';
-import { DashboardLayerBarComponent } from './dashboard-layer-bar.component';
+import {
+    DashboardLayerBarComponent,
+    type ConfirmResetOverridesEvent,
+} from './dashboard-layer-bar.component';
 import {
     EMPTY_OVERRIDE_BREAKDOWN,
     type DashboardLayerPlacementItem,
     type DashboardOverrideBreakdown,
     type DashboardRoleOption,
 } from './dashboard-layer-state';
+import type { DashboardLayoutVersion } from './dashboard-user-state-storage';
 
 const ROLE_SALES = '11111111-1111-1111-1111-111111111111';
 const ROLE_EXEC = '22222222-2222-2222-2222-222222222222';
@@ -33,23 +37,52 @@ const CUSTOMIZED_BREAKDOWN: DashboardOverrideBreakdown = {
     HasCustomizations: true,
 };
 
+const SAMPLE_VERSIONS: DashboardLayoutVersion[] = [
+    {
+        id: 'ver-named-1',
+        name: 'Board Meeting View',
+        createdAt: '2026-11-30T10:30:00.000Z',
+        autoSaved: false,
+        summary: '1 resized · 1 hidden',
+        overlay: { placements: { 'p-kpi': { placementId: 'p-kpi', colSpan: 12 } } },
+    },
+    {
+        id: 'ver-auto-1',
+        name: 'Auto-saved before reset (Nov 30, 09:00 AM)',
+        createdAt: '2026-11-30T09:00:00.000Z',
+        autoSaved: true,
+        summary: '1 added',
+        overlay: { placements: {} },
+    },
+];
+
 describe('DashboardLayerBarComponent (DOM)', () => {
-    it('stays hidden in view mode when on Org Default with zero personal customizations', () => {
-        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+    it('stays completely quiet (hidden) in view mode even when customized or role-scoped', () => {
+        const fixtureDefault = RenderComponentFixture(DashboardLayerBarComponent, {
             inputs: {
                 Mode: 'view',
                 BaseScope: 'global',
                 OverrideBreakdown: EMPTY_OVERRIDE_BREAKDOWN,
             },
         });
-        expect(Query(fixture, '.dashboard-layer-bar')).toBeNull();
-    });
+        expect(Query(fixtureDefault, '.dashboard-layer-bar')).toBeNull();
 
-    it('renders unmistakable layer stack pill + breakdown + Reset button in view mode when customized', () => {
-        const onReset = vi.fn();
-        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+        const fixtureCustomized = RenderComponentFixture(DashboardLayerBarComponent, {
             inputs: {
                 Mode: 'view',
+                BaseScope: 'role',
+                BaseRoleName: 'Sales',
+                OverrideBreakdown: CUSTOMIZED_BREAKDOWN,
+            },
+        });
+        expect(Query(fixtureCustomized, '.dashboard-layer-bar')).toBeNull();
+    });
+
+    it('renders unmistakable layer stack + breakdown + Confirm Reset dialog (checked-by-default snapshot) in edit mode', () => {
+        const onReset = vi.fn<(ev: ConfirmResetOverridesEvent) => void>();
+        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+            inputs: {
+                Mode: 'edit',
                 BaseScope: 'role',
                 BaseRoleName: 'Sales',
                 OverrideBreakdown: CUSTOMIZED_BREAKDOWN,
@@ -67,10 +100,133 @@ describe('DashboardLayerBarComponent (DOM)', () => {
             '1 resized',
             '1 reordered',
         ]);
-        expect(Text(fixture, '.layer-reset-btn')).toContain('Reset to Role Default');
+        expect(Text(fixture, '.layer-reset-btn')).toContain('Reset');
 
+        // Clicking Reset opens the Confirm Reset alertdialog instead of resetting immediately
         Click(fixture, '.layer-reset-btn');
+        fixture.detectChanges();
+        expect(onReset).not.toHaveBeenCalled();
+
+        const dialog = Query(fixture, '.layer-reset-dialog');
+        expect(dialog).not.toBeNull();
+        expect(dialog?.getAttribute('role')).toBe('alertdialog');
+        expect(Text(fixture, '.reset-dialog-title')).toContain('Role Default (Sales)');
+
+        // Save-snapshot checkbox is checked by default
+        const checkbox = Query(fixture, '.reset-snapshot-checkbox') as HTMLInputElement;
+        expect(checkbox.checked).toBe(true);
+
+        // Confirm button is on the LEFT, Cancel button is on the RIGHT
+        const actionBtns = QueryAll(fixture, '.reset-dialog-actions button');
+        expect(actionBtns).toHaveLength(2);
+        expect(actionBtns[0].classList.contains('layer-reset-confirm-btn')).toBe(true);
+        expect(actionBtns[1].classList.contains('layer-reset-cancel-btn')).toBe(true);
+
+        // Type an optional snapshot name and confirm
+        const nameInput = Query(fixture, '.reset-snapshot-name-input') as HTMLInputElement;
+        nameInput.value = 'Before Clean Slate';
+        nameInput.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+
+        Click(fixture, '.layer-reset-confirm-btn');
+        fixture.detectChanges();
+
         expect(onReset).toHaveBeenCalledTimes(1);
+        expect(onReset).toHaveBeenCalledWith({
+            SaveSnapshot: true,
+            SnapshotName: 'Before Clean Slate',
+        });
+        expect(Query(fixture, '.layer-reset-dialog')).toBeNull();
+    });
+
+    it('supports unchecking snapshot in Confirm Reset dialog and cancelling via Cancel or Escape', () => {
+        const onReset = vi.fn<(ev: ConfirmResetOverridesEvent) => void>();
+        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+            inputs: {
+                Mode: 'edit',
+                BaseScope: 'global',
+                OverrideBreakdown: CUSTOMIZED_BREAKDOWN,
+            },
+            setup: instance => {
+                instance.ResetPersonalOverridesRequested.subscribe(onReset);
+            },
+        });
+
+        // Open and cancel with Escape
+        Click(fixture, '.layer-reset-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, '.layer-reset-dialog')).not.toBeNull();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        fixture.detectChanges();
+        expect(Query(fixture, '.layer-reset-dialog')).toBeNull();
+        expect(onReset).not.toHaveBeenCalled();
+
+        // Open, uncheck save snapshot, confirm
+        Click(fixture, '.layer-reset-btn');
+        fixture.detectChanges();
+        const checkbox = Query(fixture, '.reset-snapshot-checkbox') as HTMLInputElement;
+        checkbox.checked = false;
+        checkbox.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+        expect(Query(fixture, '.reset-snapshot-name-input')).toBeNull();
+
+        Click(fixture, '.layer-reset-confirm-btn');
+        fixture.detectChanges();
+        expect(onReset).toHaveBeenCalledWith({
+            SaveSnapshot: false,
+            SnapshotName: '',
+        });
+    });
+
+    it('renders Versions popover with save snapshot form, saved version badges, Restore, and Delete', () => {
+        const onSave = vi.fn();
+        const onRestore = vi.fn();
+        const onDelete = vi.fn();
+        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+            inputs: {
+                Mode: 'edit',
+                BaseScope: 'global',
+                OverrideBreakdown: CUSTOMIZED_BREAKDOWN,
+                SavedVersions: SAMPLE_VERSIONS,
+                ActiveVersionId: 'ver-named-1',
+            },
+            setup: instance => {
+                instance.SaveVersionRequested.subscribe(onSave);
+                instance.RestoreVersionRequested.subscribe(onRestore);
+                instance.DeleteVersionRequested.subscribe(onDelete);
+            },
+        });
+
+        expect(Text(fixture, '.layer-versions-btn')).toContain('Versions');
+        expect(Text(fixture, '.layer-versions-count')).toBe('2');
+
+        Click(fixture, '.layer-versions-btn');
+        fixture.detectChanges();
+
+        expect(Query(fixture, '.layer-versions-popover')).not.toBeNull();
+        const rows = QueryAll(fixture, '.version-row');
+        expect(rows).toHaveLength(2);
+        expect(rows[0].classList.contains('is-active')).toBe(true);
+        expect(Text(fixture, '.version-auto-badge')).toBe('Auto-saved');
+
+        // Save a new named snapshot
+        const input = Query(fixture, '.versions-name-input') as HTMLInputElement;
+        input.value = 'Q4 Review';
+        input.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        Click(fixture, '.versions-save-btn');
+        fixture.detectChanges();
+        expect(onSave).toHaveBeenCalledWith('Q4 Review');
+
+        // Restore a saved version
+        Click(fixture, '.version-row[data-version-id="ver-auto-1"] .version-restore-btn');
+        expect(onRestore).toHaveBeenCalledWith('ver-auto-1');
+
+        // Reopen and delete a saved version
+        Click(fixture, '.layer-versions-btn');
+        fixture.detectChanges();
+        Click(fixture, '.version-row[data-version-id="ver-auto-1"] .version-delete-btn');
+        expect(onDelete).toHaveBeenCalledWith('ver-auto-1');
     });
 
     it('renders Org Default amber banner and interactive Lock/Unlock controls for admins', () => {

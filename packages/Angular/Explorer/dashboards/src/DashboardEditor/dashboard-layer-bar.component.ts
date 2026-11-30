@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
@@ -10,13 +10,20 @@ import {
     DEFAULT_ROLE_LAYOUT_PRIORITY,
     EMPTY_OVERRIDE_BREAKDOWN,
 } from './dashboard-layer-state';
+import type { DashboardLayoutVersion } from './dashboard-user-state-storage';
+
+/** Payload emitted when a user confirms resetting their personal overrides in the Confirm Reset dialog. */
+export interface ConfirmResetOverridesEvent {
+    SaveSnapshot: boolean;
+    SnapshotName: string;
+}
 
 /**
- * Reusable Dashboard Layer Status & Admin Target Switcher Bar.
+ * Reusable Dashboard Layer Status, Saved Versions, Admin Target Switcher Bar, and Confirm Reset Dialog.
  *
- * Used by both `<mj-dashboard-editor>` (all app dashboards, with full Personal / Org Default /
- * Role Layout editing and per-placement Lock controls for admins) and `<mj-home-dashboard>`
- * (compact Personal layer status strip in Customize & View modes).
+ * Intentionally hidden in normal View Mode so pages stay light and quiet (View Mode surfaces only a
+ * subtle badge on the Customize trigger). Revealed in Customize / Edit mode for both
+ * `<mj-dashboard-editor>` and `<mj-home-dashboard>`.
  */
 @Component({
     standalone: true,
@@ -26,7 +33,7 @@ import {
     styleUrls: ['./dashboard-layer-bar.component.css'],
 })
 export class DashboardLayerBarComponent {
-    /** `'view'` renders a subtle pill strip only when role-scoped or customized; `'edit'` renders full controls. */
+    /** `'view'` keeps the bar hidden (quiet View Mode); `'edit'` reveals the full Layer & Versions bar. */
     @Input() Mode: 'view' | 'edit' = 'view';
 
     /** Compact spacing for embedded surfaces such as Home. */
@@ -68,6 +75,12 @@ export class DashboardLayerBarComponent {
     /** Placements in the active target layer (for Lock/Unlock in Global/Role mode or Restore in Personal mode). */
     @Input() LayerPlacements: DashboardLayerPlacementItem[] = [];
 
+    /** Saved layout snapshots stored in `MJ: Dashboard User States`. */
+    @Input() SavedVersions: DashboardLayoutVersion[] = [];
+
+    /** ID of the most recently restored/saved layout snapshot, if active. */
+    @Input() ActiveVersionId: string | null = null;
+
     /** True while a dashboard save is in flight (disables mutating controls). */
     @Input() IsSaving = false;
 
@@ -86,8 +99,17 @@ export class DashboardLayerBarComponent {
     /** Emitted when an admin updates the numeric priority of the selected Role Layout. */
     @Output() RolePriorityChanged = new EventEmitter<{ RoleId: string; Priority: number }>();
 
-    /** Emitted when any user clicks "Reset to Org/Role Default" to clear personal overrides. */
-    @Output() ResetPersonalOverridesRequested = new EventEmitter<void>();
+    /** Emitted when the user confirms resetting their personal overrides via the Confirm Reset dialog. */
+    @Output() ResetPersonalOverridesRequested = new EventEmitter<ConfirmResetOverridesEvent>();
+
+    /** Emitted when the user saves a named layout snapshot from the Versions popover. */
+    @Output() SaveVersionRequested = new EventEmitter<string>();
+
+    /** Emitted when the user restores a saved layout snapshot from the Versions popover. */
+    @Output() RestoreVersionRequested = new EventEmitter<string>();
+
+    /** Emitted when the user deletes a saved layout snapshot from the Versions popover. */
+    @Output() DeleteVersionRequested = new EventEmitter<string>();
 
     /** Emitted when an admin toggles `locked` on a base placement in Org Default or Role Layout mode. */
     @Output() TogglePlacementLockRequested = new EventEmitter<string>();
@@ -98,10 +120,34 @@ export class DashboardLayerBarComponent {
     /** Whether the per-placement Lock/Unlock drawer is expanded in Global/Role editing mode. */
     public LocksPanelOpen = false;
 
-    /** True when the component should render anything in the current mode. */
+    /** Whether the Saved Versions popover is open. */
+    public VersionsPopoverOpen = false;
+
+    /** Inline name input for creating a new layout snapshot inside the Versions popover. */
+    public NewSnapshotName = '';
+
+    /** Whether the Confirm Reset modal dialog is open. */
+    public ResetDialogOpen = false;
+
+    /** Checked-by-default option in Confirm Reset dialog so users never accidentally lose work. */
+    public SaveSnapshotBeforeReset = true;
+
+    /** Optional custom name for the pre-reset snapshot inside the Confirm Reset dialog. */
+    public ResetSnapshotName = '';
+
+    /** Closes open popovers / modals when Escape is pressed. */
+    @HostListener('document:keydown.escape')
+    public OnEscapeKey(): void {
+        if (this.ResetDialogOpen) {
+            this.CloseResetDialog();
+        } else if (this.VersionsPopoverOpen) {
+            this.VersionsPopoverOpen = false;
+        }
+    }
+
+    /** True only in Customize / Edit mode — View Mode stays quiet with zero header bar. */
     public get ShouldRender(): boolean {
-        if (this.Mode === 'edit') return true;
-        return this.BaseScope === 'role' || this.OverrideBreakdown.HasCustomizations;
+        return this.Mode === 'edit';
     }
 
     /** Human-readable label for the base layer (`Org Default` or `Role — <Name>`). */
@@ -112,9 +158,9 @@ export class DashboardLayerBarComponent {
         return 'Org Default';
     }
 
-    /** Label for the 1-click personal reset button. */
-    public get ResetButtonLabel(): string {
-        return this.BaseScope === 'role' ? 'Reset to Role Default' : 'Reset to Org Default';
+    /** Short target name for dialogs (`Role Default` or `Org Default`). */
+    public get BaseDefaultLabel(): string {
+        return this.BaseScope === 'role' ? `Role Default (${this.BaseRoleName || 'Assigned Role'})` : 'Org Default';
     }
 
     /** Summary text for the user's personal layer count. */
@@ -134,6 +180,15 @@ export class DashboardLayerBarComponent {
         if (b.ReorderedCount > 0) parts.push(`${b.ReorderedCount} reordered`);
         if (b.ConfiguredCount > 0) parts.push(`${b.ConfiguredCount} configured`);
         return parts;
+    }
+
+    /** Human-readable reset description summarizing what resetting will restore. */
+    public get ResetSummaryText(): string {
+        const parts = this.BreakdownBadges;
+        if (parts.length === 0) {
+            return `Restores your layout to ${this.BaseDefaultLabel}.`;
+        }
+        return `Clears ${this.OverrideBreakdown.TotalCount} ${this.OverrideBreakdown.TotalCount === 1 ? 'customization' : 'customizations'} (${parts.join(', ')}) and restores ${this.BaseDefaultLabel}. Org and Role defaults are never modified.`;
     }
 
     /** Roles that already have custom layouts defined on this dashboard. */
@@ -165,6 +220,7 @@ export class DashboardLayerBarComponent {
 
     public SelectTarget(target: DashboardLayerEditTarget): void {
         if (this.IsSaving || target === this.EditTarget) return;
+        this.VersionsPopoverOpen = false;
         this.EditTargetChange.emit(target);
     }
 
@@ -201,9 +257,68 @@ export class DashboardLayerBarComponent {
         this.TogglePlacementLockRequested.emit(placementId);
     }
 
-    public OnResetPersonalClick(): void {
+    // ── Versions Popover ──────────────────────────────────────
+    public ToggleVersionsPopover(): void {
         if (this.IsSaving) return;
-        this.ResetPersonalOverridesRequested.emit();
+        this.VersionsPopoverOpen = !this.VersionsPopoverOpen;
+    }
+
+    public CloseVersionsPopover(): void {
+        this.VersionsPopoverOpen = false;
+    }
+
+    public OnSaveSnapshotSubmit(): void {
+        if (this.IsSaving) return;
+        const name = this.NewSnapshotName.trim();
+        this.NewSnapshotName = '';
+        this.SaveVersionRequested.emit(name);
+    }
+
+    public OnRestoreVersionClick(versionId: string): void {
+        if (this.IsSaving) return;
+        this.VersionsPopoverOpen = false;
+        this.RestoreVersionRequested.emit(versionId);
+    }
+
+    public OnDeleteVersionClick(versionId: string): void {
+        if (this.IsSaving) return;
+        this.DeleteVersionRequested.emit(versionId);
+    }
+
+    public FormatVersionTimestamp(isoString: string): string {
+        if (!isoString) return '';
+        const parsed = new Date(isoString);
+        if (Number.isNaN(parsed.getTime())) return '';
+        return parsed.toLocaleString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+        });
+    }
+
+    // ── Confirm Reset Dialog ──────────────────────────────────
+    /** Opens the Confirm Reset modal with "Save a snapshot before resetting" checked by default. */
+    public OpenResetDialog(): void {
+        if (this.IsSaving) return;
+        this.VersionsPopoverOpen = false;
+        this.SaveSnapshotBeforeReset = true;
+        this.ResetSnapshotName = '';
+        this.ResetDialogOpen = true;
+    }
+
+    public CloseResetDialog(): void {
+        this.ResetDialogOpen = false;
+    }
+
+    public OnConfirmReset(): void {
+        if (this.IsSaving) return;
+        const payload: ConfirmResetOverridesEvent = {
+            SaveSnapshot: this.SaveSnapshotBeforeReset,
+            SnapshotName: this.ResetSnapshotName.trim(),
+        };
+        this.ResetDialogOpen = false;
+        this.ResetPersonalOverridesRequested.emit(payload);
     }
 
     public OnRestoreHiddenClick(placementId: string): void {
@@ -217,5 +332,9 @@ export class DashboardLayerBarComponent {
 
     public ReadInputValue(event: Event): string {
         return (event.target as HTMLInputElement | null)?.value ?? '';
+    }
+
+    public ReadCheckboxChecked(event: Event): boolean {
+        return (event.target as HTMLInputElement | null)?.checked ?? false;
     }
 }

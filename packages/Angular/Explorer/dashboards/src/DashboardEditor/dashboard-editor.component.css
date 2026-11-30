@@ -32,6 +32,39 @@
 /* The colour goes on the icon, never on the button: button.scss owns the button */
 .dashboard-editor-favorite.is-favorite i { color: var(--mj-status-warning); }
 
+/* Quiet View Mode Customize indicator dot + override count pill */
+.customize-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.customize-active-dot {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-brand-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 24%, transparent);
+}
+.customize-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--mj-radius-full);
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+  color: var(--mj-brand-primary);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-bold);
+  line-height: 1;
+}
+
 /* Layout Mode Switcher Bar */
 .dashboard-editor-mode-bar {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--mj-space-3); flex-shrink: 0;

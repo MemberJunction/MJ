@@ -46,3 +46,4 @@ export { DashboardLayerBarComponent } from './DashboardEditor/dashboard-layer-ba
 export { DashboardViewerFactory } from './DashboardEditor/dashboard-viewer-factory';
 export * from './DashboardEditor/dashboard-editor.types';
 export * from './DashboardEditor/dashboard-layer-state';
+export * from './DashboardEditor/dashboard-user-state-storage';

@@ -48,8 +48,27 @@
           </button>
         }
         @if (IsCardGridMode) {
-          <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-customize" [disabled]="IsSaving" (click)="TogglePersonalCustomizeMode()">
-            <i class="fa-solid fa-sliders" aria-hidden="true"></i> Customize
+          <button
+            type="button"
+            mjButton
+            Variant="secondary"
+            Size="sm"
+            class="dashboard-editor-customize"
+            [class.has-overrides]="OverrideBreakdown.HasCustomizations"
+            [title]="CustomizeButtonTooltip"
+            [attr.aria-label]="CustomizeButtonTooltip"
+            [disabled]="IsSaving"
+            (click)="TogglePersonalCustomizeMode()">
+            <span class="customize-icon-wrap" aria-hidden="true">
+              <i class="fa-solid fa-sliders"></i>
+              @if (OverrideBreakdown.HasCustomizations) {
+                <span class="customize-active-dot"></span>
+              }
+            </span>
+            <span>Customize</span>
+            @if (OverrideBreakdown.HasCustomizations) {
+              <span class="customize-count-pill">{{ OverrideBreakdown.TotalCount }}</span>
+            }
           </button>
         }
         @if (CanEdit) {
@@ -132,10 +151,11 @@
     </div>
   }
 
-  <!-- Unmistakable Override Layer Bar (Card Grid Mode) -->
-  @if (IsCardGridMode) {
+  <!-- Customize-Only Layer & Saved Versions Bar (hidden in normal View Mode for quiet header) -->
+  @if (IsCardGridInteractiveEdit) {
     <mj-dashboard-layer-bar
-      [Mode]="IsCardGridInteractiveEdit ? 'edit' : 'view'"
+      #layerBar
+      Mode="edit"
       [CanEditLayers]="CanEdit && IsEditing"
       [BaseScope]="BaseScope"
       [BaseRoleName]="BaseRoleName"
@@ -148,13 +168,18 @@
       [SelectedRoleHasLayout]="SelectedRoleHasLayout"
       [RolesLoading]="RolesLoading"
       [LayerPlacements]="LayerPlacements"
+      [SavedVersions]="SavedVersions"
+      [ActiveVersionId]="ActiveVersionId"
       [IsSaving]="IsSaving"
       (EditTargetChange)="OnEditTargetChange($event)"
       (RoleSelected)="OnRoleSelected($event)"
       (CreateRoleLayoutRequested)="OnCreateRoleLayout($event)"
       (DeleteRoleLayoutRequested)="OnDeleteRoleLayout($event)"
       (RolePriorityChanged)="OnRolePriorityChanged($event)"
-      (ResetPersonalOverridesRequested)="ResetPersonalOverrides()"
+      (ResetPersonalOverridesRequested)="ResetPersonalOverrides($event)"
+      (SaveVersionRequested)="OnSaveVersionRequested($event)"
+      (RestoreVersionRequested)="OnRestoreVersionRequested($event)"
+      (DeleteVersionRequested)="OnDeleteVersionRequested($event)"
       (TogglePlacementLockRequested)="OnTogglePlacementLock($event)"
       (RestoreHiddenPlacementRequested)="RestoreHiddenPlacement($event)">
     </mj-dashboard-layer-bar>

@@ -258,18 +258,6 @@
                 }
                 {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Widget' }}
               </button>
-              @if (HasCardGridUserOverrides) {
-                <button
-                  type="button"
-                  mjButton
-                  Variant="outline"
-                  Size="sm"
-                  class="home-card-grid-reset-btn"
-                  (click)="ResetHomeCardGrid()">
-                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
-                  Reset
-                </button>
-              }
             }
             <button
               type="button"
@@ -278,27 +266,51 @@
               Size="sm"
               class="home-card-grid-customize-btn"
               [class.home-card-grid-customize-btn--active]="IsCardGridCustomizing"
+              [class.has-overrides]="!IsCardGridCustomizing && HomeLayerOverrideBreakdown.HasCustomizations"
+              [title]="HomeCustomizeButtonTooltip"
+              [attr.aria-label]="HomeCustomizeButtonTooltip"
               (click)="ToggleCardGridCustomize()">
-              <i [class]="IsCardGridCustomizing ? 'fa-solid fa-check' : 'fa-solid fa-sliders'" aria-hidden="true"></i>
-              {{ IsCardGridCustomizing ? 'Done' : 'Customize' }}
+              @if (IsCardGridCustomizing) {
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                <span>Done</span>
+              } @else {
+                <span class="customize-icon-wrap" aria-hidden="true">
+                  <i class="fa-solid fa-sliders"></i>
+                  @if (HomeLayerOverrideBreakdown.HasCustomizations) {
+                    <span class="customize-active-dot"></span>
+                  }
+                </span>
+                <span>Customize</span>
+                @if (HomeLayerOverrideBreakdown.HasCustomizations) {
+                  <span class="customize-count-pill">{{ HomeLayerOverrideBreakdown.TotalCount }}</span>
+                }
+              }
             </button>
           </div>
         </div>
 
-        <!-- Layer Status Strip: shows Base (Org Default vs Role) -> Your customizations + 1-click Reset -->
-        <mj-dashboard-layer-bar
-          class="home-card-grid-layer-bar"
-          [Mode]="IsCardGridCustomizing ? 'edit' : 'view'"
-          [Compact]="true"
-          [CanEditLayers]="false"
-          [BaseScope]="HomeLayerBaseScope"
-          [BaseRoleName]="HomeLayerBaseRoleName"
-          [OverrideBreakdown]="HomeLayerOverrideBreakdown"
-          [EditTarget]="'personal'"
-          [LayerPlacements]="HomeLayerPlacementItems"
-          (ResetPersonalOverridesRequested)="ResetHomeCardGrid()"
-          (RestoreHiddenPlacementRequested)="ToggleCardGridPlacementHidden($event)">
-        </mj-dashboard-layer-bar>
+        <!-- Customize-Only Layer & Saved Versions Bar (hidden in normal View Mode for Quiet Home) -->
+        @if (IsCardGridCustomizing) {
+          <mj-dashboard-layer-bar
+            #homeLayerBar
+            class="home-card-grid-layer-bar"
+            Mode="edit"
+            [Compact]="true"
+            [CanEditLayers]="false"
+            [BaseScope]="HomeLayerBaseScope"
+            [BaseRoleName]="HomeLayerBaseRoleName"
+            [OverrideBreakdown]="HomeLayerOverrideBreakdown"
+            [EditTarget]="'personal'"
+            [LayerPlacements]="HomeLayerPlacementItems"
+            [SavedVersions]="HomeSavedVersions"
+            [ActiveVersionId]="HomeActiveVersionId"
+            (ResetPersonalOverridesRequested)="ResetHomeCardGrid($event)"
+            (SaveVersionRequested)="OnHomeSaveVersionRequested($event)"
+            (RestoreVersionRequested)="OnHomeRestoreVersionRequested($event)"
+            (DeleteVersionRequested)="OnHomeDeleteVersionRequested($event)"
+            (RestoreHiddenPlacementRequested)="ToggleCardGridPlacementHidden($event)">
+          </mj-dashboard-layer-bar>
+        }
 
         <!-- Tactile Widget Gallery (click or drag any widget straight onto the canvas) -->
         @if (IsCardGridCustomizing && WidgetCatalogOpen) {
@@ -479,7 +491,7 @@
             (CardGridPlacementReordered)="OnCardGridPlacementReordered($event)"
             (CardGridPlacementResized)="OnCardGridPlacementResized($event)"
             (CardGridAddWidgetRequested)="ToggleWidgetCatalog()"
-            (CardGridResetRequested)="ResetHomeCardGrid()"
+            (CardGridResetRequested)="OnHomeCardGridResetRequested()"
             (CardGridDoneCustomizing)="ToggleCardGridCustomize()"
             (CardGridWidgetDropped)="OnCardGridWidgetDropped($event)">
           </mj-dashboard-viewer>
