@@ -1337,6 +1337,8 @@ export abstract class BaseMessagingAdapter {
                                 }
                             },
                             onStreaming: (chunk) => {
+                                // Only the answer is shown. Other chunks are raw model output, such as a loop agent's JSON.
+                                if (chunk.kind !== 'final-response') return;
                                 hopStreamBuffer += chunk.content;
                                 const now = Date.now();
                                 if (now - hopLastUpdateTime >= updateInterval) {
@@ -1524,6 +1526,8 @@ export abstract class BaseMessagingAdapter {
                 }
             },
             onStreaming: (chunk) => {
+                // Only the answer is shown. Other chunks are raw model output, such as a loop agent's JSON.
+                if (chunk.kind !== 'final-response') return;
                 streamBuffer += chunk.content;
                 const now = Date.now();
                 if (now - lastUpdateTime >= updateInterval) {

@@ -1908,6 +1908,32 @@ describe('BaseMessagingAdapter', () => {
         });
     });
 
+    describe('progress message', () => {
+        it('shows step progress, not the raw model output of a loop agent', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn(async (params: {
+                    onStreaming: (chunk: { content: string; isComplete: boolean }) => void;
+                    onProgress: (progress: { step: string; message: string }) => void;
+                }) => {
+                    // A loop agent streams its decision as JSON, with no `kind`.
+                    params.onStreaming({ content: '{"taskComplete": false, "nextStep": {"type": "Sub-Agent"}}', isComplete: false });
+                    params.onProgress({ step: 'subagent_execution', message: 'Running Query Strategist' });
+                    return wrapInConversationResult({ success: true, agentRun: { Message: 'Done.', Steps: [] } });
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+            const streamingAdapter = new TestAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 0 });
+            await streamingAdapter.Initialize();
+
+            await streamingAdapter.HandleMessage(createMessage({ Text: 'list the actions', IsDirectMessage: true }));
+
+            const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
+            expect(progressTexts.some(t => t.includes('taskComplete'))).toBe(false);
+            expect(progressTexts.some(t => t.includes('Running Query Strategist'))).toBe(true);
+        });
+    });
+
     describe('agent commands', () => {
         // The Teams command menu lists one command per agent: the agent name in lower case, with hyphens.
         beforeEach(async () => {
