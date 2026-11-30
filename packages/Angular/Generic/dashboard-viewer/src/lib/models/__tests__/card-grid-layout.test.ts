@@ -1148,6 +1148,9 @@ describe('Unified Data & Views and Part Configuration helpers on Card Grid', () 
         });
 
         expect(added.Applied).toBe(true);
+        if (!added.Placement) {
+            throw new Error('Expected added.Placement to be defined');
+        }
         expect(added.Placement.colSpan).toBe(DEFAULT_DATA_VIEW_COL_SPAN);
         expect(added.Placement.heightPx).toBe(DEFAULT_DATA_VIEW_HEIGHT_PX);
         expect(added.Placement.widgetRef).toEqual({ partTypeName: 'Query' });
@@ -1170,7 +1173,7 @@ describe('Unified Data & Views and Part Configuration helpers on Card Grid', () 
                     placements: [added.Placement],
                 },
             },
-            { AvailableCompiledWidgets: new Set<string>(), AvailableRuntimeSpecs: new Map() },
+            { ResolveWidget: () => ({ Exists: false }) },
         );
         expect(validation.Valid).toBe(true);
         expect(validation.Errors).toEqual([]);
@@ -1206,6 +1209,10 @@ describe('Unified Data & Views and Part Configuration helpers on Card Grid', () 
             Icon: 'fa-solid fa-globe',
             Config: { type: 'WebURL', url: 'https://example.com' },
         });
+        if (!withAdded.Placement) {
+            throw new Error('Expected withAdded.Placement to be defined');
+        }
+        const addedPlacementId = withAdded.Placement.placementId;
 
         // Locked placement rejects personal config override
         const lockedAttempt = UpdateCardGridUserPlacementConfig(config, withAdded.Overrides, 'locked-1', {
@@ -1224,7 +1231,7 @@ describe('Unified Data & Views and Part Configuration helpers on Card Grid', () 
         expect(updatedBase.Applied).toBe(true);
 
         // User-added placement updates in place inside addedPlacements
-        const updatedAdded = UpdateCardGridUserPlacementConfig(config, updatedBase.Overrides, withAdded.Placement.placementId, {
+        const updatedAdded = UpdateCardGridUserPlacementConfig(config, updatedBase.Overrides, addedPlacementId, {
             Title: 'API Reference',
             Icon: 'fa-solid fa-book',
             Config: { type: 'WebURL', url: 'https://docs.memberjunction.org' },
@@ -1238,7 +1245,7 @@ describe('Unified Data & Views and Part Configuration helpers on Card Grid', () 
         expect(openResolved?.config?.props).toEqual({ unreadOnly: true });
         expect(openResolved?.config?.inputMappings).toBeUndefined();
 
-        const addedResolved = resolved.Placements.find(p => p.placementId === withAdded.Placement.placementId);
+        const addedResolved = resolved.Placements.find(p => p.placementId === addedPlacementId);
         expect(addedResolved?.title).toBe('API Reference');
         expect(addedResolved?.config?.['url']).toBe('https://docs.memberjunction.org');
     });

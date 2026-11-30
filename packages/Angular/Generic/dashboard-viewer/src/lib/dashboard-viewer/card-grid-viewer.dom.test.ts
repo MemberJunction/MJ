@@ -19,6 +19,7 @@ import { ComponentPartComponent } from '../parts/component-part.component';
 import { ComponentSpecCacheStore } from '../services/component-spec-cache.service';
 import { BuildWidgetPlacementStorageKey, WidgetUserSettingsStore } from '../models/widget-discovery';
 import type { DashboardConfig, PanelInteractionEvent } from '../models/dashboard-types';
+import type { PartInputResolution } from '../models/dashboard-properties';
 
 @Component({ standalone: true, selector: 'mj-react-component', template: '<div class="react-stub">{{ Component?.name }}</div>' })
 class ReactHostStub {
@@ -1365,20 +1366,20 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         class StubViewPart extends BaseDashboardPart {
             constructor(cdr: ChangeDetectorRef) { super(cdr); }
             public async loadContent(): Promise<void> {
-                this.UpdateInputs([{ Name: 'Region', Type: 'string' }]);
+                this.UpdateInputs([{ Name: 'Region', Type: 'string', IsRequired: false, HasOwnDefault: false, ServerSet: false }]);
             }
-            public override ApplyInputs(resolution: { Values: Record<string, unknown> }): void {
-                appliedInputsLog.push({ partKey: 'View', values: { ...resolution.Values } });
+            public override ApplyInputs(resolution: PartInputResolution | null): void {
+                appliedInputsLog.push({ partKey: 'View', values: { ...(resolution?.Values ?? {}) } });
             }
         }
         @Component({ standalone: true, selector: 'mj-stub-query-part', template: '<div class="stub-part" data-part-driver="Query">Query: {{ Panel?.config?.["queryId"] }}</div>' })
         class StubQueryPart extends BaseDashboardPart {
             constructor(cdr: ChangeDetectorRef) { super(cdr); }
             public async loadContent(): Promise<void> {
-                this.UpdateInputs([{ Name: 'Region', Type: 'string' }]);
+                this.UpdateInputs([{ Name: 'Region', Type: 'string', IsRequired: false, HasOwnDefault: false, ServerSet: false }]);
             }
-            public override ApplyInputs(resolution: { Values: Record<string, unknown> }): void {
-                appliedInputsLog.push({ partKey: 'Query', values: { ...resolution.Values } });
+            public override ApplyInputs(resolution: PartInputResolution | null): void {
+                appliedInputsLog.push({ partKey: 'Query', values: { ...(resolution?.Values ?? {}) } });
             }
         }
         @Component({ standalone: true, selector: 'mj-stub-artifact-part', template: '<div class="stub-part" data-part-driver="Artifact">Artifact: {{ Panel?.config?.["artifactId"] }}</div>' })
