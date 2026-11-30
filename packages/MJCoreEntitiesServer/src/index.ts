@@ -9,6 +9,7 @@ export * from './custom/MJConversationDetailAttachmentEntityServer.server';
 export * from './custom/MJDuplicateRunEntityServer.server';
 export * from './custom/MJQueryEntityServer.server';
 export * from './custom/MJQuerySQLEntityServer.server';
+export * from './custom/MJQueryParameterEntityServer.server';
 export * from './custom/query-refresh';
 export * from './custom/graph';
 export * from './custom/canon';

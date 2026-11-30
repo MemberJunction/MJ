@@ -17,12 +17,13 @@ import { RegisterClass } from '@memberjunction/global';
 /**
  * Server implementation of the `Graph.FindPath` remote operation: the fewest-hop path between two
  * nodes of a semantic graph that the caller may see, through `CanonGraphEngine.FindPathAcrossGraphs`
- * (the same code the `Find Graph Path` action runs). With no `GraphName` every active Canon graph is
- * searched and a name found in more than one comes back `AmbiguousEndpoint` (D52); there is no default graph.
+ * (the same code the `Find Graph Path` action runs). With no `GraphName` every active Canon graph the
+ * caller can read is searched and a name found in more than one comes back `AmbiguousEndpoint` (D52);
+ * there is no default graph. A present-but-blank `GraphName` fails closed with `GraphNotFound`.
  *
- * No `Authorize` override: the operation is read-only, and every node is checked as the caller
- * during the search, so a caller gets only what they could already read. A record the caller cannot
- * see gives the same `NoPath` answer as an unconnected one.
+ * No `Authorize` override: the operation is read-only, and every graph and node is checked as the
+ * caller during the search, so a caller gets only what they could already read. A record the caller
+ * cannot see gives the same `NoPath` answer as an unconnected one.
  */
 @RegisterClass(BaseRemotableOperation, 'Graph.FindPath')
 export class GraphFindPathServerOperation extends GraphFindPathOperation {
@@ -30,9 +31,23 @@ export class GraphFindPathServerOperation extends GraphFindPathOperation {
         if (!HasEndpoint(input?.From) || !HasEndpoint(input?.To)) {
             throw new Error('From and To are required: each is { EntityName, RecordID } or { Concept }.');
         }
-        const graphName = input.GraphName?.trim();
+        let requestedGraphs: string[] | undefined;
+        if (input.GraphName !== undefined && input.GraphName !== null) {
+            const trimmedGraphName = input.GraphName.trim();
+            if (trimmedGraphName.length === 0) {
+                return FindPathOutputOf(
+                    {
+                        Status: 'GraphNotFound',
+                        Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, Message: 'No active graph name was provided.' },
+                        Candidates: [],
+                    },
+                    provider,
+                );
+            }
+            requestedGraphs = [trimmedGraphName];
+        }
         const result = await CanonGraphEngine.Instance.FindPathAcrossGraphs(
-            graphName ? [graphName] : undefined,
+            requestedGraphs,
             input.From,
             input.To,
             TraversalOptionsOf(input),
@@ -73,7 +88,15 @@ export function FindPathOutputOf(result: GraphPathRequestResult, provider?: IMet
         PathWeight: result.Path.PathWeight,
         PromptText: result.Status === 'Found' || result.Status === 'NoPath' ? GraphEngine.Instance.DescribePathForPrompt(result.Path, provider) : '',
         Endpoint: result.Endpoint,
-        Candidates: result.Candidates.map((c) => ({ Name: c.Node.Label, RecordID: c.Node.RecordID, Description: c.Node.Description, Score: c.Score })),
+        Candidates: result.Candidates.map((c) => ({
+            Name: c.Node.Label,
+            RecordID: c.Node.RecordID,
+            ...(c.GraphName ? { GraphName: c.GraphName } : {}),
+            ...(c.GraphID ? { GraphID: c.GraphID } : {}),
+            ...(c.Status ? { Status: c.Status } : {}),
+            Description: c.Node.Description,
+            Score: c.Score,
+        })),
         Message: result.Path.Message,
     };
 }

@@ -4,17 +4,21 @@ import {
     DatabasePlatform,
     DatabaseProviderBase,
     EntitySaveOptions,
+    IEntityDataProvider,
     IMetadataProvider,
     IRunViewProvider,
     LogError,
     PostCommitToken,
     ProviderBase,
     ProviderType,
+    ServerOperationScopeManager,
     SimpleEmbeddingResult,
     UserInfo,
 } from "@memberjunction/core";
 import {
+    CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
     ComputeQueryFingerprintAsync,
+    IsApprovedFingerprintMissing,
     MJQueryEntityEntity,
     MJQueryFieldEntity,
     MJQueryParameterEntity,
@@ -27,7 +31,7 @@ import {
     QUERY_VALIDATION_SQL_REFUSAL,
     UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -59,8 +63,14 @@ import type {
     ChildRowWriteSummary,
     CompositionTargetRead,
 } from "./query-extraction";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
+
+type StoredQueryApproval = StoredApprovalRow & {
+    SQL?: string | null;
+    UsesTemplate?: boolean | null;
+    ExternalDataSourceID?: string | null;
+};
 
 /** The provider shape extraction reads and writes through. */
 type ExtractionProvider = IMetadataProvider & IRunViewProvider;
@@ -258,12 +268,94 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         );
     }
 
+    /**
+     * D55 / Finding 62: before a direct child-row edit (`MJ: Query SQLs`, `MJ: Query Parameters`)
+     * writes or deletes a definition change, records the parent query's stored pre-edit fingerprint
+     * if the parent is currently `Approved` with none on record. Skipped when the parent query's
+     * own `Save()` is already running in-process.
+     */
+    public static async RecordMissingApprovedFingerprintIfNeededAsync(
+        queryIDs: ReadonlyArray<string | null | undefined>,
+        provider: IEntityDataProvider | IMetadataProvider | IRunViewProvider | null | undefined,
+        fallbackUser?: UserInfo,
+    ): Promise<void> {
+        const providerType = provider && typeof provider === 'object' ? Reflect.get(provider, 'ProviderType') : undefined;
+        if (!IsExtractionProvider(provider) || providerType === ProviderType.Network) {
+            return;
+        }
+        const seen = new UUIDSet();
+        for (const rawId of queryIDs) {
+            const queryId = rawId?.trim();
+            if (!queryId || MJQueryEntityServer.IsSaveInProgress(queryId) || seen.Has(queryId)) {
+                continue;
+            }
+            seen.Add(queryId);
+
+            const actingUser = UserCache.Instance?.GetSystemUser?.() ?? fallbackUser;
+            if (!actingUser) {
+                continue;
+            }
+            const check = await provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null }>(
+                {
+                    EntityName: 'MJ: Queries',
+                    ExtraFilter: `ID='${EscapeSQLString(queryId)}'`,
+                    Fields: ['Status', 'ApprovedFingerprint'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                actingUser,
+            );
+            if (!check.Success || !check.Results?.length) {
+                continue;
+            }
+            const row = check.Results[0];
+            if (row.Status !== 'Approved' || !IsApprovedFingerprintMissing(row.ApprovedFingerprint)) {
+                continue;
+            }
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: Queries'],
+                    userId: actingUser.ID,
+                },
+                async () => {
+                    const query = await provider.GetEntityObject<MJQueryEntityServer>('MJ: Queries', actingUser);
+                    if (query instanceof MJQueryEntityServer && await query.Load(queryId)) {
+                        const written = await query.RecordMissingApprovedFingerprintAsync();
+                        if (!written && query.LatestResult && !query.LatestResult.Success) {
+                            LogError(`[MJQueryEntityServer] Failed recording pre-edit fingerprint for query ${queryId}: ${query.LatestResult.CompleteMessage}`);
+                        }
+                    }
+                },
+            );
+        }
+    }
+
     private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {
         let approving: boolean;
         try {
             if (!options?.ReplayOnly) this.assertMayWriteValidationSQL();
             // Approving is a server act; a ReplayOnly save writes nothing, so it has nothing to stamp.
-            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'Status', this.Status, this.approverRule);
+            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync<StoredQueryApproval>(
+                this,
+                'Status',
+                this.Status,
+                this.approverRule,
+                {
+                    StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID'],
+                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored),
+                    ComputeStoredFingerprint: async (stored) =>
+                        ComputeQueryFingerprintAsync(
+                            {
+                                SQL: stored.SQL ?? null,
+                                UsesTemplate: Boolean(stored.UsesTemplate),
+                                ExternalDataSourceID: stored.ExternalDataSourceID ?? null,
+                            },
+                            await this.loadDefinitionRowsAsync(),
+                        ),
+                },
+            );
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -280,6 +372,17 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this.presetExtraction = null;
             this.refreshing = false;
         }
+    }
+
+    private hasDefinitionChangeAgainstStored(stored: StoredQueryApproval): boolean {
+        return (
+            (this.SQL ?? '') !== (stored.SQL ?? '') ||
+            Boolean(this.UsesTemplate) !== Boolean(stored.UsesTemplate) ||
+            !UUIDsEqual(this.ExternalDataSourceID, stored.ExternalDataSourceID) ||
+            this.GetFieldByName('SQL')?.Dirty === true ||
+            (this.DeclaredParameters?.Items?.length ?? 0) > 0 ||
+            this.ExtractionOverride === 'Force'
+        );
     }
 
     /**
@@ -523,7 +626,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         const [sqls, parameters] = await this.RunViewProviderToUse.RunViews<DefinitionRow>([
             { EntityName: 'MJ: Query SQLs', ExtraFilter: filter, Fields: ['SQLDialectID', 'SQL'], ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Query Parameters', ExtraFilter: filter, Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], ResultType: 'simple', BypassCache: true },
-        ], this.ContextCurrentUser);
+        ], this.extractionUser);
         if (!sqls?.Success || !parameters?.Success) {
             throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage}`);
         }

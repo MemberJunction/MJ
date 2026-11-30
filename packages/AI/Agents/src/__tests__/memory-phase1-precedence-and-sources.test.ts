@@ -52,6 +52,7 @@ import {
     type ResolvedNoteRecord,
 } from '../memory-note-sources';
 import { RevokeSameScopeMergeTargets } from '../memory-manager-hardening';
+import { ExcludeCanonicalApprovedNotes, IsContradictionDecisionWithinPair } from '../canonical-note-protection';
 
 const AGENT_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -256,6 +257,16 @@ class MemoryManagerTestHarness extends MemoryManagerAgent {
 
     public InvokeResolveOriginalSources(noteIds: string[], user: UserInfo): Promise<ResolvedNoteRecord[]> {
         return this.resolveOriginalSources(noteIds, user);
+    }
+
+    public ExpiredPendingRows: Array<{ ID: string; ExpiresAt: Date; ProtectionTier: string }> = [];
+
+    protected override async loadExpiredPendingNotes(): Promise<Array<{ ID: string; ExpiresAt: Date; ProtectionTier: string }>> {
+        return this.ExpiredPendingRows;
+    }
+
+    public InvokeArchiveExpiredItems(user: UserInfo) {
+        return this.archiveExpiredItems(user);
     }
 }
 
@@ -1089,5 +1100,101 @@ describe('Wave 1 review round 2 (Findings 59 and 61)', () => {
         expect(result.RevokedIDs).toEqual([]);
         expect(target.Status).toBe('Active');
         expect(target.Comments).toContain('canonical note');
+    });
+});
+
+
+describe('Wave 1 review round 3 (Finding 68): automated maintenance never retires an approved canonical note', () => {
+    const contextUser = makeUser();
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('accepts a contradiction decision only when it names the two compared notes, one each way', () => {
+        const a = { ID: 'aaaaaaaa-0000-4000-8000-000000000681' };
+        const b = { ID: 'aaaaaaaa-0000-4000-8000-000000000682' };
+        const third = 'aaaaaaaa-0000-4000-8000-000000000683';
+        expect(IsContradictionDecisionWithinPair(a, b, a.ID, b.ID)).toBe(true);
+        expect(IsContradictionDecisionWithinPair(a, b, b.ID.toLowerCase(), a.ID.toUpperCase())).toBe(true);
+        expect(IsContradictionDecisionWithinPair(a, b, third, a.ID)).toBe(false);
+        expect(IsContradictionDecisionWithinPair(a, b, a.ID, third)).toBe(false);
+        expect(IsContradictionDecisionWithinPair(a, b, a.ID, a.ID)).toBe(false);
+    });
+
+    it('resolveContradiction refuses to revoke a third note the model names, even when it exists', async () => {
+        const agent = new MemoryManagerTestHarness();
+        const noteA = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000681', { UserID: USER_ID });
+        const noteB = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000682', { UserID: USER_ID });
+        const third = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000683', { UserID: USER_ID, IsCanonical: true });
+        const loadSpy = vi.spyOn(third, 'Load').mockResolvedValue(true);
+        const saveSpy = vi.spyOn(third, 'Save').mockResolvedValue(true);
+        agent.TestProvider = new TestMetadataProvider(async () => third);
+
+        const resolution = await agent.InvokeResolveContradiction(noteA, noteB, noteA.ID, third.ID, 'model named another note', contextUser);
+        expect(resolution).toBe('skipped');
+        expect(loadSpy).not.toHaveBeenCalled();
+        expect(saveSpy).not.toHaveBeenCalled();
+        expect(third.Status).toBe('Active');
+    });
+
+    it('resolveContradiction does not revoke a note that loads as an approved canonical note', async () => {
+        const agent = new MemoryManagerTestHarness();
+        const winner = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000684', { UserID: USER_ID });
+        const staleCopy = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000685', { UserID: USER_ID });
+        const storedCanonical = makeNoteEntity(staleCopy.ID, { UserID: USER_ID, IsCanonical: true });
+        vi.spyOn(storedCanonical, 'Load').mockResolvedValue(true);
+        const saveSpy = vi.spyOn(storedCanonical, 'Save').mockResolvedValue(true);
+        agent.TestProvider = new TestMetadataProvider(async () => storedCanonical);
+
+        const resolution = await agent.InvokeResolveContradiction(winner, staleCopy, winner.ID, staleCopy.ID, 'newer replaces older', contextUser);
+        expect(resolution).toBe('skipped');
+        expect(saveSpy).not.toHaveBeenCalled();
+        expect(storedCanonical.Status).toBe('Active');
+    });
+
+    it('expiry skips an approved canonical note even when its ExpiresAt has passed', async () => {
+        const agent = new MemoryManagerTestHarness();
+        const expired = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000686', { UserID: USER_ID, IsCanonical: true });
+        expired.ExpiresAt = new Date(Date.now() - 60_000);
+        vi.spyOn(expired, 'Load').mockResolvedValue(true);
+        const saveSpy = vi.spyOn(expired, 'Save').mockResolvedValue(true);
+        vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([]);
+        vi.spyOn(AIEngine.Instance, 'AgentExamples', 'get').mockReturnValue([]);
+        agent.ExpiredPendingRows = [{ ID: expired.ID, ExpiresAt: expired.ExpiresAt, ProtectionTier: 'Standard' }];
+        agent.TestProvider = new TestMetadataProvider(async () => expired);
+
+        const result = await agent.InvokeArchiveExpiredItems(contextUser);
+        expect(result.notesExpired).toBe(0);
+        expect(saveSpy).not.toHaveBeenCalled();
+        expect(expired.Status).toBe('Active');
+    });
+
+    it('expiry still archives an expired note that is not canonical', async () => {
+        const agent = new MemoryManagerTestHarness();
+        const expired = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000687', { UserID: USER_ID });
+        expired.ExpiresAt = new Date(Date.now() - 60_000);
+        vi.spyOn(expired, 'Load').mockResolvedValue(true);
+        vi.spyOn(expired, 'Save').mockResolvedValue(true);
+        vi.spyOn(AIEngine.Instance, 'AgentNotes', 'get').mockReturnValue([]);
+        vi.spyOn(AIEngine.Instance, 'AgentExamples', 'get').mockReturnValue([]);
+        agent.ExpiredPendingRows = [{ ID: expired.ID, ExpiresAt: expired.ExpiresAt, ProtectionTier: 'Standard' }];
+        agent.TestProvider = new TestMetadataProvider(async () => expired);
+
+        const result = await agent.InvokeArchiveExpiredItems(contextUser);
+        expect(result.notesExpired).toBe(1);
+        expect(expired.Status).toBe('Archived');
+    });
+
+    it('the cleanup agent filter drops approved canonical notes and keeps everything else', () => {
+        const canonical = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000688', { UserID: USER_ID, IsCanonical: true });
+        const flaggedUnapproved = makeNoteEntity('bbbbbbbb-0000-4000-8000-000000000689', {
+            UserID: USER_ID,
+            IsCanonical: true,
+            CanonApprovedByUserID: null,
+            CanonApprovedAt: null,
+        });
+        const plain = makeNoteEntity('bbbbbbbb-0000-4000-8000-00000000068a', { UserID: USER_ID });
+        expect(ExcludeCanonicalApprovedNotes([canonical, flaggedUnapproved, plain]).map((n) => n.ID)).toEqual([flaggedUnapproved.ID, plain.ID]);
     });
 });

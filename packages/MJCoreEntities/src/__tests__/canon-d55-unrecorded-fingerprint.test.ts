@@ -192,7 +192,7 @@ describe('D55 fingerprint marker helpers', () => {
 
 describe('D55 CanonFingerprintRecording', () => {
     const calls: CanonFingerprintRecordRequest[] = [];
-    let behaviour: 'succeed' | 'fail' = 'succeed';
+    let behaviour: 'succeed' | 'fail' | 'false' = 'succeed';
     let release: (() => void) | null = null;
 
     class TestRecorder extends BaseCanonFingerprintRecorder {
@@ -204,6 +204,9 @@ describe('D55 CanonFingerprintRecording', () => {
             });
             if (behaviour === 'fail') {
                 throw new Error('write failed');
+            }
+            if (behaviour === 'false') {
+                return false;
             }
             return true;
         }
@@ -256,5 +259,49 @@ describe('D55 CanonFingerprintRecording', () => {
         } finally {
             logSpy.mockRestore();
         }
+    });
+
+    it('D55/1.1: a write returning false is not marked done and is retried on the next evaluation', async () => {
+        behaviour = 'false';
+        CanonFingerprintRecording.Instance.RequestIfNeeded(flagged, 'MJ: User Views', queryId);
+        await CanonFingerprintRecording.Instance.WhenIdle();
+        expect(calls).toHaveLength(1);
+
+        behaviour = 'succeed';
+        CanonFingerprintRecording.Instance.RequestIfNeeded(flagged, 'MJ: User Views', queryId);
+        await CanonFingerprintRecording.Instance.WhenIdle();
+        expect(calls).toHaveLength(2);
+    });
+
+    it('D55/1.1: does not cache a missing recorder for the lifetime of the process', async () => {
+        const tryCreateSpy = vi
+            .spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance')
+            .mockReturnValueOnce({ Resolved: false, Instance: undefined } as ReturnType<typeof MJGlobal.Instance.ClassFactory.TryCreateInstance>);
+        try {
+            CanonFingerprintRecording.Instance.RequestIfNeeded(flagged, 'MJ: Queries', queryId);
+            await CanonFingerprintRecording.Instance.WhenIdle();
+            expect(calls).toHaveLength(0);
+
+            // Once a recorder becomes available later in the same process, the next call resolves it.
+            CanonFingerprintRecording.Instance.RequestIfNeeded(flagged, 'MJ: Queries', queryId);
+            await CanonFingerprintRecording.Instance.WhenIdle();
+            expect(calls).toHaveLength(1);
+        } finally {
+            tryCreateSpy.mockRestore();
+        }
+    });
+
+    it('RecordMissingFingerprintAsync awaits completion, coalesces concurrent requests, and returns write status', async () => {
+        const [first, second] = await Promise.all([
+            CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', queryId),
+            CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', queryId.toLowerCase()),
+        ]);
+        expect(first).toBe(true);
+        expect(second).toBe(true);
+        expect(calls).toHaveLength(1);
+
+        // Once recorded, subsequent calls short-circuit to true without re-writing.
+        expect(await CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', queryId)).toBe(true);
+        expect(calls).toHaveLength(1);
     });
 });

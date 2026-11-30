@@ -270,7 +270,7 @@ export function StandardEntitySpecs(overrides: Partial<Record<string, FakeEntity
             Rule: rule('MJ: Graph Concepts'),
         },
         { ID: IDS.EdgesMeta, Name: 'MJ: Graph Edges', Rule: rule('MJ: Graph Edges') },
-        { ID: '22222222-2222-4222-8222-222222222210', Name: 'MJ: Graphs', NameField: 'Name' },
+        { ID: '22222222-2222-4222-8222-222222222210', Name: 'MJ: Graphs', NameField: 'Name', Rule: rule('MJ: Graphs') },
         { ID: '22222222-2222-4222-8222-222222222211', Name: 'MJ: Graph Types', NameField: 'Name' },
         { ID: '22222222-2222-4222-8222-222222222212', Name: 'MJ: Graph Edge Types', NameField: 'Name' },
         { ID: '22222222-2222-4222-8222-222222222213', Name: 'MJ: Graph Edge Type Endpoints' },

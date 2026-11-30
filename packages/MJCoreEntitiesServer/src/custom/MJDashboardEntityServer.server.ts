@@ -1,7 +1,14 @@
 import { BaseEntity, EntitySaveOptions } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
-import { ComputeDashboardFingerprintAsync, MJDashboardEntityExtended } from "@memberjunction/core-entities";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
+import { ComputeDashboardFingerprintAsync, MJDashboardEntityExtended, type MJDashboardEntity } from "@memberjunction/core-entities";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
+
+type StoredDashboardApproval = StoredApprovalRow & {
+    Type?: MJDashboardEntity['Type'];
+    UIConfigDetails?: string | null;
+    Code?: string | null;
+    DriverClass?: string | null;
+};
 
 /**
  * Server-side `MJ: Dashboards` entity.
@@ -16,7 +23,30 @@ export class MJDashboardEntityServer extends MJDashboardEntityExtended {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         try {
             // Nothing in this save derives the definition, so the fingerprint is stamped now and written with the row.
-            if (!options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'ApprovalStatus', this.ApprovalStatus)) {
+            const approving =
+                !options?.ReplayOnly &&
+                await ApplyApprovalRulesAsync<StoredDashboardApproval>(
+                    this,
+                    'ApprovalStatus',
+                    this.ApprovalStatus,
+                    undefined,
+                    {
+                        StoredFields: ['Type', 'UIConfigDetails', 'Code', 'DriverClass'],
+                        HasDefinitionChange: (stored) =>
+                            this.Type !== stored.Type ||
+                            (this.UIConfigDetails ?? '') !== (stored.UIConfigDetails ?? '') ||
+                            (this.Code ?? '') !== (stored.Code ?? '') ||
+                            (this.DriverClass ?? '') !== (stored.DriverClass ?? ''),
+                        ComputeStoredFingerprint: (stored) =>
+                            ComputeDashboardFingerprintAsync({
+                                Type: stored.Type ?? 'Config',
+                                UIConfigDetails: stored.UIConfigDetails ?? '',
+                                Code: stored.Code ?? null,
+                                DriverClass: stored.DriverClass ?? null,
+                            }),
+                    },
+                );
+            if (approving) {
                 this.ApprovedFingerprint = await ComputeDashboardFingerprintAsync(this);
             }
         } catch (e) {

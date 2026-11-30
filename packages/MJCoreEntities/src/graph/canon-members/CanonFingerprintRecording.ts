@@ -65,32 +65,36 @@ export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRec
         recordId: string | null | undefined,
         provider?: IMetadataProvider,
     ): void {
-        if (!evaluation?.FingerprintNotRecorded || !recordId || !recordId.trim()) {
+        if (!evaluation?.FingerprintNotRecorded) {
             return;
         }
-        const key = `${entityName.trim().toLowerCase()}|${NormalizeUUID(recordId.trim())}`;
-        if (this.inFlight.has(key) || this.recorded.has(key)) {
-            return;
+        void this.startWrite(entityName, recordId, provider);
+    }
+
+    /**
+     * D55 / Finding 63: triggers server-side fingerprint recording for `entityName`/`recordId` and
+     * awaits completion, returning `true` when the fingerprint was recorded (or already recorded in
+     * this process) and `false` when no recorder is available or the write did not succeed.
+     */
+    public async RecordMissingFingerprintAsync(
+        entityName: string,
+        recordId: string | null | undefined,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        const trimmedId = recordId?.trim();
+        if (!trimmedId) {
+            return false;
         }
-        const recorder = this.resolveRecorder();
-        if (!recorder) {
-            return;
+        const key = this.cacheKey(entityName, trimmedId);
+        if (this.recorded.has(key)) {
+            return true;
         }
-        const write = recorder
-            .RecordMissingFingerprint({ EntityName: entityName, RecordID: recordId.trim(), Provider: provider })
-            .then((written) => {
-                this.recorded.add(key);
-                return written;
-            })
-            .catch((error: unknown) => {
-                const message = error instanceof Error ? error.message : String(error);
-                LogError(`Canon: recording the fingerprint of ${entityName} ${recordId} failed; it stays approved and is tried again: ${message}`);
-                return false;
-            })
-            .finally(() => {
-                this.inFlight.delete(key);
-            });
-        this.inFlight.set(key, write);
+        const inFlight = this.inFlight.get(key);
+        if (inFlight) {
+            return inFlight;
+        }
+        const write = this.startWrite(entityName, trimmedId, provider);
+        return write ? write : false;
     }
 
     /** Waits for every recording started so far. */
@@ -106,11 +110,54 @@ export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRec
         this.recorder = undefined;
     }
 
-    private resolveRecorder(): BaseCanonFingerprintRecorder | null {
-        if (this.recorder === undefined) {
-            const result = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseCanonFingerprintRecorder>(BaseCanonFingerprintRecorder);
-            this.recorder = result.Resolved && result.Instance ? result.Instance : null;
+    private cacheKey(entityName: string, recordId: string): string {
+        return `${entityName.trim().toLowerCase()}|${NormalizeUUID(recordId)}`;
+    }
+
+    private startWrite(
+        entityName: string,
+        recordId: string | null | undefined,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> | null {
+        const trimmedId = recordId?.trim();
+        if (!trimmedId) {
+            return null;
         }
-        return this.recorder;
+        const key = this.cacheKey(entityName, trimmedId);
+        if (this.inFlight.has(key) || this.recorded.has(key)) {
+            return null;
+        }
+        const recorder = this.resolveRecorder();
+        if (!recorder) {
+            return null;
+        }
+        const write = recorder
+            .RecordMissingFingerprint({ EntityName: entityName, RecordID: trimmedId, Provider: provider })
+            .then((written) => {
+                if (written) {
+                    this.recorded.add(key);
+                }
+                return written;
+            })
+            .catch((error: unknown) => {
+                const message = error instanceof Error ? error.message : String(error);
+                LogError(`Canon: recording the fingerprint of ${entityName} ${recordId} failed; it stays approved and is tried again: ${message}`);
+                return false;
+            })
+            .finally(() => {
+                this.inFlight.delete(key);
+            });
+        this.inFlight.set(key, write);
+        return write;
+    }
+
+    private resolveRecorder(): BaseCanonFingerprintRecorder | null {
+        if (!this.recorder) {
+            const result = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseCanonFingerprintRecorder>(BaseCanonFingerprintRecorder);
+            if (result.Resolved && result.Instance) {
+                this.recorder = result.Instance;
+            }
+        }
+        return this.recorder ?? null;
     }
 }

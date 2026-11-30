@@ -588,12 +588,16 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
         expect(action.CodeApprovedAt).toBeInstanceOf(Date);
     });
 
-    it('a hand-written Custom action with no code and no runtime configuration skips code-approval rules entirely', async () => {
+    it('D55/1.1: a hand-written Custom action with no code and no runtime configuration clears client-sent approval stamps', async () => {
         action.Type = 'Custom';
         action.Code = null;
+        action.RuntimeActionConfiguration = null;
         action.CodeApprovalStatus = 'Approved';
         action.CodeApprovedByUserID = 'someone';
+        action.CodeApprovedAt = new Date('2030-01-01T00:00:00Z');
         expect(await action.Save()).toBe(true);
         expect(action.CodeApprovalStatus).toBe('Approved');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
     });
 });

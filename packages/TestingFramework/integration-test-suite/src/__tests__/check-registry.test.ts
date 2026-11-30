@@ -448,7 +448,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'calendar-event-links': 2,
         'canon-answer-eval-live': 1,
         'canon-wave0': 8,
-        'canon-wave1-u1': 4,
+        'canon-wave1-u1': 5,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
         'canon-wave1b-extraction': 5,

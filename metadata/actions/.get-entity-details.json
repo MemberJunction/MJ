@@ -111,7 +111,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional name or ID of an active semantic graph to read Canon context from. Defaults to \"MJ Canon\" when neither GraphName nor GraphNames is provided.",
+            "Description": "Optional name or ID of an active semantic graph to read Canon context from. When neither GraphName nor GraphNames is provided, reads across all active Canon graphs the caller can read.",
             "IsRequired": false
           },
           "primaryKey": {

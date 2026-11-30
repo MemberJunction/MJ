@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
 import type { RunActionParams } from '@memberjunction/actions-base';
-import { CanonGraphEngine, GraphEngine, type GraphEndpointInput, type GraphNodeView, type GraphPath, type MJGraphEntity } from '@memberjunction/core-entities';
+import { CanonGraphEngine, GraphEngine, type GraphNodeView, type GraphPath, type MJGraphEntity } from '@memberjunction/core-entities';
 import { FindGraphPathAction, type FindGraphPathActionResult } from '../custom/data/find-graph-path.action';
 
 const caller = { ID: 'u-1', Name: 'User 1', UserRoles: [{ UserID: 'u-1', RoleID: 'r-1', Role: 'Analyst' }] } as unknown as UserInfo;
@@ -29,16 +29,23 @@ function run(params: Array<{ Name: string; Value: unknown }>): Promise<FindGraph
 
 describe('FindGraphPathAction', () => {
     let findPathSpy: ReturnType<typeof vi.spyOn>;
-    let resolveSpy: ReturnType<typeof vi.spyOn>;
+    let resolveConceptsSpy: ReturnType<typeof vi.spyOn>;
+    let readableGraphsSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
-        vi.spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames').mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon']));
+        readableGraphsSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockImplementation(async (names?: readonly string[]) => {
+            if (!names) {
+                return [canon];
+            }
+            return names.some((n) => n.toLowerCase() === 'mj canon') ? [canon] : [];
+        });
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
-        resolveSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveGraphEndpoint').mockImplementation(async (endpoint: GraphEndpointInput) => ({
-            Status: 'Resolved',
-            Node: endpoint.EntityName ? { EntityName: endpoint.EntityName, RecordID: endpoint.RecordID ?? '' } : { EntityName: 'MJ: Graph Concepts', RecordID: endpoint.Concept ?? '' },
+        vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
+        resolveConceptsSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConcepts').mockImplementation(async (text: string) => ({
+            Status: 'Matched',
+            Matches: [{ Node: node(text, text), Score: 1, Kind: 'Exact', GraphName: 'MJ Canon', GraphID: 'g-canon', Status: 'Approved' }],
             Candidates: [],
         }));
         findPathSpy = vi.spyOn(GraphEngine.Instance, 'FindPath').mockResolvedValue(foundPath);
@@ -52,10 +59,10 @@ describe('FindGraphPathAction', () => {
         ]);
         expect(result.Success).toBe(true);
         expect(result.ResultCode).toBe('SUCCESS');
-        expect(resolveSpy.mock.calls.map((c) => c[0])).toEqual([{ Concept: 'Open AR' }, { EntityName: 'Invoices', RecordID: 'inv-1' }]);
+        expect(resolveConceptsSpy.mock.calls.map((c) => c[0])).toEqual(['Open AR']);
         const [graphName, from, to, options, user] = findPathSpy.mock.calls[0];
         expect(graphName).toBe('MJ Canon');
-        expect(from).toEqual({ EntityName: 'MJ: Graph Concepts', RecordID: 'Open AR' });
+        expect(from).toEqual({ EntityName: 'MJ: Graph Concepts', EntityID: undefined, RecordID: 'Open AR' });
         expect(to).toEqual({ EntityName: 'Invoices', RecordID: 'inv-1' });
         expect(options).toMatchObject({ Depth: 4, MaxNodes: 200, Direction: 'Both', IncludeProposed: false });
         expect(user).toBe(caller);
@@ -67,10 +74,10 @@ describe('FindGraphPathAction', () => {
             { Name: 'From', Value: 'Revenue, Recognized' },
             { Name: 'To', Value: 'Open AR' },
         ]);
-        expect(resolveSpy.mock.calls[0][0]).toEqual({ Concept: 'Revenue, Recognized' });
+        expect(resolveConceptsSpy.mock.calls[0][0]).toBe('Revenue, Recognized');
     });
 
-    it('returns NO_PATH as an answer when the endpoints are not connected', async () => {
+    it('returns NO_PATH without naming unrequested graphs when the endpoints are not connected', async () => {
         findPathSpy.mockResolvedValue({ Found: false, Nodes: [], Edges: [], PathWeight: 0, Message: 'No path found within 4 hops.' });
         const result = await run([
             { Name: 'From', Value: 'Open AR' },
@@ -79,14 +86,27 @@ describe('FindGraphPathAction', () => {
         expect(result.Success).toBe(true);
         expect(result.ResultCode).toBe('NO_PATH');
         expect(result.Message).toContain('No path found within 4 hops.');
+        expect(result.Message).not.toContain('MJ Canon');
     });
 
-    it('refuses with AMBIGUOUS_ENDPOINT and the candidates instead of guessing', async () => {
+    it('returns NO_PATH with no graph names when the caller can read zero Canon graphs (Finding 66)', async () => {
+        readableGraphsSpy.mockResolvedValue([]);
+        const result = await run([
+            { Name: 'From', Value: 'Open AR' },
+            { Name: 'To', Value: 'Net Revenue' },
+        ]);
+        expect(result.Success).toBe(true);
+        expect(result.ResultCode).toBe('NO_PATH');
+        expect(result.Message).not.toContain('MJ Canon');
+        expect(findPathSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses with AMBIGUOUS_ENDPOINT and directs callers to pass RecordID or GraphName instead of guessing (Finding 65)', async () => {
         const candidates = [
-            { Node: node('c-1', 'Open AR'), Score: 0.9, Kind: 'Partial' as const },
-            { Node: node('c-3', 'Open Orders'), Score: 0.9, Kind: 'Partial' as const },
+            { Node: node('c-1', 'Open AR'), Score: 0.9, Kind: 'Partial' as const, GraphName: 'MJ Canon', GraphID: 'g-canon', Status: 'Approved' as const },
+            { Node: node('c-3', 'Open Orders'), Score: 0.9, Kind: 'Partial' as const, GraphName: 'MJ Canon', GraphID: 'g-canon', Status: 'Approved' as const },
         ];
-        resolveSpy.mockResolvedValueOnce({ Status: 'Ambiguous', Candidates: candidates });
+        resolveConceptsSpy.mockResolvedValueOnce({ Status: 'Ambiguous', Matches: candidates, Candidates: candidates });
         const result = await run([
             { Name: 'From', Value: 'open' },
             { Name: 'To', Value: 'Net Revenue' },
@@ -95,11 +115,17 @@ describe('FindGraphPathAction', () => {
         expect(result.ResultCode).toBe('AMBIGUOUS_ENDPOINT');
         expect(result.Candidates).toHaveLength(2);
         expect(result.Message).toContain('From fits several concepts');
+        expect(result.Message).toContain('RecordID');
+        expect(result.Message).toContain('GraphName');
+        expect(result.Message).not.toContain('exact name');
+        expect(result.Message).not.toContain("concept's name");
         expect(findPathSpy).not.toHaveBeenCalled();
     });
 
     it('refuses with ENDPOINT_NOT_FOUND, GRAPH_NOT_FOUND and MISSING_PARAMETER where they apply', async () => {
-        resolveSpy.mockResolvedValueOnce({ Status: 'Resolved', Node: { EntityName: 'X', RecordID: '1' }, Candidates: [] }).mockResolvedValueOnce({ Status: 'NotFound', Candidates: [] });
+        resolveConceptsSpy
+            .mockResolvedValueOnce({ Status: 'Matched', Matches: [{ Node: node('c-1', 'Open AR'), Score: 1, Kind: 'Exact', GraphName: 'MJ Canon', GraphID: 'g-canon', Status: 'Approved' }], Candidates: [] })
+            .mockResolvedValueOnce({ Status: 'NoMatch', Matches: [], Candidates: [] });
         expect((await run([{ Name: 'From', Value: 'Open AR' }, { Name: 'To', Value: 'zebra' }])).ResultCode).toBe('ENDPOINT_NOT_FOUND');
         expect((await run([{ Name: 'GraphName', Value: 'Nope' }, { Name: 'From', Value: 'a' }, { Name: 'To', Value: 'b' }])).ResultCode).toBe('GRAPH_NOT_FOUND');
         expect((await run([{ Name: 'From', Value: 'Open AR' }])).ResultCode).toBe('MISSING_PARAMETER');
@@ -181,22 +207,19 @@ describe('FindGraphPathAction', () => {
 
     it('with no graph given, resolves a name found in two Canon graphs once across both and returns AMBIGUOUS_ENDPOINT with each graph, never the first graph path (D52 / Findings 53-54)', async () => {
         const finance = { ID: 'g-fin', Name: 'Finance', Status: 'Active' } as unknown as MJGraphEntity;
-        vi.spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames').mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon', 'Finance']));
+        readableGraphsSpy.mockResolvedValue([canon, finance]);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => {
             const lower = name.toLowerCase();
             return lower === 'mj canon' ? canon : lower === 'finance' ? finance : undefined;
         });
-        resolveSpy.mockImplementation(async (endpoint: GraphEndpointInput, graphName: string) => {
-            if (endpoint.Concept === 'Open AR') {
-                const id = graphName === 'Finance' ? 'c-fin' : 'c-canon';
-                return {
-                    Status: 'Resolved',
-                    Node: { EntityName: 'MJ: Graph Concepts', RecordID: id },
-                    Candidates: [],
-                    Match: { Node: node(id, 'Open AR'), Score: 1, Kind: 'Exact', GraphName: graphName, GraphID: graphName === 'Finance' ? 'g-fin' : 'g-canon' },
-                };
-            }
-            return { Status: 'Resolved', Node: { EntityName: 'Invoices', RecordID: 'inv-1' }, Candidates: [] };
+        const ambigCandidates = [
+            { Node: node('c-canon', 'Open AR'), Score: 1, Kind: 'Exact' as const, GraphName: 'MJ Canon', GraphID: 'g-canon', Status: 'Approved' as const },
+            { Node: node('c-fin', 'Open AR'), Score: 1, Kind: 'Exact' as const, GraphName: 'Finance', GraphID: 'g-fin', Status: 'Approved' as const },
+        ];
+        resolveConceptsSpy.mockResolvedValueOnce({
+            Status: 'Ambiguous',
+            Matches: ambigCandidates,
+            Candidates: ambigCandidates,
         });
         const result = await run([
             { Name: 'From', Value: 'Open AR' },

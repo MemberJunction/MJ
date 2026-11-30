@@ -83,17 +83,37 @@ describe('GraphFindPathServerOperation', () => {
         expect(output.PromptText).toContain('Graph Path');
     });
 
-    it('returns the ambiguous side and its candidates without prompt text', async () => {
+    it('returns the ambiguous side and its candidates with GraphName, GraphID, and Status without prompt text', async () => {
         betweenSpy.mockResolvedValue({
             Status: 'AmbiguousEndpoint',
             Endpoint: 'To',
             Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0 },
-            Candidates: [{ Node: { Key: 'k', EntityName: 'MJ: Graph Concepts', RecordID: 'c-9', Label: 'Open Orders', Icon: null, Description: null }, Score: 0.9, Kind: 'Partial' }],
+            Candidates: [
+                {
+                    Node: { Key: 'k', EntityName: 'MJ: Graph Concepts', RecordID: 'c-9', Label: 'Open Orders', Icon: null, Description: null },
+                    Score: 0.9,
+                    Kind: 'Partial',
+                    GraphName: 'Finance',
+                    GraphID: 'g-fin',
+                    Status: 'Approved',
+                },
+                {
+                    Node: { Key: 'k2', EntityName: 'MJ: Graph Concepts', RecordID: 'c-10', Label: 'Open Orders', Icon: null, Description: 'Sales orders' },
+                    Score: 0.9,
+                    Kind: 'Partial',
+                    GraphName: 'Sales',
+                    GraphID: 'g-sales',
+                    Status: 'Proposed',
+                },
+            ],
         });
         const output = await new TestableOperation().Run({ From: { Concept: 'Open AR' }, To: { Concept: 'open' } });
         expect(output.Status).toBe('AmbiguousEndpoint');
         expect(output.Endpoint).toBe('To');
-        expect(output.Candidates).toEqual([{ Name: 'Open Orders', RecordID: 'c-9', Description: null, Score: 0.9 }]);
+        expect(output.Candidates).toEqual([
+            { Name: 'Open Orders', RecordID: 'c-9', GraphName: 'Finance', GraphID: 'g-fin', Status: 'Approved', Description: null, Score: 0.9 },
+            { Name: 'Open Orders', RecordID: 'c-10', GraphName: 'Sales', GraphID: 'g-sales', Status: 'Proposed', Description: 'Sales orders', Score: 0.9 },
+        ]);
         expect(output.PromptText).toBe('');
 
         betweenSpy.mockResolvedValue({
@@ -107,6 +127,18 @@ describe('GraphFindPathServerOperation', () => {
         expect(missing.Endpoint).toBe('From');
         expect(missing.Candidates).toEqual([]);
         expect(missing.PromptText).toBe('');
+    });
+
+    it('fails closed with GraphNotFound when GraphName is present but blank or whitespace (Finding 64)', async () => {
+        for (const blank of ['', '   ']) {
+            betweenSpy.mockClear();
+            const output = await new TestableOperation().Run({ GraphName: blank, From: { Concept: 'Open AR' }, To: { Concept: 'Invoices' } });
+            expect(output.Status).toBe('GraphNotFound');
+            expect(output.Nodes).toEqual([]);
+            expect(output.Edges).toEqual([]);
+            expect(output.Candidates).toEqual([]);
+            expect(betweenSpy).not.toHaveBeenCalled();
+        }
     });
 
     it('refuses a request missing an endpoint before reaching the engine', async () => {

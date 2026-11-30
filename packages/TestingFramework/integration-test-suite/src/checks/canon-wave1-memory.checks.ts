@@ -620,7 +620,7 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 Assert(await lifecycleNote.Save(), `Archiving canonical note must succeed: ${lifecycleNote.LatestResult?.CompleteMessage}`);
                 Assert(
                     lifecycleNote.CanonApprovedByUserID == null && lifecycleNote.CanonApprovedAt == null,
-                    'D54: leaving Active must clear CanonApprovedByUserID and CanonApprovedAt',
+                    'Leaving Active must clear CanonApprovedByUserID and CanonApprovedAt (server class rule; D54 requires Active and stamped for Approved)',
                 );
                 lifecycleNote.Status = 'Active';
                 Assert(await lifecycleNote.Save(), `Re-activating note outside promotion scope must succeed: ${lifecycleNote.LatestResult?.CompleteMessage}`);
@@ -638,6 +638,24 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                     !injector.FormatNotesForInjection([lifecycleNote], false).includes('(canonical)'),
                     'D54: unapproved flagged note must not be formatted as (canonical)',
                 );
+
+                // Finding 58 / 69c: a client edit to an approved canonical note's text demotes it to Proposed on a real database
+                const approvedNote = await createNoteRecord(ctx, cleanups, {
+                    AgentID: competeAgent.ID, UserID: null, CompanyID: company.ID, AgentNoteTypeID: aiNoteTypeId,
+                    Type: 'Context', Status: 'Active', IsCanonical: true, AuthorType: 'User',
+                    Note: `W1_2 Approved canon text ${suffix}`,
+                });
+                AssertEqual(noteAdapter.EvaluateSync(approvedNote).State, 'Approved', 'Fixture: the server-promoted canonical note must start Approved');
+                approvedNote.Note = `W1_2 Approved canon text EDITED ${suffix}`;
+                const editSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => approvedNote.Save());
+                Assert(editSaved, `A client edit to the note text must save: ${approvedNote.LatestResult?.CompleteMessage}`);
+                const reloadedEdited = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+                Assert(await reloadedEdited.Load(approvedNote.ID), 'Failed reloading the edited canonical note');
+                Assert(
+                    reloadedEdited.CanonApprovedByUserID == null && reloadedEdited.CanonApprovedAt == null,
+                    'Finding 58: editing an approved canonical note\'s text must clear its approval stamps in the database',
+                );
+                AssertEqual(noteAdapter.EvaluateSync(reloadedEdited).State, 'Proposed', 'Finding 58: an edited canonical note must no longer be Approved');
 
                 // Server-scoped demotion clears stamps cleanly
                 await ServerOperationScopeManager.Instance.RunWithAuthority(

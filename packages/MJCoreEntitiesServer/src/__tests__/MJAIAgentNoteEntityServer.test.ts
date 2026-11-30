@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/core';
 import {
     AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
+    AIAgentNoteCanonMemberAdapter,
     type MJAIAgentNoteEntity,
 } from '@memberjunction/core-entities';
 
@@ -119,6 +120,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 });
 
 import {
+    AGENT_NOTE_CANON_MATERIAL_FIELDS,
     IsInAgentNoteCanonPromotionScope,
     MJAIAgentNoteEntityServer,
 } from '../custom/MJAIAgentNoteEntityServer.server';
@@ -411,7 +413,13 @@ describe('MJAIAgentNoteEntityServer — D54 server-only Canon governance', () =>
         expect(note.CanonApprovedAt).toEqual(approvedAt);
     });
 
-    for (const materialField of ['Note', 'Type', 'UserID', 'CompanyID', 'AgentID', 'SecondaryScopes'] as const) {
+    it('Finding 69c: the material field list covers the note text, type, agent, user, company and every scope field', () => {
+        expect([...AGENT_NOTE_CANON_MATERIAL_FIELDS].sort()).toEqual(
+            ['AgentID', 'CompanyID', 'Note', 'PrimaryScopeEntityID', 'PrimaryScopeRecordID', 'SecondaryScopes', 'Type', 'UserID'].sort(),
+        );
+    });
+
+    for (const materialField of AGENT_NOTE_CANON_MATERIAL_FIELDS) {
         it(`Finding 58: editing ${materialField} on an approved canonical note clears its approval stamps so it evaluates Proposed until re-approved`, async () => {
             const approvedAt = new Date('2026-11-01T00:00:00Z');
             const note = makeNote({
@@ -433,6 +441,14 @@ describe('MJAIAgentNoteEntityServer — D54 server-only Canon governance', () =>
             expect(note.CanonApprovedByUserID).toBeNull();
             expect(note.CanonApprovedAt).toBeNull();
             expect(note.IsCanonical).toBe(true);
+            // Finding 69c: the adapter, not just the stamps, must read the edited note as no longer Approved.
+            const evaluation = new AIAgentNoteCanonMemberAdapter().EvaluateSync({
+                Status: note.Status,
+                IsCanonical: note.IsCanonical,
+                CanonApprovedByUserID: note.CanonApprovedByUserID,
+                CanonApprovedAt: note.CanonApprovedAt,
+            });
+            expect(evaluation.State).toBe('Proposed');
         });
     }
 });
