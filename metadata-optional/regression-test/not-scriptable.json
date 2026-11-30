@@ -1,0 +1,6 @@
+{
+  "T036 - Products Grid-Toolbar Actions": {
+    "reason": "step 1 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
+    "since": "2026-11-30"
+  }
+}
