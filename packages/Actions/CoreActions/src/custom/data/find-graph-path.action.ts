@@ -74,7 +74,7 @@ export class FindGraphPathAction extends BaseAction {
             }
             const traversalOptions = this.buildTraversalOptions(params);
             return this.searchRequestedGraphs(params, scope.Explicit, scope.GraphNames, from, to, traversalOptions, params.ContextUser);
-        } catch (error: unknown) {
+        } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`FindGraphPathAction failed: ${msg}`);
             return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: `Find Graph Path failed: ${msg}` };

@@ -34,11 +34,11 @@ import {
     GraphEngine,
     MJAuditLogEntity,
     MJGraphConceptEntity,
+    MJGraphEntity,
     type ConceptMatch,
     type ConceptResolution,
     type GraphNodeView,
     type GraphSubgraph,
-    type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -48,8 +48,62 @@ import {
     type GetGraphContextActionResult,
 } from '../custom/data/get-graph-context.action';
 
-const caller = { ID: 'u-1', Name: 'User 1', UserRoles: [{ UserID: 'u-1', RoleID: 'r-1', Role: 'Analyst' }] } as unknown as UserInfo;
-const canon = { ID: 'g-canon', Name: 'MJ Canon', Status: 'Active', LoadMode: 'Preload' } as unknown as MJGraphEntity;
+type ContextTestParamValue =
+    | string
+    | number
+    | boolean
+    | null
+    | Array<string | number | string[] | Record<string, string>>;
+
+const testGraphsEntityInfo = new EntityInfo({
+    ID: 'E1000001-0000-4000-8000-000000000001',
+    Name: 'MJ: Graphs',
+    EntityFields: [
+        { ID: 'G1', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'G2', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'Name', Type: 'nvarchar', Sequence: 2 },
+        { ID: 'G3', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'Status', Type: 'nvarchar', Sequence: 3 },
+        { ID: 'G4', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'LoadMode', Type: 'nvarchar', Sequence: 4 },
+    ],
+});
+
+const testConceptsEntityInfo = new EntityInfo({
+    ID: 'E1000003-0000-4000-8000-000000000003',
+    Name: 'MJ: Graph Concepts',
+    EntityFields: [
+        { ID: 'C1', EntityID: 'E1000003-0000-4000-8000-000000000003', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'C2', EntityID: 'E1000003-0000-4000-8000-000000000003', Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 },
+        { ID: 'C3', EntityID: 'E1000003-0000-4000-8000-000000000003', Name: 'Name', Type: 'nvarchar', Sequence: 3 },
+        { ID: 'C4', EntityID: 'E1000003-0000-4000-8000-000000000003', Name: 'Status', Type: 'nvarchar', Sequence: 4 },
+    ],
+});
+
+function makeGraph(id: string, name: string, status: MJGraphEntity['Status'] = 'Active'): MJGraphEntity {
+    const graph = new MJGraphEntity(testGraphsEntityInfo);
+    graph.ID = id;
+    graph.Name = name;
+    graph.Status = status;
+    graph.LoadMode = 'Preload';
+    return graph;
+}
+
+function makeConcept(id: string, graphId: string, name: string, status: MJGraphConceptEntity['Status']): MJGraphConceptEntity {
+    const c = new MJGraphConceptEntity(testConceptsEntityInfo);
+    c.ID = id;
+    c.GraphID = graphId;
+    c.Name = name;
+    c.Status = status;
+    return c;
+}
+
+const caller = new UserInfo(null, {
+    ID: 'u-1',
+    Name: 'User 1',
+    Email: 'u1@example.com',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [{ UserID: 'u-1', RoleID: 'r-1', Role: 'Analyst' }],
+});
+const canon = makeGraph('g-canon', 'MJ Canon', 'Active');
 const concept: GraphNodeView = { Key: 'k-c', EntityName: 'MJ: Graph Concepts', RecordID: 'c-open-ar', Label: 'Open AR', Icon: null, Description: 'Unpaid invoices' };
 const openOrders: GraphNodeView = { Key: 'k-o', EntityName: 'MJ: Graph Concepts', RecordID: 'c-open-orders', Label: 'Open Orders', Icon: null, Description: null };
 const subgraph: GraphSubgraph = {
@@ -71,11 +125,17 @@ class TestableGetGraphContextAction extends GetGraphContextAction {
     }
 }
 
-function run(params: Array<{ Name: string; Value: unknown }>): Promise<GetGraphContextActionResult> {
-    return new TestableGetGraphContextAction().RunForTest({
-        ContextUser: caller,
-        Params: params.map((p) => ({ ...p, Type: 'Input' as const })),
-    } as unknown as RunActionParams);
+function run(params: Array<{ Name: string; Value: ContextTestParamValue }>): Promise<GetGraphContextActionResult> {
+    const actionParams = new RunActionParams();
+    actionParams.ContextUser = caller;
+    actionParams.Params = params.map((p) => {
+        const param = new ActionParam();
+        param.Name = p.Name;
+        param.Value = p.Value;
+        param.Type = 'Input';
+        return param;
+    });
+    return new TestableGetGraphContextAction().RunForTest(actionParams);
 }
 
 describe('GetGraphContextAction', () => {
@@ -132,9 +192,9 @@ describe('GetGraphContextAction', () => {
 
     it('resolves string concept seeds through ResolveConcepts scoped to the requested graph rather than picking a same-named concept from another graph', async () => {
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([
-            { ID: '11111111-1111-4111-8111-111111111111', GraphID: 'g-other', Name: 'Open AR', Status: 'Deprecated' },
-            { ID: '22222222-2222-4222-8222-222222222222', GraphID: 'g-canon', Name: 'Open AR', Status: 'Approved' },
-        ] as unknown as typeof GraphEngine.Instance.Concepts);
+            makeConcept('11111111-1111-4111-8111-111111111111', 'g-other', 'Open AR', 'Deprecated'),
+            makeConcept('22222222-2222-4222-8222-222222222222', 'g-canon', 'Open AR', 'Approved'),
+        ]);
         const result = await run([{ Name: 'Seeds', Value: ['Open AR', '11111111-1111-4111-8111-111111111111'] }]);
         expect(result.Success).toBe(true);
         expect(resolveSpy).toHaveBeenCalledTimes(2);
@@ -143,9 +203,9 @@ describe('GetGraphContextAction', () => {
 
     it('skips non-visible concept ID seeds without calling Subgraph or ResolveConcepts', async () => {
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([
-            { ID: '33333333-3333-4333-8333-333333333333', GraphID: 'g-canon', Name: 'Draft Concept', Status: 'Proposed' },
-            { ID: '44444444-4444-4444-8444-444444444444', GraphID: 'g-canon', Name: 'Old Concept', Status: 'Deprecated' },
-        ] as unknown as typeof GraphEngine.Instance.Concepts);
+            makeConcept('33333333-3333-4333-8333-333333333333', 'g-canon', 'Draft Concept', 'Proposed'),
+            makeConcept('44444444-4444-4444-8444-444444444444', 'g-canon', 'Old Concept', 'Deprecated'),
+        ]);
         const hidden = await run([{ Name: 'Seeds', Value: ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444'] }]);
         expect(hidden.Success).toBe(true);
         expect(hidden.ResultCode).toBe('NO_MATCH');
@@ -225,7 +285,7 @@ describe('GetGraphContextAction', () => {
     });
 
     it('with no graph given, searches every active Canon graph the caller can read via ResolveReadableActiveGraphs (D52 / Findings 53, 66)', async () => {
-        const finance = { ID: 'g-fin', Name: 'Finance', Status: 'Active', LoadMode: 'Preload' } as unknown as MJGraphEntity;
+        const finance = makeGraph('g-fin', 'Finance', 'Active');
         readableGraphsSpy.mockResolvedValue([canon, finance]);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => {
             const lower = name.toLowerCase();

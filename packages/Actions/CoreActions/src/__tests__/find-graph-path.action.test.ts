@@ -4,13 +4,129 @@
  * it passes, and the result code an agent sees for each outcome.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
-import type { RunActionParams } from '@memberjunction/actions-base';
-import { CanonGraphEngine, GraphEngine, type GraphNodeView, type GraphPath, type MJGraphEntity } from '@memberjunction/core-entities';
+import {
+    EntityInfo,
+    ProviderBase,
+    UserInfo,
+    type DatasetResultType,
+    type DatasetStatusResultType,
+    type EntityRecordNameResult,
+    type ILocalStorageProvider,
+    type IMetadataProvider,
+    type PotentialDuplicateResponse,
+    type ProviderType,
+    type RecordDependency,
+    type RecordMergeResult,
+    type RunQueryResult,
+    type RunViewResult,
+    type ScoredCandidate,
+    type TransactionGroupBase,
+} from '@memberjunction/core';
+import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import { CanonGraphEngine, GraphEngine, MJGraphEntity, type GraphNodeView, type GraphPath } from '@memberjunction/core-entities';
 import { FindGraphPathAction, type FindGraphPathActionResult } from '../custom/data/find-graph-path.action';
 
-const caller = { ID: 'u-1', Name: 'User 1', UserRoles: [{ UserID: 'u-1', RoleID: 'r-1', Role: 'Analyst' }] } as unknown as UserInfo;
-const canon = { ID: 'g-canon', Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+const graphsEntityInfo = new EntityInfo({
+    ID: 'E1000001-0000-4000-8000-000000000001',
+    Name: 'MJ: Graphs',
+    EntityFields: [
+        { ID: 'G1', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'G2', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'Name', Type: 'nvarchar', Sequence: 2 },
+        { ID: 'G3', EntityID: 'E1000001-0000-4000-8000-000000000001', Name: 'Status', Type: 'nvarchar', Sequence: 3 },
+    ],
+});
+
+function makeGraph(id: string, name: string, status: MJGraphEntity['Status'] = 'Active'): MJGraphEntity {
+    const graph = new MJGraphEntity(graphsEntityInfo);
+    graph.ID = id;
+    graph.Name = name;
+    graph.Status = status;
+    return graph;
+}
+
+class EmptyActionTestProvider extends ProviderBase {
+    public get ProviderType(): ProviderType {
+        return 'Database';
+    }
+    public get DatabaseConnection(): null {
+        return null;
+    }
+    public get InstanceConnectionString(): string {
+        return '';
+    }
+    public get LocalStorageProvider(): ILocalStorageProvider {
+        throw new Error('EmptyActionTestProvider: LocalStorageProvider not used');
+    }
+    protected get AllowRefresh(): boolean {
+        return false;
+    }
+    protected get Metadata(): IMetadataProvider {
+        return this;
+    }
+    protected InternalGetEntityRecordName(): Promise<string> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public GetRecordFavoriteStatus(): Promise<boolean> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public SetRecordFavoriteStatus(): Promise<void> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected InternalRunView<T>(): Promise<RunViewResult<T>> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected InternalRunViews<T>(): Promise<RunViewResult<T>[]> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected InternalRunQuery(): Promise<RunQueryResult> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected InternalRunQueries(): Promise<RunQueryResult[]> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected InternalExecuteQueryFromSpec(): Promise<RunQueryResult> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    protected GetCurrentUser(): Promise<UserInfo> {
+        return Promise.resolve(caller);
+    }
+    public GetRecordDependencies(): Promise<RecordDependency[]> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public GetRecordDuplicates(): Promise<PotentialDuplicateResponse> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public MergeRecords(): Promise<RecordMergeResult> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public GetDatasetByName(): Promise<DatasetResultType> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public GetDatasetStatusByName(): Promise<DatasetStatusResultType> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+    public CreateTransactionGroup(): Promise<TransactionGroupBase> {
+        throw new Error('EmptyActionTestProvider: not used');
+    }
+}
+
+type FindGraphPathParamValue = string | string[] | number | boolean | null;
+
+const caller = new UserInfo(null, {
+    ID: 'u-1',
+    Name: 'User 1',
+    Email: 'u1@example.com',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [{ UserID: 'u-1', RoleID: 'r-1', Role: 'Analyst' }],
+});
+const canon = makeGraph('g-canon', 'MJ Canon', 'Active');
 const node = (id: string, label: string): GraphNodeView => ({ Key: id, EntityName: 'MJ: Graph Concepts', RecordID: id, Label: label, Icon: null, Description: null });
 const foundPath: GraphPath = { Found: true, Nodes: [node('c-1', 'Open AR'), node('c-2', 'Accounts Receivable')], Edges: [], PathWeight: 0.8 };
 
@@ -20,11 +136,22 @@ class TestableFindGraphPathAction extends FindGraphPathAction {
     }
 }
 
-function run(params: Array<{ Name: string; Value: unknown }>): Promise<FindGraphPathActionResult> {
-    return new TestableFindGraphPathAction().RunForTest({
-        ContextUser: caller,
-        Params: params.map((p) => ({ ...p, Type: 'Input' as const })),
-    } as unknown as RunActionParams);
+function buildActionParams(params: Array<{ Name: string; Value: FindGraphPathParamValue }>, provider?: IMetadataProvider): RunActionParams {
+    const actionParams = new RunActionParams();
+    actionParams.ContextUser = caller;
+    actionParams.Provider = provider;
+    actionParams.Params = params.map((p) => {
+        const param = new ActionParam();
+        param.Name = p.Name;
+        param.Value = p.Value;
+        param.Type = 'Input';
+        return param;
+    });
+    return actionParams;
+}
+
+function run(params: Array<{ Name: string; Value: FindGraphPathParamValue }>): Promise<FindGraphPathActionResult> {
+    return new TestableFindGraphPathAction().RunForTest(buildActionParams(params));
 }
 
 describe('FindGraphPathAction', () => {
@@ -206,7 +333,7 @@ describe('FindGraphPathAction', () => {
     });
 
     it('with no graph given, resolves a name found in two Canon graphs once across both and returns AMBIGUOUS_ENDPOINT with each graph, never the first graph path (D52 / Findings 53-54)', async () => {
-        const finance = { ID: 'g-fin', Name: 'Finance', Status: 'Active' } as unknown as MJGraphEntity;
+        const finance = makeGraph('g-fin', 'Finance', 'Active');
         readableGraphsSpy.mockResolvedValue([canon, finance]);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => {
             const lower = name.toLowerCase();
@@ -231,17 +358,18 @@ describe('FindGraphPathAction', () => {
     });
 
     it('forwards params.Provider to FindPathAcrossGraphs and DescribePathForPrompt', async () => {
-        const customProvider = { Entities: [] } as unknown as RunActionParams['Provider'];
+        const customProvider = new EmptyActionTestProvider();
         const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs');
         const describeSpy = vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt');
-        await new TestableFindGraphPathAction().RunForTest({
-            ContextUser: caller,
-            Provider: customProvider,
-            Params: [
-                { Name: 'From', Value: 'Open AR', Type: 'Input' },
-                { Name: 'To', Value: 'Accounts Receivable', Type: 'Input' },
-            ],
-        } as unknown as RunActionParams);
+        await new TestableFindGraphPathAction().RunForTest(
+            buildActionParams(
+                [
+                    { Name: 'From', Value: 'Open AR' },
+                    { Name: 'To', Value: 'Accounts Receivable' },
+                ],
+                customProvider,
+            ),
+        );
         expect(betweenSpy.mock.calls[0][5]).toBe(customProvider);
         expect(describeSpy).toHaveBeenCalledWith(foundPath, customProvider);
     });

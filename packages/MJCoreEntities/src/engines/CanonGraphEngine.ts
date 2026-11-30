@@ -1684,12 +1684,14 @@ function tokenizeAlphanumeric(input: string, minLength = 2): string[] {
     return tokens;
 }
 
+type JsonValue = string | number | boolean | object | null;
+
 function parseSynonyms(raw: string | null | undefined): string[] {
     if (!raw) {
         return [];
     }
     try {
-        const parsed: unknown = JSON.parse(raw);
+        const parsed = JSON.parse(raw) as JsonValue | JsonValue[];
         if (Array.isArray(parsed)) {
             return parsed.map((item) => String(item).trim()).filter(Boolean);
         }

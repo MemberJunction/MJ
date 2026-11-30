@@ -3,12 +3,100 @@
  * the tests check the request it forwards and the wire shape it returns for each outcome.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+    ProviderBase,
+    UserInfo,
+    type DatasetResultType,
+    type DatasetStatusResultType,
+    type EntityRecordNameResult,
+    type ILocalStorageProvider,
+    type IMetadataProvider,
+    type PotentialDuplicateResponse,
+    type ProviderType,
+    type RecordDependency,
+    type RecordMergeResult,
+    type RunQueryResult,
+    type RunViewResult,
+    type ScoredCandidate,
+    type TransactionGroupBase,
+} from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine, type GraphFindPathInput, type GraphFindPathOutput, type GraphPathRequestResult } from '@memberjunction/core-entities';
 import { GraphFindPathServerOperation, HasEndpoint, TraversalOptionsOf } from '../custom/graph/GraphFindPathServerOperation';
 
-const caller = { ID: 'u-1', Name: 'User 1' } as unknown as UserInfo;
-const provider = { Entities: [] } as unknown as IMetadataProvider;
+class EmptyTestProvider extends ProviderBase {
+    public get ProviderType(): ProviderType {
+        return 'Database';
+    }
+    public get DatabaseConnection(): null {
+        return null;
+    }
+    public get InstanceConnectionString(): string {
+        return '';
+    }
+    public get LocalStorageProvider(): ILocalStorageProvider {
+        throw new Error('EmptyTestProvider: LocalStorageProvider not used');
+    }
+    protected get AllowRefresh(): boolean {
+        return false;
+    }
+    protected get Metadata(): IMetadataProvider {
+        return this;
+    }
+    protected InternalGetEntityRecordName(): Promise<string> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected InternalGetEntityRecordNames(): Promise<EntityRecordNameResult[]> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public GetRecordFavoriteStatus(): Promise<boolean> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public SetRecordFavoriteStatus(): Promise<void> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected InternalRunView<T>(): Promise<RunViewResult<T>> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected InternalRunViews<T>(): Promise<RunViewResult<T>[]> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected InternalRunQuery(): Promise<RunQueryResult> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected InternalRunQueries(): Promise<RunQueryResult[]> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected searchEntitiesSemanticPass(): Promise<ScoredCandidate[]> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected InternalExecuteQueryFromSpec(): Promise<RunQueryResult> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    protected GetCurrentUser(): Promise<UserInfo> {
+        return Promise.resolve(caller);
+    }
+    public GetRecordDependencies(): Promise<RecordDependency[]> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public GetRecordDuplicates(): Promise<PotentialDuplicateResponse> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public MergeRecords(): Promise<RecordMergeResult> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public GetDatasetByName(): Promise<DatasetResultType> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public GetDatasetStatusByName(): Promise<DatasetStatusResultType> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+    public CreateTransactionGroup(): Promise<TransactionGroupBase> {
+        throw new Error('EmptyTestProvider: not used');
+    }
+}
+
+const caller = new UserInfo(null, { ID: 'u-1', Name: 'User 1', Email: 'u1@example.com', Type: 'User', IsActive: true });
+const provider = new EmptyTestProvider();
 
 class TestableOperation extends GraphFindPathServerOperation {
     public Run(input: GraphFindPathInput): Promise<GraphFindPathOutput> {

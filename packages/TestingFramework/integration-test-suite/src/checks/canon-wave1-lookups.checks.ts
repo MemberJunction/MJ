@@ -48,14 +48,14 @@ interface SqlExecProvider {
     ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
-type CleanupFn = () => Promise<unknown>;
+type CleanupFn = () => Promise<void | boolean>;
 
 async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
     const errors: string[] = [];
     for (let i = cleanups.length - 1; i >= 0; i--) {
         try {
             await cleanups[i]();
-        } catch (err: unknown) {
+        } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             errors.push(`cleanup[${i}]: ${msg}`);
             console.error(`[${BUNDLE}] Cleanup step ${i} failed: ${msg}`);
@@ -336,9 +336,11 @@ async function createThrowawayUser(ctx: IntegrationCheckContext, suffix: string,
  * undeclared parameter name fails the check immediately rather than bypassing tool schema metadata.
  * Also records `result.LogEntry?.ID` into `trackedExecutionLogIds` for surgical cleanup (Finding 45).
  */
+type LookupActionParamValue = string | string[] | number | boolean | null | undefined | Record<string, string>;
+
 async function runCoreAction(
     actionName: string,
-    paramsList: Array<{ Name: string; Value: unknown }>,
+    paramsList: Array<{ Name: string; Value: LookupActionParamValue }>,
     user: UserInfo,
     provider: IMetadataProvider,
     trackedExecutionLogIds: string[],
@@ -793,10 +795,11 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     'Finding 53: Get Graph Context with no graph must list the Graph A and Graph B candidates',
                 );
                 const candidateA = noGraphCandidates.find((c) => c.GraphName === graphA.Name);
-                Assert(candidateA?.RecordID != null, 'Finding 65: Candidate A must carry RecordID for retry');
+                const candidateRecordId = candidateA?.RecordID ?? '';
+                Assert(candidateRecordId.length > 0, 'Finding 65: Candidate A must carry RecordID for retry');
                 const ctxRetryById = await runCoreAction(
                     'Get Graph Context',
-                    [{ Name: 'Seeds', Value: [candidateA!.RecordID] }, { Name: 'Depth', Value: 1 }],
+                    [{ Name: 'Seeds', Value: [candidateRecordId] }, { Name: 'Depth', Value: 1 }],
                     ctx.User,
                     ctx.Provider,
                     trackedExecutionLogIds,

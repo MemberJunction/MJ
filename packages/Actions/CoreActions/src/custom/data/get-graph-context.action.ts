@@ -180,13 +180,13 @@ export class GetGraphContextAction extends BaseAction {
                 provider: params.Provider,
             };
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
-            const resolved = await this.resolveSeeds(visibleGraphIds, question, rawSeeds, conceptSearch, params);
+            const resolved = await this.resolveSeeds(visibleGraphIds, question, conceptSearch, params);
             const subgraph = await this.expandVisibleGraphs(visibleGraphs, resolved.Seeds, options, params);
             const explicitLabel = scope.Explicit ? scope.Names.join(', ') : undefined;
             const result = this.buildResult(params, explicitLabel, question, subgraph, resolved);
             await this.logGapAlertBounded(result, this.selectGapAlertGraph(result, visibleGraphs), question, params.ContextUser, params.Provider);
             return result;
-        } catch (error: unknown) {
+        } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`GetGraphContextAction failed: ${msg}`);
             return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: `Get Graph Context failed: ${msg}` };
@@ -322,7 +322,6 @@ export class GetGraphContextAction extends BaseAction {
     private async resolveSeeds(
         graphIds: UUIDSet,
         question: string | undefined,
-        rawSeeds: unknown,
         conceptSearch: FindConceptsOptions,
         params: RunActionParams,
     ): Promise<ResolvedSeeds> {
@@ -340,6 +339,7 @@ export class GetGraphContextAction extends BaseAction {
         }
         const allConceptsById = IndexByUUID(GraphEngine.Instance.Concepts);
         const conceptsById = IndexByUUID(GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)));
+        const rawSeeds = GetGraphActionParam(params, 'Seeds');
         for (const item of ParseGraphActionItemList(rawSeeds)) {
             const record = ParseGraphRecordRef(item);
             if (record) {
