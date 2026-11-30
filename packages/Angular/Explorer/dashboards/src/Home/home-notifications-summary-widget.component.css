@@ -72,11 +72,13 @@
   min-height: 0;
   height: auto;
   flex: 0 0 auto;
-  padding: var(--mj-space-2);
+  padding: var(--mj-space-3);
 }
 
 .ns-row {
   text-align: left;
+  --mj-row-padding-inline: var(--mj-space-4);
+  --mj-row-padding-block: var(--mj-space-3);
 }
 
 .ns-row-icon {
