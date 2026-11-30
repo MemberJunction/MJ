@@ -539,9 +539,13 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         await settle();
         f1.detectChanges();
 
-        // Picker uses <mj-surface>, <mj-card>, <mj-row>, and <mj-badge>
+        // Picker renders as a modal dialog overlay using <mj-surface>, <mj-card>, <mj-row>, and <mj-badge>
+        expect(Query(f1, '.widget-catalog-backdrop')).not.toBeNull();
         const pickerSurface = Query(f1, 'mj-surface.widget-catalog-picker');
         expect(pickerSurface).not.toBeNull();
+        expect(pickerSurface?.getAttribute('role')).toBe('dialog');
+        expect(pickerSurface?.getAttribute('aria-modal')).toBe('true');
+        expect(Query(f1, '.widget-catalog-close-btn')).not.toBeNull();
         const cards = QueryAll(f1, 'mj-surface.widget-catalog-picker mj-card.widget-catalog-card');
         expect(cards.length).toBeGreaterThanOrEqual(5); // 3 compiled Home widgets + 2 runtime ComponentSpec widgets
         expect(QueryAll(f1, 'mj-surface.widget-catalog-picker mj-row').length).toBeGreaterThanOrEqual(5);

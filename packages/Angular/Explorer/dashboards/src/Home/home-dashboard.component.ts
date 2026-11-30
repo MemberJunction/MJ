@@ -1,4 +1,4 @@
-import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, ElementRef, Input, inject } from '@angular/core';
+import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, ElementRef, HostListener, Input, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAccessItem, HomeAppPinService, HomeAppPinnedItem, HomeAppPinInput, ActionPinConfiguration, SafeDetectChanges, BuildDashboardPinInput } from '@memberjunction/ng-shared';
@@ -8,7 +8,7 @@ import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine
 import type { MJDashboardEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
-import { DASHBOARD_NAME_MAX_LENGTH, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
+import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
 import type {
   CardGridLayoutConfig,
   CardGridUserOverrides,
@@ -1311,6 +1311,19 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.RefreshHomeCardGridState();
   }
 
+  /** Monotonic sequence counter guarding async widget discovery against stale completions. */
+  private widgetCatalogRequestSeq = 0;
+
+  /** Bounded timeout (ms) for runtime `MJ: Components` widget discovery so the gallery never hangs. */
+  private static readonly WIDGET_DISCOVERY_TIMEOUT_MS = 8000;
+
+  @HostListener('document:keydown.escape')
+  public OnHomeEscapeKey(): void {
+    if (this.WidgetCatalogOpen) {
+      void this.ToggleWidgetCatalog(false);
+    }
+  }
+
   /** Toggles Customize & Reorder mode on the Core Home Card Grid. */
   public ToggleCardGridCustomize(): void {
     this.IsCardGridCustomizing = !this.IsCardGridCustomizing;
@@ -1318,28 +1331,68 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.WidgetCatalogOpen = false;
     }
     this.refreshCustomizablePlacements();
-    this.cdr.markForCheck();
+    SafeDetectChanges(this.cdr);
   }
 
-  /** Opens or closes the Core Home Widget Catalog Picker and discovers pluggable widgets when opened. */
+  /** Opens or closes the Core Home Widget Gallery modal and discovers pluggable widgets when opened. */
   public async ToggleWidgetCatalog(open?: boolean): Promise<void> {
     const next = open !== undefined ? open : !this.WidgetCatalogOpen;
     this.WidgetCatalogOpen = next;
+    const reqSeq = ++this.widgetCatalogRequestSeq;
     if (!next) {
-      this.cdr.markForCheck();
+      this.WidgetCatalogLoading = false;
+      SafeDetectChanges(this.cdr);
       return;
     }
-    this.WidgetCatalogLoading = true;
-    this.cdr.markForCheck();
-    await this.LoadHomeWidgetCatalog();
-    this.WidgetCatalogLoading = false;
-    this.cdr.markForCheck();
+
+    // Immediately populate compiled Angular widgets synchronously so the gallery is never empty/0 available.
+    if (this.DiscoveredHomeWidgets.length === 0) {
+      const compiled = DiscoverCompiledWidgets(BaseDashboardPart)
+        .filter(widget => widget.SupportedSurfaces.includes('home'));
+      if (compiled.length > 0) {
+        this.DiscoveredHomeWidgets = compiled;
+        this.refreshWidgetCatalogItems();
+      }
+    }
+
+    this.WidgetCatalogLoading = this.DiscoveredHomeWidgets.length === 0;
+    SafeDetectChanges(this.cdr);
+
+    try {
+      await this.LoadHomeWidgetCatalog();
+    } catch (err) {
+      LogError(`Home Widget Gallery discovery failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (reqSeq === this.widgetCatalogRequestSeq) {
+        this.WidgetCatalogLoading = false;
+        SafeDetectChanges(this.cdr);
+      }
+    }
   }
 
   /** Discovers compiled Angular and published+approved runtime ComponentSpec widgets for the Home surface. */
   public async LoadHomeWidgetCatalog(): Promise<void> {
-    this.DiscoveredHomeWidgets = await DiscoverPluggableWidgets(this.ProviderToUse, 'home');
-    this.refreshWidgetCatalogItems();
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<null>(resolve => {
+        timeoutHandle = setTimeout(() => resolve(null), HomeDashboardComponent.WIDGET_DISCOVERY_TIMEOUT_MS);
+      });
+      const discovered = await Promise.race([
+        DiscoverPluggableWidgets(this.ProviderToUse, 'home'),
+        timeoutPromise,
+      ]);
+      if (discovered !== null) {
+        this.DiscoveredHomeWidgets = discovered;
+      } else if (this.DiscoveredHomeWidgets.length === 0) {
+        this.DiscoveredHomeWidgets = DiscoverCompiledWidgets(BaseDashboardPart)
+          .filter(widget => widget.SupportedSurfaces.includes('home'));
+      }
+      this.refreshWidgetCatalogItems();
+    } finally {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+    }
   }
 
   /** Switches the active kind filter tab in the Home Widget Catalog Picker. */
@@ -1350,7 +1403,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.WidgetCatalogFilter,
       this.WidgetCatalogSearchQuery,
     );
-    this.cdr.markForCheck();
+    SafeDetectChanges(this.cdr);
   }
 
   /** Updates the live search query in the Home Widget Catalog Picker. */
@@ -1361,7 +1414,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.WidgetCatalogFilter,
       this.WidgetCatalogSearchQuery,
     );
-    this.cdr.markForCheck();
+    SafeDetectChanges(this.cdr);
   }
 
   /** Adds a discovered pluggable widget to Core Home's user overlay and persists to `MJ: Dashboard User States`. */

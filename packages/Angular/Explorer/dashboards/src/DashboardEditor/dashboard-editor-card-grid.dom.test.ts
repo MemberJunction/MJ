@@ -591,17 +591,28 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         const storedAfterReorder = ParseCardGridUserStateJson(userStates[0].UserState);
         expect((storedAfterReorder.overlay.placements['p-pipeline'] as { startNewRow?: boolean }).startNewRow).toBe(true);
 
-        // Open Widget Gallery via viewer floating bar event & add widget
+        // Open Widget Gallery modal via viewer floating bar event & add widget
         viewer.CardGridAddWidgetRequested.emit();
         await flushMicrotasks();
         fixture.detectChanges();
-        expect(Query(fixture, '.dashboard-editor-gallery')).not.toBeNull();
+        const galleryModal = Query(fixture, '.dashboard-editor-gallery');
+        expect(galleryModal).not.toBeNull();
+        expect(galleryModal?.getAttribute('role')).toBe('dialog');
+        expect(galleryModal?.getAttribute('aria-modal')).toBe('true');
+        expect(Query(fixture, '.gallery-modal-backdrop')).not.toBeNull();
         expect(QueryAll(fixture, '.gallery-card')).toHaveLength(1);
 
         Click(fixture, '.gallery-add-btn');
         await flushMicrotasks();
         fixture.detectChanges();
         expect(editor.OverrideBreakdown.AddedCount).toBe(1);
+        expect(Text(fixture, '.gallery-added-btn')).toContain('Added');
+
+        // Pressing Escape closes the Widget Gallery modal cleanly
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(Query(fixture, '.dashboard-editor-gallery')).toBeNull();
 
         // Drop another widget directly onto canvas via CardGridWidgetDropped
         viewer.CardGridWidgetDropped.emit({ widgetId: SAMPLE_COMPILED_WIDGET.WidgetId, targetIndex: 2 });

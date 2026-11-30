@@ -1,6 +1,6 @@
 import {
     AfterViewInit, ChangeDetectorRef, Component, ComponentRef, ElementRef, EventEmitter, HostBinding,
-    Input, OnDestroy, Output, TemplateRef, ViewChild, ViewContainerRef, inject
+    HostListener, Input, OnDestroy, Output, TemplateRef, ViewChild, ViewContainerRef, inject
 } from '@angular/core';
 import { Subject, auditTime, filter, takeUntil } from 'rxjs';
 import { LogError, RunView } from '@memberjunction/core';
@@ -16,8 +16,10 @@ import {
     AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
     ApplyCardGridReorderOrder,
+    BaseDashboardPart,
     CleanupPlacementsUserState,
     CleanupPlacementUserState,
+    DiscoverCompiledWidgets,
     DiscoverPluggableWidgets,
     ExtractPanelsFromLayout,
     RemoveCardGridUserWidget,
@@ -1055,8 +1057,18 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    // ── Inline Widget Gallery (`+ Add Widget`) ────────────────
-    /** Opens or closes the inline Card Grid Widget Gallery and discovers widgets when opened. */
+    // ── Modal Widget Gallery (`+ Add Widget`) ────────────────
+    private widgetGalleryRequestSeq = 0;
+    private static readonly WIDGET_DISCOVERY_TIMEOUT_MS = 8000;
+
+    @HostListener('document:keydown.escape')
+    public OnEditorEscapeKey(): void {
+        if (this.WidgetGalleryOpen) {
+            void this.ToggleWidgetGallery(false);
+        }
+    }
+
+    /** Opens or closes the Card Grid Widget Gallery modal and discovers widgets when opened. */
     public async ToggleWidgetGallery(open?: boolean): Promise<void> {
         if (!this.IsCardGridMode || this.IsSaving) return;
         if (!this.IsEditing && !this.IsCustomizingPersonal) {
@@ -1064,21 +1076,77 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
         const next = open !== undefined ? open : !this.WidgetGalleryOpen;
         this.WidgetGalleryOpen = next;
+        const reqSeq = ++this.widgetGalleryRequestSeq;
         if (this.viewer) {
             this.viewer.CardGridCatalogOpen = next;
         }
         if (!next) {
+            this.WidgetGalleryLoading = false;
             SafeDetectChanges(this.cdr);
             return;
         }
-        this.WidgetGalleryLoading = true;
-        SafeDetectChanges(this.cdr);
-        try {
-            this.DiscoveredWidgets = await DiscoverPluggableWidgets(this.ProviderToUse, 'dashboard');
-        } finally {
-            this.WidgetGalleryLoading = false;
-            SafeDetectChanges(this.cdr);
+
+        // Synchronously seed compiled Angular widgets so the gallery is never empty/0 available.
+        if (this.DiscoveredWidgets.length === 0) {
+            const compiled = DiscoverCompiledWidgets(BaseDashboardPart)
+                .filter(widget => widget.SupportedSurfaces.includes('dashboard'));
+            if (compiled.length > 0) {
+                this.DiscoveredWidgets = compiled;
+            }
         }
+
+        this.WidgetGalleryLoading = this.DiscoveredWidgets.length === 0;
+        SafeDetectChanges(this.cdr);
+
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+        try {
+            const timeoutPromise = new Promise<null>(resolve => {
+                timeoutHandle = setTimeout(() => resolve(null), DashboardEditorComponent.WIDGET_DISCOVERY_TIMEOUT_MS);
+            });
+            const discovered = await Promise.race([
+                DiscoverPluggableWidgets(this.ProviderToUse, 'dashboard'),
+                timeoutPromise,
+            ]);
+            if (reqSeq !== this.widgetGalleryRequestSeq) return;
+            if (discovered !== null) {
+                this.DiscoveredWidgets = discovered;
+            } else if (this.DiscoveredWidgets.length === 0) {
+                this.DiscoveredWidgets = DiscoverCompiledWidgets(BaseDashboardPart)
+                    .filter(widget => widget.SupportedSurfaces.includes('dashboard'));
+            }
+        } catch (err) {
+            LogError(`Dashboard Widget Gallery discovery failed: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+            if (timeoutHandle !== null) {
+                clearTimeout(timeoutHandle);
+            }
+            if (reqSeq === this.widgetGalleryRequestSeq) {
+                this.WidgetGalleryLoading = false;
+                SafeDetectChanges(this.cdr);
+            }
+        }
+    }
+
+    /** True when the widget is already present in the currently active Card Grid target layer. */
+    public IsWidgetAddedInActiveLayer(widget: WidgetDiscoveryMetadata): boolean {
+        const cardGrid = this.activeCardGridConfig();
+        if (!cardGrid) return false;
+        const matchesWidget = (ref: { compiledWidgetClassName?: string; componentName?: string; componentNamespace?: string | null }): boolean => {
+            if (widget.Kind === 'compiled-angular') {
+                return Boolean(widget.CompiledWidgetClassName && ref.compiledWidgetClassName === widget.CompiledWidgetClassName);
+            }
+            return ref.componentName === widget.Name
+                && (ref.componentNamespace ?? null) === (widget.Namespace ?? null);
+        };
+
+        if (this.isEditingAdminBaseLayer()) {
+            const placements = this.EditTarget === 'role'
+                ? (cardGrid.roleLayouts?.find(rl => UUIDsEqual(rl.roleId, this.SelectedRoleId))?.placements ?? [])
+                : (cardGrid.globalLayout?.placements ?? []);
+            return placements.some(p => matchesWidget(p.widgetRef));
+        }
+
+        return (this.personalOverrides.addedPlacements ?? []).some(p => matchesWidget(p.widgetRef));
     }
 
     /** Updates the search query in the Card Grid Widget Gallery. */

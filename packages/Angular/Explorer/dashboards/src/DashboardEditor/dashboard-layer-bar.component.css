@@ -320,7 +320,7 @@
 .layer-reset-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 1200;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -814,5 +814,81 @@
   .dashboard-layer-bar {
     padding-left: var(--mj-space-4);
     padding-right: var(--mj-space-4);
+  }
+}
+
+@media (max-width: 768px) {
+  .dashboard-layer-bar {
+    padding: var(--mj-space-2) var(--mj-space-3);
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .layer-bar-primary {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--mj-space-2);
+  }
+
+  .layer-stack {
+    gap: var(--mj-space-2);
+  }
+
+  .layer-bar-controls {
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  /* Keep Versions popover cleanly inside narrow 390px viewports as a floating bottom sheet */
+  .layer-versions-popover {
+    position: fixed;
+    top: auto;
+    left: var(--mj-space-3);
+    right: var(--mj-space-3);
+    bottom: var(--mj-space-4);
+    width: auto;
+    max-height: 70dvh;
+    z-index: 1200;
+  }
+
+  .versions-popover-close {
+    width: 36px;
+    height: 36px;
+  }
+
+  .versions-name-input {
+    min-height: 40px;
+  }
+
+  .version-action-btn {
+    min-height: 36px;
+    padding: var(--mj-space-1) var(--mj-space-2);
+  }
+
+  .layer-reset-dialog {
+    padding: var(--mj-space-4);
+  }
+
+  .reset-snapshot-option {
+    min-height: 44px;
+  }
+
+  .reset-snapshot-name-input {
+    min-height: 44px;
+  }
+
+  .reset-dialog-actions {
+    flex-wrap: wrap;
+  }
+
+  .layer-target-segments {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .layer-role-select {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
   }
 }

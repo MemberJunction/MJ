@@ -185,78 +185,111 @@
     </mj-dashboard-layer-bar>
   }
 
-  <!-- Inline Widget Gallery (Card Grid Mode) -->
+  <!-- Widget Gallery Modal Overlay (Card Grid Mode; Escape or backdrop click closes) -->
   @if (IsCardGridInteractiveEdit && WidgetGalleryOpen) {
-    <section class="dashboard-editor-gallery" role="region" aria-label="Widget Gallery">
-      <div class="gallery-header">
-        <div class="gallery-title-group">
-          <h3 class="gallery-title">
-            <i class="fa-solid fa-cubes" aria-hidden="true"></i>
-            Widget Gallery
-          </h3>
-          <span class="gallery-count">{{ FilteredGalleryWidgets.length }} available</span>
-          <span class="gallery-hint">Click Add or drag a widget onto the canvas</span>
-        </div>
-        <div class="gallery-search">
-          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-          <input
-            type="search"
-            class="gallery-search-input"
-            placeholder="Search widgets..."
-            aria-label="Search widgets"
-            [value]="WidgetGallerySearch"
-            (input)="OnWidgetGallerySearchChange(ReadInputValue($event))" />
-        </div>
-      </div>
+    <div class="gallery-modal-backdrop" (click)="ToggleWidgetGallery(false)">
+      <section
+        class="dashboard-editor-gallery"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Widget Gallery"
+        (click)="$event.stopPropagation()">
+        <div class="gallery-modal-top">
+          <div class="gallery-header">
+            <div class="gallery-title-group">
+              <h3 class="gallery-title">
+                <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                Widget Gallery
+              </h3>
+              <span class="gallery-count">{{ FilteredGalleryWidgets.length }} available</span>
+            </div>
+            <button
+              type="button"
+              class="gallery-close-btn"
+              aria-label="Close Widget Gallery"
+              title="Close (Esc)"
+              (click)="ToggleWidgetGallery(false)">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
 
-      <div class="gallery-tabs" role="tablist" aria-label="Widget kind filter">
-        <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'all'"
-                [attr.aria-selected]="WidgetGalleryFilter === 'all'" (click)="SetWidgetGalleryFilter('all')">All</button>
-        <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'compiled-angular'"
-                [attr.aria-selected]="WidgetGalleryFilter === 'compiled-angular'" (click)="SetWidgetGalleryFilter('compiled-angular')">Compiled Widgets</button>
-        <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'runtime-spec'"
-                [attr.aria-selected]="WidgetGalleryFilter === 'runtime-spec'" (click)="SetWidgetGalleryFilter('runtime-spec')">Runtime Specs</button>
-      </div>
+          <div class="gallery-controls">
+            <div class="gallery-search">
+              <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+              <input
+                type="search"
+                class="gallery-search-input"
+                placeholder="Search widgets..."
+                aria-label="Search widgets"
+                [value]="WidgetGallerySearch"
+                (input)="OnWidgetGallerySearchChange(ReadInputValue($event))" />
+            </div>
 
-      @if (WidgetGalleryLoading) {
-        <div class="gallery-empty">
-          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-          Discovering widgets...
+            <div class="gallery-tabs" role="tablist" aria-label="Widget kind filter">
+              <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'all'"
+                      [attr.aria-selected]="WidgetGalleryFilter === 'all'" (click)="SetWidgetGalleryFilter('all')">All</button>
+              <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'compiled-angular'"
+                      [attr.aria-selected]="WidgetGalleryFilter === 'compiled-angular'" (click)="SetWidgetGalleryFilter('compiled-angular')">Compiled Widgets</button>
+              <button type="button" role="tab" class="gallery-tab" [class.is-active]="WidgetGalleryFilter === 'runtime-spec'"
+                      [attr.aria-selected]="WidgetGalleryFilter === 'runtime-spec'" (click)="SetWidgetGalleryFilter('runtime-spec')">Runtime ComponentSpec</button>
+            </div>
+          </div>
         </div>
-      } @else if (FilteredGalleryWidgets.length === 0) {
-        <div class="gallery-empty">No matching widgets found for this dashboard surface.</div>
-      } @else {
-        <div class="gallery-grid">
-          @for (widget of FilteredGalleryWidgets; track widget.WidgetId) {
-            <div
-              class="gallery-card"
-              draggable="true"
-              [attr.data-widget-id]="widget.WidgetId"
-              (dragstart)="OnGalleryWidgetDragStart($event, widget)">
-              <div class="gallery-card-icon">
-                <i [class]="widget.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
-              </div>
-              <div class="gallery-card-body">
-                <div class="gallery-card-title">{{ widget.Title }}</div>
-                @if (widget.Description) {
-                  <div class="gallery-card-desc">{{ widget.Description }}</div>
-                }
-              </div>
-              <button
-                type="button"
-                mjButton
-                Variant="primary"
-                Size="sm"
-                class="gallery-add-btn"
-                [attr.aria-label]="'Add ' + widget.Title"
-                (click)="AddWidgetFromGallery(widget)">
-                <i class="fa-solid fa-plus" aria-hidden="true"></i> Add
-              </button>
+
+        <div class="gallery-body">
+          @if (WidgetGalleryLoading) {
+            <div class="gallery-empty">
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              Discovering widgets...
+            </div>
+          } @else if (FilteredGalleryWidgets.length === 0) {
+            <div class="gallery-empty">No matching widgets found for this dashboard surface.</div>
+          } @else {
+            <div class="gallery-grid">
+              @for (widget of FilteredGalleryWidgets; track widget.WidgetId) {
+                <div
+                  class="gallery-card"
+                  [attr.data-widget-id]="widget.WidgetId">
+                  <div class="gallery-card-icon">
+                    <i [class]="widget.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                  </div>
+                  <div class="gallery-card-body">
+                    <div class="gallery-card-title">{{ widget.Title }}</div>
+                    @if (widget.Description) {
+                      <div class="gallery-card-desc">{{ widget.Description }}</div>
+                    }
+                  </div>
+                  @if (IsWidgetAddedInActiveLayer(widget)) {
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="outline"
+                      Size="sm"
+                      class="gallery-add-btn gallery-added-btn"
+                      [attr.aria-label]="'Add another ' + widget.Title"
+                      title="Already added — click to add another instance"
+                      (click)="AddWidgetFromGallery(widget)">
+                      <i class="fa-solid fa-check" aria-hidden="true"></i> Added
+                    </button>
+                  } @else {
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="primary"
+                      Size="sm"
+                      class="gallery-add-btn"
+                      [attr.aria-label]="'Add ' + widget.Title"
+                      (click)="AddWidgetFromGallery(widget)">
+                      <i class="fa-solid fa-plus" aria-hidden="true"></i> Add
+                    </button>
+                  }
+                </div>
+              }
             </div>
           }
         </div>
-      }
-    </section>
+      </section>
+    </div>
   }
 }
 
