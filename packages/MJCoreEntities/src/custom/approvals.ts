@@ -217,12 +217,14 @@ export const QUERY_OWNER_REFUSAL =
     `Changing who owns a query needs the '${APPROVE_QUERIES_AUTHORIZATION}' authorization.`;
 
 /**
- * Why the server refused to delete a query that other records use: another query composes it, or
- * another user's list is sourced from it. Deleting it would remove the composing queries'
- * dependency rows and unlink those lists, records the deleting user could not write themselves.
+ * Why the server refused to delete a query that other records use: another query composes it,
+ * another user's list is sourced from it, an item in another user's data context points at it, or
+ * a materialized result is built from it. Deleting it would remove the composing queries'
+ * dependency rows and the materialized-result links, and unlink those lists and data context items:
+ * records the deleting user could not write themselves.
  */
 export const QUERY_DELETE_IN_USE_REFUSAL =
-    `This query is used by other queries or by other users' lists, so deleting it needs the '${APPROVE_QUERIES_AUTHORIZATION}' authorization.`;
+    `This query is used by other queries, other users' lists or data contexts, or materialized results, so deleting it needs the '${APPROVE_QUERIES_AUTHORIZATION}' authorization.`;
 
 /** Why the server refused to replace a query's role permissions. */
 export const QUERY_PERMISSIONS_REFUSAL =

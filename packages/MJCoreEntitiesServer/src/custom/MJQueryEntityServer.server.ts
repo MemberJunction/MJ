@@ -31,7 +31,7 @@ import {
     QUERY_VALIDATION_SQL_REFUSAL,
     UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -68,6 +68,12 @@ import type { ApproverRule } from "./approvalStamp";
 
 /** The provider shape extraction reads and writes through. */
 type ExtractionProvider = IMetadataProvider & IRunViewProvider;
+
+/** A row the delete check reads: its ID and, for a data context item, the data context it belongs to. */
+interface QueryUseRow {
+    ID: string;
+    DataContextID?: string;
+}
 
 /** Whether `provider` can read views and create entity objects, which is all extraction's writes need. */
 function IsExtractionProvider(provider: unknown): provider is ExtractionProvider {
@@ -577,26 +583,58 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
     /**
      * Whether deleting this query would change records the deleting user does not own, when that
      * user does not hold `Queries: Approve`. `spDeleteQuery` deletes the dependency rows of every
-     * query that composes this one and unlinks every list sourced from it, so a user who may delete
-     * only their own queries is refused when another query composes it or another user's list is
-     * sourced from it. Their own list sourced from it does not stop the delete (that is the cleanup
-     * of a list's unused draft). A delete with no context user is not checked, like the approval rules.
+     * query that composes this one, unlinks every list and data context item that points at it, and
+     * deletes its materialized-result links, so a user who may delete only their own queries is
+     * refused when:
+     * - another query composes it,
+     * - another user's list is sourced from it,
+     * - an item in another user's data context points at it, or
+     * - a materialized result is built from it (materialized results have no owner).
+     *
+     * Their own lists and data contexts don't stop the delete (that is the cleanup of a list's
+     * unused draft). A delete with no context user is not checked, like the approval rules.
      *
      * The rows are read as the system user: the deleting user's own row filters may hide another
-     * user's list, and only a yes/no leaves this method.
+     * user's records, and only a yes/no leaves this method. A read that fails throws, so the delete
+     * is refused rather than let through unchecked.
      */
     private async deleteWouldChangeOthersRecordsAsync(): Promise<boolean> {
         const user = this.ContextCurrentUser;
         if (!user || UserCanApproveQueries(user, this.extractionProvider)) return false;
+        const reader = UserCache.Instance?.GetSystemUser?.() ?? user;
         const id = EscapeSQLString(this.ID);
-        const [dependents, lists] = await this.RunViewProviderToUse.RunViews<{ ID: string }>([
+        const userID = EscapeSQLString(user.ID);
+        const [dependents, lists, materialized, contextItems] = await this.RunViewProviderToUse.RunViews<QueryUseRow>([
             { EntityName: 'MJ: Query Dependencies', ExtraFilter: `DependsOnQueryID='${id}' AND QueryID<>'${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
-            { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${EscapeSQLString(user.ID)}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
-        ], UserCache.Instance?.GetSystemUser?.() ?? user);
-        if (!dependents?.Success || !lists?.Success) {
-            throw new Error(`could not check what uses the query: ${dependents?.ErrorMessage || lists?.ErrorMessage}`);
+            { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${userID}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Materialized Result Queries', ExtraFilter: `QueryID='${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Data Context Items', ExtraFilter: `QueryID='${id}'`, Fields: ['ID', 'DataContextID'], ResultType: 'simple', BypassCache: true },
+        ], reader);
+        const reads = [dependents, lists, materialized, contextItems];
+        const failed = reads.findIndex(r => !r?.Success);
+        if (failed >= 0) {
+            throw new Error(`could not check what uses the query: ${reads[failed]?.ErrorMessage ?? 'no result'}`);
         }
-        return dependents.Results.length > 0 || lists.Results.length > 0;
+        if (dependents.Results.length > 0 || lists.Results.length > 0 || materialized.Results.length > 0) return true;
+        return this.anotherUsersDataContextAsync(contextItems.Results, userID, reader);
+    }
+
+    /**
+     * Whether any of the data contexts these items belong to is another user's. Read in a second
+     * step, by ID, so the filter stays plain on every platform.
+     */
+    private async anotherUsersDataContextAsync(items: QueryUseRow[], userID: string, reader: UserInfo): Promise<boolean> {
+        const contextIDs = [...new UUIDSet(items.map(item => item.DataContextID).filter((contextID): contextID is string => !!contextID))];
+        if (contextIDs.length === 0) return false;
+        const idList = contextIDs.map(contextID => `'${EscapeSQLString(contextID)}'`).join(',');
+        const contexts = await this.RunViewProviderToUse.RunView<QueryUseRow>({
+            EntityName: 'MJ: Data Contexts', ExtraFilter: `ID IN (${idList}) AND UserID<>'${userID}'`,
+            Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true,
+        }, reader);
+        if (!contexts.Success) {
+            throw new Error(`could not check whose data contexts use the query: ${contexts.ErrorMessage}`);
+        }
+        return contexts.Results.length > 0;
     }
 
     /** The result entry for a refused delete, carrying the reason. */

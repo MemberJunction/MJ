@@ -26,6 +26,16 @@ const { db, writes, saveOptions } = vi.hoisted(() => ({
         dependents: [] as Array<Record<string, unknown>>,
         /** Rows a read of MJ: Lists returns (lists sourced from this query). */
         sourcedLists: [] as Array<Record<string, unknown>>,
+        /** Rows a read of MJ: Materialized Result Queries returns (materialized results built from this query). */
+        materialized: [] as Array<Record<string, unknown>>,
+        /** Rows a read of MJ: Data Context Items returns (items that point at this query). */
+        contextItems: [] as Array<Record<string, unknown>>,
+        /** Rows a read of MJ: Data Contexts returns (the other users' contexts among those items'). */
+        otherUsersContexts: [] as Array<Record<string, unknown>>,
+        /** The entity whose read fails, if any. */
+        failingRead: null as string | null,
+        /** The user each view was read as, by entity name. */
+        viewUsers: [] as Array<{ EntityName: string; UserID: string | undefined }>,
         /** The IDs of the records deleted. */
         deletes: [] as string[],
     },
@@ -56,27 +66,34 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public get Dirty(): boolean {
             return !this.written || this.written.Approved !== this.ApprovedFingerprint || this.written.Definition !== this.DefinitionFingerprint;
         }
-        public LatestResult = { CompleteMessage: '' };
+        public LatestResult = { CompleteMessage: '', Errors: [] as Error[] };
         public RegisterResultHistoryEntry = vi.fn();
         public get PrimaryKey() { return { ToWhereClause: () => `ID='${this.ID}'`, ToString: () => `ID=${this.ID}` }; }
         public get RunViewProviderToUse() {
             return {
-                RunView: async (params: RunViewParams) => {
+                RunView: async (params: RunViewParams, user?: { ID: string }) => {
                     db.views.push(params);
-                    if (db.readFails) return { Success: false, Results: [], ErrorMessage: 'connection lost' };
+                    db.viewUsers.push({ EntityName: params.EntityName ?? '', UserID: user?.ID });
+                    if (db.readFails || db.failingRead === params.EntityName) return { Success: false, Results: [], ErrorMessage: 'connection lost' };
+                    if (params.EntityName === 'MJ: Data Contexts') return { Success: true, Results: db.otherUsersContexts, ErrorMessage: '' };
                     return { Success: true, Results: db.stored ? [db.stored] : [], ErrorMessage: '' };
                 },
-                RunViews: async (params: RunViewParams[]) => {
+                RunViews: async (params: RunViewParams[], user?: { ID: string }) => {
                     db.views.push(...params);
+                    db.viewUsers.push(...params.map(p => ({ EntityName: p.EntityName ?? '', UserID: user?.ID })));
                     const rowsFor = (entityName: string) => {
                         switch (entityName) {
                             case 'MJ: Query SQLs': return db.querySQLs;
                             case 'MJ: Query Dependencies': return db.dependents;
                             case 'MJ: Lists': return db.sourcedLists;
+                            case 'MJ: Materialized Result Queries': return db.materialized;
+                            case 'MJ: Data Context Items': return db.contextItems;
                             default: return db.queryParameters;
                         }
                     };
-                    return params.map(p => ({ Success: true, Results: rowsFor(p.EntityName ?? ''), ErrorMessage: '' }));
+                    return params.map(p => db.failingRead === p.EntityName
+                        ? { Success: false, Results: [], ErrorMessage: 'connection lost' }
+                        : { Success: true, Results: rowsFor(p.EntityName ?? ''), ErrorMessage: '' });
                 },
             };
         }
@@ -172,6 +189,8 @@ import { MJDashboardEntityServer } from '../custom/MJDashboardEntityServer.serve
 import { MJComponentEntityServer } from '../custom/MJComponentEntityServer.server';
 import { MJUserViewEntityServer } from '../custom/MJUserViewEntityServer.server';
 import { MJQueryEntityServer } from '../custom/MJQueryEntityServer.server';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import type { UserInfo } from '@memberjunction/core';
 
 const PENDING = { ApprovedByUserID: null, ApprovedAt: null, ApprovedFingerprint: null };
 
@@ -190,7 +209,13 @@ beforeEach(() => {
     db.canUpdateQueries = true;
     db.dependents = [];
     db.sourcedLists = [];
+    db.materialized = [];
+    db.contextItems = [];
+    db.otherUsersContexts = [];
+    db.failingRead = null;
+    db.viewUsers = [];
     db.deletes = [];
+    vi.restoreAllMocks();
     writes.length = 0;
     saveOptions.length = 0;
 });
@@ -556,9 +581,64 @@ describe('MJQueryEntityServer', () => {
             expect(dependents?.ExtraFilter).toBe("DependsOnQueryID='rec-1' AND QueryID<>'rec-1'");
         });
 
+        it('refuses that user when a materialized result is built from it', async () => {
+            db.canApproveQueries = false;
+            db.materialized = [{ ID: 'mrq-1' }];
+            const query = create(MJQueryEntityServer);
+            expect(await query.Delete()).toBe(false);
+            expect(db.deletes).toEqual([]);
+            expect(db.views.find(v => v.EntityName === 'MJ: Materialized Result Queries')?.ExtraFilter).toBe("QueryID='rec-1'");
+        });
+
+        it('refuses that user when an item in another user\'s data context points at it', async () => {
+            db.canApproveQueries = false;
+            db.contextItems = [{ ID: 'item-1', DataContextID: 'ctx-1' }, { ID: 'item-2', DataContextID: 'ctx-2' }, { ID: 'item-3', DataContextID: 'CTX-1' }];
+            db.otherUsersContexts = [{ ID: 'ctx-2' }];
+            const query = create(MJQueryEntityServer);
+            expect(await query.Delete()).toBe(false);
+            expect(db.deletes).toEqual([]);
+            const contexts = db.views.find(v => v.EntityName === 'MJ: Data Contexts');
+            expect(contexts?.ExtraFilter).toBe("ID IN ('ctx-1','ctx-2') AND UserID<>'approver-1'");
+        });
+
+        it('deletes for that user when the items that point at it are in their own data contexts', async () => {
+            db.canApproveQueries = false;
+            db.contextItems = [{ ID: 'item-1', DataContextID: 'ctx-1' }];
+            const query = create(MJQueryEntityServer);
+            expect(await query.Delete()).toBe(true);
+            expect(db.deletes).toEqual(['rec-1']);
+            expect(db.views.find(v => v.EntityName === 'MJ: Data Context Items')?.ExtraFilter).toBe("QueryID='rec-1'");
+        });
+
+        it('reads what uses the query as the system user, whose reads no row filter narrows', async () => {
+            db.canApproveQueries = false;
+            db.contextItems = [{ ID: 'item-1', DataContextID: 'ctx-1' }];
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue({ ID: 'system-1' } as UserInfo);
+            const query = create(MJQueryEntityServer);
+            expect(await query.Delete()).toBe(true);
+            expect(db.viewUsers.map(v => v.EntityName)).toEqual([
+                'MJ: Query Dependencies', 'MJ: Lists', 'MJ: Materialized Result Queries', 'MJ: Data Context Items', 'MJ: Data Contexts',
+            ]);
+            expect(db.viewUsers.every(v => v.UserID === 'system-1')).toBe(true);
+        });
+
+        it.each(['MJ: Query Dependencies', 'MJ: Lists', 'MJ: Materialized Result Queries', 'MJ: Data Context Items', 'MJ: Data Contexts'])(
+            'refuses that user, and deletes nothing, when the read of %s fails', async (entityName) => {
+                db.canApproveQueries = false;
+                db.contextItems = [{ ID: 'item-1', DataContextID: 'ctx-1' }];
+                db.failingRead = entityName;
+                const query = create(MJQueryEntityServer);
+                expect(await query.Delete()).toBe(false);
+                expect(db.deletes).toEqual([]);
+                expect(String(query.LatestResult.Errors[0])).toContain('connection lost');
+            });
+
         it('deletes for a holder without checking what uses it', async () => {
             db.dependents = [{ ID: 'dep-1' }];
             db.sourcedLists = [{ ID: 'list-1' }];
+            db.materialized = [{ ID: 'mrq-1' }];
+            db.contextItems = [{ ID: 'item-1', DataContextID: 'ctx-1' }];
+            db.otherUsersContexts = [{ ID: 'ctx-1' }];
             const query = create(MJQueryEntityServer);
             expect(await query.Delete()).toBe(true);
             expect(db.deletes).toEqual(['rec-1']);
