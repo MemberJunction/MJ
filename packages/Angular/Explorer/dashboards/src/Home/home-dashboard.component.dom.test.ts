@@ -32,7 +32,13 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import type { BaseApplication } from '@memberjunction/ng-base-application';
-import { DashboardNameDialogComponent, DashboardPartDialogComponent, ResolveLayeredCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
+import {
+  DashboardNameDialogComponent,
+  DashboardPartDialogComponent,
+  DashboardPropertiesDialogComponent,
+  PropertyDefaultEditorComponent,
+  ResolveLayeredCardGridLayout,
+} from '@memberjunction/ng-dashboard-viewer';
 import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -204,8 +210,10 @@ class HomeDashboardViewerStub {
   @Input() ShowBreadcrumb = false;
   @Input() ShowEditButton = false;
   @Input() HideFloatingBarOnMobile = false;
+  @Input() ShowCardGridPropertiesButton = false;
   @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
   @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
+  @Output() CardGridPropertiesRequested = new EventEmitter<void>();
 
   public ResolvedLayout: ResolvedCardGridLayout | null = null;
   public ResetCount = 0;
@@ -627,8 +635,8 @@ function realEditorModule(viewers: ViewerDouble[]): EditorModuleParts {
   };
   const favorites = { IsFavorite: (_dashboardId: string): boolean => false, Toggle: vi.fn(async (_dashboardId: string) => true), Changed$: new Subject<void>() };
   return {
-    imports: [MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent],
-    declarations: [DashboardEditorComponent, DashboardPartDialogComponent],
+    imports: [MJStatBadgeComponent],
+    declarations: [DashboardEditorComponent],
     providers: [
       { provide: DashboardViewerFactory, useValue: { Create: create } },
       { provide: DashboardFavoritesService, useValue: favorites },
@@ -824,6 +832,8 @@ describe('HomeDashboardComponent (DOM)', () => {
         MJPageHeaderComponent,
         MJPageBodyComponent,
         MJPageSearchComponent,
+        MJDialogComponent,
+        MJDialogActionsComponent,
         MJSurfaceComponent,
         MJStatTileComponent,
         MJBadgeComponent,
@@ -837,7 +847,14 @@ describe('HomeDashboardComponent (DOM)', () => {
         ...editorParts.imports,
         DashboardNameDialogComponent,
       ],
-      declarations: [HomeDashboardComponent, HomeDashboardSwitcherComponent, ...editorParts.declarations],
+      declarations: [
+        HomeDashboardComponent,
+        HomeDashboardSwitcherComponent,
+        DashboardPartDialogComponent,
+        DashboardPropertiesDialogComponent,
+        PropertyDefaultEditorComponent,
+        ...editorParts.declarations,
+      ],
       providers: [
         { provide: ApplicationManager, useValue: appManager },
         { provide: RecentAccessService, useValue: recentAccess },

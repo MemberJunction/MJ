@@ -34,7 +34,13 @@ import {
     DashboardConfigChangedEvent,
     DashboardNameDialogComponent,
     DashboardNavRequestEvent,
+    DashboardPanel,
+    DashboardPartDialogComponent,
+    DashboardPropertiesDialogComponent,
+    DashboardProperty,
+    DashboardWire,
     PanelInteractionEvent,
+    PropertyDefaultEditorComponent,
     ResolvedCardGridLayout,
     ResolveLayeredCardGridLayout,
 } from '@memberjunction/ng-dashboard-viewer';
@@ -51,6 +57,8 @@ import {
     MJButtonDirective,
     MJClickableDirective,
     MJConfirmService,
+    MJDialogActionsComponent,
+    MJDialogComponent,
     MJPageBodyComponent,
     MJPageHeaderComponent,
     MJPageLayoutComponent,
@@ -197,6 +205,7 @@ class CatalogTestDashboardViewerStub {
     @Input() ShowBreadcrumb = false;
     @Input() ShowEditButton = false;
     @Input() HideFloatingBarOnMobile = false;
+    @Input() ShowCardGridPropertiesButton = false;
     @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
     @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
     @Output() configChanged = new EventEmitter<DashboardConfigChangedEvent>();
@@ -205,9 +214,42 @@ class CatalogTestDashboardViewerStub {
     @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
     @Output() CardGridResetRequested = new EventEmitter<void>();
     @Output() CardGridDoneCustomizing = new EventEmitter<void>();
+    @Output() CardGridPropertiesRequested = new EventEmitter<void>();
     @Output() CardGridWidgetDropped = new EventEmitter<{ widgetId: string; targetIndex: number }>();
 
     public ResolvedLayout: ResolvedCardGridLayout | null = null;
+    public Properties: DashboardProperty[] = [];
+    public Wires: DashboardWire[] = [];
+
+    public GetPartTypes(): MJDashboardPartTypeEntity[] {
+        return DashboardEngine.Instance.DashboardPartTypes ?? [];
+    }
+
+    public GetAllPanels(): DashboardPanel[] {
+        return (this.ResolvedLayout?.Placements ?? []).map(p => ({
+            id: p.placementId,
+            title: p.title || p.placementId,
+            icon: p.icon,
+            partTypeId: '',
+            config: {
+                type: p.widgetRef.partTypeName ?? 'Component',
+                ...(p.config ?? {}),
+            },
+        }));
+    }
+
+    public GetDashboardProperties(): DashboardProperty[] {
+        return this.Properties;
+    }
+
+    public GetWires(): DashboardWire[] {
+        return this.Wires;
+    }
+
+    public async SetPropertiesAndWires(properties: DashboardProperty[], wires: DashboardWire[]): Promise<void> {
+        this.Properties = properties;
+        this.Wires = wires;
+    }
 
     public async ResetToDefault(): Promise<void> {
         this._userOverrides = { placements: {} };
@@ -510,6 +552,8 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                 MJPageHeaderComponent,
                 MJPageBodyComponent,
                 MJPageSearchComponent,
+                MJDialogComponent,
+                MJDialogActionsComponent,
                 MJSurfaceComponent,
                 MJCardComponent,
                 MJRowComponent,
@@ -528,7 +572,13 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                 DashboardLayerBarComponent,
                 DashboardNameDialogComponent,
             ],
-            declarations: [HomeDashboardComponent, HomeDashboardSwitcherComponent],
+            declarations: [
+                HomeDashboardComponent,
+                HomeDashboardSwitcherComponent,
+                DashboardPartDialogComponent,
+                DashboardPropertiesDialogComponent,
+                PropertyDefaultEditorComponent,
+            ],
             providers: [
                 { provide: ApplicationManager, useValue: appMgrStub },
                 { provide: RecentAccessService, useValue: recentStub },
@@ -600,10 +650,18 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         const queueCard = Query(f1, 'mj-card[data-widget-id="ops/SupportQueueWidget"]');
         expect(queueCard?.querySelector('mj-badge.widget-catalog-app-badge')?.textContent?.trim()).toContain('Custom');
 
-        // 2. Test dynamic App filter pills (All, CRM, Home, Custom) — NO Compiled/Runtime primary tabs!
+        // 2. Test dynamic App filter pills (All, Data & Views, CRM, Home, Custom) — NO Compiled/Runtime primary tabs!
         const appPills = QueryAll(f1, '.widget-catalog-app-pill') as HTMLButtonElement[];
         const pillLabels = appPills.map(p => p.querySelector('.widget-catalog-pill-label')?.textContent?.trim());
-        expect(pillLabels).toEqual(['All', 'CRM', 'Home', 'Custom']);
+        expect(pillLabels).toEqual(['All', 'Data & Views', 'CRM', 'Home', 'Custom']);
+
+        // Filter to Data & Views pill -> shows the 4 built-in Data & Views parts
+        const dataViewsPill = Query(f1, '.widget-catalog-app-pill[data-app-key="__data_views__"]') as HTMLButtonElement;
+        dataViewsPill.click();
+        f1.detectChanges();
+        const dataViewCards = QueryAll(f1, 'mj-card.widget-catalog-card[data-part-kind="data-view"]');
+        expect(dataViewCards).toHaveLength(4);
+        expect(dataViewCards.map(c => c.getAttribute('data-part-type'))).toEqual(['View', 'Query', 'Artifact', 'WebURL']);
 
         // Filter to Home app pill -> shows only Home parts
         const homePill = Query(f1, '.widget-catalog-app-pill[data-app-key="home"]') as HTMLButtonElement;
