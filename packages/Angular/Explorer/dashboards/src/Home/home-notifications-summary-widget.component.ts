@@ -547,20 +547,7 @@ export class HomeNotificationsSummaryWidgetComponent extends BaseDashboardPart {
 
     private buildCompositeKey(entityName: string, recordId: string): CompositeKey {
         const entityInfo = this.ProviderToUse?.EntityByName?.(entityName);
-        if (entityInfo && entityInfo.PrimaryKeys && entityInfo.PrimaryKeys.length > 0) {
-            const key = CompositeKey.FromURLSegment(entityInfo, recordId);
-            if (key.KeyValuePairs.length > 0) {
-                return key;
-            }
-        }
-        const segmentKey = new CompositeKey();
-        if (recordId.includes('|')) {
-            segmentKey.SimpleLoadFromURLSegment(recordId);
-            if (segmentKey.KeyValuePairs.length > 0) {
-                return segmentKey;
-            }
-        }
-        return CompositeKey.FromID(recordId);
+        return CompositeKey.FromURLSegment(entityInfo, recordId);
     }
 
     private navigateToAgentRequest(requestId: string): boolean {
