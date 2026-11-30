@@ -206,6 +206,13 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('var(--mj-brand-primary)');
         expect(declared('.card-grid-edge-drop-band', 'pointer-events')?.Value).toBe('none');
 
+        // Edit-mode interaction shield: pointer-events none + user-select none with zero opacity dimming
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'user-select')?.Value).toBe('none');
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'opacity')).toBeNull();
+        expect(declared('.dashboard-viewer.editing .dashboard-part-content', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.dashboard-viewer.editing .dashboard-part-content', 'user-select')?.Value).toBe('none');
+
         const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
         const newSelectors = [
             '.card-grid-edge-drop-band',

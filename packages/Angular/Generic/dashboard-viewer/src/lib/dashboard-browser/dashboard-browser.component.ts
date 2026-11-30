@@ -232,6 +232,27 @@ export class DashboardBrowserComponent implements OnInit, OnDestroy {
     /** Icon class for the header */
     @Input() IconClass = 'fa-solid fa-gauge-high';
 
+    /** Optional per-user thumbnail overrides keyed by Dashboard ID (case-insensitive UUID match). */
+    private _thumbnailOverridesNormalized: Map<string, string> = new Map();
+    @Input()
+    set ThumbnailOverrides(value: Record<string, string> | null) {
+        this._thumbnailOverridesNormalized.clear();
+        if (value) {
+            for (const [id, url] of Object.entries(value)) {
+                const cleanUrl = url?.trim();
+                if (id && cleanUrl) {
+                    this._thumbnailOverridesNormalized.set(NormalizeUUID(id), cleanUrl);
+                }
+            }
+        }
+        this.cdr.markForCheck();
+    }
+
+    public GetThumbnailOverride(dashboardId: string): string | null {
+        if (!dashboardId || this._thumbnailOverridesNormalized.size === 0) return null;
+        return this._thumbnailOverridesNormalized.get(NormalizeUUID(dashboardId)) ?? null;
+    }
+
     /**
      * Map of dashboard ID to user permissions.
      * Used to show shared indicators and control edit/delete button visibility.

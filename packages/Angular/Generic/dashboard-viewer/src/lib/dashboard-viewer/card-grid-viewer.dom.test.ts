@@ -978,4 +978,89 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         });
         expect(viewer.ResolvedCardGrid?.Placements[1].startNewRow).toBe(true);
     });
+
+    it('shields card widget bodies with inert in edit mode (zero visual change) and allows grab-anywhere drag from the card body', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const dashboard = createDashboardEntity(
+            'dash-shield-1',
+            'Shield Grid',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 's1', title: 'First', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 1 },
+                            { placementId: 's2', title: 'Second', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 6, rowSpan: 1, order: 2 },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: false,
+                Dashboard: dashboard,
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        // View mode: widget bodies are NOT inert
+        const bodiesView = Array.from(fixture.nativeElement.querySelectorAll('.card-grid-item__body') as NodeListOf<HTMLElement>);
+        expect(bodiesView.length).toBe(2);
+        expect(bodiesView.every(b => !b.hasAttribute('inert'))).toBe(true);
+
+        // Customize mode: widget bodies carry inert attribute (blocking clicks/focus/keyboard without altering visual appearance)
+        fixture.componentRef.setInput('IsEditing', true);
+        fixture.detectChanges();
+
+        const bodiesEdit = Array.from(fixture.nativeElement.querySelectorAll('.card-grid-item__body') as NodeListOf<HTMLElement>);
+        expect(bodiesEdit.every(b => b.hasAttribute('inert'))).toBe(true);
+
+        // Grab-anywhere: starting pointerdown directly on the card element (outside customize-bar) initiates drag & reorders cleanly
+        const container = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
+        const card1 = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="s1"]') as HTMLElement;
+        const card2 = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="s2"]') as HTMLElement;
+        mockElementRect(container, { left: 0, top: 0, width: 1200, height: 220 });
+        mockElementRect(card1, { left: 0, top: 0, width: 580, height: 140 });
+        mockElementRect(card2, { left: 600, top: 0, width: 580, height: 140 });
+
+        const reordered: CardGridPlacementReorderedEvent[] = [];
+        fixture.componentInstance.CardGridPlacementReordered.subscribe(e => reordered.push(e));
+
+        // Clicking remove button in customize-actions MUST NOT initiate drag
+        const removeBtn = card2.querySelector('.card-grid-remove-pill') as HTMLButtonElement;
+        removeBtn.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 30, clientX: 1150, clientY: 16, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 30, clientX: 100, clientY: 70, button: 0 }));
+        fixture.detectChanges();
+        expect(fixture.componentInstance.DraggingPlacementId).toBeNull();
+
+        // Grabbing directly on card2 (away from buttons/handles) DOES initiate drag and reorder ['s2', 's1']
+        card2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 31, clientX: 800, clientY: 90, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 31, clientX: 100, clientY: 70, button: 0 }));
+        fixture.detectChanges();
+        expect(fixture.componentInstance.DraggingPlacementId).toBe('s2');
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 31, clientX: 100, clientY: 70, button: 0 }));
+        fixture.detectChanges();
+        expect(reordered).toEqual([{ placementId: 's2', targetIndex: 0, orderedIds: ['s2', 's1'] }]);
+    });
 });

@@ -1932,7 +1932,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public OnCardDragPointerDown(event: PointerEvent, placement: ResolvedCardGridPlacement): void {
         if (!this.IsEditing || !this.CanMutateCardGridPlacement(placement) || event.button !== 0) return;
         const target = event.target as HTMLElement | null;
-        if (target?.closest('button, input, select, textarea, a, [data-resize-handle]')) {
+        if (target?.closest('button, input, select, textarea, a, [data-resize-handle], .card-grid-customize-actions')) {
             return;
         }
         event.preventDefault();
@@ -2833,10 +2833,13 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         wrapper.className = 'dashboard-part-wrapper';
         wrapper.style.cssText = 'display: flex; flex-direction: column; height: 100%; background: var(--mj-bg-surface);';
 
-        // Create content area
+        // Create content area (shielded with inert in edit mode so widgets look identical but ignore clicks/focus/keys)
         const content = document.createElement('div');
         content.className = 'dashboard-part-content';
         content.style.cssText = 'flex: 1; overflow: auto; min-height: 0;';
+        if (this.IsEditing) {
+            content.setAttribute('inert', '');
+        }
 
         // Try to create dynamic component via ClassFactory
         const componentRef = await this.createDynamicPartComponent(panel, partType, content);
@@ -3297,10 +3300,18 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     private updatePanelEditModes(): void {
-        // Update IsEditing on all dynamic components
+        // Update IsEditing and inert interaction shield on all dynamic components
         this._panelComponents.forEach((entry) => {
             if (entry.componentRef) {
                 entry.componentRef.instance.IsEditing = this.IsEditing;
+            }
+            const contentEl = entry.wrapper.querySelector<HTMLElement>('.dashboard-part-content');
+            if (contentEl) {
+                if (this.IsEditing) {
+                    contentEl.setAttribute('inert', '');
+                } else {
+                    contentEl.removeAttribute('inert');
+                }
             }
         });
         this.updateCardGridChildEditModes();

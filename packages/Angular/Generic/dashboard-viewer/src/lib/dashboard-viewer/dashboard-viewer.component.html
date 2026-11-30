@@ -152,16 +152,16 @@
                [style.order]="GetPreviewOrderIndex(placement.placementId, idx)"
                [style.--mj-drag-row-span]="EffectiveCardRowSpan(placement)"
                [style.grid-column]="EffectiveCardGridColumn(placement)"
-               [style.grid-row]="'span ' + EffectiveCardRowSpan(placement)">
+               [style.grid-row]="'span ' + EffectiveCardRowSpan(placement)"
+               (pointerdown)="OnCardDragPointerDown($event, placement)"
+               (pointermove)="OnCardDragPointerMove($event)"
+               (pointerup)="OnCardDragPointerUp($event)"
+               (pointercancel)="OnCardDragPointerCancel($event)">
 
           <!-- Direct-manipulation tactile Customize overlay chrome (lifts card gently on canvas) -->
           @if (IsEditing) {
             <div class="card-grid-customize-bar"
-                 [class.card-grid-customize-bar--locked]="!CanMutateCardGridPlacement(placement)"
-                 (pointerdown)="OnCardDragPointerDown($event, placement)"
-                 (pointermove)="OnCardDragPointerMove($event)"
-                 (pointerup)="OnCardDragPointerUp($event)"
-                 (pointercancel)="OnCardDragPointerCancel($event)">
+                 [class.card-grid-customize-bar--locked]="!CanMutateCardGridPlacement(placement)">
               <div class="card-grid-customize-pill">
                 @if (!CanMutateCardGridPlacement(placement)) {
                   <i class="fa-solid fa-lock" aria-hidden="true"></i>
@@ -228,7 +228,8 @@
             </div>
           }
 
-          <div class="card-grid-item__body">
+          <div class="card-grid-item__body"
+               [attr.inert]="IsEditing ? '' : null">
             <ng-container #cardGridSlot></ng-container>
           </div>
 
