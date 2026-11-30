@@ -30,6 +30,7 @@ import {
     IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
+    StageOutcomeStatus,
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
     WorkingRecord,
@@ -346,15 +347,22 @@ async function runThreeStagesForDocument(
     }
 
     const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
-    return convertGraphSummaryToCandidate(doc, summary);
+    return convertGraphSummaryToCandidate(doc, summary, graphOutcome.Status);
 }
 
 function convertGraphSummaryToCandidate(
     doc: RealPipelineGoldDocument,
     summary: GraphStageExecutionSummary | undefined,
+    graphStageStatus: StageOutcomeStatus,
 ): CandidateDocumentExtraction {
     if (!summary) {
-        return { DocumentID: doc.DocumentID, Concepts: [], Edges: [], SameAsLinks: [] };
+        return {
+            DocumentID: doc.DocumentID,
+            Concepts: [],
+            Edges: [],
+            SameAsLinks: [],
+            GraphStageStatus: graphStageStatus,
+        };
     }
 
     const targetNameByID = new Map<string, string>();
@@ -393,6 +401,7 @@ function convertGraphSummaryToCandidate(
         Concepts: concepts,
         Edges: edges,
         SameAsLinks: [],
+        GraphStageStatus: graphStageStatus,
     };
 }
 

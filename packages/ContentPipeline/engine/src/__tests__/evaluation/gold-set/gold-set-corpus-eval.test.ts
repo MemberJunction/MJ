@@ -160,6 +160,7 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
         expect(skippedRun.ExtractorName).toBe('Wave1b-UnconfiguredSkip');
         expect(skippedRun.Documents).toHaveLength(10);
         for (const doc of skippedRun.Documents) {
+            expect(doc.GraphStageStatus).toBe('Skipped');
             expect(doc.Concepts).toHaveLength(0);
             expect(doc.Edges).toHaveLength(0);
         }

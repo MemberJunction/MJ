@@ -1210,6 +1210,11 @@ export const CanonWave0Checks: NamedCheck[] = [
             });
             AssertEqual(unconfigured.Documents.length, 10, 'Expected 10 real repository documents processed');
             for (const doc of unconfigured.Documents) {
+                AssertEqual(
+                    doc.GraphStageStatus,
+                    'Skipped',
+                    `${doc.DocumentID}: unconfigured GraphStage must report Outcome.Skipped`,
+                );
                 AssertEqual(doc.Concepts.length, 0, `${doc.DocumentID}: unconfigured GraphStage must write 0 concepts`);
                 AssertEqual(doc.Edges.length, 0, `${doc.DocumentID}: unconfigured GraphStage must write 0 edges`);
             }
