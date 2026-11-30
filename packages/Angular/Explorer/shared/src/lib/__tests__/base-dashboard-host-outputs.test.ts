@@ -104,6 +104,26 @@ describe('BaseDashboard outputs with no host listening (MJ#7083)', () => {
       expect(String(errorSpy.mock.calls[0][0])).toContain('TestDashboard');
    });
 
+   it.each([
+      ['a whitespace-only EntityName', { EntityName: '   ', RecordPKey: userKey }],
+      ['an empty CompositeKey', { EntityName: 'MJ: Users', RecordPKey: new CompositeKey([]) }],
+   ])('reports %s instead of opening a new-record tab', (_label, event) => {
+      dashboard.OpenEntityRecord.emit(event);
+
+      expect(openEntityRecord).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+   });
+
+   it('does not warn about UserStateChanged or Interaction emitted after destroy', () => {
+      // A debounced UserStateChanged flushes when the subject completes in ngOnDestroy (WorkQueueDashboard).
+      dashboard.ngOnDestroy();
+
+      dashboard.UserStateChanged.emit({ tab: 'a' });
+      dashboard.Interaction.emit({ action: 'x' });
+
+      expect(warnSpy).not.toHaveBeenCalled();
+   });
+
    it('warns once per instance when UserStateChanged has no host', () => {
       dashboard.UserStateChanged.emit({ tab: 'a' });
       dashboard.UserStateChanged.emit({ tab: 'b' });

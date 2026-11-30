@@ -65,14 +65,18 @@ export abstract class BaseDashboard extends BaseResourceComponent implements OnI
    * does). When no host is subscribed — e.g. a dashboard opened from a `Custom` application nav item —
    * the state is not persisted, and the first such emit logs a console warning instead of failing silently.
    */
-  @Output() UserStateChanged = new HostOptionalEventEmitter<any>(() => this.warnUnhandledOutputOnce('UserStateChanged', 'the user state is not persisted in this host'));
+  @Output() UserStateChanged: EventEmitter<any> = new HostOptionalEventEmitter(
+    this.whenNoHost(() => this.warnUnhandledOutputOnce('UserStateChanged', 'the user state is not persisted in this host')),
+  );
 
   /**
    * Subclasses can emit this event anytime they want to communicate with the container to let it know that something has happened of significance.
    *
    * When no host is subscribed, the first such emit logs a console warning instead of being dropped silently (see MJ#4354).
    */
-  @Output() Interaction = new HostOptionalEventEmitter<any>(() => this.warnUnhandledOutputOnce('Interaction', 'no container handles the interaction (see MJ#4354)'));
+  @Output() Interaction: EventEmitter<any> = new HostOptionalEventEmitter(
+    this.whenNoHost(() => this.warnUnhandledOutputOnce('Interaction', 'no container handles the interaction (see MJ#4354)')),
+  );
 
   /**
    * Subclasses can emit this event anytime they want to open a record within a particular entity.
@@ -82,11 +86,21 @@ export abstract class BaseDashboard extends BaseResourceComponent implements OnI
    * opened directly from a `Custom` application nav item, whose shell host wires no dashboard outputs
    * (MJ#7083) — the dashboard opens the record itself through NavigationService.
    */
-  @Output() OpenEntityRecord = new HostOptionalEventEmitter<DashboardOpenEntityRecordEvent>((event) => this.openEntityRecordWithoutHost(event));
+  @Output() OpenEntityRecord: EventEmitter<DashboardOpenEntityRecordEvent> = new HostOptionalEventEmitter<DashboardOpenEntityRecordEvent>(
+    this.whenNoHost((event) => this.openEntityRecordWithoutHost(event)),
+  );
+  // The three outputs above are typed as plain EventEmitter on purpose: an inferred
+  // HostOptionalEventEmitter type would leak this file-local class into the published .d.ts and
+  // stop subclasses and test stubs from assigning a plain EventEmitter (TS2741).
 
   protected _config: DashboardConfig | null = null;
 
-  /** True once ngOnDestroy has run: a destroyed dashboard (a closed tab) must not navigate. */
+  /**
+   * True once ngOnDestroy has run. A destroyed dashboard (a closed tab) runs no no-host default: its
+   * host unsubscribed when the view was destroyed, so a late emit — an async callback, or a debounced
+   * emit that flushes when a subject completes in ngOnDestroy — would otherwise navigate or warn.
+   * Relies on subclasses calling super.ngOnDestroy(), which BaseResourceComponent already requires.
+   */
   private destroyed = false;
 
   /** Outputs already warned about on this instance, so an unhandled output warns once, not per emit. */
@@ -107,17 +121,26 @@ export abstract class BaseDashboard extends BaseResourceComponent implements OnI
     super.ngOnDestroy();
   }
 
+  /** Wraps a no-host default so it does nothing once the dashboard is destroyed (see {@link destroyed}). */
+  private whenNoHost<T>(handler: (value: T | undefined) => void): (value: T | undefined) => void {
+    return (value) => {
+      if (!this.destroyed) {
+        handler(value);
+      }
+    };
+  }
+
   /**
-   * The no-host default for {@link OpenEntityRecord}. A destroyed dashboard does nothing: its host
-   * unsubscribes when the view is destroyed, so a late async emit from a closed tab would otherwise
-   * open a record the user never asked for. An incomplete payload is reported, not navigated.
+   * The no-host default for {@link OpenEntityRecord}. An incomplete payload is reported, not
+   * navigated: a blank EntityName has no form, and an empty key would open a new-record tab.
    */
   private openEntityRecordWithoutHost(event: DashboardOpenEntityRecordEvent | undefined): void {
-    if (this.destroyed) {
-      return;
-    }
-    if (!event?.EntityName || !event.RecordPKey) {
-      LogError(`${this.constructor.name}: OpenEntityRecord was emitted without an EntityName and RecordPKey, so no record was opened.`, undefined, event);
+    if (!event?.EntityName?.trim() || !event.RecordPKey?.HasValue) {
+      LogError(
+        `${this.constructor.name}: OpenEntityRecord was emitted without an EntityName and a non-empty RecordPKey, so no record was opened.`,
+        undefined,
+        event,
+      );
       return;
     }
     this.navigationService.OpenEntityRecord(event.EntityName, event.RecordPKey);
