@@ -8,16 +8,23 @@ import {
     CardGridUserOverrides,
     CardGridValidationContext,
     ClearCardGridUserOverrides,
+    ComputeEdgeAutoScrollDelta,
+    ComputeLandingZoneRenderIndex,
     ComputeReorderedPlacementIds,
+    ComputeStartNewRowForDrop,
     FormatColSpanLabel,
+    FormatPlacementDimensionsLabel,
     LoadCardGridUserOverrides,
     RemoveCardGridUserWidget,
     ResetCardGridToDefault,
+    ResolveGridDropTargetFromPoint,
     ResolveLayeredCardGridLayout,
     ResolvePlacementSizeClass,
     SaveCardGridUserOverrides,
     SnapColSpanFromRatio,
+    SnapRowSpanFromHeight,
     StepColSpanPreset,
+    StepRowSpanPreset,
     ValidateCardGridLayout,
 } from '../card-grid-layout';
 import { ResolveDashboardLayoutMode } from '../dashboard-types';
@@ -617,5 +624,253 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
 
         const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: res.Overrides });
         expect(resolved.Placements.map(p => p.placementId)).toEqual(['locked-top', 'card-b', 'card-a']);
+    });
+
+    it('computes layerOrigin accurately across global, role, user-override, and user-added placements', () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'g-locked', widgetRef: { componentName: 'GLock' }, colSpan: 4, rowSpan: 1, order: 1, locked: true },
+                    { placementId: 'g-base', widgetRef: { componentName: 'GBase' }, colSpan: 4, rowSpan: 1, order: 2 },
+                    { placementId: 'g-mod', widgetRef: { componentName: 'GMod' }, colSpan: 4, rowSpan: 1, order: 3 },
+                ],
+            },
+            roleLayouts: [
+                {
+                    roleId: ROLE_SALES,
+                    priority: 50,
+                    placements: [
+                        { placementId: 'r-locked', widgetRef: { componentName: 'RLock' }, colSpan: 4, rowSpan: 1, order: 1, locked: true },
+                        { placementId: 'r-base', widgetRef: { componentName: 'RBase' }, colSpan: 4, rowSpan: 1, order: 2 },
+                        { placementId: 'r-mod', widgetRef: { componentName: 'RMod' }, colSpan: 4, rowSpan: 1, order: 3 },
+                    ],
+                },
+            ],
+        };
+
+        const overrides: CardGridUserOverrides = {
+            placements: {
+                'g-mod': { placementId: 'g-mod', colSpan: 6, rowSpan: 2 },
+                'r-mod': { placementId: 'r-mod', rowSpan: 3 },
+                'u-added': { placementId: 'u-added', colSpan: 8 },
+            },
+            addedPlacements: [
+                { placementId: 'u-added', widgetRef: { componentName: 'UserCard' }, colSpan: 4, rowSpan: 1, order: 4 },
+            ],
+        };
+
+        const globalResolved = ResolveLayeredCardGridLayout(config, {
+            userRoleIds: [ROLE_ANALYST],
+            userOverrides: overrides,
+        });
+        expect(globalResolved.Placements.map(p => [p.placementId, p.layerOrigin])).toEqual([
+            ['g-locked', 'global'],
+            ['g-base', 'global'],
+            ['g-mod', 'user-override'],
+            ['u-added', 'user-added'],
+        ]);
+
+        const roleResolved = ResolveLayeredCardGridLayout(config, {
+            userRoleIds: [ROLE_SALES],
+            userOverrides: overrides,
+        });
+        expect(roleResolved.Placements.map(p => [p.placementId, p.layerOrigin])).toEqual([
+            ['r-locked', 'role'],
+            ['r-base', 'role'],
+            ['r-mod', 'user-override'],
+            ['u-added', 'user-added'],
+        ]);
+    });
+
+    it('snaps and steps 2D rowSpan heights cleanly and formats 2D dimension labels', () => {
+        // Default 140px row unit + 16px gap => 1x=140, 2x=296, 3x=452
+        expect(SnapRowSpanFromHeight(120, 140, 16)).toBe(1);
+        expect(SnapRowSpanFromHeight(200, 140, 16)).toBe(1);
+        expect(SnapRowSpanFromHeight(260, 140, 16)).toBe(2);
+        expect(SnapRowSpanFromHeight(330, 140, 16)).toBe(2);
+        expect(SnapRowSpanFromHeight(410, 140, 16)).toBe(3);
+        expect(SnapRowSpanFromHeight(600, 140, 16)).toBe(3);
+
+        expect(StepRowSpanPreset(1, 1)).toBe(2);
+        expect(StepRowSpanPreset(2, 1)).toBe(3);
+        expect(StepRowSpanPreset(3, 1)).toBe(3);
+        expect(StepRowSpanPreset(3, -1)).toBe(2);
+        expect(StepRowSpanPreset(2, -1)).toBe(1);
+        expect(StepRowSpanPreset(1, -1)).toBe(1);
+
+        expect(FormatPlacementDimensionsLabel(6, 1, 12)).toBe('1/2');
+        expect(FormatPlacementDimensionsLabel(6, 1, 12, { includeWidthSuffix: true })).toBe('1/2 width');
+        expect(FormatPlacementDimensionsLabel(6, 1, 12, { alwaysShowRows: true })).toBe('1/2 × 1 row');
+        expect(FormatPlacementDimensionsLabel(6, 2, 12, { includeWidthSuffix: true })).toBe('1/2 × 2 rows');
+        expect(FormatPlacementDimensionsLabel(12, 3, 12)).toBe('Full × 3 rows');
+    });
+
+    it('persists rowSpan alongside colSpan in ApplyCardGridPlacementOverride and UserInfoEngine round-trip', async () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'card-1', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 4, rowSpan: 1, order: 1 },
+                ],
+            },
+        };
+        const applied = ApplyCardGridPlacementOverride(
+            config,
+            { placements: {} },
+            { placementId: 'card-1', colSpan: 6, rowSpan: 3 },
+        );
+        expect(applied.Applied).toBe(true);
+        expect(applied.Overrides.placements['card-1']).toEqual({
+            placementId: 'card-1',
+            colSpan: 6,
+            rowSpan: 3,
+        });
+
+        const store = createMockUserInfoStore();
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-2d' } });
+        await SaveCardGridUserOverrides('dash-2d', applied.Overrides, provider, store);
+        const reloaded = await LoadCardGridUserOverrides('dash-2d', provider, store);
+        expect(reloaded.placements['card-1'].colSpan).toBe(6);
+        expect(reloaded.placements['card-1'].rowSpan).toBe(3);
+
+        const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: reloaded });
+        expect(resolved.Placements[0].colSpan).toBe(6);
+        expect(resolved.Placements[0].rowSpan).toBe(3);
+        expect(resolved.Placements[0].layerOrigin).toBe('user-override');
+    });
+
+    it('resolves 2D grid drop targets and landing-zone DOM render indices for card reorder and catalog drops', () => {
+        const rects = [
+            { PlacementId: 'a', Left: 0, Top: 0, Width: 300, Height: 140 },
+            { PlacementId: 'b', Left: 320, Top: 0, Width: 300, Height: 140 },
+            { PlacementId: 'c', Left: 0, Top: 160, Width: 900, Height: 140 },
+        ];
+
+        // Multi-column card: middle 52% -> horizontal before/after with 'beside' intent
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 40, 70, 'c')).toEqual({
+            TargetPlacementId: 'a',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'beside',
+        });
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 580, 70, 'c')).toEqual({
+            TargetPlacementId: 'b',
+            Position: 'after',
+            TargetIndex: 2,
+            RowIntent: 'beside',
+        });
+
+        // Multi-column card: top 24% -> 'new-row-before', bottom 24% -> 'new-row-after'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 150, 15, 'c')).toEqual({
+            TargetPlacementId: 'a',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        });
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 450, 125, 'c')).toEqual({
+            TargetPlacementId: 'b',
+            Position: 'after',
+            TargetIndex: 2,
+            RowIntent: 'new-row-after',
+        });
+
+        // Pass 0: Above all cards (clientY < minTop) -> index 0 with 'new-row-before'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 450, -10, 'c')).toEqual({
+            TargetPlacementId: 'a',
+            Position: 'before',
+            TargetIndex: 0,
+            RowIntent: 'new-row-before',
+        });
+
+        // Full-width card: top half -> before/'new-row-before', bottom half -> after/'new-row-after'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 450, 180, 'a')).toEqual({
+            TargetPlacementId: 'c',
+            Position: 'before',
+            TargetIndex: 1,
+            RowIntent: 'new-row-before',
+        });
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 450, 280, 'a')).toEqual({
+            TargetPlacementId: 'c',
+            Position: 'after',
+            TargetIndex: 2,
+            RowIntent: 'new-row-after',
+        });
+
+        // Pass 2: Immediately below all cards (clientY > maxBottom, even by 2px) -> end with 'new-row-after'
+        expect(ResolveGridDropTargetFromPoint(rects, 960, 200, 302, null)).toEqual({
+            TargetPlacementId: 'c',
+            Position: 'after',
+            TargetIndex: 3,
+            RowIntent: 'new-row-after',
+        });
+
+        // ComputeStartNewRowForDrop: split onto new row above/below and re-merge side-by-side
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'a', 'new-row-before', { a: false, b: false })).toEqual({
+            a: true,
+            b: true,
+        });
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'b', 'new-row-after', { a: false, b: false })).toEqual({
+            a: false,
+            b: true,
+        });
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'b', 'beside', { a: true, b: true }, 'a', 'after')).toEqual({
+            a: true,
+            b: false,
+        });
+        expect(ComputeStartNewRowForDrop(['a', 'b'], 'a', 'beside', { a: false, b: true }, 'b', 'before')).toEqual({
+            a: true,
+            b: false,
+        });
+
+        // Landing-zone DOM render index calculation
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'a', 0)).toBeNull(); // no-op origin
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'a', 1)).toBe(2); // between b and c
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'a', 2)).toBe(3); // end after c
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'c', 0)).toBe(0); // before a
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'c', 1)).toBe(1); // between a and b
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'c', 2)).toBeNull(); // no-op origin
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], null, 1)).toBe(1); // catalog drop before b
+        expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], null, 3)).toBe(3); // catalog drop at end
+
+        // Edge auto-scroll delta ramps smoothly inside 72px top/bottom zones and returns 0 in center
+        expect(ComputeEdgeAutoScrollDelta(20, 0, 800, 72)).toBeLessThan(0);
+        expect(ComputeEdgeAutoScrollDelta(5, 0, 800, 72)).toBeLessThan(ComputeEdgeAutoScrollDelta(50, 0, 800, 72));
+        expect(ComputeEdgeAutoScrollDelta(400, 0, 800, 72)).toBe(0);
+        expect(ComputeEdgeAutoScrollDelta(760, 0, 800, 72)).toBeGreaterThan(0);
+        expect(ComputeEdgeAutoScrollDelta(795, 0, 800, 72)).toBeGreaterThan(ComputeEdgeAutoScrollDelta(750, 0, 800, 72));
+    });
+
+    it('persists startNewRow overrides through ApplyCardGridReorderOrder and UserInfoEngine round-trip', async () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'left', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 6, rowSpan: 1, order: 1 },
+                    { placementId: 'right', widgetRef: { compiledWidgetClassName: 'W2' }, colSpan: 6, rowSpan: 1, order: 2 },
+                ],
+            },
+        };
+
+        const reordered = ApplyCardGridReorderOrder(
+            config,
+            { placements: {} },
+            ['left', 'right'],
+            undefined,
+            { left: true, right: true },
+        );
+        expect(reordered.Applied).toBe(true);
+        expect(reordered.Overrides.placements['left']?.startNewRow).toBe(true);
+        expect(reordered.Overrides.placements['right']?.startNewRow).toBe(true);
+
+        const store = createMockUserInfoStore();
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-row-break' } });
+        await SaveCardGridUserOverrides('dash-row-break', reordered.Overrides, provider, store);
+        const reloaded = await LoadCardGridUserOverrides('dash-row-break', provider, store);
+        const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: reloaded });
+
+        expect(resolved.Placements[0].startNewRow).toBe(true);
+        expect(resolved.Placements[1].startNewRow).toBe(true);
+        expect(resolved.Placements[0].hasUserOverride).toBe(true);
     });
 });
