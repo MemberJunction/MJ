@@ -46,6 +46,7 @@ class MultiGraphTestStore implements IGraphOverlayStore {
     public ExistingByGraph = new UUIDMap<ExistingGraphConceptSeed[]>();
     public GraphTypeByGraph = new UUIDMap<GraphTypeDescriptor>();
     public MissingGraphs = new UUIDSet();
+    public WriteDeniedGraphs = new UUIDSet();
     public GraphReadableByAll = new UUIDMap<boolean>();
     public GraphReadableByAllTargets = new UUIDMap<boolean>();
     public FailCrossGraphReadabilityForGraphs = new UUIDSet();
@@ -91,6 +92,10 @@ class MultiGraphTestStore implements IGraphOverlayStore {
 
     public async LoadAuthorityTiers(): Promise<GraphAuthorityTierDescriptor[]> {
         return TIERS;
+    }
+
+    public async CanUserWriteGraph(graphID: string): Promise<boolean> {
+        return !this.WriteDeniedGraphs.Has(graphID);
     }
 
     public async LoadGraphType(graphID: string): Promise<GraphTypeDescriptor | null> {
@@ -149,6 +154,7 @@ function makeMultiGraphContext(
         Configuration: {
             GraphOverlay: overlayConfig,
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
             ModelExtractor: extractor,
             ...extraConfig,
         },
@@ -461,15 +467,56 @@ describe('Slice 1b.3 (D60): Per-source multi-graph settings and single-extractio
         );
         expect(offGraphIDOnly.Status).toBe('Skipped');
 
-        // Finding 126: canonical Enabled: false takes precedence over legacy EnableGraphOverlay: true
+        // Finding 141: canonical Enabled: false, legacy EnableGraphOverlay: true, and string Enabled: "true" MUST all be Skipped
         const offPrecedence = await stage.Run(
             makeRecord('item-off-4', ['Some text.']),
             makeMultiGraphContext(store, { Enabled: false, EnableGraphOverlay: true, GraphID: GRAPH_A }, extractor),
         );
         expect(offPrecedence.Status).toBe('Skipped');
 
+        const offLegacyKey = await stage.Run(
+            makeRecord('item-off-5', ['Some text.']),
+            makeMultiGraphContext(store, { EnableGraphOverlay: true, GraphID: GRAPH_A }, extractor),
+        );
+        expect(offLegacyKey.Status).toBe('Skipped');
+
+        const offStringTrue = await stage.Run(
+            makeRecord('item-off-6', ['Some text.']),
+            makeMultiGraphContext(store, { Enabled: 'true', GraphID: GRAPH_A }, extractor),
+        );
+        expect(offStringTrue.Status).toBe('Skipped');
+
         expect(extractor.Requests).toHaveLength(0);
         expect(store.SavedConcepts).toHaveLength(0);
         expect(store.SavedEdges).toHaveLength(0);
+    });
+
+    it('Finding 147/131: skips writes to a write-denied target graph without blocking valid sibling target graphs', async () => {
+        const store = new MultiGraphTestStore();
+        store.WriteDeniedGraphs.Add(GRAPH_A);
+        const errors: string[] = [];
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Allowed Sibling Concept')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const overlay = {
+            Enabled: true,
+            GraphID: GRAPH_A,
+            TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }],
+        };
+        const outcome = await new GraphStage().Run(
+            makeRecord('item-f147-write-deny', ['Text for sibling write permission test.']),
+            makeMultiGraphContext(store, overlay, extractor, {}, {
+                Info: () => {},
+                Warning: () => {},
+                Error: (m: string) => errors.push(m),
+            }),
+        );
+        expect(outcome.Status).toBe('Retry');
+        expect(errors.some((m) => m.includes(GRAPH_A) && m.includes('write permission'))).toBe(true);
+        expect(store.SavedConcepts.filter((c) => UUIDsEqual(c.GraphID, GRAPH_A))).toHaveLength(0);
+        expect(store.SavedConcepts.filter((c) => UUIDsEqual(c.GraphID, GRAPH_B)).map((c) => c.Concept.Name)).toEqual(['Allowed Sibling Concept']);
     });
 });

@@ -75,7 +75,8 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
 
         let queryVector: number[];
         try {
-            queryVector = await EmbedSingleTextForCanon(queryText, config, params.ContextUser, params.Provider);
+            const embedded = await EmbedSingleTextForCanon(queryText, config, params.ContextUser, params.Provider);
+            queryVector = embedded.Vector;
         } catch (err) {
             return {
                 Ok: false,
@@ -95,11 +96,11 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
             ExtraConditions: [graphCondition],
         };
 
-        const effectiveTopK = params.TopK > 0 ? params.TopK : config.Settings.PromptConceptTopK;
+        const effectiveTopK = params.TopK > 0 ? params.TopK : config.Settings.SearchTopK;
         const effectiveMinScore =
             typeof params.MinScore === 'number' && Number.isFinite(params.MinScore)
                 ? params.MinScore
-                : config.Settings.PromptConceptMinScore;
+                : config.Settings.SearchMinScore;
 
         const response = await config.VectorDB.MetadataFilteredQuery(
             {

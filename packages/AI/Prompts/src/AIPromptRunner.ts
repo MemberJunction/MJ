@@ -9,7 +9,7 @@ import {
 import { GetToolCallingDecision, GetToolCallingMode, NativeToolCallingDecision, RecordToolCallingDecision, RecordToolCallingMode, RecoveredToolCallingDecision, ResolveNativeToolCalling, ResolveToolChoiceForRequest } from './nativeToolCallingGate';
 import { AIModelRunner } from './AIModelRunner';
 import { RecordSentPrefixFingerprint, ReplayedReasoningPrefixFingerprint, WithoutReplayedReasoning } from './replayedReasoningPrefix';
-import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope } from '@memberjunction/ai-core-plus';
+import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope, type StrippedMediaAttachment } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager } from '@memberjunction/core';
 import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResult, ValidationErrorInfo, ValidationErrorType, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
@@ -44,6 +44,42 @@ import {
 // local JSON-repair tier and forcing every malformed payload onto the AI-repair path.
 import JSON5 from 'json5';
 import { ExtractLeadingJSONValue } from './jsonRecovery';
+
+const BASE64_BYTES_PER_GROUP = 3; // 3 raw bytes decoded from every 4 base64 characters
+const BASE64_CHARS_PER_GROUP = 4; // 4 base64 characters encode every 3 raw bytes
+const OMITTED_MEDIA_PREFIX = '[omitted media payload:';
+
+/** Estimates decoded byte length from a base64 payload without decoding it into memory. */
+function estimateBase64PayloadBytes(base64Body: string): number {
+  let nonWhitespaceChars = 0;
+  let trailingPadding = 0;
+  for (let i = 0; i < base64Body.length; i++) {
+    const code = base64Body.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) {
+      continue;
+    }
+    nonWhitespaceChars++;
+    if (code === 61) {
+      trailingPadding++;
+    } else {
+      trailingPadding = 0;
+    }
+  }
+  const pad = Math.min(2, trailingPadding);
+  return Math.max(0, Math.floor((nonWhitespaceChars * BASE64_BYTES_PER_GROUP) / BASE64_CHARS_PER_GROUP) - pad);
+}
+
+/**
+ * Snapshot of an LLM driver's native file/media capabilities resolved via `BaseLLM.GetFileCapabilities()`.
+ */
+export interface DriverFileCapabilitiesSnapshot {
+  readonly DriverResolved: boolean;
+  readonly SupportsFiles: boolean;
+  readonly SupportedMimeTypes: readonly string[];
+  readonly MaxFileSize: number;
+  readonly MaxFilesPerRequest: number;
+  readonly HasFileAPI: boolean;
+}
 
 /**
  * Best-guess MIME family for a ChatMessage content block type when the block
@@ -195,6 +231,8 @@ export class AIPromptRunner extends BaseModelRunner {
   private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
   /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
   private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
+  /** Per result: media attachments stripped because the executed driver did not support their MIME type. */
+  private static readonly _strippedMediaAttachments = new WeakMap<ChatResult, ReadonlyArray<StrippedMediaAttachment>>();
   private _executionPlanner: ExecutionPlanner;
   private _parallelCoordinator?: IParallelExecutionCoordinator;
   private _jsonValidator: JSONValidator;
@@ -679,6 +717,7 @@ export class AIPromptRunner extends BaseModelRunner {
     }
 
     const cancelled = !chatResult.success && this.IsCallerCancellation(chatResult.errorInfo);
+    const strippedMediaAttachments = AIPromptRunner._strippedMediaAttachments.get(chatResult);
 
     return {
       success: chatResult.success,
@@ -709,7 +748,8 @@ export class AIPromptRunner extends BaseModelRunner {
             vendorName: selectedModel.Vendor
           }
         : undefined,
-      modelSelectionInfo // Include model selection info if available
+      modelSelectionInfo, // Include model selection info if available
+      ...(strippedMediaAttachments && strippedMediaAttachments.length > 0 ? { StrippedMediaAttachments: strippedMediaAttachments } : {}),
     };
   }
 
@@ -997,6 +1037,7 @@ export class AIPromptRunner extends BaseModelRunner {
         const parsedResult = { result: parsedResultData, validationResult };
 
         const resultUsage = result.modelResult?.data?.usage;
+        const armStripped = result.modelResult ? AIPromptRunner._strippedMediaAttachments.get(result.modelResult) : undefined;
         additionalResults.push({
           success: result.success,
           rawResult: result.rawResult,
@@ -1017,7 +1058,8 @@ export class AIPromptRunner extends BaseModelRunner {
             vendorId: undefined, // VendorID not directly available on AIModel
             vendorName: result.task.model.Vendor,
           },
-          combinedTokensUsed: (resultUsage?.promptTokens || 0) + (resultUsage?.completionTokens || 0)
+          combinedTokensUsed: (resultUsage?.promptTokens || 0) + (resultUsage?.completionTokens || 0),
+          ...(armStripped && armStripped.length > 0 ? { StrippedMediaAttachments: armStripped } : {}),
         });
       }
     }
@@ -1026,6 +1068,7 @@ export class AIPromptRunner extends BaseModelRunner {
     const { result: selectedResultData, validationResult: selectedValidationResult } = await this.parseAndValidateResultEnhanced(selectedResult.modelResult!, prompt, params.skipValidation, params.cleanValidationSyntax, consolidatedPromptRun, params);
     const selectedParsedResult = { result: selectedResultData, validationResult: selectedValidationResult };
     const selectedUsage = selectedResult.modelResult?.data?.usage;
+    const selectedStripped = selectedResult.modelResult ? AIPromptRunner._strippedMediaAttachments.get(selectedResult.modelResult) : undefined;
 
     return {
       success: true,
@@ -1056,6 +1099,7 @@ export class AIPromptRunner extends BaseModelRunner {
       },
       judgeMetadata: selectedResult.judgeMetadata,
       modelSelectionInfo: existingSelection?.selectionInfo, // Include model selection info if provided
+      ...(selectedStripped && selectedStripped.length > 0 ? { StrippedMediaAttachments: selectedStripped } : {}),
     };
   }
 
@@ -2529,7 +2573,13 @@ export class AIPromptRunner extends BaseModelRunner {
       // are turned into visible text markers so the agent knows the file is
       // attached but can't process it with the current model. See
       // plans/artifact-attachment-unification.md §4 (modality enforcement).
-      this.stripUnsupportedMediaBlocks(llm, chatParams, model, verbose, params);
+      const strippedMediaAttachments = this.stripUnsupportedMediaBlocks(llm, chatParams, model, verbose, params) ?? [];
+      const recordStrippedMedia = (res: ChatResult): ChatResult => {
+        if (strippedMediaAttachments.length > 0) {
+          AIPromptRunner._strippedMediaAttachments.set(res, strippedMediaAttachments);
+        }
+        return res;
+      };
 
       // Apply assistant prefill (native or fallback) based on prompt config and provider support
       this.applyAssistantPrefill(chatParams, prompt, model, vendorId, llm);
@@ -2627,9 +2677,9 @@ export class AIPromptRunner extends BaseModelRunner {
           || !this.isToolSpecificFailureText(thrownText)) {
           throw error;
         }
-        return await this.retryWithToolsStripped(
+        return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt);
+          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt));
       }
       // Carry the gate's WHOLE decision from the request onto the result, which is what flows back up
       // to the prompt run (mode) and to the agent loop (`toolResults` — the loop answers native
@@ -2646,16 +2696,16 @@ export class AIPromptRunner extends BaseModelRunner {
       // TOOLS-specific reason retries the same way. Non-tool failures fall through to the existing
       // retry/failover machinery untouched.
       if (chatParams.tools?.length && this.isToolSpecificFailure(chatResult)) {
-        return await this.retryWithToolsStripped(
+        return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt);
+          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt));
       }
 
       if (renderedPrompt !== firstRenderedPrompt) {
         this.recordRerenderedMessages(chatResult, prompt, params, model, vendorId, renderedPrompt);
       }
       RecordSentPrefixFingerprint(chatResult, sentPrefix);
-      return chatResult;
+      return recordStrippedMedia(chatResult);
     } catch (error) {
       // The failover loop builds its own error result from what was thrown; tagging the error with
       // the gate's decision is what lets that result record which tool-calling path this call took.
@@ -2759,16 +2809,133 @@ export class AIPromptRunner extends BaseModelRunner {
    * A changed message is replaced by a new object in chatParams.messages; the
    * caller's message objects stay as they were.
    */
+  /**
+   * Resolves a registered `BaseLLM` driver class via `MJGlobal.Instance.ClassFactory` and inspects
+   * its `GetFileCapabilities()` declaration without making any network call. Fails closed when the
+   * driver class cannot be resolved or returns `null`.
+   */
+  public static InspectDriverFileCapabilities(driverClass: string): DriverFileCapabilitiesSnapshot {
+    const empty: DriverFileCapabilitiesSnapshot = {
+      DriverResolved: false,
+      SupportsFiles: false,
+      SupportedMimeTypes: [],
+      MaxFileSize: 0,
+      MaxFilesPerRequest: 0,
+      HasFileAPI: false,
+    };
+    const key = typeof driverClass === 'string' ? driverClass.trim() : '';
+    if (!key) {
+      return empty;
+    }
+    try {
+      const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, key, 'capability-probe');
+      if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+        return empty;
+      }
+      const caps = resolved.Instance.GetFileCapabilities();
+      if (!caps) {
+        return {
+          ...empty,
+          DriverResolved: true,
+        };
+      }
+      return {
+        DriverResolved: true,
+        SupportsFiles: true,
+        SupportedMimeTypes: [...caps.SupportedMimeTypes],
+        MaxFileSize: caps.MaxFileSize,
+        MaxFilesPerRequest: caps.MaxFilesPerRequest,
+        HasFileAPI: caps.HasFileAPI,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  /**
+   * Returns true when `supportedMimeTypes` contains an exact or wildcard match (`image/*`) for `mimeType`.
+   */
+  public static DriverCapabilitiesSupportMime(supportedMimeTypes: readonly string[], mimeType: string): boolean {
+    const lower = mimeType.trim().toLowerCase().split(';')[0].trim();
+    if (!lower) {
+      return false;
+    }
+    return supportedMimeTypes.some((pattern) => {
+      const p = pattern.trim().toLowerCase();
+      if (p.endsWith('/*')) return lower.startsWith(p.slice(0, -1));
+      if (lower.endsWith('/*')) return p.startsWith(lower.slice(0, -1));
+      return lower === p;
+    });
+  }
+
+  /**
+   * Returns a shallow copy of `messages` with inline base64 media payloads (`data:<mime>;base64,...`
+   * or raw base64 in `image_url`/`audio_url`/`video_url`/`file_url` blocks) redacted to a compact
+   * placeholder (`[omitted media payload: <mimeType>, <byteLength> bytes]`) for `AIPromptRun.Messages`
+   * persistence without mutating the caller's messages or the bytes sent to the LLM (Finding 138).
+   */
+  public static RedactMediaPayloadsInMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+    return messages.map((msg): ChatMessage => {
+      if (!Array.isArray(msg.content)) {
+        return msg;
+      }
+      let changed = false;
+      const sanitizedBlocks = msg.content.map((block): ChatMessageContentBlock => {
+        if (
+          block.type !== 'image_url' &&
+          block.type !== 'audio_url' &&
+          block.type !== 'video_url' &&
+          block.type !== 'file_url'
+        ) {
+          return block;
+        }
+        const raw = typeof block.content === 'string' ? block.content : '';
+        if (
+          raw.length === 0 ||
+          raw.startsWith('http://') ||
+          raw.startsWith('https://') ||
+          raw.startsWith(OMITTED_MEDIA_PREFIX)
+        ) {
+          return block;
+        }
+        let mimeType = block.mimeType ?? mimeFromBlockType(block.type);
+        let base64Body = raw;
+        if (raw.startsWith('data:')) {
+          const marker = ';base64,';
+          const markerIdx = raw.indexOf(marker);
+          if (markerIdx > 5) {
+            const headerMime = raw.slice(5, markerIdx).split(';')[0].trim();
+            if (headerMime.length > 0) {
+              mimeType = headerMime;
+            }
+            base64Body = raw.slice(markerIdx + marker.length);
+          }
+        }
+        const byteLength =
+          typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+            ? block.fileSize
+            : estimateBase64PayloadBytes(base64Body);
+        changed = true;
+        return {
+          ...block,
+          content: `[omitted media payload: ${mimeType}, ${byteLength} bytes]`,
+        };
+      });
+      return changed ? { ...msg, content: sanitizedBlocks } : msg;
+    });
+  }
+
   private stripUnsupportedMediaBlocks(
     llm: BaseLLM,
     chatParams: ChatParams,
     model: { Name?: string } | null | undefined,
     verbose: boolean,
     params: AIPromptParams,
-  ): void {
+  ): StrippedMediaAttachment[] {
     const caps = llm.GetFileCapabilities();
     const modelName = model?.Name ?? '<unknown model>';
-    let stripped = 0;
+    const strippedEntries: StrippedMediaAttachment[] = [];
+    let manifestAnnotatedCount = 0;
 
     chatParams.messages = chatParams.messages.map((msg): ChatMessage => {
       // Path 1: replace unsupported media content BLOCKS in array-content messages.
@@ -2784,7 +2951,11 @@ export class AIPromptRunner extends BaseModelRunner {
             return block;
           }
           const fileName = (block as { fileName?: string }).fileName ?? '(unnamed file)';
-          stripped++;
+          strippedEntries.push({
+            FileName: fileName,
+            MimeType: blockMime,
+            ModelName: modelName,
+          });
           return {
             type: 'text' as const,
             content:
@@ -2805,20 +2976,22 @@ export class AIPromptRunner extends BaseModelRunner {
       if (typeof msg.content === 'string' && msg.role === ChatMessageRole.system) {
         const annotated = this.annotateManifestForUnsupportedMedia(msg.content, caps, modelName);
         if (annotated !== msg.content) {
-          stripped++;
+          manifestAnnotatedCount++;
           return { ...msg, content: annotated };
         }
       }
       return msg;
     });
 
-    if (stripped > 0) {
+    const totalAnnotated = strippedEntries.length + manifestAnnotatedCount;
+    if (totalAnnotated > 0) {
       this.logStatus(
-        `[ModalityCheck] Annotated ${stripped} unsupported media artifact reference(s) for model "${modelName}". Driver capabilities: ${caps ? caps.SupportedMimeTypes.join(', ') : 'none (driver declares no file support)'}.`,
+        `[ModalityCheck] Annotated ${totalAnnotated} unsupported media artifact reference(s) for model "${modelName}". Driver capabilities: ${caps ? caps.SupportedMimeTypes.join(', ') : 'none (driver declares no file support)'}.`,
         verbose,
         params,
       );
     }
+    return strippedEntries;
   }
 
   /**
@@ -2877,16 +3050,7 @@ export class AIPromptRunner extends BaseModelRunner {
    */
   private driverSupportsModality(caps: import('@memberjunction/ai').FileCapabilities | null, mimeType: string): boolean {
     if (!caps) return false;
-    const lower = mimeType.toLowerCase();
-    return caps.SupportedMimeTypes.some((pattern) => {
-      const p = pattern.toLowerCase();
-      // Wildcard on EITHER side must match (the requested mime is often a modality
-      // probe like 'image/*' — e.g. an image_url block with no explicit mimeType —
-      // and must match a driver that declares any concrete 'image/<x>' type).
-      if (p.endsWith('/*')) return lower.startsWith(p.slice(0, -1));
-      if (lower.endsWith('/*')) return p.startsWith(lower.slice(0, -1));
-      return lower === p;
-    });
+    return AIPromptRunner.DriverCapabilitiesSupportMime(caps.SupportedMimeTypes, mimeType);
   }
 
   /**
@@ -4382,6 +4546,7 @@ export class AIPromptRunner extends BaseModelRunner {
     messages: ChatMessage[],
     parallelExecution?: StoredParallelExecutionInfo,
   ): string {
+    const sanitizedMessages = AIPromptRunner.RedactMediaPayloadsInMessages(messages);
     try {
       const mode = ResolveTemplateDataCaptureMode(
         params.TemplateDataCapture,
@@ -4392,13 +4557,13 @@ export class AIPromptRunner extends BaseModelRunner {
         Mode: mode,
         Data: params.data,
         TemplateData: params.templateData,
-        Messages: messages,
+        Messages: sanitizedMessages,
         GetReferencedVariables: () => this.collectReferencedVariables(prompt, params),
         ParallelExecution: parallelExecution,
       }));
     } catch (error) {
       LogError(`Template data capture failed for prompt "${prompt.Name}"; the run stores no template data`, null, error);
-      return JSON.stringify(BuildCaptureFailedPromptRunMessages(messages, parallelExecution));
+      return JSON.stringify(BuildCaptureFailedPromptRunMessages(sanitizedMessages, parallelExecution));
     }
   }
 

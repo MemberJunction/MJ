@@ -238,7 +238,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const rec = BuildWorkingRecord(fixtureB, []);
                 const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     rec,
-                    BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixtureA.Graph.ID }, { ModelExtractor: echoExtractor }),
+                    BuildLiveStageContext(ctx, { Enabled: true, GraphID: fixtureA.Graph.ID }, { ModelExtractor: echoExtractor }),
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage over source B should complete: ${outcome.Message ?? ''}`);
                 AssertEqual(prompts.length, 1, 'One section, one model call');
@@ -380,7 +380,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                         `Metrics reference ${permittedQuery.Name}, ${partialQuery.Name}, and ${DESCRIBED_ENTITY_NAME}.`,
                     ],
                     sourceConfiguration: {
-                        GraphOverlay: { EnableGraphOverlay: true, GroundingMode: 'schema-and-queries' },
+                        GraphOverlay: { Enabled: true, GroundingMode: 'schema-and-queries' },
                     },
                 });
                 const stage = BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage;
@@ -416,7 +416,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                     BuildWorkingRecord(fixture, []),
                     BuildLiveStageContext(
                         ctx,
-                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'schema-and-queries' },
+                        { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'schema-and-queries' },
                         { GraphOverlayStore: storePass1, CanonVectorAdapter: adapterPass1, ModelExtractor: captureExtractor1 },
                         providerAllowBoth,
                     ),
@@ -465,7 +465,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                     BuildWorkingRecord(fixture, []),
                     BuildLiveStageContext(
                         ctx,
-                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'schema-and-queries' },
+                        { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'schema-and-queries' },
                         { GraphOverlayStore: storePass2, CanonVectorAdapter: adapterPass2, ModelExtractor: captureExtractor2 },
                         providerWithDeny,
                     ),
@@ -508,7 +508,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const fixture = await CreateDbFixture(ctx, cleanups, {
                     suffix: s,
                     chunkTexts: [`${names.Draft}, ${names.Proposed} and ${names.Approved} are redefined here; they now sit under ${names.OtherParent}. Stored as ${DESCRIBED_ENTITY_NAME}.`],
-                    sourceConfiguration: { GraphOverlay: { EnableGraphOverlay: true, AuthorityTier: sourceTier.Name } },
+                    sourceConfiguration: { GraphOverlay: { Enabled: true, AuthorityTier: sourceTier.Name } },
                 });
                 // Every role that can read content items can read this graph, so its Approved concept may be offered.
                 const readerRoles = (ctx.Provider.EntityByName('MJ: Content Items')?.Permissions ?? []).filter((p) => p.CanRead && !p.IsDeny && p.RoleID);
@@ -557,7 +557,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const conceptIDsBefore = new UUIDSet((await readConcepts(ctx, fixture.Graph.ID)).map((c) => c.ID));
                 const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
                     BuildWorkingRecord(fixture, []),
-                    BuildLiveStageContext(ctx, { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, AuthorityTier: sourceTier.Name }, { ModelExtractor: rewritingExtractor }),
+                    BuildLiveStageContext(ctx, { Enabled: true, GraphID: fixture.Graph.ID, AuthorityTier: sourceTier.Name }, { ModelExtractor: rewritingExtractor }),
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
                 for (const row of existing) {
@@ -645,7 +645,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const hashFilter = `ContentItemID = '${EscapeSQLString(fixture.Item.ID)}' AND Name LIKE 'GraphHash:%'`;
                 const readHashes = async (): Promise<MJContentItemAttributeEntity[]> =>
                     (await RunView.FromMetadataProvider(ctx.Provider).RunView<MJContentItemAttributeEntity>({ EntityName: 'MJ: Content Item Attributes', ExtraFilter: hashFilter, ResultType: 'simple' }, ctx.User)).Results ?? [];
-                const overlay = { EnableGraphOverlay: true, GraphID: fixture.Graph.ID };
+                const overlay = { Enabled: true, GraphID: fixture.Graph.ID };
 
                 const rec1 = BuildWorkingRecord(fixture, []);
                 const run1 = await stage.Run(rec1, BuildLiveStageContext(ctx, overlay, { ModelExtractor: flakyExtractor }));

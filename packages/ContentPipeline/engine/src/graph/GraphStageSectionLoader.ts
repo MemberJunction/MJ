@@ -2,18 +2,27 @@
  * @fileoverview Section, chunk, tag, and content-hash helpers extracted from {@link GraphStage}
  * to keep `GraphStage.ts` focused on orchestration and under the repository line-limit target.
  *
+ * Includes:
+ *   - Metadata-first media hydration via {@link ContentMediaLoader} with driver-capability limits
+ *     and structured over-limit skip descriptors (Finding 139)
+ *   - Collapsing timed audio/video chunks sharing the same media file into a single extraction
+ *     section carrying `MediaChunkRanges` so each media file triggers 1 model call (Finding 138)
+ *   - Loaded-content SHA-256 + ETag media hashing (never URL-string hashing; Finding 146)
+ *
  * @module @memberjunction/content-pipeline
  */
 
 import { createHash } from 'node:crypto';
 import { LogError, RunView } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     MJContentItemChunkEntity,
     MJContentItemEntity,
     MJContentItemTagEntity,
     MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
+import { IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     ClassifiedTag,
     ContentChunkSeedInput,
@@ -21,15 +30,20 @@ import {
     GraphExtractionMediaBlock,
     GraphExtractionModality,
     GraphExtractionSectionInput,
+    MediaChunkRange,
     ResolvedGraphOverlayConfig,
     StageContext,
     WellKnownField,
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import {
+    ContentMediaLoadError,
     ContentMediaLoader,
     IsNonTextModality,
+    type LoadMediaOptions,
+    type MediaLoaderLimits,
     NormalizeGraphModality,
+    ResolveMediaLoaderLimits,
 } from '../ContentMediaLoader.js';
 import { WhereEqual } from '../Filters.js';
 import { TAG_STAGE } from '../stages/TagStage.js';
@@ -218,9 +232,61 @@ export async function LoadChunksForGraphRecord(
 }
 
 /**
+ * Resolves effective media limits from `context.Configuration['MediaLimits']` and the active
+ * extraction prompt model's `BaseLLM.GetFileCapabilities()` when `AIEngine` is loaded (Finding 139).
+ */
+function resolveMediaLimitsForContext(context: StageContext): MediaLoaderLimits {
+    const rawLimits = context.Configuration['MediaLimits'];
+    const explicitLimits: MediaLoaderLimits =
+        rawLimits && typeof rawLimits === 'object' ? (rawLimits as MediaLoaderLimits) : {};
+    let driverCaps: { MaxFileSize: number; MaxFilesPerRequest: number } | null = null;
+    const engine = AIEngine.Instance;
+    if (engine.Loaded) {
+        const overlayRaw = context.Configuration['GraphOverlay'];
+        const overlay = overlayRaw && typeof overlayRaw === 'object' ? (overlayRaw as Record<string, unknown>) : null;
+        const promptName =
+            typeof overlay?.['ExtractionPromptName'] === 'string' && overlay['ExtractionPromptName'].trim().length > 0
+                ? overlay['ExtractionPromptName'].trim().toLowerCase()
+                : 'graph concept extraction';
+        const configID =
+            typeof overlay?.['AIConfigurationID'] === 'string' && overlay['AIConfigurationID'].trim().length > 0
+                ? overlay['AIConfigurationID'].trim()
+                : null;
+        const prompt = engine.Prompts.find((p) => p.Name.trim().toLowerCase() === promptName);
+        if (prompt) {
+            const promptModels =
+                engine.PromptModelsByPromptID?.get(NormalizeUUID(prompt.ID)) ??
+                engine.PromptModelsByPromptID?.get(prompt.ID) ??
+                [];
+            const allModels = promptModels.filter((pm) => pm.Status === 'Active');
+            const matched = configID
+                ? allModels.filter((pm) => pm.ConfigurationID && UUIDsEqual(pm.ConfigurationID, configID))
+                : [];
+            const candidates = matched.length > 0 ? matched : allModels;
+            const modelsByID = IndexByUUID(Array.isArray(engine.Models) ? engine.Models : [], (m) => m.ID);
+            for (const pm of candidates) {
+                const model = modelsByID.Get(pm.ModelID);
+                const driverClass = model?.DriverClass?.trim();
+                if (!driverClass) {
+                    continue;
+                }
+                const snap = AIPromptRunner.InspectDriverFileCapabilities(driverClass);
+                if (snap.SupportsFiles && snap.MaxFileSize > 0) {
+                    driverCaps = { MaxFileSize: snap.MaxFileSize, MaxFilesPerRequest: snap.MaxFilesPerRequest };
+                    break;
+                }
+            }
+        }
+    }
+    return ResolveMediaLoaderLimits(driverCaps, explicitLimits);
+}
+
+/**
  * Resolves and validates `MediaBlocks` for any non-text chunk (or chunk carrying media blocks)
  * using a single shared {@link ContentMediaLoader} per item run so persisted `MJ: Files` bytes
- * are read at most once per item. Captures load/oversize errors per chunk as `MediaLoadError`.
+ * are read at most once per item. Captures over-limit errors as structured skip descriptors
+ * (`MediaSkippedOverLimit`, `SkipReason`, `MediaSizeBytes`, `MediaContentTag`) and collapses
+ * timed chunks sharing the same media file into a single extraction section (Findings 138, 139).
  */
 async function hydrateChunksWithMedia(
     record: WorkingRecord,
@@ -233,7 +299,13 @@ async function hydrateChunksWithMedia(
         return [...chunks];
     }
 
-    const loader = new ContentMediaLoader();
+    const limits = resolveMediaLimitsForContext(context);
+    const loader = new ContentMediaLoader(limits);
+    const fetchMediaRaw = context.Configuration['FetchMedia'];
+    const fetchMedia =
+        typeof fetchMediaRaw === 'function'
+            ? (fetchMediaRaw as LoadMediaOptions['FetchMedia'])
+            : undefined;
     let fallbackFileID: string | null | undefined;
     const resolveFallbackFileID = async (): Promise<string | null> => {
         if (fallbackFileID !== undefined) {
@@ -278,15 +350,22 @@ async function hydrateChunksWithMedia(
             hydrated.push(chunk);
             continue;
         }
-        const timing = {
+        const timing: Omit<LoadMediaOptions, 'FileID'> = {
             StartMs: chunk.StartMs ?? null,
             EndMs: chunk.EndMs ?? null,
             PageNumber: chunk.PageNumber ?? null,
+            ...(limits.MaxBytesPerBlock != null ? { MaxBytes: limits.MaxBytesPerBlock } : {}),
+            ...(limits.MaxBlocksPerSection != null ? { MaxBlocksPerSection: limits.MaxBlocksPerSection } : {}),
+            ...(limits.MaxTotalBytesPerCall != null ? { MaxTotalBytesPerCall: limits.MaxTotalBytesPerCall } : {}),
+            ...(fetchMedia ? { FetchMedia: fetchMedia } : {}),
         };
         try {
             let mediaBlocks: GraphExtractionMediaBlock[] = [];
             if (hasExplicitBlocks) {
-                mediaBlocks = chunk.MediaBlocks!.map((b) => loader.ValidateBlock(b, timing));
+                const validated = await Promise.all(
+                    chunk.MediaBlocks!.map((b) => loader.ValidateBlockAsync(b, timing)),
+                );
+                mediaBlocks = loader.ValidateSectionMediaBlocks(validated, timing);
             } else {
                 const childRecord = childRecords?.[i];
                 if (childRecord) {
@@ -307,14 +386,144 @@ async function hydrateChunksWithMedia(
             );
         } catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
-            hydrated.push({
-                ...chunk,
-                MediaBlocks: [],
-                MediaLoadError: reason,
-            });
+            if (err instanceof ContentMediaLoadError && err.Code === 'OVERSIZED_MEDIA') {
+                hydrated.push({
+                    ...chunk,
+                    MediaBlocks: [],
+                    MediaLoadError: reason,
+                    MediaSkippedOverLimit: true,
+                    SkipReason: reason,
+                    MediaSizeBytes: err.MediaSizeBytes,
+                    MediaContentTag: err.MediaContentTag,
+                });
+            } else {
+                hydrated.push({
+                    ...chunk,
+                    MediaBlocks: [],
+                    MediaLoadError: reason,
+                });
+            }
         }
     }
-    return hydrated;
+    return CollapseTimedMediaChunks(hydrated);
+}
+
+/**
+ * Collapses timed chunks (`StartMs != null || EndMs != null`) that reference the same underlying
+ * media file (matching `SourceMediaKey` / `ContentSHA256`, or matching `MediaContentTag` when
+ * skipped over limit) into ONE extraction section carrying `MediaChunkRanges` (Finding 138).
+ * Ensures audio/video recordings trigger 1 model call per media file instead of N duplicate calls.
+ */
+export function CollapseTimedMediaChunks(chunks: readonly ContentChunkSeedInput[]): ContentChunkSeedInput[] {
+    if (chunks.length < 2) {
+        return [...chunks];
+    }
+    const groupedIndicesByKey = new Map<string, number[]>();
+    for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+        const key = timedMediaCollapseKey(chunk);
+        if (!key) {
+            continue;
+        }
+        const list = groupedIndicesByKey.get(key);
+        if (list) {
+            list.push(i);
+        } else {
+            groupedIndicesByKey.set(key, [i]);
+        }
+    }
+
+    const absorbedIndices = new Set<number>();
+    const collapsedAtFirstIndex = new Map<number, ContentChunkSeedInput>();
+
+    for (const indices of groupedIndicesByKey.values()) {
+        if (indices.length < 2) {
+            continue;
+        }
+        const firstIdx = indices[0];
+        const members = indices
+            .map((idx) => ({ Chunk: chunks[idx], Index: idx }))
+            .sort((a, b) => (a.Chunk.Sequence ?? a.Index) - (b.Chunk.Sequence ?? b.Index));
+        const primary = members[0].Chunk;
+
+        const ranges: MediaChunkRange[] = members.map(({ Chunk: c, Index: idx }) => ({
+            ChunkID: c.ChunkID,
+            Sequence: c.Sequence ?? idx,
+            StartMs: c.StartMs ?? null,
+            EndMs: c.EndMs ?? null,
+            ...(c.HeadingPath != null ? { HeadingPath: c.HeadingPath } : {}),
+            ...(c.Text.trim().length > 0 ? { Text: c.Text.trim() } : {}),
+        }));
+
+        const startValues = members
+            .map((m) => m.Chunk.StartMs)
+            .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        const endValues = members
+            .map((m) => m.Chunk.EndMs)
+            .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        const combinedStartMs = startValues.length > 0 ? Math.min(...startValues) : null;
+        const combinedEndMs = endValues.length > 0 ? Math.max(...endValues) : null;
+
+        const textSegments = members
+            .filter((m) => m.Chunk.Text.trim().length > 0)
+            .map((m) => `[${m.Chunk.StartMs ?? 0}ms-${m.Chunk.EndMs ?? 'end'}ms] ${m.Chunk.Text.trim()}`);
+        const combinedText = textSegments.join('\n');
+
+        const collapsedBlocks: GraphExtractionMediaBlock[] | undefined = primary.MediaBlocks
+            ? primary.MediaBlocks.map((b) => ({
+                  ...b,
+                  ...(combinedStartMs != null ? { StartMs: combinedStartMs } : {}),
+                  ...(combinedEndMs != null ? { EndMs: combinedEndMs } : {}),
+              }))
+            : undefined;
+
+        collapsedAtFirstIndex.set(firstIdx, {
+            ...primary,
+            Text: combinedText,
+            ...(combinedStartMs != null ? { StartMs: combinedStartMs } : {}),
+            ...(combinedEndMs != null ? { EndMs: combinedEndMs } : {}),
+            ...(collapsedBlocks ? { MediaBlocks: collapsedBlocks } : {}),
+            MediaChunkRanges: ranges,
+        });
+        for (let k = 1; k < indices.length; k++) {
+            absorbedIndices.add(indices[k]);
+        }
+    }
+
+    const result: ContentChunkSeedInput[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+        if (absorbedIndices.has(i)) {
+            continue;
+        }
+        result.push(collapsedAtFirstIndex.get(i) ?? chunks[i]);
+    }
+    return result;
+}
+
+function timedMediaCollapseKey(chunk: ContentChunkSeedInput): string | null {
+    const isTimed = chunk.StartMs != null || chunk.EndMs != null;
+    if (!isTimed || (chunk.MediaChunkRanges && chunk.MediaChunkRanges.length > 0)) {
+        return null;
+    }
+    if (chunk.MediaSkippedOverLimit && chunk.MediaContentTag) {
+        return `skipped:${chunk.MediaContentTag.trim().toLowerCase()}`;
+    }
+    const blocks = chunk.MediaBlocks;
+    if (!blocks || blocks.length === 0) {
+        return null;
+    }
+    const parts = blocks
+        .map((b) => {
+            if (b.SourceMediaKey && b.SourceMediaKey.trim().length > 0) {
+                return b.SourceMediaKey.trim().toLowerCase();
+            }
+            if (b.ContentSHA256 && b.ContentSHA256.trim().length > 0) {
+                return `sha256:${b.ContentSHA256.trim().toLowerCase()}`;
+            }
+            return '';
+        })
+        .filter((p) => p.length > 0);
+    return parts.length > 0 ? `media:${parts.join('|')}` : null;
 }
 
 /** Loads tag names attached to a `WorkingRecord` via extension, custom store, or `MJ: Content Item Tags`. */
@@ -360,10 +569,11 @@ export function BuildGraphSectionInputs(
     overlayConfig: ResolvedGraphOverlayConfig,
     promptFingerprint: string,
 ): GraphExtractionSectionInput[] {
+    const normalizedChunks = CollapseTimedMediaChunks(chunks);
     const url = record.Identity.Key || record.GetExtension<string>('Pipeline', 'url') || null;
     const fileType = record.GetExtension<string>('Pipeline', 'fileType') ?? record.GetExtension<string>('Pipeline', 'mimeType') ?? null;
 
-    return chunks.map((chunk, idx) => {
+    return normalizedChunks.map((chunk, idx) => {
         const hints = {
             Title: chunk.ContentItemTitle ?? '(untitled)',
             HeadingPath: chunk.HeadingPath ?? null,
@@ -372,13 +582,21 @@ export function BuildGraphSectionInputs(
             FileType: fileType,
             AuthorityTier: chunk.AuthorityTier ?? overlayConfig.AuthorityTier,
         };
-        const mediaOptions: SectionHashMediaOptions | undefined =
-            IsNonTextModality(chunk.Modality) || (chunk.MediaBlocks?.length ?? 0) > 0
-                ? {
-                      Modality: chunk.Modality ?? null,
-                      MediaBlocks: chunk.MediaBlocks ?? [],
-                  }
-                : undefined;
+        const hasMediaInfo =
+            IsNonTextModality(chunk.Modality) ||
+            (chunk.MediaBlocks?.length ?? 0) > 0 ||
+            Boolean(chunk.MediaSkippedOverLimit);
+        const mediaOptions: SectionHashMediaOptions | undefined = hasMediaInfo
+            ? {
+                  Modality: chunk.Modality ?? null,
+                  MediaBlocks: chunk.MediaBlocks ?? [],
+                  ...(chunk.MediaChunkRanges && chunk.MediaChunkRanges.length > 0
+                      ? { MediaChunkRanges: chunk.MediaChunkRanges }
+                      : {}),
+                  ...(chunk.MediaSkippedOverLimit ? { MediaSkippedOverLimit: true } : {}),
+                  ...(chunk.MediaContentTag ? { MediaContentTag: chunk.MediaContentTag } : {}),
+              }
+            : undefined;
         return {
             SectionID: chunk.ChunkID,
             ContentItemID: chunk.ContentItemID,
@@ -405,7 +623,14 @@ export function BuildGraphSectionInputs(
             ...(chunk.EndMs != null ? { EndMs: chunk.EndMs } : {}),
             ...(chunk.PageNumber != null ? { PageNumber: chunk.PageNumber } : {}),
             ...(chunk.MediaBlocks && chunk.MediaBlocks.length > 0 ? { MediaBlocks: chunk.MediaBlocks } : {}),
+            ...(chunk.MediaChunkRanges && chunk.MediaChunkRanges.length > 0
+                ? { MediaChunkRanges: chunk.MediaChunkRanges }
+                : {}),
             ...(chunk.MediaLoadError ? { MediaLoadError: chunk.MediaLoadError } : {}),
+            ...(chunk.MediaSkippedOverLimit ? { MediaSkippedOverLimit: true } : {}),
+            ...(chunk.SkipReason != null ? { SkipReason: chunk.SkipReason } : {}),
+            ...(chunk.MediaSizeBytes != null ? { MediaSizeBytes: chunk.MediaSizeBytes } : {}),
+            ...(chunk.MediaContentTag != null ? { MediaContentTag: chunk.MediaContentTag } : {}),
         };
     });
 }
@@ -428,14 +653,20 @@ export interface SectionExtractionSettings {
 export interface SectionHashMediaOptions {
     readonly Modality?: GraphExtractionModality | null;
     readonly MediaBlocks?: readonly GraphExtractionMediaBlock[];
+    readonly MediaChunkRanges?: readonly MediaChunkRange[];
+    readonly MediaSkippedOverLimit?: boolean;
+    readonly MediaContentTag?: string | null;
 }
 
 /**
  * Computes a deterministic SHA-256 content hash for a normalized section and its extraction settings.
  *
  * Backward-compatibility guarantee (Canon Slice 1b.4): when `mediaOptions` is absent or text-only
- * (`Modality` is null/`'text'` AND `MediaBlocks` is empty), serializes the exact 1b.2 JSON object
- * so existing text-only cached hashes remain 100% byte-identical.
+ * (`Modality` is null/`'text'` AND `MediaBlocks` is empty AND not skipped over limit), serializes
+ * the exact 1b.2 JSON object so existing text-only cached hashes remain 100% byte-identical.
+ *
+ * Linked media files are hashed strictly by loaded content SHA-256 (plus storage ETag when present),
+ * never by URL string (Finding 146).
  */
 export function ComputeSectionContentHash(
     settings: SectionExtractionSettings,
@@ -460,9 +691,11 @@ export function ComputeSectionContentHash(
     };
 
     const mediaBlocks = mediaOptions?.MediaBlocks ?? [];
+    const chunkRanges = mediaOptions?.MediaChunkRanges ?? [];
     const hasMedia = mediaBlocks.length > 0;
     const isNonText = IsNonTextModality(mediaOptions?.Modality);
-    const normalizedPayload = !hasMedia && !isNonText
+    const hasSkipTag = Boolean(mediaOptions?.MediaSkippedOverLimit && mediaOptions?.MediaContentTag);
+    const normalizedPayload = !hasMedia && !isNonText && !hasSkipTag
         ? JSON.stringify(basePayload)
         : JSON.stringify({
               ...basePayload,
@@ -471,10 +704,27 @@ export function ComputeSectionContentHash(
                   type: b.Type,
                   mimeType: b.MimeType.trim().toLowerCase(),
                   sha256: b.ContentSHA256.trim().toLowerCase(),
+                  ...(b.ETag ? { etag: b.ETag.trim() } : {}),
                   startMs: b.StartMs ?? null,
                   endMs: b.EndMs ?? null,
                   pageNumber: b.PageNumber ?? null,
               })),
+              ...(chunkRanges.length > 0
+                  ? {
+                        chunkRanges: chunkRanges.map((r) => ({
+                            chunkID: r.ChunkID,
+                            sequence: r.Sequence,
+                            startMs: r.StartMs,
+                            endMs: r.EndMs,
+                        })),
+                    }
+                  : {}),
+              ...(hasSkipTag
+                  ? {
+                        mediaSkippedOverLimit: true,
+                        mediaContentTag: mediaOptions!.MediaContentTag!.trim().toLowerCase(),
+                    }
+                  : {}),
           });
     return createHash('sha256').update(normalizedPayload, 'utf8').digest('hex');
 }

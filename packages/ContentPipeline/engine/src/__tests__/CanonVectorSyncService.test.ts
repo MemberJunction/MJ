@@ -5,7 +5,10 @@
  *   - `EnsureCanonGroundingTargetsIndexed` (missing/stale grounding targets synced with template rendering, steady-state 0 rows)
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as MJCore from '@memberjunction/core';
 import { UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import {
     KnowledgeHubMetadataEngine,
@@ -24,14 +27,17 @@ import {
     type CanonEmbeddingConfigResolved,
 } from '../graph/CanonEmbeddingConfig.js';
 import {
+    DeleteCanonConceptVector,
     EnsureCanonConceptsIndexedForGraph,
     EnsureCanonGroundingTargetsIndexed,
     InvalidateCanonVectorSyncCache,
     RenderGroundingTargetEmbeddingText,
+    RenderSimpleCanonTemplate,
     SyncSingleGraphConceptVector,
     type SyncableGraphConceptRecord,
 } from '../graph/CanonVectorSyncService.js';
 import {
+    EmbedSingleTextForCanon,
     QueryGroundingCandidatesByVector,
     UpsertCanonEntityRecordDocument,
 } from '../graph/CanonVectorStore.js';
@@ -49,7 +55,10 @@ function ok<T>(rows: T[]): RunViewResult<T> {
     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' };
 }
 
-function makeResolvedConfig(upsertedBatches: VectorRecord[][]): CanonEmbeddingConfigResolved {
+function makeResolvedConfig(
+    upsertedBatches: VectorRecord[][],
+    deletedBatches: VectorRecord[][] = [],
+): CanonEmbeddingConfigResolved {
     return {
         Ok: true,
         Prompt: { ID: PROMPT_ID, Name: 'Canon Embedding' } as MJAIPromptEntityExtended,
@@ -62,6 +71,10 @@ function makeResolvedConfig(upsertedBatches: VectorRecord[][]): CanonEmbeddingCo
             CreateRecords: async (records: VectorRecord[]) => {
                 upsertedBatches.push(records);
                 return { success: true, message: '', data: { upsertedCount: records.length } };
+            },
+            DeleteRecords: async (records: VectorRecord[]) => {
+                deletedBatches.push(records);
+                return { success: true, message: '', data: { deletedCount: records.length } };
             },
         } as unknown as VectorDBBase,
         IndexName: 'canon_idx',
@@ -187,7 +200,11 @@ describe('CanonVectorSyncService', () => {
         const embedSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
             Success: true,
             Vectors: (params.Texts ?? []).map((_, idx) => [1, idx, 0, 0]),
-            ExecutionTimeMS: 1,
+            PromptRunID: null,
+            TokensUsed: 5,
+            Cost: 0.0002,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
         }));
 
         const upsertedBatches: VectorRecord[][] = [];
@@ -211,7 +228,7 @@ describe('CanonVectorSyncService', () => {
         });
 
         const first = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, provider);
-        expect(first).toEqual({ SyncedCount: 1, SkippedFromCache: false });
+        expect(first).toEqual({ SyncedCount: 1, SkippedFromCache: false, CostUSD: 0.0002, CostUnknown: false, FailedCount: 0, HitPageCap: false });
         expect(embedSpy).toHaveBeenCalledTimes(1);
         expect(embedSpy).toHaveBeenCalledWith(expect.objectContaining({ ModelID: MODEL_ID, Dimensions: 4 }));
         expect(upsertedBatches).toHaveLength(1);
@@ -227,11 +244,11 @@ describe('CanonVectorSyncService', () => {
 
         // Cached second call skips DB query completely
         const cached = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, provider);
-        expect(cached).toEqual({ SyncedCount: 0, SkippedFromCache: true });
+        expect(cached).toEqual({ SyncedCount: 0, SkippedFromCache: true, CostUSD: 0, CostUnknown: false, FailedCount: 0, HitPageCap: false });
 
         // Forced steady-state re-check sees 0 stale rows and makes 0 embedding calls
         const steady = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, provider, undefined, { Force: true });
-        expect(steady).toEqual({ SyncedCount: 0, SkippedFromCache: false });
+        expect(steady).toEqual({ SyncedCount: 0, SkippedFromCache: false, CostUSD: 0, CostUnknown: false, FailedCount: 0, HitPageCap: false });
         expect(embedSpy).toHaveBeenCalledTimes(1);
     });
 
@@ -267,10 +284,12 @@ describe('CanonVectorSyncService', () => {
             Settings: DEFAULT_CANON_VECTOR_SETTINGS,
         });
 
+        const logErrSpy = vi.spyOn(MJCore, 'LogError').mockImplementation(() => {});
         const { provider } = makeSyncProvider({});
         const unconfiguredRes = await SyncSingleGraphConceptVector(concept, USER, provider);
-        expect(unconfiguredRes).toEqual({ Synced: false, SkippedUnconfigured: true });
+        expect(unconfiguredRes).toEqual({ Synced: false, SkippedUnconfigured: true, CostUSD: 0, CostUnknown: false });
         expect(embedSpy).not.toHaveBeenCalled();
+        expect(logErrSpy).toHaveBeenCalledWith(expect.stringContaining('VECTOR_INDEX_UNCONFIGURED'));
 
         // Now configured -> embeds, upserts vector, and saves ERD
         mockEntityDocuments([
@@ -287,12 +306,14 @@ describe('CanonVectorSyncService', () => {
         const upsertedBatches: VectorRecord[][] = [];
         const config = makeResolvedConfig(upsertedBatches);
         vi.spyOn(CanonEmbeddingConfigResolver, 'Resolve').mockResolvedValueOnce(config);
-        embedSpy.mockResolvedValueOnce({ Success: true, Vectors: [[0.5, 0.5, 0, 0]], ExecutionTimeMS: 1 });
+        embedSpy.mockResolvedValueOnce({ Success: true, Vectors: [[0.5, 0.5, 0, 0]], PromptRunID: null, TokensUsed: 4, Cost: 0.0003, ErrorMessage: null, ExecutionTimeMs: 1 });
 
         const { provider: provider2, savedERDs } = makeSyncProvider({});
         const configuredRes = await SyncSingleGraphConceptVector(concept, USER, provider2);
         expect(configuredRes.Synced).toBe(true);
         expect(configuredRes.SkippedUnconfigured).toBe(false);
+        expect(configuredRes.CostUSD).toBeCloseTo(0.0003, 6);
+        expect(configuredRes.CostUnknown).toBe(false);
         expect(upsertedBatches).toHaveLength(1);
         expect(savedERDs).toHaveLength(1);
         expect(savedERDs[0].DocumentText).toContain('Edited description text.');
@@ -323,7 +344,11 @@ describe('CanonVectorSyncService', () => {
         const embedSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
             Success: true,
             Vectors: (params.Texts ?? []).map(() => [0.25, 0.75, 0, 0]),
-            ExecutionTimeMS: 1,
+            PromptRunID: null,
+            TokensUsed: 5,
+            Cost: 0.0001,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
         }));
 
         const upsertedBatches: VectorRecord[][] = [];
@@ -347,7 +372,7 @@ describe('CanonVectorSyncService', () => {
         });
 
         const res = await EnsureCanonGroundingTargetsIndexed('schema-and-queries', config, USER, provider);
-        expect(res).toEqual({ SyncedCount: 2, DocumentCount: 2, SkippedFromCache: false });
+        expect(res).toEqual({ SyncedCount: 2, DocumentCount: 2, SkippedFromCache: false, CostUSD: 0.0002, CostUnknown: false, HitPageCap: false });
         expect(embedSpy).toHaveBeenCalledTimes(2);
         expect(savedERDs.map((e) => e.DocumentText)).toEqual([
             'Entity: __mj.MJ: Users\nApplication users.',
@@ -416,5 +441,141 @@ describe('CanonVectorSyncService', () => {
                 Provider: provider,
             }),
         ).rejects.toThrow(/save failed/);
+    });
+
+    it('DeleteCanonConceptVector removes both vector record and matching MJ: Entity Record Documents row (finding 121)', async () => {
+        mockEntityDocuments([
+            { ID: CONCEPTS_DOC_ID, Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME, EntityID: 'ent-concepts', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: null, Configuration: JSON.stringify({ vectorIdStrategy: 'hash' }) },
+        ]);
+        const deletedBatches: VectorRecord[][] = [];
+        const config = makeResolvedConfig([], deletedBatches);
+        const deletedERDIDs: string[] = [];
+        const provider = {
+            ...makeSyncProvider({}).provider,
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Entity Record Documents') {
+                    return ok([{ ID: 'erd-row-1', Delete: async () => { deletedERDIDs.push('erd-row-1'); return true; }, LatestResult: { CompleteMessage: 'ok' } }] as unknown as T[]);
+                }
+                return ok([] as T[]);
+            },
+        } as unknown as IMetadataProvider;
+
+        const res = await DeleteCanonConceptVector('c0000000-0000-4000-8000-000000000077', GRAPH_ID, USER, provider, config);
+        expect(res).toEqual({ DeletedVector: true, DeletedERDCount: 1, SkippedUnconfigured: false });
+        expect(deletedBatches).toHaveLength(1);
+        expect(deletedBatches[0]).toHaveLength(1);
+        expect(deletedERDIDs).toEqual(['erd-row-1']);
+    });
+
+    it('falls back to per-concept embedding so 1 bad concept logs an error and does not block sibling concepts (finding 121)', async () => {
+        mockEntityDocuments([
+            { ID: CONCEPTS_DOC_ID, Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME, EntityID: 'ent-concepts', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: null, Configuration: null },
+        ]);
+        vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => {
+            if ((params.Texts ?? []).some((t) => t.includes('POISON'))) {
+                return { Success: false, Vectors: [], PromptRunID: null, TokensUsed: 0, Cost: 0, ErrorMessage: 'invalid unicode payload', ExecutionTimeMs: 1 };
+            }
+            return { Success: true, Vectors: (params.Texts ?? []).map(() => [0.5, 0.5, 0, 0]), PromptRunID: null, TokensUsed: 3, Cost: 0.0004, ErrorMessage: null, ExecutionTimeMs: 1 };
+        });
+
+        const upsertedBatches: VectorRecord[][] = [];
+        const config = makeResolvedConfig(upsertedBatches);
+        const { provider, savedERDs } = makeSyncProvider({
+            staleConcepts: [
+                { ID: 'c0000000-0000-4000-8000-000000000011', GraphID: GRAPH_ID, Name: 'Bad Concept', ConceptType: 'Policy', ConceptTypeID: 'ct-1', Synonyms: null, Description: 'POISON payload', Specification: null, Status: 'Approved', __mj_UpdatedAt: new Date() },
+                { ID: 'c0000000-0000-4000-8000-000000000012', GraphID: GRAPH_ID, Name: 'Healthy Concept', ConceptType: 'Policy', ConceptTypeID: 'ct-1', Synonyms: null, Description: 'Good policy.', Specification: null, Status: 'Approved', __mj_UpdatedAt: new Date() },
+            ],
+        });
+
+        const res = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, provider);
+        expect(res.SyncedCount).toBe(1);
+        expect(res.FailedCount).toBe(1);
+        expect(res.CostUSD).toBeCloseTo(0.0004, 6);
+        expect(savedERDs.map((e) => e.RecordID)).toEqual(['c0000000-0000-4000-8000-000000000012']);
+    });
+
+    it('logs an error and leaves freshness cache unset when hitting MaxPages with more rows remaining (finding 121)', async () => {
+        mockEntityDocuments([
+            { ID: CONCEPTS_DOC_ID, Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME, EntityID: 'ent-concepts', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: null, Configuration: null },
+        ]);
+        const logErrSpy = vi.spyOn(MJCore, 'LogError').mockImplementation(() => {});
+        vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
+            Success: true,
+            Vectors: (params.Texts ?? []).map(() => [0.5, 0.5, 0, 0]),
+            PromptRunID: null,
+            TokensUsed: 1,
+            Cost: 0.0001,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+        }));
+        let pageNum = 0;
+        const base = makeSyncProvider({});
+        const fullPageProvider = {
+            ...base.provider,
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    pageNum++;
+                    const rows = Array.from({ length: 100 }, (_, i) => ({
+                        ID: `c0000000-0000-4000-8000-${String(pageNum * 1000 + i).padStart(12, '0')}`,
+                        GraphID: GRAPH_ID,
+                        Name: `Concept ${pageNum}-${i}`,
+                        ConceptType: 'Policy',
+                        ConceptTypeID: 'ct-1',
+                        Synonyms: null,
+                        Description: 'desc',
+                        Specification: null,
+                        Status: 'Approved',
+                        __mj_UpdatedAt: new Date(),
+                    }));
+                    return ok(rows as unknown as T[]);
+                }
+                return ok([] as T[]);
+            },
+        } as unknown as IMetadataProvider;
+
+        const config = makeResolvedConfig([]);
+        const first = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, fullPageProvider, undefined, { MaxPages: 1 });
+        expect(first.HitPageCap).toBe(true);
+        expect(first.SyncedCount).toBe(100);
+        expect(logErrSpy).toHaveBeenCalledWith(expect.stringContaining('reached page ceiling'));
+
+        // Freshness cache MUST NOT be marked fresh -> next non-forced call queries again instead of returning SkippedFromCache!
+        const second = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, fullPageProvider, undefined, { MaxPages: 1 });
+        expect(second.SkippedFromCache).toBe(false);
+    });
+
+    it('marks CostUnknown: true when AIEmbeddingRunner omits Cost (finding 142)', async () => {
+        vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValueOnce({
+            Success: true,
+            Vectors: [[1, 0, 0, 0]],
+            PromptRunID: null,
+            TokensUsed: 5,
+            Cost: undefined as unknown as number,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+        });
+        const config = makeResolvedConfig([]);
+        const { provider } = makeSyncProvider({});
+        const res = await EmbedSingleTextForCanon('test', config, USER, provider);
+        expect(res.CostUnknown).toBe(true);
+        expect(res.CostUSD).toBe(0);
+    });
+
+    it('RenderSimpleCanonTemplate matches all 5 shipped metadata/entity-documents/templates/*-canon.njk files byte-for-byte (finding 147)', () => {
+        const templatesDir = resolve(__dirname, '../../../../../metadata/entity-documents/templates');
+        const cases: Array<{ Entity: string; File: string; Row: Record<string, string | null | Date> }> = [
+            { Entity: 'MJ: Entities', File: 'mj-entities-canon.njk', Row: { ID: '1', SchemaName: '__mj', Name: 'MJ: Users', Description: 'User rows.', __mj_UpdatedAt: new Date() } },
+            { Entity: 'MJ: Entity Alternate Base Views', File: 'mj-abv-canon.njk', Row: { ID: '2', Entity: 'Members', DisplayName: 'Active Members', Name: 'vwAct', SchemaName: 'dbo', ViewName: 'vwActiveMembers', Description: 'Filtered.', __mj_UpdatedAt: new Date() } },
+            { Entity: 'MJ: Queries', File: 'mj-queries-canon.njk', Row: { ID: '3', Name: 'Open AR', Category: 'Finance', UserQuestion: 'What is open AR?', Description: 'Open receivables.', __mj_UpdatedAt: new Date() } },
+            { Entity: 'MJ: Actions', File: 'mj-actions-canon.njk', Row: { ID: '4', Name: 'Send Invoice', Category: 'Billing', Description: 'Dispatches invoice.', __mj_UpdatedAt: new Date() } },
+            { Entity: 'MJ: AI Skills', File: 'mj-ai-skills-canon.njk', Row: { ID: '5', Name: 'SQL Audit', Category: 'Data', Description: 'Audits SQL.', __mj_UpdatedAt: new Date() } },
+        ];
+        for (const c of cases) {
+            const njk = readFileSync(resolve(templatesDir, c.File), 'utf8');
+            const fromTemplate = RenderGroundingTargetEmbeddingText(c.Entity, c.Row as never, njk);
+            const fromFallback = RenderGroundingTargetEmbeddingText(c.Entity, c.Row as never);
+            expect(fromTemplate, `Template drift detected for ${c.File}`).toBe(fromFallback);
+            expect(RenderSimpleCanonTemplate(njk, c.Row as Record<string, string | null>)).toBe(fromFallback);
+        }
     });
 });

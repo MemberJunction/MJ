@@ -1,37 +1,79 @@
 /**
  * @fileoverview Isolated per-item state for {@link GraphStage}, persisted in
- * `MJ: Content Item Attributes` without schema changes (Finding 116).
+ * `MJ: Content Item Attributes` without schema changes (Findings 116, 127, 139, 140, 147).
+ *
+ * Updates existing attribute rows in place (using `EntitySaveOptions.IgnoreDirtyState = true`
+ * when refreshing `__mj_UpdatedAt` for unchanged values) rather than deleting and re-creating
+ * rows outside a transaction.
  *
  * @module @memberjunction/content-pipeline
  */
 
 import { createHash } from 'node:crypto';
-import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { MJContentItemAttributeEntity } from '@memberjunction/core-entities';
+import { EntitySaveOptions, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import {
+    MJApplicationSettingEntity,
+    MJContentItemAttributeEntity,
+    MJContentItemEntity,
+    MJContentSourceEntity,
+} from '@memberjunction/core-entities';
+import {
+    GraphModelExtractionError,
+    StageContext,
+    StageOutcome,
+    TransientGraphModelExtractionError,
+    TransientStageError,
+    WorkingRecord,
+} from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
 
-/** Attribute storing `GraphStage`'s own item state (`'Complete' | 'Retry' | 'Fatal'`). */
+/** Attribute storing `GraphStage`'s own item state (`'Complete' | 'Retry' | 'Fatal' | 'Skipped'`). */
 export const GRAPH_STATE_ATTRIBUTE = 'GraphOverlay:State';
 /** Attribute storing `GraphStage`'s own consecutive retry attempt count. */
 export const GRAPH_RETRY_COUNT_ATTRIBUTE = 'GraphOverlay:RetryCount';
-/** Attribute storing `GraphStage`'s own retry backoff delay in seconds (deleted on Complete/Fatal). */
+/** Attribute storing `GraphStage`'s own retry backoff delay in seconds (deleted on Complete/Fatal/Skipped). */
 export const GRAPH_RETRY_DELAY_ATTRIBUTE = 'GraphOverlay:RetryDelaySeconds';
+/** Attribute storing why an item entered `Fatal` (e.g., max retries exceeded or fatal error). */
+export const GRAPH_FATAL_REASON_ATTRIBUTE = 'GraphOverlay:FatalReason';
+/** Attribute storing why an item entered `Skipped` (e.g., all sections over media size limit). */
+export const GRAPH_SKIP_REASON_ATTRIBUTE = 'GraphOverlay:SkipReason';
+/** Attribute storing the exact `ContentSource.Configuration` active when the item settled (prevents Discover timestamps from invalidating finished items, Finding 127). */
+export const GRAPH_SOURCE_CONFIG_ATTRIBUTE = 'GraphOverlay:SourceConfiguration';
+/** Attribute storing the lowercase `ContentSource.GraphID` active when the item settled (Finding 127). */
+export const GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE = 'GraphOverlay:SourceGraphID';
 /** Attribute prefix storing the content/config hash of a section that hit a non-transient fatal model error. */
 export const GRAPH_FATAL_SECTION_PREFIX = 'GraphFatal:';
+/** Attribute prefix storing the content/metadata tag of a section permanently skipped (e.g., over-limit media, Finding 139). */
+export const GRAPH_SKIPPED_SECTION_PREFIX = 'GraphSkipped:';
+
+/** `MJ: Application Settings` key configuring the maximum consecutive retries before transitioning to `Fatal`. */
+export const GRAPH_MAX_RETRIES_SETTING_NAME = 'canon.graph.maxRetries';
+/** Default maximum consecutive retries (~31m total exponential backoff: 60+120+240+480+960s) before Fatal so failing items never bill models hourly forever (Finding 140). */
+export const DEFAULT_GRAPH_MAX_RETRIES = 5;
 
 const GRAPH_RETRY_BASE_SECONDS = 60; // First GraphStage retry waits 60s
 const GRAPH_RETRY_MAX_SECONDS = 3600; // Exponential backoff capped at 1h
 const MAX_ATTRIBUTE_NAME_LENGTH = 100; // Matches MJ: Content Item Attributes.Name nvarchar(100)
+const MAX_REASON_LENGTH = 1000; // Bounds persisted FatalReason/SkipReason text to concise diagnostics
 
 /** Persisted per-item lifecycle state owned exclusively by `GraphStage`. */
-export type GraphItemStateValue = 'Complete' | 'Retry' | 'Fatal';
+export type GraphItemStateValue = 'Complete' | 'Retry' | 'Fatal' | 'Skipped';
+
+/** Snapshot of the Content Source's graph-relevant columns saved alongside terminal item state. */
+export interface GraphSourceConfigSnapshot {
+    readonly GraphID: string | null;
+    readonly Configuration: string | null;
+}
 
 /** Loaded per-item GraphStage state from `MJ: Content Item Attributes`. */
 export interface GraphItemState {
     readonly State: GraphItemStateValue | null;
     readonly RetryCount: number;
+    readonly FatalReason?: string | null;
     /** Map from section key (suffix after `GraphFatal:`) to the fatal section's content/config hash. */
     readonly FatalHashes: ReadonlyMap<string, string>;
+    /** Map from section key (suffix after `GraphSkipped:`) to the permanently skipped section's tag/hash. */
+    readonly SkippedHashes?: ReadonlyMap<string, string>;
 }
 
 /** Exponential retry backoff in whole seconds: `min(3600, 60 * 2^(retryCount - 1))`. */
@@ -40,19 +82,74 @@ export function ComputeGraphRetryDelaySeconds(retryCount: number): number {
     return Math.min(GRAPH_RETRY_MAX_SECONDS, GRAPH_RETRY_BASE_SECONDS * Math.pow(2, Math.min(20, attempt - 1)));
 }
 
+/**
+ * Resolves the configured maximum retry limit for `GraphStage` (Finding 140).
+ * Precedence: explicit numeric `configOverride` -> `MJ: Application Settings` (`canon.graph.maxRetries`)
+ * -> {@link DEFAULT_GRAPH_MAX_RETRIES} (`5`). Propagates real database read errors (never silently
+ * swallows failed `RunView` calls).
+ */
+export async function ResolveGraphMaxRetries(
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    configOverride?: unknown,
+): Promise<number> {
+    if (typeof configOverride === 'number' && Number.isFinite(configOverride) && configOverride >= 1) {
+        return Math.floor(configOverride);
+    }
+    if (!provider || !('RunView' in provider) || typeof provider.RunView !== 'function') {
+        return DEFAULT_GRAPH_MAX_RETRIES;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJApplicationSettingEntity, 'Name' | 'Value'>>(
+        {
+            EntityName: 'MJ: Application Settings',
+            Fields: ['Name', 'Value'],
+            ExtraFilter: WhereEqual({ Name: GRAPH_MAX_RETRIES_SETTING_NAME }),
+            ResultType: 'simple',
+            MaxRows: 1,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        const message = `GraphStageItemState.ResolveGraphMaxRetries failed reading '${GRAPH_MAX_RETRIES_SETTING_NAME}': ${res.ErrorMessage}`;
+        LogError(message);
+        throw new Error(message);
+    }
+    const raw = res.Results?.[0]?.Value;
+    if (raw == null || raw.trim().length === 0) {
+        return DEFAULT_GRAPH_MAX_RETRIES;
+    }
+    const parsed = Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : DEFAULT_GRAPH_MAX_RETRIES;
+}
+
 /** Builds `GraphFatal:<sectionKey>` within the 100-character `ContentItemAttribute.Name` limit. */
 export function BuildFatalSectionAttributeName(sectionKey: string): string {
-    const raw = `${GRAPH_FATAL_SECTION_PREFIX}${sectionKey}`;
-    if (raw.length <= MAX_ATTRIBUTE_NAME_LENGTH) {
-        return raw;
-    }
-    const digest = createHash('sha256').update(sectionKey, 'utf8').digest('hex').slice(0, 32);
-    return `${GRAPH_FATAL_SECTION_PREFIX}sha256:${digest}`;
+    return buildPrefixedSectionAttributeName(GRAPH_FATAL_SECTION_PREFIX, sectionKey);
 }
 
 /** Normalizes a `sectionID` to the key stored in `GraphItemState.FatalHashes`. */
 export function NormalizeFatalSectionKey(sectionID: string): string {
     return BuildFatalSectionAttributeName(sectionID).slice(GRAPH_FATAL_SECTION_PREFIX.length);
+}
+
+/** Builds `GraphSkipped:<sectionKey>` within the 100-character `ContentItemAttribute.Name` limit. */
+export function BuildSkippedSectionAttributeName(sectionKey: string): string {
+    return buildPrefixedSectionAttributeName(GRAPH_SKIPPED_SECTION_PREFIX, sectionKey);
+}
+
+/** Normalizes a `sectionID` to the key stored in `GraphItemState.SkippedHashes`. */
+export function NormalizeSkippedSectionKey(sectionID: string): string {
+    return BuildSkippedSectionAttributeName(sectionID).slice(GRAPH_SKIPPED_SECTION_PREFIX.length);
+}
+
+function buildPrefixedSectionAttributeName(prefix: string, sectionKey: string): string {
+    const raw = `${prefix}${sectionKey}`;
+    if (raw.length <= MAX_ATTRIBUTE_NAME_LENGTH) {
+        return raw;
+    }
+    const digest = createHash('sha256').update(sectionKey, 'utf8').digest('hex').slice(0, 32);
+    return `${prefix}sha256:${digest}`;
 }
 
 /** Loads `GraphStage`'s per-item state from `MJ: Content Item Attributes`. Throws on read failure. */
@@ -62,7 +159,13 @@ export async function LoadGraphItemState(
     contextUser: UserInfo,
 ): Promise<GraphItemState> {
     if (!itemID) {
-        return { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() };
+        return {
+            State: null,
+            RetryCount: 0,
+            FatalReason: null,
+            FatalHashes: new Map<string, string>(),
+            SkippedHashes: new Map<string, string>(),
+        };
     }
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<Pick<MJContentItemAttributeEntity, 'Name' | 'Value'>>(
@@ -83,35 +186,52 @@ export async function LoadGraphItemState(
 
     let state: GraphItemStateValue | null = null;
     let retryCount = 0;
+    let fatalReason: string | null = null;
     const fatalHashes = new Map<string, string>();
+    const skippedHashes = new Map<string, string>();
     for (const row of res.Results ?? []) {
-        if (row.Name === GRAPH_STATE_ATTRIBUTE && (row.Value === 'Complete' || row.Value === 'Retry' || row.Value === 'Fatal')) {
+        if (
+            row.Name === GRAPH_STATE_ATTRIBUTE &&
+            (row.Value === 'Complete' || row.Value === 'Retry' || row.Value === 'Fatal' || row.Value === 'Skipped')
+        ) {
             state = row.Value;
         } else if (row.Name === GRAPH_RETRY_COUNT_ATTRIBUTE) {
             const parsed = Number.parseInt(row.Value, 10);
             if (Number.isFinite(parsed) && parsed > 0) retryCount = parsed;
+        } else if (row.Name === GRAPH_FATAL_REASON_ATTRIBUTE && row.Value.trim().length > 0) {
+            fatalReason = row.Value.trim();
         } else if (row.Name.startsWith(GRAPH_FATAL_SECTION_PREFIX) && row.Value.trim().length > 0) {
             fatalHashes.set(row.Name.slice(GRAPH_FATAL_SECTION_PREFIX.length), row.Value.trim());
+        } else if (row.Name.startsWith(GRAPH_SKIPPED_SECTION_PREFIX) && row.Value.trim().length > 0) {
+            skippedHashes.set(row.Name.slice(GRAPH_SKIPPED_SECTION_PREFIX.length), row.Value.trim());
         }
     }
-    return { State: state, RetryCount: retryCount, FatalHashes: fatalHashes };
+    return { State: state, RetryCount: retryCount, FatalReason: fatalReason, FatalHashes: fatalHashes, SkippedHashes: skippedHashes };
 }
 
-/** Marks `GraphOverlay:State = 'Complete'` and deletes any lingering Graph retry attributes. */
+/**
+ * Marks `GraphOverlay:State = 'Complete'`, snapshots the source's `GraphID` + `Configuration`
+ * so Discover timestamp bumps do not invalidate finished items (Finding 127), and deletes any
+ * lingering Graph retry/fatal/skip attributes.
+ */
 export async function SaveGraphItemComplete(
     itemID: string,
     provider: IMetadataProvider,
     contextUser: UserInfo,
+    sourceSnapshot?: GraphSourceConfigSnapshot | null,
 ): Promise<void> {
     if (!itemID) return;
-    // Refresh timestamp even when already 'Complete' so re-runs after an item/source/prompt/config
-    // edit advance GraphOverlay:State.__mj_UpdatedAt past the edit timestamp (Finding 127).
+    // Refresh timestamp in place even when already 'Complete' so re-runs after an item/source/prompt/config
+    // edit advance GraphOverlay:State.__mj_UpdatedAt past the edit timestamp (Findings 127, 147).
     await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Complete', provider, contextUser, true);
+    await persistSourceConfigSnapshot(itemID, provider, contextUser, sourceSnapshot);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, provider, contextUser);
 }
 
-/** Marks `GraphOverlay:State = 'Retry'`, saves `RetryCount`, and refreshes `RetryDelaySeconds`. */
+/** Marks `GraphOverlay:State = 'Retry'`, saves `RetryCount`, and refreshes `RetryDelaySeconds` in place. */
 export async function SaveGraphItemRetry(
     itemID: string,
     nextRetryCount: number,
@@ -123,26 +243,60 @@ export async function SaveGraphItemRetry(
     if (!itemID) return delaySeconds;
     await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Retry', provider, contextUser, false);
     await upsertAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, String(attempt), provider, contextUser, false);
-    // Refresh row timestamp even at the 3600s cap so DATEADD(second, Value, __mj_UpdatedAt) starts now.
+    // Refresh row timestamp in place even at the 3600s cap so DATEADD(second, Value, __mj_UpdatedAt) starts now.
     await upsertAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, String(delaySeconds), provider, contextUser, true);
     return delaySeconds;
 }
 
-/** Marks `GraphOverlay:State = 'Fatal'` and deletes any lingering Graph retry attributes. */
+/**
+ * Marks `GraphOverlay:State = 'Fatal'`, records `GraphOverlay:FatalReason` when provided,
+ * snapshots the source's graph configuration, and deletes any lingering Graph retry attributes
+ * (Findings 116, 127, 140, 147).
+ */
 export async function SaveGraphItemFatal(
     itemID: string,
     provider: IMetadataProvider,
     contextUser: UserInfo,
+    reason?: string | null,
+    sourceSnapshot?: GraphSourceConfigSnapshot | null,
 ): Promise<void> {
     if (!itemID) return;
-    // Refresh timestamp even when already 'Fatal' so re-runs after a config/item edit advance
-    // GraphOverlay:State.__mj_UpdatedAt past the edit timestamp (Finding 127).
+    // Refresh timestamp in place even when already 'Fatal' so re-runs after a config/item edit advance
+    // GraphOverlay:State.__mj_UpdatedAt past the edit timestamp (Findings 127, 147).
     await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Fatal', provider, contextUser, true);
+    if (reason && reason.trim().length > 0) {
+        await upsertAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, reason.trim().slice(0, MAX_REASON_LENGTH), provider, contextUser, false);
+    }
+    await persistSourceConfigSnapshot(itemID, provider, contextUser, sourceSnapshot);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, provider, contextUser);
 }
 
-/** Deletes `GraphOverlay:State`, `GraphOverlay:RetryCount`, and `GraphOverlay:RetryDelaySeconds`. */
+/**
+ * Marks `GraphOverlay:State = 'Skipped'` with `GraphOverlay:SkipReason` and source config snapshot
+ * so permanently skipped items (e.g., all sections over media limit or empty chunks) are not
+ * endlessly re-selected until content, source config, prompt, or graph settings change (Findings 139, 147).
+ */
+export async function SaveGraphItemSkipped(
+    itemID: string,
+    reason: string | null | undefined,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    sourceSnapshot?: GraphSourceConfigSnapshot | null,
+): Promise<void> {
+    if (!itemID) return;
+    await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Skipped', provider, contextUser, true);
+    if (reason && reason.trim().length > 0) {
+        await upsertAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, reason.trim().slice(0, MAX_REASON_LENGTH), provider, contextUser, false);
+    }
+    await persistSourceConfigSnapshot(itemID, provider, contextUser, sourceSnapshot);
+    await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, provider, contextUser);
+}
+
+/** Deletes all `GraphOverlay:*` item-state attributes while keeping per-section `GraphFatal:*` / `GraphSkipped:*` hashes. */
 export async function ClearGraphItemState(
     itemID: string,
     provider: IMetadataProvider,
@@ -152,6 +306,10 @@ export async function ClearGraphItemState(
     await deleteAttribute(itemID, GRAPH_STATE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_SOURCE_CONFIG_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE, provider, contextUser);
 }
 
 /** Persists `GraphFatal:<sectionKey> = <sectionHash>` attributes for fatally failed sections. */
@@ -166,6 +324,83 @@ export async function SaveFatalSectionHashes(
         if (!hash.trim()) continue;
         await upsertAttribute(itemID, BuildFatalSectionAttributeName(sectionKey), hash.trim(), provider, contextUser, false);
     }
+}
+
+/** Persists `GraphSkipped:<sectionKey> = <skipTag>` attributes for permanently skipped sections (e.g., oversized media). */
+export async function SaveSkippedSectionHashes(
+    itemID: string,
+    skippedHashes: ReadonlyMap<string, string>,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<void> {
+    if (!itemID || skippedHashes.size === 0) return;
+    for (const [sectionKey, tag] of skippedHashes.entries()) {
+        if (!tag.trim()) continue;
+        await upsertAttribute(itemID, BuildSkippedSectionAttributeName(sectionKey), tag.trim(), provider, contextUser, false);
+    }
+}
+
+async function persistSourceConfigSnapshot(
+    itemID: string,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    explicitSnapshot?: GraphSourceConfigSnapshot | null,
+): Promise<void> {
+    const snapshot = explicitSnapshot ?? (await loadSourceConfigSnapshotForItem(itemID, provider, contextUser));
+    if (!snapshot) {
+        return;
+    }
+    await upsertAttribute(itemID, GRAPH_SOURCE_CONFIG_ATTRIBUTE, snapshot.Configuration ?? '', provider, contextUser, false);
+    await upsertAttribute(
+        itemID,
+        GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE,
+        (snapshot.GraphID ?? '').trim().toLowerCase(),
+        provider,
+        contextUser,
+        false,
+    );
+}
+
+async function loadSourceConfigSnapshotForItem(
+    itemID: string,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<GraphSourceConfigSnapshot | null> {
+    if (!provider || !('RunView' in provider) || typeof provider.RunView !== 'function') {
+        return null;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const itemRes = await rv.RunView<Pick<MJContentItemEntity, 'ID' | 'ContentSourceID'>>(
+        {
+            EntityName: 'MJ: Content Items',
+            Fields: ['ID', 'ContentSourceID'],
+            ExtraFilter: WhereEqual({ ID: itemID }),
+            ResultType: 'simple',
+            MaxRows: 1,
+        },
+        contextUser,
+    );
+    if (!itemRes.Success || !itemRes.Results?.[0]?.ContentSourceID) {
+        return null;
+    }
+    const sourceRes = await rv.RunView<Pick<MJContentSourceEntity, 'ID' | 'GraphID' | 'Configuration'>>(
+        {
+            EntityName: 'MJ: Content Sources',
+            Fields: ['ID', 'GraphID', 'Configuration'],
+            ExtraFilter: WhereEqual({ ID: itemRes.Results[0].ContentSourceID }),
+            ResultType: 'simple',
+            MaxRows: 1,
+        },
+        contextUser,
+    );
+    if (!sourceRes.Success || !sourceRes.Results?.[0]) {
+        return null;
+    }
+    const source = sourceRes.Results[0];
+    return {
+        GraphID: source.GraphID ?? null,
+        Configuration: source.Configuration ?? null,
+    };
 }
 
 async function loadAttributeEntity(
@@ -191,6 +426,10 @@ async function loadAttributeEntity(
     return Array.isArray(res.Results) && res.Results.length > 0 ? res.Results[0] : null;
 }
 
+/**
+ * Upserts a `MJ: Content Item Attributes` row strictly in place when it already exists (Finding 147):
+ * uses `EntitySaveOptions.IgnoreDirtyState = true` to refresh `__mj_UpdatedAt` without delete-then-create.
+ */
 async function upsertAttribute(
     itemID: string,
     attrName: string,
@@ -201,22 +440,26 @@ async function upsertAttribute(
 ): Promise<void> {
     const existing = await loadAttributeEntity(itemID, attrName, provider, contextUser);
     if (existing) {
-        if (existing.Value === value && !refreshTimestampIfUnchanged) return;
+        if (existing.Value === value && !refreshTimestampIfUnchanged) {
+            return;
+        }
         if (existing.Value === value) {
-            if (!(await existing.Delete())) {
-                const message = `GraphStageItemState failed to refresh '${attrName}' for ContentItem '${itemID}': ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`;
-                LogError(message);
-                throw new Error(message);
-            }
-        } else {
-            existing.Value = value;
-            if (!(await existing.Save())) {
-                const message = `GraphStageItemState failed to save '${attrName}' for ContentItem '${itemID}': ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            const saveOptions = new EntitySaveOptions();
+            saveOptions.IgnoreDirtyState = true;
+            if (!(await existing.Save(saveOptions))) {
+                const message = `GraphStageItemState failed to refresh '${attrName}' in place for ContentItem '${itemID}': ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`;
                 LogError(message);
                 throw new Error(message);
             }
             return;
         }
+        existing.Value = value;
+        if (!(await existing.Save())) {
+            const message = `GraphStageItemState failed to save '${attrName}' for ContentItem '${itemID}': ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            LogError(message);
+            throw new Error(message);
+        }
+        return;
     }
     const created = await provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', contextUser);
     created.NewRecord();
@@ -243,4 +486,121 @@ async function deleteAttribute(
         LogError(message);
         throw new Error(message);
     }
+}
+
+/** Narrow store surface needed by {@link PersistGraphItemOutcome}. */
+export interface GraphItemStateStore {
+    SaveGraphItemComplete?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
+    SaveGraphItemRetry?(contentItemID: string, nextRetryCount: number, contextUser: UserInfo, provider: IMetadataProvider): Promise<number>;
+    SaveGraphItemFatal?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, reason?: string | null, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
+    SaveGraphItemSkipped?(contentItemID: string, reason: string | null | undefined, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
+    SaveFatalSectionHashes?(contentItemID: string, fatalHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
+    SaveSkippedSectionHashes?(contentItemID: string, skippedHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
+}
+
+/** Parameters for persisting `GraphStage`'s isolated item state (Findings 116, 139, 140, 147). */
+export interface PersistItemOutcomeParams {
+    readonly Record: WorkingRecord;
+    readonly Store: GraphItemStateStore | null;
+    readonly Context: StageContext;
+    readonly ItemState: GraphItemState;
+    readonly NewFatalSectionHashes: ReadonlyMap<string, string>;
+    readonly NewSkippedSectionHashes?: ReadonlyMap<string, string>;
+    readonly Outcome: StageOutcome | null;
+    readonly FirstError: Error | null;
+    readonly HasRemainingWork: boolean;
+    readonly SourceSnapshot?: GraphSourceConfigSnapshot | null;
+}
+
+/** Result of {@link PersistGraphItemOutcome}, indicating whether bounded retries forced a transition to `Fatal`. */
+export interface PersistItemOutcomeResult {
+    readonly TransitionedToFatal: boolean;
+    readonly FatalReason?: string;
+}
+
+/** True when an error thrown by an extractor is a non-transient fatal model error (not transient). */
+export function IsFatalModelExtractionError(err: unknown): boolean {
+    return err instanceof GraphModelExtractionError && !(err instanceof TransientGraphModelExtractionError);
+}
+
+/**
+ * Persists `GraphFatal:<sectionKey>`, `GraphSkipped:<sectionKey>`, and `GraphOverlay:State` /
+ * `RetryCount` / `RetryDelaySeconds` / `FatalReason` / `SkipReason` attributes on
+ * `MJ: Content Item Attributes` without touching `ContentItem.RetryCount` or `ContentItem.RetryAfter`.
+ *
+ * When a retry attempt reaches the configured maximum (`canon.graph.maxRetries`, default 5),
+ * transitions the item to `Fatal` with a descriptive `GraphOverlay:FatalReason` instead of retrying
+ * forever (Finding 140).
+ */
+export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams): Promise<PersistItemOutcomeResult> {
+    const { Record: record, Store: store, Context: context, ItemState: itemState } = params;
+    const recordID = record.Identity.RecordID;
+    if (context.IsTest || !store || !recordID) {
+        return { TransitionedToFatal: false };
+    }
+
+    if (params.NewFatalSectionHashes.size > 0 && store.SaveFatalSectionHashes) {
+        await store.SaveFatalSectionHashes(recordID, params.NewFatalSectionHashes, context.ContextUser, context.Provider);
+    }
+    if (params.NewSkippedSectionHashes && params.NewSkippedSectionHashes.size > 0) {
+        if (store.SaveSkippedSectionHashes) {
+            await store.SaveSkippedSectionHashes(recordID, params.NewSkippedSectionHashes, context.ContextUser, context.Provider);
+        } else if (store.SaveGraphItemComplete && 'RunView' in context.Provider) {
+            await SaveSkippedSectionHashes(recordID, params.NewSkippedSectionHashes, context.Provider, context.ContextUser);
+        }
+    }
+
+    const recordRetryOrExhausted = async (detail: string): Promise<PersistItemOutcomeResult> => {
+        if (context.Signal.aborted) {
+            return { TransitionedToFatal: false };
+        }
+        const nextRetryCount = itemState.RetryCount + 1;
+        const maxRetries = await ResolveGraphMaxRetries(
+            context.ContextUser,
+            context.Provider,
+            context.Configuration['GraphMaxRetries'],
+        );
+        if (nextRetryCount >= maxRetries) {
+            const fatalReason = `Max retries (${maxRetries}) exceeded: ${detail}`;
+            context.Log.Error(`GraphStage: item '${recordID}' reached max retries (${maxRetries}); marking Fatal: ${detail}`);
+            context.ReportProgress(fatalReason);
+            if (store.SaveGraphItemFatal) {
+                await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, fatalReason, params.SourceSnapshot);
+            }
+            return { TransitionedToFatal: true, FatalReason: fatalReason };
+        }
+        if (store.SaveGraphItemRetry) {
+            await store.SaveGraphItemRetry(recordID, nextRetryCount, context.ContextUser, context.Provider);
+        }
+        return { TransitionedToFatal: false };
+    };
+
+    if (params.FirstError) {
+        if (params.FirstError instanceof TransientStageError || params.HasRemainingWork) {
+            return recordRetryOrExhausted(params.FirstError.message);
+        }
+        if (store.SaveGraphItemFatal) {
+            await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, params.FirstError.message, params.SourceSnapshot);
+        }
+        return { TransitionedToFatal: false };
+    }
+
+    const outcome = params.Outcome;
+    if (!outcome) {
+        return { TransitionedToFatal: false };
+    }
+    if (outcome.Status === 'Complete' && store.SaveGraphItemComplete) {
+        await store.SaveGraphItemComplete(recordID, context.ContextUser, context.Provider, params.SourceSnapshot);
+    } else if (outcome.Status === 'Retry') {
+        return recordRetryOrExhausted(outcome.Message ?? 'GraphStage requested retry');
+    } else if (outcome.Status === 'Failed' && store.SaveGraphItemFatal) {
+        await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, outcome.Message ?? null, params.SourceSnapshot);
+    } else if (outcome.Status === 'Skipped') {
+        if (store.SaveGraphItemSkipped) {
+            await store.SaveGraphItemSkipped(recordID, outcome.Message ?? null, context.ContextUser, context.Provider, params.SourceSnapshot);
+        } else if (store.SaveGraphItemComplete && 'RunView' in context.Provider) {
+            await SaveGraphItemSkipped(recordID, outcome.Message ?? null, context.Provider, context.ContextUser, params.SourceSnapshot);
+        }
+    }
+    return { TransitionedToFatal: false };
 }

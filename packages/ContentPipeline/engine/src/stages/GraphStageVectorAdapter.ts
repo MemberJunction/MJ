@@ -38,12 +38,14 @@ import {
     ResolveCanonConceptsEntityDocument,
     ResolveCanonGroundingEntityDocuments,
     SyncConceptVector,
+    type CanonEmbeddingSpend,
     type ResolvedCanonEntityDocument,
 } from '../graph/CanonVectorStore.js';
 import {
     EnsureCanonConceptsIndexedForGraph,
     EnsureCanonGroundingTargetsIndexed,
 } from '../graph/CanonVectorSyncService.js';
+import { ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
 import {
     DEFAULT_MAX_PROMPT_GROUNDING_TARGETS,
     PROMPT_CONCEPT_CANDIDATE_CAP_KEY,
@@ -75,16 +77,50 @@ export function ResolveInjectedCanonVectorAdapter(
     return null;
 }
 
-/** Builds the production {@link ICanonVectorPipelineAdapter} wired to Canon's resolved vector index. */
+/**
+ * Returns `true` when D64 Canon embedding configuration is required before `GraphStage` may run.
+ * Applies even when a custom `IGraphOverlayStore` is injected (Finding 147), unless an explicit
+ * test `CanonVectorAdapter` was injected, `context.IsTest` is true, or legacy in-memory test mode
+ * was explicitly opted in.
+ */
+export function ShouldRequireCanonEmbeddingConfig(
+    store: IGraphOverlayStore | null,
+    context: StageContext,
+): boolean {
+    if (ResolveInjectedCanonVectorAdapter(context.Configuration)) {
+        return false;
+    }
+    if (context.Configuration['RequireCanonEmbeddingConfig'] === true) {
+        return true;
+    }
+    if (context.IsTest || context.Configuration['AllowLegacyInMemoryWithoutVectors'] === true) {
+        return false;
+    }
+    return store !== undefined;
+}
+
+/** Builds the production {@link ICanonVectorPipelineAdapter} wired to Canon's resolved vector index and cost tracker. */
 export function BuildProductionCanonVectorAdapter(
     config: CanonEmbeddingConfigResolved,
     store: IGraphOverlayStore | null,
     context: StageContext,
+    spendKey?: string,
 ): ICanonVectorPipelineAdapter {
+    const costTracker = ResolveGraphCostTracker(context.Configuration);
     let conceptsDocPromise: Promise<ResolvedCanonEntityDocument | null> | null = null;
     const groundingDocsByMode = new Map<string, Promise<ResolvedCanonEntityDocument[]>>();
     const conceptSyncByGraphID = new Map<string, Promise<void>>();
     const groundingSyncByMode = new Map<string, Promise<void>>();
+
+    const recordSpend = (key: string, spend: CanonEmbeddingSpend): void => {
+        if (spend.CostUnknown) {
+            costTracker.MarkCostUnknown?.(key);
+            return;
+        }
+        if (spend.CostUSD > 0) {
+            costTracker.AddSpend(key, spend.CostUSD);
+        }
+    };
 
     const getConceptsDoc = (): Promise<ResolvedCanonEntityDocument | null> => {
         conceptsDocPromise ??= ResolveCanonConceptsEntityDocument(context.ContextUser, context.Provider);
@@ -111,7 +147,9 @@ export function BuildProductionCanonVectorAdapter(
                 context.Provider,
                 context.Signal,
             )
-                .then(() => undefined)
+                .then((res) => {
+                    recordSpend(spendKey ?? graphID, res);
+                })
                 .catch((err) => {
                     conceptSyncByGraphID.delete(key);
                     throw err;
@@ -134,7 +172,13 @@ export function BuildProductionCanonVectorAdapter(
                 context.Provider,
                 context.Signal,
             )
-                .then(() => undefined)
+                .then((res) => {
+                    if (spendKey) {
+                        recordSpend(spendKey, res);
+                    } else {
+                        recordSpend('canon-grounding-sync', res);
+                    }
+                })
                 .catch((err) => {
                     groundingSyncByMode.delete(mode);
                     throw err;
@@ -182,7 +226,14 @@ export function BuildProductionCanonVectorAdapter(
                 LogWarning: (message) => context.Log.Warning(message),
             });
         },
-        EmbedConceptText: (text) =>
+        EmbedConceptText: async (text) => {
+            const embedded = await EmbedSingleTextForCanon(text, config, context.ContextUser, context.Provider, context.Signal);
+            if (spendKey) {
+                recordSpend(spendKey, embedded);
+            }
+            return embedded.Vector;
+        },
+        EmbedConceptTextWithSpend: (text) =>
             EmbedSingleTextForCanon(text, config, context.ContextUser, context.Provider, context.Signal),
         SyncConceptVector: async (graphID, concept, status, existingVector, inRunConceptVectors) => {
             const conceptsDoc = await getConceptsDoc();
@@ -231,6 +282,10 @@ export async function SelectVectorPromptCandidates(
         vectorAdapter.Settings.PromptConceptMinScore,
         run.InRunConceptVectors,
     );
+    const costTracker = ResolveGraphCostTracker(context.Configuration);
+    if (costTracker.IsCostUnknown?.(section.ContentSourceID) || costTracker.IsCostUnknown?.(graphID)) {
+        run.CostUnknown = true;
+    }
     if (scored.length === 0) {
         return [];
     }

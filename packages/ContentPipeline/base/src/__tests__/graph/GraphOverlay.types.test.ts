@@ -10,8 +10,9 @@ import {
 
 describe('GraphOverlay.types configuration resolution', () => {
     it('applies documented defaults including cost cap, prompt name, and ManagedPrompt key', () => {
-        const resolved = ResolveGraphOverlayConfig('graph-1', { EnableGraphOverlay: true });
+        const resolved = ResolveGraphOverlayConfig('graph-1', { GraphOverlay: { Enabled: true } });
 
+        expect(resolved.Enabled).toBe(true);
         expect(resolved.EnableGraphOverlay).toBe(true);
         expect(resolved.GraphID).toBe('graph-1');
         expect(resolved.SynthesizerKey).toBe(DEFAULT_GRAPH_SYNTHESIZER_KEY);
@@ -26,7 +27,6 @@ describe('GraphOverlay.types configuration resolution', () => {
     it('merges MaxCostPerRunUSD (and CostCapUSD alias), AIConfigurationID, and ExtractionPromptName across layers', () => {
         const typeLayer = {
             GraphOverlay: {
-                EnableGraphOverlay: true,
                 CostCapUSD: 2.5,
                 AIConfigurationID: 'ai-cfg-default',
                 ExtractionPromptName: 'Custom Prompt A',
@@ -34,6 +34,7 @@ describe('GraphOverlay.types configuration resolution', () => {
         };
         const sourceLayer = {
             GraphOverlay: {
+                Enabled: true,
                 MaxCostPerRunUSD: 1.25,
                 AIConfigurationID: 'ai-cfg-source',
             },
@@ -45,6 +46,7 @@ describe('GraphOverlay.types configuration resolution', () => {
         };
 
         const resolved = ResolveGraphOverlayConfig('graph-2', typeLayer, sourceLayer, runLayer);
+        expect(resolved.Enabled).toBe(true);
         expect(resolved.MaxCostPerRunUSD).toBe(0.75);
         expect(resolved.AIConfigurationID).toBe('ai-cfg-source');
         expect(resolved.ExtractionPromptName).toBe('Custom Prompt A');

@@ -108,14 +108,18 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 
 import {
     CONCEPT_UNGOVERNED_EXCLUSIONS,
+    CONCEPT_VECTOR_SYNC_FIELDS,
     EvaluateGraphConceptApproval,
     GraphConceptDeleteRefusal,
     GraphConceptSaveNeedsApproval,
     HasGovernedConceptFieldChanges,
+    InvalidateGraphBuildingEnabledCache,
     IsGovernedConceptFieldName,
     IsPipelinePolicyApprovedConceptCreate,
     MJGraphConceptEntityServer,
+    RegisterGraphConceptVectorDeleteHandler,
     RegisterGraphConceptVectorSyncHandler,
+    RunWithSuppressedGraphConceptVectorSync,
     type ConceptFieldStateView,
     type GraphConceptApprovalInput,
 } from '../custom/MJGraphConceptEntityServer.server';
@@ -151,21 +155,27 @@ function makeApproveAuthorizations(): AuthorizationInfo[] {
     ];
 }
 
-function makeProvider(authorizations: AuthorizationInfo[] = []): object {
+function makeProvider(
+    authorizations: AuthorizationInfo[] = [],
+    contentSources: Array<{ ID: string; GraphID: string | null; Configuration: string | null }> = [],
+): object {
     return {
         Entities: [],
         Authorizations: authorizations,
         EntityByName: () => undefined,
         EntityByID: () => undefined,
-        RunView: async (): Promise<RunViewResult> => ({
-            Success: true,
-            Results: [],
-            RowCount: 0,
-            TotalRowCount: 0,
-            ExecutionTime: 0,
-            ErrorMessage: '',
-            UserViewRunID: '',
-        }),
+        RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+            const results = params?.EntityName === 'MJ: Content Sources' ? contentSources : [];
+            return {
+                Success: true,
+                Results: results,
+                RowCount: results.length,
+                TotalRowCount: results.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+        },
         RunViews: async (_params: RunViewParams[]): Promise<RunViewResult[]> => [],
         RunQuery: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
     };
@@ -760,50 +770,110 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         expect(asInternal(curatorMissing).DeleteCalls).toBe(1);
     });
 
-    it('invokes registered post-save vector sync hook on create and relevant field edits without breaking Save on hook errors (finding 121)', async () => {
+    it('gates post-save vector sync to text edits + D58 enabled graphs + unsuppressed saves, skips status-only approval, and runs delete hook on Delete/Deprecation (findings 121 & 142)', async () => {
         const syncedIDs: string[] = [];
-        try {
-            RegisterGraphConceptVectorSyncHandler(async (c) => {
-                syncedIDs.push(c.ID);
-            });
+        const deletedPairs: Array<{ ID: string; GraphID: string }> = [];
+        const enabledGraphID = 'E0000001-0000-0000-0000-000000000001';
+        const disabledGraphID = 'E0000001-0000-0000-0000-000000000099';
+        const enabledProvider = makeProvider(makeApproveAuthorizations(), [
+            { ID: 'src-enabled', GraphID: enabledGraphID, Configuration: JSON.stringify({ GraphOverlay: { Enabled: true } }) },
+        ]);
+        const disabledProvider = makeProvider(makeApproveAuthorizations(), [
+            { ID: 'src-disabled', GraphID: disabledGraphID, Configuration: JSON.stringify({ GraphOverlay: { Enabled: false } }) },
+        ]);
 
-            // 1. Create triggers vector sync hook
+        try {
+            InvalidateGraphBuildingEnabledCache();
+            expect(CONCEPT_VECTOR_SYNC_FIELDS).not.toContain('Status');
+            RegisterGraphConceptVectorSyncHandler(async (c) => { syncedIDs.push(c.ID); });
+            RegisterGraphConceptVectorDeleteHandler(async (id, gid) => { deletedPairs.push({ ID: id, GraphID: gid }); });
+
+            // 1. Create in graph-building-enabled graph triggers vector sync hook
             const created = makeConcept('Draft', staff);
             created.ID = 'concept-create-1';
+            asInternal(created).ProviderToUse = enabledProvider;
             expect(await created.Save()).toBe(true);
             expect(syncedIDs).toEqual(['concept-create-1']);
 
-            // 2. Update with dirty Description triggers vector sync hook
+            // 2. Status-only approval (Proposed -> Approved) does ZERO embedding (finding 142)
+            const approvedOnly = makeConcept('Approved', curator);
+            approvedOnly.ID = 'concept-status-only-1';
+            asInternal(approvedOnly).ProviderToUse = enabledProvider;
+            markSaved(approvedOnly, 'Proposed');
+            expect(await approvedOnly.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1']);
+
+            // 3. Update with dirty Description triggers vector sync hook
             const edited = makeConcept('Approved', curator);
             edited.ID = 'concept-edit-1';
+            asInternal(edited).ProviderToUse = enabledProvider;
             markSaved(edited, 'Approved');
             asInternal(edited).FieldState['Description'] = { Dirty: true, OldValue: 'old' };
             expect(await edited.Save()).toBe(true);
             expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
 
-            // 3. Update with only unrelated dirty field (EffectiveFrom) skips vector sync hook
+            // 4. D58 gate: graph with NO graph-building-enabled Content Source skips vector sync hook
+            const disabledGraphConcept = makeConcept('Draft', staff);
+            disabledGraphConcept.ID = 'concept-disabled-graph';
+            disabledGraphConcept.GraphID = disabledGraphID;
+            asInternal(disabledGraphConcept).ProviderToUse = disabledProvider;
+            expect(await disabledGraphConcept.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
+
+            // 5. Suppression scope (EntityGraphOverlayStore.UpsertConcept) skips post-save hook (zero double-embed)
+            const suppressed = makeConcept('Draft', staff);
+            suppressed.ID = 'concept-suppressed-1';
+            asInternal(suppressed).ProviderToUse = enabledProvider;
+            await RunWithSuppressedGraphConceptVectorSync(async () => {
+                expect(await suppressed.Save()).toBe(true);
+            });
+            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
+
+            // 6. Unrelated field (EffectiveFrom) and ReplayOnly skip vector sync hook
             const unrelated = makeConcept('Approved', curator);
             unrelated.ID = 'concept-unrelated-1';
+            asInternal(unrelated).ProviderToUse = enabledProvider;
             markSaved(unrelated, 'Approved');
             asInternal(unrelated).FieldState['EffectiveFrom'] = { Dirty: true, OldValue: null };
             expect(await unrelated.Save()).toBe(true);
-            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
-
-            // 4. ReplayOnly skips vector sync hook
             const replay = makeConcept('Approved', curator);
             replay.ID = 'concept-replay-1';
+            asInternal(replay).ProviderToUse = enabledProvider;
             expect(await replay.Save({ ReplayOnly: true })).toBe(true);
             expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
 
-            // 5. Transient hook error is logged and NEVER breaks Save()
+            // 7. Deprecating an Approved concept invokes the delete hook instead of sync hook (finding 121)
+            const deprecated = makeConcept('Deprecated', curator);
+            deprecated.ID = 'concept-deprecated-1';
+            asInternal(deprecated).ProviderToUse = enabledProvider;
+            markSaved(deprecated, 'Approved');
+            expect(await deprecated.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
+            expect(deletedPairs).toEqual([{ ID: 'concept-deprecated-1', GraphID: enabledGraphID }]);
+
+            // 8. Delete() invokes the delete hook (finding 121)
+            const toDelete = makeConcept('Proposed', staff);
+            toDelete.ID = 'concept-delete-1';
+            asInternal(toDelete).ProviderToUse = enabledProvider;
+            markSaved(toDelete, 'Proposed');
+            expect(await toDelete.Delete()).toBe(true);
+            expect(deletedPairs).toEqual([
+                { ID: 'concept-deprecated-1', GraphID: enabledGraphID },
+                { ID: 'concept-delete-1', GraphID: enabledGraphID },
+            ]);
+
+            // 9. Transient hook error is logged and NEVER breaks Save()
             RegisterGraphConceptVectorSyncHandler(async () => {
                 throw new Error('vector DB temporarily offline');
             });
             const resilient = makeConcept('Draft', staff);
             resilient.ID = 'concept-resilient-1';
+            asInternal(resilient).ProviderToUse = enabledProvider;
             expect(await resilient.Save()).toBe(true);
         } finally {
             RegisterGraphConceptVectorSyncHandler(null);
+            RegisterGraphConceptVectorDeleteHandler(null);
+            InvalidateGraphBuildingEnabledCache();
         }
     });
 });

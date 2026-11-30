@@ -321,7 +321,7 @@ export async function CreateDbFixture(
         graphID: graph.ID,
         sourceConfiguration:
             options.sourceConfiguration === undefined
-                ? { GraphOverlay: { EnableGraphOverlay: true, GraphID: graph.ID } }
+                ? { GraphOverlay: { Enabled: true, GraphID: graph.ID } }
                 : options.sourceConfiguration,
         embeddingStatus: options.embeddingStatus,
         omitVectorRecordID: options.omitVectorRecordID,

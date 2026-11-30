@@ -696,7 +696,7 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
         Provider: ctx.Provider,
         Configuration: {
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: 'GRAPH-CANON-IT162',
                 TargetGraphType: 'Canon',
                 // The fixture graph has no MJ: Graphs row, so its type cannot be read; IsCanon is the
@@ -706,6 +706,7 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
                 GroundingMode: 'full-canon',
             },
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
             ModelExtractor: replayExtractor,
         },
         IsTest: false,

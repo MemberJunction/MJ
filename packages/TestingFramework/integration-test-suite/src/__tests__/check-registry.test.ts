@@ -361,7 +361,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['agent-extensions-and-config-cascade', AgentExtensionsAndConfigCascadeChecks, 5], // AEC1-AEC5 MJ: AI Agent Step Types + StepTypeID FK + custom BaseAgentStepHandler, 3-table IAgentConfiguration cascade & narrow-only clamping, bidirectional Save() sync, admin-only helperPlugins / code-only seam rejection, #6852 UI-role RLS & sandbox (IT195)
         ['canon-wave1b-extraction-replay', CanonWave1bExtractionReplayChecks, 5], // W1B_R1-W1B_R5 tier metadata resolution, config indirection, STRONG/DRAFT replay parity, >=5 DRAFT variance & D49 judge validation, labeled SG5 replay (IT203)
         ['canon-wave1b-per-source-graphs', CanonWave1bPerSourceGraphsChecks, 3], // W1B_G1-W1B_G3 single-extraction multi-graph fan-out, per-graph authority tiers, cross-graph reader isolation, hostile-doc prompt isolation, and off-switch silence (IT204)
-        ['canon-wave1b-multimodal', CanonWave1bMultimodalChecks, 4], // W1B_M1-W1B_M4 persisted MJ: Files diagram PNG -> SegmentStage (MediaPassthrough) -> EmbedStage -> GraphStage, skip-unchanged media hash, prompt-injection defense, and zero-orphan teardown (IT205)
+        ['canon-wave1b-multimodal', CanonWave1bMultimodalChecks, 5], // W1B_M1-W1B_M5 persisted MJ: Files diagram PNG + video/mp4 -> SegmentStage (MediaPassthrough) -> EmbedStage -> GraphStage, skip-unchanged media hash, prompt-injection defense, and zero-orphan teardown (IT205)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -461,7 +461,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1b-extraction': 22,
         'canon-wave1b-extraction-live': 3,
         'canon-wave1b-extraction-replay': 5,
-        'canon-wave1b-multimodal': 4,
+        'canon-wave1b-multimodal': 5,
         'canon-wave1b-per-source-graphs': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,

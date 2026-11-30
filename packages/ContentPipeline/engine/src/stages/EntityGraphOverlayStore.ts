@@ -41,6 +41,7 @@ import {
     TaxonomyModeFromGraphTypeValue,
 } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
+import { RunWithSuppressedConceptVectorSync } from '../graph/CanonVectorSyncService.js';
 import {
     type ConceptReadabilityMemo,
     IsGraphReadableByAllTargetGraphReaders as CheckGraphReadableByAllTargetGraphReaders,
@@ -460,7 +461,12 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             entity.ParentID = parentConceptID;
         }
 
-        const saved = await this.saveEntityUnderPipelinePolicy(entity, 'MJ: Graph Concepts', contextUser);
+        // Finding 142: suppress MJGraphConceptEntityServer's post-save vector sync hook during
+        // pipeline persistence so ONLY GraphStageSectionPersister syncs the concept once (reusing
+        // its precomputed candidate vector without double-embedding).
+        const saved = await RunWithSuppressedConceptVectorSync(() =>
+            this.saveEntityUnderPipelinePolicy(entity, 'MJ: Graph Concepts', contextUser),
+        );
         if (!saved) {
             throw new Error(
                 `Failed to save MJ: Graph Concepts '${concept.Name}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,

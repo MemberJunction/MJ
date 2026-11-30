@@ -8,6 +8,7 @@ import {
     EvaluateExtractionPrecisionWithJudge,
     ExtractionJudgeParseError,
     ParseJudgeVerdictPayload,
+    ResolveRuntimeJudgeModelAndVendor,
     SelectSeededRandomSample,
     VerifyJudgedPrecisionSnapshot,
     type IExtractionJudgeRunner,
@@ -154,11 +155,16 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
         expect(snapshot.SupportedCount).toBe(2);
         expect(snapshot.UnsupportedCount).toBe(1);
         expect(snapshot.ConceptEvaluatedCount).toBe(2);
+        expect(snapshot.ConceptJudgedCount).toBe(2);
         expect(snapshot.ConceptSupportedCount).toBe(1);
+        expect(snapshot.ConceptJudgedPrecision).toBe(0.5);
         expect(snapshot.EdgeEvaluatedCount).toBe(1);
+        expect(snapshot.EdgeJudgedCount).toBe(1);
         expect(snapshot.EdgeSupportedCount).toBe(1);
+        expect(snapshot.EdgeJudgedPrecision).toBe(1);
         expect(snapshot.JudgedPrecision).toBeCloseTo(2 / 3, 4);
         expect(snapshot.SampleSeed).toBe('unit-test-seed-1');
+        expect(snapshot.HumanAuditStatus).toBe('pending');
         expect(snapshot.HumanAuditRequiredShare).toBe(EXPECTED_HUMAN_AUDIT_SHARE);
         expect(snapshot.HumanAuditSampleIndices.length).toBeGreaterThanOrEqual(1);
         for (const verdict of snapshot.Verdicts) {
@@ -168,12 +174,114 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
 
         expect(() => VerifyJudgedPrecisionSnapshot(snapshot)).not.toThrow();
 
-        // Tampering with JudgedPrecision or vendor separation must fail verification
+        // Tampering with JudgedPrecision, concept/edge split, or vendor separation must fail verification
         const tamperedPrecision: JudgedPrecisionSnapshot = { ...snapshot, JudgedPrecision: 1 };
         expect(() => VerifyJudgedPrecisionSnapshot(tamperedPrecision)).toThrow('JudgedPrecision');
 
+        const tamperedConceptPrecision: JudgedPrecisionSnapshot = { ...snapshot, ConceptJudgedPrecision: 1 };
+        expect(() => VerifyJudgedPrecisionSnapshot(tamperedConceptPrecision)).toThrow('ConceptJudgedPrecision');
+
+        const tamperedEdgePrecision: JudgedPrecisionSnapshot = { ...snapshot, EdgeJudgedPrecision: 0 };
+        expect(() => VerifyJudgedPrecisionSnapshot(tamperedEdgePrecision)).toThrow('EdgeJudgedPrecision');
+
         const sameVendorSnapshot: JudgedPrecisionSnapshot = { ...snapshot, JudgeVendorName: 'Vertex AI' };
         expect(() => VerifyJudgedPrecisionSnapshot(sameVendorSnapshot)).toThrow(DistinctJudgeVendorError);
+    });
+
+    it('records the actual runtime judge model & vendor per verdict (including failover) and resolves promptRun over stale modelInfo (Finding 145)', async () => {
+        const primaryModelID = '11111111-1111-1111-1111-111111111111';
+        const fallbackModelID = '22222222-2222-2222-2222-222222222222';
+        const primaryVendorID = '33333333-3333-3333-3333-333333333333';
+        const fallbackVendorID = '44444444-4444-4444-4444-444444444444';
+
+        const resolvedAfterFailover = ResolveRuntimeJudgeModelAndVendor(
+            {
+                promptRun: { ModelID: fallbackModelID, VendorID: fallbackVendorID } as NonNullable<
+                    Parameters<typeof ResolveRuntimeJudgeModelAndVendor>[0]['promptRun']
+                >,
+                modelInfo: {
+                    modelId: primaryModelID,
+                    modelName: 'Primary-Judge',
+                    vendorId: primaryVendorID,
+                    vendorName: 'OpenAI',
+                },
+            },
+            { ModelName: 'Primary-Judge', VendorName: 'OpenAI' },
+            [
+                { ModelID: primaryModelID, ModelName: 'Primary-Judge', VendorName: 'OpenAI' },
+                { ModelID: fallbackModelID, ModelName: 'Fallback-Judge', VendorName: 'Anthropic' },
+            ],
+            {
+                Models: [
+                    { ID: primaryModelID, Name: 'Primary-Judge' },
+                    { ID: fallbackModelID, Name: 'Fallback-Judge' },
+                ],
+                Vendors: [
+                    { ID: primaryVendorID, Name: 'OpenAI' },
+                    { ID: fallbackVendorID, Name: 'Anthropic' },
+                ],
+            },
+        );
+        expect(resolvedAfterFailover).toEqual({
+            JudgeModelName: 'Fallback-Judge',
+            JudgeVendorName: 'Anthropic',
+        });
+
+        const resolvedFallbackToPrimary = ResolveRuntimeJudgeModelAndVendor(
+            {},
+            { ModelName: 'Primary-Judge', VendorName: 'OpenAI' },
+            [],
+            { Models: [], Vendors: [] },
+        );
+        expect(resolvedFallbackToPrimary).toEqual({
+            JudgeModelName: 'Primary-Judge',
+            JudgeVendorName: 'OpenAI',
+        });
+
+        // Per-verdict runtime judge model/vendor overrides configured primary when failover happens
+        const stubCorpus = makeUnitStubCorpus();
+        const failoverRunner: IExtractionJudgeRunner = {
+            ConfigurationName: 'Canon Extraction Judge',
+            ConfigurationID: '8AB014FB-C07A-4753-BB4B-17F8A1304D29',
+            PromptName: 'Graph Extraction Judge',
+            JudgeModelName: 'Primary-Judge',
+            JudgeVendorName: 'OpenAI',
+            AllBindings: [
+                { ModelName: 'Primary-Judge', VendorName: 'OpenAI' },
+                { ModelName: 'Fallback-Judge', VendorName: 'Anthropic' },
+            ],
+            JudgeItem: async (input) => ({
+                Verdict: { Supported: true, Confidence: EXPECTED_CONFIDENCE, Rationale: 'ok', EvidenceQuote: 'Policy A' },
+                PromptRunID: `run-${input.ItemKind}`,
+                CostUSD: 0.001,
+                ...(input.ItemKind === 'edge'
+                    ? { JudgeModelName: 'Fallback-Judge', JudgeVendorName: 'Anthropic' }
+                    : {}),
+            }),
+        };
+
+        const snapshot = await EvaluateExtractionPrecisionWithJudge(
+            stubCorpus,
+            [
+                {
+                    DocumentID: 'doc-1',
+                    Concepts: [{ Name: 'Policy A', ConceptType: 'Policy' }],
+                    Edges: [{ SourceName: 'Policy A', EdgeTypeName: 'Governs', TargetName: 'Process B' }],
+                },
+            ],
+            {
+                RepoRoot: GOLD_SET_DIR,
+                ExtractorTier: 'STRONG',
+                ExtractorModelName: 'Extractor-Strong',
+                ExtractorVendorNames: ['Google'],
+                JudgeRunner: failoverRunner,
+            },
+        );
+        expect(snapshot.Verdicts[0].JudgeModelName).toBe('Primary-Judge');
+        expect(snapshot.Verdicts[0].JudgeVendorName).toBe('OpenAI');
+        expect(snapshot.Verdicts[1].JudgeModelName).toBe('Fallback-Judge');
+        expect(snapshot.Verdicts[1].JudgeVendorName).toBe('Anthropic');
+        expect(() => VerifyJudgedPrecisionSnapshot(snapshot)).not.toThrow();
     });
 
     it('rejects ephemeral-concept: edge endpoints BEFORE invoking the judge LLM (Finding 129)', async () => {

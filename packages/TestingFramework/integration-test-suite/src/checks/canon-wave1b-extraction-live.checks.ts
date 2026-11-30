@@ -14,8 +14,9 @@
  *     scores with `ScoreGoldSetExtraction`, persists full predictions + raw outputs + report JSON
  *     to `CANON_LIVE_EVAL_OUTPUT_DIR`, and asserts configured concept & edge recall floors.
  *   - `DRAFT_REPORTING_LIVE` runs on a real gold guide with gold edges for non-gating D59 telemetry.
- *   - `JUDGE_LIVE` runs the D49 cross-vendor judge on real gold-doc STRONG predictions and asserts
- *     `JudgedPrecision >= targets.TargetJudgedPrecision` from config.
+ *   - `JUDGE_LIVE` runs the D49 cross-vendor judge on a 10-item single-doc sample of live STRONG
+ *     predictions, asserts valid execution, verdict structure, and cross-vendor distinctness, and
+ *     reports precision telemetry (overall + concept/edge split) without gating on the 10-item sample (D50).
  */
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -247,17 +248,26 @@ async function checkD49CrossVendorJudgeLive(ctx: IntegrationCheckContext): Promi
     });
 
     LogStatus(
-        `[IT202 JUDGE_LIVE] Doc=${goldDoc.DocumentID} Judge=${judged.JudgeModelName} (${judged.JudgeVendorName}) ` +
+        `[IT202 JUDGE_LIVE Telemetry — Non-Gating 10-Item Sample] Doc=${goldDoc.DocumentID} ` +
+            `Judge=${judged.JudgeModelName} (${judged.JudgeVendorName}) ` +
             `Evaluated=${judged.TotalEvaluatedCount} Supported=${judged.SupportedCount} ` +
-            `JudgedPrecision=${judged.JudgedPrecision} (target>=${targets.TargetJudgedPrecision}) ` +
+            `JudgedPrecision=${judged.JudgedPrecision} ` +
+            `ConceptPrecision=${String(judged.ConceptJudgedPrecision ?? 'n/a')} (${judged.ConceptSupportedCount}/${judged.ConceptJudgedCount ?? judged.ConceptEvaluatedCount}) ` +
+            `EdgePrecision=${String(judged.EdgeJudgedPrecision ?? 'n/a')} (${judged.EdgeSupportedCount}/${judged.EdgeJudgedCount ?? judged.EdgeEvaluatedCount}) ` +
+            `HumanAuditStatus=${judged.HumanAuditStatus ?? 'pending'} ` +
+            `ReferenceTarget=${targets.TargetJudgedPrecision} ` +
             `CostUSD=${judged.TotalJudgeCostUSD} Artifact=${artifactPath}`,
     );
 
+    // Per D50 / Finding 128, a 10-item single-doc sample is telemetry-only: assert valid execution,
+    // verdict structure, and cross-vendor distinctness without gating on the 10-item precision floor.
     Assert(judged.TotalEvaluatedCount >= 1, 'D49 judge must evaluate at least one live extracted item');
     Assert(judged.PromptRunIDs.length >= 1, 'D49 judge must create real MJ: AI Prompt Runs telemetry');
+    AssertEqual(judged.HumanAuditStatus, 'pending', 'Fresh D49 judge run must record HumanAuditStatus as pending');
+    Assert(judged.HumanAuditSampleIndices.length >= 1, 'D49 judge must emit 20% human spot-audit sample indices');
     Assert(
-        judged.JudgedPrecision >= targets.TargetJudgedPrecision,
-        `JUDGE_LIVE judged precision ${judged.JudgedPrecision} is below configured target ${targets.TargetJudgedPrecision} (canon.eval.targetJudgedPrecision). Artifact: ${artifactPath}`,
+        Number.isFinite(judged.JudgedPrecision) && judged.JudgedPrecision >= 0 && judged.JudgedPrecision <= 1,
+        `D49 judge must report finite JudgedPrecision in [0, 1], got ${judged.JudgedPrecision}`,
     );
 }
 
@@ -276,7 +286,7 @@ export const CanonWave1bExtractionLiveChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.JUDGE_LIVE`,
-        Name: 'JUDGE_LIVE: Live D49 cross-vendor extraction judge evaluates real gold-doc STRONG predictions and asserts configured judged precision target',
+        Name: 'JUDGE_LIVE: Live D49 cross-vendor extraction judge verifies execution, verdict integrity, and vendor distinctness on a 10-item sample and reports precision telemetry',
         RequiresLiveModel: true,
         Fn: checkD49CrossVendorJudgeLive,
     },

@@ -349,7 +349,7 @@ async function main(): Promise<number> {
             Provider: provider,
             Configuration: {
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'GRAPH-CANON-IT162',
                     TargetGraphType: 'Canon',
                     IsCanon: true,
@@ -359,6 +359,7 @@ async function main(): Promise<number> {
                     AIConfigurationID: configuration.ID,
                 },
                 GraphOverlayStore: store,
+                AllowLegacyInMemoryWithoutVectors: true,
                 ModelExtractor: extractor,
             },
             IsTest: false,

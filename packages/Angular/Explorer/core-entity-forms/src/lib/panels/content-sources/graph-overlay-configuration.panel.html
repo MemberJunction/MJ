@@ -40,6 +40,13 @@
         </div>
     }
 
+    @if (ConfigurationValidationErrors.length > 0) {
+        <div class="go-error-banner go-validation-banner" role="alert">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span>{{ ConfigurationValidationErrors.join(' ') }}</span>
+        </div>
+    }
+
     <!-- 2. Ordered Target Graphs -->
     <div class="go-section-header">
         <span>Target graphs</span>

@@ -29,19 +29,26 @@ import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js
 import { GRAPH_STAGE, GraphStage } from '../../stages/GraphStage.js';
 import {
     BuildFatalSectionAttributeName,
+    BuildSkippedSectionAttributeName,
     ClearGraphItemState,
     ComputeGraphRetryDelaySeconds,
+    GRAPH_FATAL_REASON_ATTRIBUTE,
     GRAPH_FATAL_SECTION_PREFIX,
     GRAPH_RETRY_COUNT_ATTRIBUTE,
     GRAPH_RETRY_DELAY_ATTRIBUTE,
+    GRAPH_SKIP_REASON_ATTRIBUTE,
+    GRAPH_SKIPPED_SECTION_PREFIX,
     GRAPH_STATE_ATTRIBUTE,
     type GraphItemState,
     LoadGraphItemState,
     NormalizeFatalSectionKey,
+    NormalizeSkippedSectionKey,
     SaveFatalSectionHashes,
     SaveGraphItemComplete,
     SaveGraphItemFatal,
     SaveGraphItemRetry,
+    SaveGraphItemSkipped,
+    SaveSkippedSectionHashes,
 } from '../../stages/GraphStageItemState.js';
 import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed } from './graph-stage-test-helpers.js';
 
@@ -56,21 +63,31 @@ class DummyNonIsolatedStage extends BasePipelineStage {
 
 class StatefulFindingsStore extends FindingsStore {
     public ItemAttributes = new Map<string, Map<string, string>>();
-    public SavedStates: Array<{ ItemID: string; State: 'Complete' | 'Retry' | 'Fatal'; RetryCount?: number; DelaySeconds?: number }> = [];
+    public SavedStates: Array<{ ItemID: string; State: 'Complete' | 'Retry' | 'Fatal' | 'Skipped'; RetryCount?: number; DelaySeconds?: number; Reason?: string | null }> = [];
     public SavedFatalHashes: Array<{ ItemID: string; Entries: Array<[string, string]> }> = [];
+    public SavedSkippedHashes: Array<{ ItemID: string; Entries: Array<[string, string]> }> = [];
+    public DenyWriteForGraphs = new Set<string>();
+
+    public async CanUserWriteGraph(graphID: string): Promise<boolean> {
+        return !this.DenyWriteForGraphs.has(graphID);
+    }
 
     public async LoadGraphItemState(contentItemID: string): Promise<GraphItemState> {
         const attrs = this.ItemAttributes.get(contentItemID) ?? new Map<string, string>();
         const stateRaw = attrs.get(GRAPH_STATE_ATTRIBUTE);
-        const state = stateRaw === 'Complete' || stateRaw === 'Retry' || stateRaw === 'Fatal' ? stateRaw : null;
+        const state = stateRaw === 'Complete' || stateRaw === 'Retry' || stateRaw === 'Fatal' || stateRaw === 'Skipped' ? stateRaw : null;
         const retryCount = Number.parseInt(attrs.get(GRAPH_RETRY_COUNT_ATTRIBUTE) ?? '0', 10) || 0;
+        const fatalReason = attrs.get(GRAPH_FATAL_REASON_ATTRIBUTE) ?? null;
         const fatalHashes = new Map<string, string>();
+        const skippedHashes = new Map<string, string>();
         for (const [k, v] of attrs.entries()) {
             if (k.startsWith(GRAPH_FATAL_SECTION_PREFIX)) {
                 fatalHashes.set(k.slice(GRAPH_FATAL_SECTION_PREFIX.length), v);
+            } else if (k.startsWith(GRAPH_SKIPPED_SECTION_PREFIX)) {
+                skippedHashes.set(k.slice(GRAPH_SKIPPED_SECTION_PREFIX.length), v);
             }
         }
-        return { State: state, RetryCount: retryCount, FatalHashes: fatalHashes };
+        return { State: state, RetryCount: retryCount, FatalReason: fatalReason, FatalHashes: fatalHashes, SkippedHashes: skippedHashes };
     }
 
     public async SaveGraphItemComplete(contentItemID: string): Promise<void> {
@@ -78,6 +95,8 @@ class StatefulFindingsStore extends FindingsStore {
         attrs.set(GRAPH_STATE_ATTRIBUTE, 'Complete');
         attrs.delete(GRAPH_RETRY_COUNT_ATTRIBUTE);
         attrs.delete(GRAPH_RETRY_DELAY_ATTRIBUTE);
+        attrs.delete(GRAPH_FATAL_REASON_ATTRIBUTE);
+        attrs.delete(GRAPH_SKIP_REASON_ATTRIBUTE);
         this.SavedStates.push({ ItemID: contentItemID, State: 'Complete' });
     }
 
@@ -91,12 +110,22 @@ class StatefulFindingsStore extends FindingsStore {
         return delay;
     }
 
-    public async SaveGraphItemFatal(contentItemID: string): Promise<void> {
+    public async SaveGraphItemFatal(contentItemID: string, _user?: UserInfo, _provider?: IMetadataProvider, reason?: string | null): Promise<void> {
         const attrs = this.attrsFor(contentItemID);
         attrs.set(GRAPH_STATE_ATTRIBUTE, 'Fatal');
+        if (reason) attrs.set(GRAPH_FATAL_REASON_ATTRIBUTE, reason);
         attrs.delete(GRAPH_RETRY_COUNT_ATTRIBUTE);
         attrs.delete(GRAPH_RETRY_DELAY_ATTRIBUTE);
-        this.SavedStates.push({ ItemID: contentItemID, State: 'Fatal' });
+        this.SavedStates.push({ ItemID: contentItemID, State: 'Fatal', Reason: reason });
+    }
+
+    public async SaveGraphItemSkipped(contentItemID: string, reason?: string | null): Promise<void> {
+        const attrs = this.attrsFor(contentItemID);
+        attrs.set(GRAPH_STATE_ATTRIBUTE, 'Skipped');
+        if (reason) attrs.set(GRAPH_SKIP_REASON_ATTRIBUTE, reason);
+        attrs.delete(GRAPH_RETRY_COUNT_ATTRIBUTE);
+        attrs.delete(GRAPH_RETRY_DELAY_ATTRIBUTE);
+        this.SavedStates.push({ ItemID: contentItemID, State: 'Skipped', Reason: reason });
     }
 
     public async SaveFatalSectionHashes(contentItemID: string, fatalHashes: ReadonlyMap<string, string>): Promise<void> {
@@ -108,6 +137,17 @@ class StatefulFindingsStore extends FindingsStore {
             entries.push([attrName, v]);
         }
         this.SavedFatalHashes.push({ ItemID: contentItemID, Entries: entries });
+    }
+
+    public async SaveSkippedSectionHashes(contentItemID: string, skippedHashes: ReadonlyMap<string, string>): Promise<void> {
+        const attrs = this.attrsFor(contentItemID);
+        const entries: Array<[string, string]> = [];
+        for (const [k, v] of skippedHashes.entries()) {
+            const attrName = BuildSkippedSectionAttributeName(k);
+            attrs.set(attrName, v);
+            entries.push([attrName, v]);
+        }
+        this.SavedSkippedHashes.push({ ItemID: contentItemID, Entries: entries });
     }
 
     private attrsFor(contentItemID: string): Map<string, string> {
@@ -175,8 +215,9 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
                 Stages: [GRAPH_STAGE],
                 IsTest: false,
                 Configuration: {
-                    GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID },
+                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID },
                     GraphOverlayStore: store,
+                    AllowLegacyInMemoryWithoutVectors: true,
                     ModelExtractor: completeExtractor,
                 },
             },
@@ -200,8 +241,9 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
                 Stages: [GRAPH_STAGE],
                 IsTest: false,
                 Configuration: {
-                    GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID },
+                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID },
                     GraphOverlayStore: withChunkLoader(new StatefulFindingsStore()),
+                    AllowLegacyInMemoryWithoutVectors: true,
                     ModelExtractor: retryExtractor,
                 },
             },
@@ -327,6 +369,8 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         }
         const rows: StoredRow[] = [];
         let seq = 0;
+        let inPlaceRefreshCount = 0;
+        let deleteCallCount = 0;
         const user = new UserInfo(undefined, { ID: 'u-attr', Name: 'Attr', Email: 'a@test.mj' });
 
         const makeEntityObj = (row?: StoredRow) => {
@@ -337,8 +381,11 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
                 Value: row?.Value ?? '',
                 LatestResult: { CompleteMessage: '' },
                 NewRecord: () => true,
-                Save: async () => {
+                Save: async (options?: { IgnoreDirtyState?: boolean }) => {
                     if (row) {
+                        if (row.Value === obj.Value && options?.IgnoreDirtyState) {
+                            inPlaceRefreshCount++;
+                        }
                         row.Value = obj.Value;
                     } else {
                         rows.push({ ID: `attr-${++seq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value });
@@ -346,6 +393,7 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
                     return true;
                 },
                 Delete: async () => {
+                    deleteCallCount++;
                     const idx = rows.findIndex((r) => r.ID === obj.ID);
                     if (idx >= 0) rows.splice(idx, 1);
                     return true;
@@ -356,6 +404,9 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
 
         const provider = {
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName !== 'MJ: Content Item Attributes') {
+                    return ok([]);
+                }
                 const filter = params.ExtraFilter ?? '';
                 const matched = rows.filter((r) => {
                     if (!filter.includes(r.ContentItemID)) return false;
@@ -370,10 +421,12 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
 
         await SaveGraphItemRetry('item-db-1', 1, provider, user);
         await SaveFatalSectionHashes('item-db-1', new Map([['sec-bad', 'hash-xyz']]), provider, user);
+        await SaveSkippedSectionHashes('item-db-1', new Map([['sec-big', 'tag-999']]), provider, user);
         const loadedRetry = await LoadGraphItemState('item-db-1', provider, user);
         expect(loadedRetry.State).toBe('Retry');
         expect(loadedRetry.RetryCount).toBe(1);
         expect(loadedRetry.FatalHashes.get('sec-bad')).toBe('hash-xyz');
+        expect(loadedRetry.SkippedHashes?.get('sec-big')).toBe('tag-999');
         expect(rows.find((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)?.Value).toBe('60');
 
         await SaveGraphItemComplete('item-db-1', provider, user);
@@ -382,25 +435,36 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(loadedComplete.RetryCount).toBe(0);
         expect(rows.some((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
 
-        // Finding 127: second SaveGraphItemComplete refreshes the row (new ID/timestamp) even when unchanged
+        // Findings 127 & 147: second SaveGraphItemComplete refreshes IN PLACE (same ID, IgnoreDirtyState=true, zero deletes)
         const completeIdBefore = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
+        const deletesBeforeCompleteRefresh = deleteCallCount;
         await SaveGraphItemComplete('item-db-1', provider, user);
         const completeIdAfter = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
-        expect(completeIdAfter).toBeDefined();
-        expect(completeIdAfter).not.toBe(completeIdBefore);
+        expect(completeIdAfter).toBe(completeIdBefore);
+        expect(inPlaceRefreshCount).toBe(1);
+        expect(deleteCallCount).toBe(deletesBeforeCompleteRefresh);
 
-        await SaveGraphItemFatal('item-db-1', provider, user);
+        await SaveGraphItemFatal('item-db-1', provider, user, 'Max retries (5) exceeded: provider failed');
         const loadedFatal = await LoadGraphItemState('item-db-1', provider, user);
         expect(loadedFatal.State).toBe('Fatal');
+        expect(loadedFatal.FatalReason).toBe('Max retries (5) exceeded: provider failed');
 
-        // Finding 127: second SaveGraphItemFatal refreshes the row (new ID/timestamp) even when unchanged
+        // Findings 127 & 147: second SaveGraphItemFatal refreshes IN PLACE (same ID, IgnoreDirtyState=true, zero deletes)
         const fatalIdBefore = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
-        await SaveGraphItemFatal('item-db-1', provider, user);
+        const deletesBeforeFatalRefresh = deleteCallCount;
+        await SaveGraphItemFatal('item-db-1', provider, user, 'Max retries (5) exceeded: provider failed');
         const fatalIdAfter = rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.ID;
-        expect(fatalIdAfter).toBeDefined();
-        expect(fatalIdAfter).not.toBe(fatalIdBefore);
+        expect(fatalIdAfter).toBe(fatalIdBefore);
+        expect(inPlaceRefreshCount).toBe(2);
+        expect(deleteCallCount).toBe(deletesBeforeFatalRefresh);
 
-        // ClearGraphItemState deletes State/RetryCount/RetryDelaySeconds while keeping GraphFatal:* hashes
+        // SaveGraphItemSkipped persists Skipped + SkipReason
+        await SaveGraphItemSkipped('item-db-1', 'All sections exceeded media size limit', provider, user);
+        const loadedSkipped = await LoadGraphItemState('item-db-1', provider, user);
+        expect(loadedSkipped.State).toBe('Skipped');
+        expect(rows.find((r) => r.Name === GRAPH_SKIP_REASON_ATTRIBUTE)?.Value).toBe('All sections exceeded media size limit');
+
+        // ClearGraphItemState deletes State/RetryCount/RetryDelaySeconds/FatalReason/SkipReason while keeping GraphFatal:*/GraphSkipped:* hashes
         await SaveGraphItemRetry('item-db-1', 2, provider, user);
         await ClearGraphItemState('item-db-1', provider, user);
         const afterClear = await LoadGraphItemState('item-db-1', provider, user);
@@ -408,6 +472,92 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(afterClear.RetryCount).toBe(0);
         expect(rows.some((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
         expect(afterClear.FatalHashes.get('sec-bad')).toBe('hash-xyz');
+        expect(afterClear.SkippedHashes?.get('sec-big')).toBe('tag-999');
+    });
+
+    it('Finding 140: transitions an item to Fatal with GraphOverlay:FatalReason once consecutive retries reach GraphMaxRetries', async () => {
+        const store = new StatefulFindingsStore();
+        const failingExtractor = extractorReturning(() => ({
+            Concepts: [],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+            ExtractionFailed: true,
+            RejectionReasons: ['malformed output'],
+        }));
+        const stage = new GraphStage();
+
+        const run1 = await stage.Run(makeRecord('item-bounded', ['Text']), makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 3 }));
+        expect(run1.Status).toBe('Retry');
+        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+
+        const run2 = await stage.Run(makeRecord('item-bounded', ['Text']), makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 3 }));
+        expect(run2.Status).toBe('Retry');
+        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
+
+        // 3rd attempt hits maxRetries = 3 -> transitions to Fatal with FatalReason and clears RetryCount/RetryDelaySeconds!
+        const run3 = await stage.Run(makeRecord('item-bounded', ['Text']), makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 3 }));
+        expect(run3.Status).toBe('Failed');
+        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_FATAL_REASON_ATTRIBUTE)).toContain('Max retries (3) exceeded');
+        expect(store.ItemAttributes.get('item-bounded')?.has(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(false);
+        expect(store.ItemAttributes.get('item-bounded')?.has(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
+    });
+
+    it('Finding 139 & 147: permanently skips MediaSkippedOverLimit sections with GraphSkipped:* and State=Skipped (0 model calls, 0 retries)', async () => {
+        const store = new StatefulFindingsStore();
+        Object.assign(store, {
+            LoadItemChunks: async () => [
+                {
+                    ChunkID: 'chunk-oversize-1',
+                    ContentItemID: 'item-oversize',
+                    ContentSourceID: 'source-findings',
+                    ContentItemTitle: 'Huge Video',
+                    Text: '',
+                    Sequence: 0,
+                    Tags: [],
+                    Modality: 'video' as const,
+                    MediaSkippedOverLimit: true,
+                    SkipReason: 'File size 50 MiB exceeds limit 20 MiB',
+                    MediaSizeBytes: 52428800,
+                    MediaContentTag: 'tag-huge-v1',
+                    MediaLoadError: 'File size 50 MiB exceeds limit 20 MiB',
+                },
+            ],
+        });
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Never Called')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.01,
+        }));
+
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/item-oversize', 'item-oversize'));
+        rec.Propose('Title', 'Huge Video');
+        rec.SetExtension('Pipeline', 'contentSourceID', 'source-findings');
+
+        const outcome = await new GraphStage().Run(rec, makeContext(store, { ModelExtractor: extractor }));
+        expect(outcome.Status).toBe('Skipped');
+        expect(extractor.Requests).toHaveLength(0);
+        expect(store.ItemAttributes.get('item-oversize')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
+        const skipAttr = BuildSkippedSectionAttributeName(NormalizeSkippedSectionKey('chunk-oversize-1'));
+        expect(store.ItemAttributes.get('item-oversize')?.get(skipAttr)).toBe('tag-huge-v1');
+    });
+
+    it('Finding 147: refuses extraction when user lacks write permission on the single target graph', async () => {
+        const store = new StatefulFindingsStore();
+        store.DenyWriteForGraphs.add(GRAPH_ID);
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Blocked Concept')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const outcome = await new GraphStage().Run(makeRecord('item-denied', ['Sensitive text.']), makeContext(store, { ModelExtractor: extractor }));
+        expect(outcome.Status).toBe('Failed');
+        expect(extractor.Requests).toHaveLength(0);
+        expect(store.SavedConcepts).toHaveLength(0);
+        expect(store.ItemAttributes.get('item-denied')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
     });
 });
 

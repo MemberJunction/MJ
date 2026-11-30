@@ -1,11 +1,13 @@
 import { ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
-import { IMetadataProvider, Metadata, RunView } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClassEx, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormPanel } from '@memberjunction/ng-base-forms';
 import {
+    IsGraphBuildingEnabled,
     MJContentSourceEntity,
     MJContentSourceEntity_IContentSourceConfiguration,
     MJContentSourceEntity_IContentSourceGraphOverlayConfig,
+    ValidateGraphOverlayConfigShape,
 } from '@memberjunction/core-entities';
 
 /** Concept taxonomy modes supported by the model-backed Graph stage (excludes deprecated 'free-flow'). */
@@ -240,21 +242,48 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
 
     // ---------- Graph Building On/Off Toggle -------------------------------
 
-    /** Whether graph building is enabled for this source. Defaults to `false` unless turned on. */
+    /**
+     * Whether graph building is enabled for this source, computed strictly by the single canonical
+     * {@link IsGraphBuildingEnabled} function (`GraphOverlay.Enabled === true`, Finding 141).
+     */
     public get GraphBuildingEnabled(): boolean {
-        const overlay = this.OverlayConfig;
-        if (typeof overlay.Enabled === 'boolean') return overlay.Enabled;
-        if (typeof overlay.EnableGraphOverlay === 'boolean') return overlay.EnableGraphOverlay;
-        return false;
+        const rawConfig = this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined;
+        return IsGraphBuildingEnabled(rawConfig);
     }
 
     public set GraphBuildingEnabled(enabled: boolean) {
-        // Persist canonical `Enabled` and clear any legacy `EnableGraphOverlay` alias so
-        // `readOverlayLayer()` (`EnableGraphOverlay ?? Enabled`) never sees a stale value.
+        // Persist strictly canonical `GraphOverlay.Enabled` and remove any legacy `EnableGraphOverlay`
+        // key so the configuration conforms to the single validated shape (Finding 141).
         this.patchOverlay({
             Enabled: enabled,
             EnableGraphOverlay: undefined,
         });
+    }
+
+    /** Validation errors for invalid or legacy `GraphOverlay` shapes on the current record (Finding 141). */
+    public get ConfigurationValidationErrors(): readonly string[] {
+        const raw = this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined;
+        return ValidateGraphOverlayConfigShape(raw).Errors;
+    }
+
+    /**
+     * Rejects invalid or legacy `GraphOverlay` shapes before the parent Content Source form saves
+     * (Finding 141): string `"Enabled": "true"`, `GraphOverlay.EnableGraphOverlay`, top-level
+     * `EnableGraphOverlay`, or `Options.GraphOverlay`.
+     */
+    public override Validate(): ValidationResult {
+        const result = new ValidationResult();
+        const raw = this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined;
+        const shapeCheck = ValidateGraphOverlayConfigShape(raw);
+        if (!shapeCheck.Valid) {
+            result.Success = false;
+            for (const message of shapeCheck.Errors) {
+                result.Errors.push(new ValidationErrorInfo('Configuration', message, raw, ValidationErrorType.Failure));
+            }
+            return result;
+        }
+        result.Success = true;
+        return result;
     }
 
     public ToggleGraphBuilding(): void {

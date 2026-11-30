@@ -184,10 +184,13 @@ export interface GraphOverlayTargetConfig {
 
 /**
  * Per-source or per-run Graph Overlay configuration stored under `ContentSource.Configuration.GraphOverlay`.
+ * Canonical shape (Finding 141): `{ GraphOverlay: { Enabled: boolean, GraphID?: string | null, TargetGraphs?: ... } }`.
  * Every field is optional; what a source leaves unset comes from the target graph's `MJ: Graph Types` row.
  */
 export interface ContentSourceGraphOverlayConfig {
-    /** When true, runs concept & graph-edge synthesis over ingested Content Items and Chunks. */
+    /** Canonical strict boolean opt-in flag: when `true`, runs concept & graph-edge synthesis over ingested Content Items and Chunks. */
+    Enabled?: boolean;
+    /** Resolved mirror of `Enabled` kept on merged/resolved configs for typed consumers; NEVER read from persisted JSON (use `Enabled`). */
     EnableGraphOverlay?: boolean;
     /** Target `MJ: Graphs` ID. Overrides or supplements `ContentSource.GraphID`. */
     GraphID?: string | null;
@@ -221,6 +224,9 @@ export interface ContentSourceGraphOverlayConfig {
 
 /** Fully-resolved Graph Overlay settings. */
 export interface ResolvedGraphOverlayConfig {
+    /** Canonical boolean opt-in flag (`true` iff `GraphOverlay.Enabled === true`). */
+    readonly Enabled: boolean;
+    /** Mirror of {@link Enabled} retained for existing typed consumers. */
     readonly EnableGraphOverlay: boolean;
     readonly GraphID: string | null;
     /** Ordered, deduplicated per-target resolved configs (`ContentSource.GraphID` first). Empty on leaf target entries. */
@@ -406,7 +412,7 @@ export function ResolveTargetGraphConfigs(
         seen.Add(id);
     }
 
-    const enabled = merged.EnableGraphOverlay === true;
+    const enabled = merged.Enabled === true;
     return orderedEntries.map((entry) => {
         const targetMerged = buildTargetMergedConfig(merged, entry, enabled);
         const rawMeta = lookupGraphMetadata(metadataByGraphID, entry.GraphID);
@@ -425,6 +431,7 @@ function buildTargetMergedConfig(
 ): ContentSourceGraphOverlayConfig {
     const target: ContentSourceGraphOverlayConfig = {
         ...base,
+        Enabled: enabled,
         EnableGraphOverlay: enabled,
         GraphID: entry.GraphID,
         TargetGraphs: undefined,
@@ -464,8 +471,10 @@ function finalizeSingleTarget(
     const graphType = metadata.GraphType ?? null;
     const isCanon = graphType ? graphType.IsCanon : (merged.IsCanon ?? false);
     const tier = resolveConfiguredTier(merged, graphType, metadata.AuthorityTiers ?? []);
+    const enabled = merged.Enabled === true;
     return {
-        EnableGraphOverlay: merged.EnableGraphOverlay === true,
+        Enabled: enabled,
+        EnableGraphOverlay: enabled,
         GraphID: merged.GraphID ?? null,
         TargetGraphs: targetGraphs,
         TargetGraphType: graphType?.Name ?? merged.TargetGraphType ?? null,
@@ -555,21 +564,20 @@ function resolveConfiguredTier(
 }
 
 /**
- * Reads one configuration layer. Accepts both the pipeline keys (`EnableGraphOverlay`, `AuthorityTier`)
- * and the documented `IContentSourceGraphOverlayConfig` JSON keys (`Enabled`, `DefaultAuthorityTier`,
- * `DefaultAuthorityTierID`), so either spelling configures the same thing.
+ * Reads one configuration layer strictly from the canonical `cfg.GraphOverlay` object
+ * (Finding 141). Never reads top-level `EnableGraphOverlay`, `Options.GraphOverlay`,
+ * `GraphOverlay.EnableGraphOverlay`, or non-boolean `Enabled` values (e.g. string `"true"`).
  */
 function readOverlayLayer(cfg: Readonly<Record<string, unknown>>): Record<string, unknown> {
-    const optionsObj = cfg.Options as Record<string, unknown> | undefined;
-    const overlay = (cfg.GraphOverlay ?? optionsObj?.GraphOverlay ?? cfg) as Record<string, unknown>;
-    const resolvedEnabled =
-        typeof overlay.Enabled === 'boolean'
-            ? overlay.Enabled
-            : typeof overlay.EnableGraphOverlay === 'boolean'
-              ? overlay.EnableGraphOverlay
-              : undefined;
+    const rawOverlay = cfg.GraphOverlay;
+    if (!rawOverlay || typeof rawOverlay !== 'object' || Array.isArray(rawOverlay)) {
+        return {};
+    }
+    const overlay = rawOverlay as Record<string, unknown>;
+    const resolvedEnabled = typeof overlay.Enabled === 'boolean' ? overlay.Enabled : undefined;
     return {
         ...overlay,
+        Enabled: resolvedEnabled,
         EnableGraphOverlay: resolvedEnabled,
         AuthorityTier: overlay.AuthorityTier ?? overlay.DefaultAuthorityTier,
         AuthorityTierID: overlay.AuthorityTierID ?? overlay.DefaultAuthorityTierID,
@@ -578,7 +586,10 @@ function readOverlayLayer(cfg: Readonly<Record<string, unknown>>): Record<string
 }
 
 function mergeOverlayLayer(merged: ContentSourceGraphOverlayConfig, overlay: Record<string, unknown>): void {
-    if (typeof overlay.EnableGraphOverlay === 'boolean') merged.EnableGraphOverlay = overlay.EnableGraphOverlay;
+    if (typeof overlay.Enabled === 'boolean') {
+        merged.Enabled = overlay.Enabled;
+        merged.EnableGraphOverlay = overlay.Enabled;
+    }
     if (isNonEmptyString(overlay.GraphID)) merged.GraphID = overlay.GraphID.trim();
     if (Array.isArray(overlay.TargetGraphs)) {
         const parsedTargets = parseTargetGraphs(overlay.TargetGraphs);

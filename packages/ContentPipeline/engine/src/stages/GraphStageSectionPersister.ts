@@ -21,7 +21,12 @@ import type {
     StageContext,
 } from '@memberjunction/content-pipeline-base';
 import { MatchSectionConcepts, type IConceptResolutionModel } from '../graph/CanonConceptMatcher.js';
-import type { InRunConceptVectorEntry, ScoredConceptCandidate } from '../graph/CanonVectorStore.js';
+import type {
+    CanonEmbeddingSpend,
+    CanonSingleEmbeddingResult,
+    InRunConceptVectorEntry,
+    ScoredConceptCandidate,
+} from '../graph/CanonVectorStore.js';
 import type { CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
 import { EXTRACTION_CONTENT_ITEM_ALIAS, EXTRACTION_SECTION_ALIAS, ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
 import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
@@ -54,13 +59,15 @@ export interface ICanonVectorPipelineAdapter {
         minScore: number,
     ): Promise<{ Selected: SchemaGroundingTarget[]; DroppedCount: number }>;
     EmbedConceptText(text: string): Promise<number[]>;
+    /** Optional spend-reporting variant used by {@link ValidateAndPersistSection} so embedding spend counts toward `MaxCostPerRunUSD` (Finding 142). */
+    EmbedConceptTextWithSpend?(text: string): Promise<CanonSingleEmbeddingResult>;
     SyncConceptVector(
         graphID: string,
         concept: ExistingGraphConceptSeed,
         status: MJGraphConceptEntity['Status'],
         existingVector: readonly number[] | null | undefined,
         inRunConceptVectors: Map<string, InRunConceptVectorEntry>,
-    ): Promise<number[]>;
+    ): Promise<number[] | CanonSingleEmbeddingResult>;
     readonly ResolutionModel: IConceptResolutionModel;
     LoadRejectedConceptIDs?(
         graphID: string,
@@ -240,7 +247,14 @@ export async function ValidateAndPersistSection(
             ConceptMatchTopK: vectorAdapter.Settings.ConceptMatchTopK,
             ConceptMatchMinScore: persistence.ConceptMatchMinScoreOverride ?? vectorAdapter.Settings.ConceptMatchMinScore,
             ConceptMatchOverfetchFactor: vectorAdapter.Settings.PromptConceptOverfetchFactor,
-            EmbedConceptText: (text) => vectorAdapter.EmbedConceptText(text),
+            EmbedConceptText: async (text) => {
+                if (vectorAdapter.EmbedConceptTextWithSpend) {
+                    const embedded = await vectorAdapter.EmbedConceptTextWithSpend(text);
+                    recordEmbeddingSpend(embedded, run, persistence.CostTracker, persistence.SpendKey);
+                    return embedded.Vector;
+                }
+                return vectorAdapter.EmbedConceptText(text);
+            },
             QueryNearestConcepts: (vector, topK, overfetchFactor, minScore) =>
                 vectorAdapter.QueryConceptCandidates(graphID, vector, topK, overfetchFactor, minScore, run.InRunConceptVectors),
             ResolutionModel: vectorAdapter.ResolutionModel,
@@ -305,13 +319,16 @@ export async function ValidateAndPersistSection(
         };
         if (vectorAdapter && !context.IsTest) {
             const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name)) ?? null;
-            await vectorAdapter.SyncConceptVector(
+            const syncRes = await vectorAdapter.SyncConceptVector(
                 graphID,
                 createdSeed,
                 created.Status,
                 precomputed,
                 run.InRunConceptVectors,
             );
+            if (!Array.isArray(syncRes)) {
+                recordEmbeddingSpend(syncRes, run, persistence.CostTracker, persistence.SpendKey);
+            }
         } else if (vectorAdapter) {
             const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name));
             if (precomputed && precomputed.length > 0) {
@@ -367,4 +384,21 @@ async function lookupExactNameMatches(
         }
     }
     return matches;
+}
+
+/** Records embedding USD spend or unknown-cost state into `GraphStage`'s per-run cost tracker (Findings 130 & 142). */
+function recordEmbeddingSpend(
+    spend: CanonEmbeddingSpend,
+    run: ExtractionRunState,
+    costTracker: GraphExtractionCostTracker,
+    spendKey: string,
+): void {
+    if (spend.CostUnknown) {
+        run.CostUnknown = true;
+        costTracker.MarkCostUnknown?.(spendKey);
+        return;
+    }
+    if (spend.CostUSD > 0) {
+        costTracker.AddSpend(spendKey, spend.CostUSD);
+    }
 }

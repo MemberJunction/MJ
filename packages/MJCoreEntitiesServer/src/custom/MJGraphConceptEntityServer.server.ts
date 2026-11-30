@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     AuthorizationInfo,
     BaseEntity,
@@ -6,18 +7,28 @@ import {
     EntitySaveOptions,
     IMetadataProvider,
     LogError,
+    RunView,
     ServerOperationScopeManager,
     UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { GetGlobalObjectStore, RegisterClass } from '@memberjunction/global';
+import {
+    EscapeSQLString,
+    GetGlobalObjectStore,
+    NormalizeUUID,
+    RegisterClass,
+    UUIDsEqual,
+} from '@memberjunction/global';
 import {
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    IsGraphBuildingEnabled,
     IsGraphDataProvider,
+    MJContentSourceEntity,
     MJGraphConceptEntity,
+    ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
@@ -32,21 +43,51 @@ const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 export const GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_SYNC_HOOK__';
 
 /**
- * Fields on `MJ: Graph Concepts` whose modification alters the rendered embedding text or
- * vector metadata and therefore triggers post-save vector synchronization.
+ * Process-wide global store key for the post-delete / deprecation concept vector cleanup hook
+ * registered by `@memberjunction/content-pipeline` (finding 121).
+ */
+export const GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_DELETE_HOOK__';
+
+/**
+ * Process-wide global store key backing the `AsyncLocalStorage` token used to suppress the
+ * post-save vector sync hook during pipeline-managed writes (`EntityGraphOverlayStore.UpsertConcept`),
+ * preventing double-embedding (finding 142).
+ */
+export const GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_ALS__';
+
+/** Global store key backing the short-TTL D58 graph-building-enabled lookup cache. */
+const GRAPH_BUILDING_ENABLED_CACHE_KEY = '___MJ_GRAPH_BUILDING_ENABLED_CACHE__';
+
+/** Short in-process TTL for `MJ: Content Sources` graph-building checks (D58, finding 142). */
+const GRAPH_BUILDING_ENABLED_CACHE_TTL_MS = 30_000; // 30s bounds DB queries on batch edits while picking up config changes promptly
+
+/** Maximum `MJ: Content Sources` rows inspected per graph-building probe. */
+const GRAPH_BUILDING_SOURCES_MAX_ROWS = 200; // Bounded page cap; any graph has far fewer than 200 content sources pointing to it
+
+/**
+ * Fields on `MJ: Graph Concepts` whose modification alters the rendered embedding text and
+ * therefore triggers post-save vector synchronization (finding 142). Status-only transitions
+ * (e.g., `Proposed` -> `Approved`) are deliberately excluded so approval does ZERO embedding.
  */
 export const CONCEPT_VECTOR_SYNC_FIELDS = [
     'Name',
+    'ConceptTypeID',
     'Synonyms',
     'Description',
     'Specification',
-    'Status',
-    'ConceptTypeID',
 ] as const;
 
 /** Post-save hook contract invoked after `MJGraphConceptEntityServer.Save()` succeeds. */
 export type GraphConceptVectorSyncHandler = (
     concept: MJGraphConceptEntity,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+) => Promise<void>;
+
+/** Post-delete / deprecation hook contract invoked to remove a concept's vector and ERD row. */
+export type GraphConceptVectorDeleteHandler = (
+    conceptID: string,
+    graphID: string,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ) => Promise<void>;
@@ -66,6 +107,117 @@ export function GetGraphConceptVectorSyncHandler(): GraphConceptVectorSyncHandle
     const g = GetGlobalObjectStore();
     const candidate = g[GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY];
     return typeof candidate === 'function' ? (candidate as GraphConceptVectorSyncHandler) : null;
+}
+
+/** Registers (or clears with `null`) the post-delete / deprecation concept vector cleanup handler. */
+export function RegisterGraphConceptVectorDeleteHandler(handler: GraphConceptVectorDeleteHandler | null): void {
+    const g = GetGlobalObjectStore();
+    if (handler === null) {
+        delete g[GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY];
+    } else {
+        g[GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY] = handler;
+    }
+}
+
+/** Returns the currently registered post-delete / deprecation concept vector cleanup handler, if any. */
+export function GetGraphConceptVectorDeleteHandler(): GraphConceptVectorDeleteHandler | null {
+    const g = GetGlobalObjectStore();
+    const candidate = g[GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY];
+    return typeof candidate === 'function' ? (candidate as GraphConceptVectorDeleteHandler) : null;
+}
+
+function getConceptVectorSyncSuppressALS(): AsyncLocalStorage<boolean> {
+    const g = GetGlobalObjectStore();
+    if (!(g[GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY] instanceof AsyncLocalStorage)) {
+        g[GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY] = new AsyncLocalStorage<boolean>();
+    }
+    return g[GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY] as AsyncLocalStorage<boolean>;
+}
+
+/**
+ * Executes `work` with the `MJGraphConceptEntityServer.Save()` post-save vector sync hook
+ * suppressed on this async execution context (finding 142 — eliminates double-embedding when
+ * `GraphStage` persists concepts and syncs their precomputed vectors directly).
+ */
+export function RunWithSuppressedGraphConceptVectorSync<T>(work: () => Promise<T>): Promise<T> {
+    return getConceptVectorSyncSuppressALS().run(true, work);
+}
+
+/** Returns `true` when the current async execution context is suppressing post-save concept vector sync. */
+export function IsGraphConceptVectorSyncSuppressed(): boolean {
+    return getConceptVectorSyncSuppressALS().getStore() === true;
+}
+
+interface GraphBuildingCacheEntry {
+    readonly Enabled: boolean;
+    readonly ExpiresAt: number;
+}
+
+function getGraphBuildingCache(): Map<string, GraphBuildingCacheEntry> {
+    const g = GetGlobalObjectStore();
+    if (!(g[GRAPH_BUILDING_ENABLED_CACHE_KEY] instanceof Map)) {
+        g[GRAPH_BUILDING_ENABLED_CACHE_KEY] = new Map<string, GraphBuildingCacheEntry>();
+    }
+    return g[GRAPH_BUILDING_ENABLED_CACHE_KEY] as Map<string, GraphBuildingCacheEntry>;
+}
+
+/** Clears cached D58 graph-building-enabled answers (for one `graphID` or all graphs, e.g. in tests). */
+export function InvalidateGraphBuildingEnabledCache(graphID?: string): void {
+    const cache = getGraphBuildingCache();
+    if (!graphID) {
+        cache.clear();
+        return;
+    }
+    cache.delete(NormalizeUUID(graphID));
+}
+
+function contentSourceEnablesGraphBuildingForGraph(
+    source: Pick<MJContentSourceEntity, 'GraphID' | 'Configuration'>,
+    graphID: string,
+): boolean {
+    if (!IsGraphBuildingEnabled(source.Configuration)) {
+        return false;
+    }
+    const targets = ResolveGraphOverlayTargetGraphIDs(source.GraphID, source.Configuration);
+    return targets.some((targetID) => UUIDsEqual(targetID, graphID));
+}
+
+async function hasGraphBuildingEnabledContentSource(
+    graphID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    if (!graphID || graphID.trim().length === 0) {
+        return false;
+    }
+    const key = NormalizeUUID(graphID);
+    const cache = getGraphBuildingCache();
+    const now = Date.now();
+    const cached = cache.get(key);
+    if (cached && cached.ExpiresAt > now) {
+        return cached.Enabled;
+    }
+    const safeID = EscapeSQLString(graphID);
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJContentSourceEntity, 'ID' | 'GraphID' | 'Configuration'>>(
+        {
+            EntityName: 'MJ: Content Sources',
+            Fields: ['ID', 'GraphID', 'Configuration'],
+            ExtraFilter: `GraphID = '${safeID}' OR Configuration LIKE '%${safeID}%'`,
+            MaxRows: GRAPH_BUILDING_SOURCES_MAX_ROWS,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        LogError(
+            `MJGraphConceptEntityServer: failed checking MJ: Content Sources graph building status for GraphID '${graphID}': ${res.ErrorMessage}`,
+        );
+        return false;
+    }
+    const enabled = (res.Results ?? []).some((row) => contentSourceEnablesGraphBuildingForGraph(row, graphID));
+    cache.set(key, { Enabled: enabled, ExpiresAt: now + GRAPH_BUILDING_ENABLED_CACHE_TTL_MS });
+    return enabled;
 }
 
 /**
@@ -394,11 +546,23 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             }
             this.applyServerApprovalStamp();
         }
-        const shouldSyncVector = !options?.ReplayOnly && this.hasVectorSyncRelevantChanges();
+        const isDeprecating =
+            !options?.ReplayOnly &&
+            this.IsSaved &&
+            this.previousStatus() !== 'Deprecated' &&
+            this.Status === 'Deprecated';
+        const shouldSyncVector =
+            !options?.ReplayOnly &&
+            !IsGraphConceptVectorSyncSuppressed() &&
+            !isDeprecating &&
+            this.Status !== 'Deprecated' &&
+            this.hasVectorSyncRelevantChanges();
         const saved = await super.Save(options);
         if (saved) {
             this._serverStampedApproval = null;
-            if (shouldSyncVector) {
+            if (isDeprecating) {
+                await this.invokeVectorDeleteHook(this.ID, this.GraphID);
+            } else if (shouldSyncVector) {
                 await this.invokeVectorSyncHook();
             }
         }
@@ -413,17 +577,43 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
     }
 
     private async invokeVectorSyncHook(): Promise<void> {
+        if (IsGraphConceptVectorSyncSuppressed()) {
+            return;
+        }
         const handler = GetGraphConceptVectorSyncHandler();
         if (!handler || !this.ContextCurrentUser || !IsGraphDataProvider(this.ProviderToUse)) {
             return;
         }
         try {
+            const enabled = await hasGraphBuildingEnabledContentSource(
+                this.GraphID,
+                this.ContextCurrentUser,
+                this.ProviderToUse,
+            );
+            if (!enabled) {
+                return;
+            }
             await handler(this, this.ContextCurrentUser, this.ProviderToUse);
         } catch (err) {
             // Do not break the concept save on a transient vector DB failure; GraphConcept.__mj_UpdatedAt
             // stays newer than ERD.EntityRecordUpdatedAt so EnsureCanonConceptsIndexedForGraph catches it up.
             LogError(
                 `MJGraphConceptEntityServer: post-save vector sync failed for concept '${this.ID}': ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
+    }
+
+    private async invokeVectorDeleteHook(conceptID: string, graphID: string): Promise<void> {
+        const handler = GetGraphConceptVectorDeleteHandler();
+        if (!handler || !conceptID || !this.ContextCurrentUser || !IsGraphDataProvider(this.ProviderToUse)) {
+            return;
+        }
+        try {
+            await handler(conceptID, graphID, this.ContextCurrentUser, this.ProviderToUse);
+        } catch (err) {
+            LogError(
+                `MJGraphConceptEntityServer: post-delete vector cleanup failed for concept '${conceptID}': ` +
                     `${err instanceof Error ? err.message : String(err)}`,
             );
         }
@@ -456,7 +646,13 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         if (refusal) {
             return this.refuseOperation('delete', refusal);
         }
-        return super.Delete(options);
+        const conceptID = this.ID;
+        const graphID = this.GraphID;
+        const deleted = await super.Delete(options);
+        if (deleted && !options?.ReplayOnly) {
+            await this.invokeVectorDeleteHook(conceptID, graphID);
+        }
+        return deleted;
     }
 
     private evaluateApprovalError(): ValidationErrorInfo | null {

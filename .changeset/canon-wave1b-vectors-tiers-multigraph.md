@@ -1,4 +1,6 @@
 ---
+"@memberjunction/ai-core-plus": minor
+"@memberjunction/ai-prompts": minor
 "@memberjunction/ai-vectordb": minor
 "@memberjunction/ai-vectors-pinecone": minor
 "@memberjunction/ai-vectors-qdrant": minor
@@ -16,8 +18,12 @@
 "@memberjunction/integration-test-suite": minor
 ---
 
-Canon Wave 1b (Findings 116–120, Slice 6.1, Slice 1b.2, Slice 1b.3):
-- Isolated `GraphStage` done/retry/fatal state (`GraphOverlay:State`, `GraphOverlay:RetryCount`, `GraphOverlay:RetryDelaySeconds`, `GraphFatal:<section>`) and graph-enabled `Content Pipeline — Graph` `ScopeFilter` without touching `ContentItem.RetryAfter`/`RetryCount`.
-- Slice 6.1 (D14, D15, D37, D44, D63–D65): mandatory Canon embedding configuration (`Canon Embedding` prompt + Knowledge Hub settings + fail-closed admin notification via `NotificationEngine`), shared chunk+concept vector space with stored chunk vector reuse, in-run concept vector visibility, post-extraction `Graph Concept Resolution` model verdicts (`same`/`broader`/`narrower`/`distinct`/`conflicts`, rejected suppression, `proposedSynonym` edge attribute), zero whole-graph loads, and D44 `CoverageScore`.
-- Slice 1b.2 (D49, D57, D59): configuration-driven `Canon Extraction Strong`, `Canon Extraction Draft`, and cross-vendor `Canon Extraction Judge` tiers, corrected `REAL_DOCS_GOLD_CORPUS` v1.2.0 (29 edits + 15 approved additions), committed live STRONG/DRAFT baselines, 5-run DRAFT variance, D49 judged precision, and deterministic Finding 20 exact replay verification (`IT202`/`IT203`).
+Canon Wave 1b (Findings 116–147, Slice 6.1, Slice 1b.2, Slice 1b.3, Slice 1b.4):
+- Isolated `GraphStage` done/retry/fatal state (`GraphOverlay:State`, `GraphOverlay:RetryCount`, `GraphOverlay:RetryDelaySeconds`, `GraphFatal:<section>`) with bounded retries (`canon.graph.maxRetries`), unified `IsGraphBuildingEnabled` configuration validation, and graph-enabled `Content Pipeline — Graph` `ScopeFilter` without touching `ContentItem.RetryAfter`/`RetryCount`.
+- `@memberjunction/postgresql-dataprovider`: added linear-time `ISJSON`, `JSON_VALUE`, and `TRY_CAST`/`TRY_CONVERT` translation in `TransformExternalSQLClause` (relying on MJ's PostgreSQL 16+ supported floor via `pg_input_is_valid`).
+- `@memberjunction/ai-gemini`: expanded `GeminiLLM.GetFileCapabilities()` to declare support for `audio/mpeg`, `audio/flac`, `video/mpeg`, and `video/quicktime` for all callers.
+- `@memberjunction/ai-core-plus` & `@memberjunction/ai-prompts`: report `StrippedMediaAttachments` on `AIPromptRunResult` when `AIPromptRunner` strips unsupported media blocks, and redact raw inline base64 payloads from persisted `AIPromptRun.Messages`.
+- Slice 6.1 (D14, D15, D37, D44, D63–D65): mandatory Canon embedding configuration (`Canon Embedding` prompt + Knowledge Hub settings + fail-closed admin notification via `NotificationEngine`), shared chunk+concept vector space with stored chunk vector reuse, in-run concept vector visibility, single-embed concept sync with full embedding spend tracking, post-extraction `Graph Concept Resolution` model verdicts (`same`/`broader`/`narrower`/`distinct`/`conflicts`, rejected suppression, `proposedSynonym` edge attribute), delete vector cleanup, zero whole-graph loads, and D44 `CoverageScore`.
+- Slice 1b.2 (D49, D57, D59): configuration-driven `Canon Extraction Strong`, `Canon Extraction Draft`, and cross-vendor `Canon Extraction Judge` tiers, corrected `REAL_DOCS_GOLD_CORPUS` v1.2.0 (29 edits + 15 approved additions), committed baseline/6.1/1b.4 producer rigs, live STRONG/DRAFT baselines, 5-run DRAFT variance, D49 judged precision, and deterministic Finding 20 exact replay verification (`IT202`/`IT203`).
 - Slice 1b.3 (D60): multi-graph per-source routing with single-extraction fan-out, strict cross-graph reader isolation, Explorer `GraphOverlayConfigurationPanel` admin UI, and dual-DBMS `IT204`.
+- Slice 1b.4 (D66): multimodal non-text extraction (images, PDFs, audio, video) with metadata-first size gating, single-call-per-media-file grouping, driver capability enforcement, untrusted media boundaries, and dual-DBMS `IT205`.

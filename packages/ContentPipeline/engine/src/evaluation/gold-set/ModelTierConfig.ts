@@ -235,6 +235,8 @@ export interface JudgedPrecisionSnapshot {
     readonly ExtractorVendorName: string;
     /** Deterministic PRNG seed used to select the judged sample without positional bias (Finding 132). */
     readonly SampleSeed: string;
+    /** D49 human spot-audit status (`'pending'` until human audit verdicts are recorded; Finding 145). */
+    readonly HumanAuditStatus?: 'pending' | 'completed';
     /** Required share of judge verdicts slated for D49 human spot-audit (e.g. 0.2 = 20%). */
     readonly HumanAuditRequiredShare: number;
     /** Deterministic 0-based indices into `Verdicts` selected for D49 human audit. */
@@ -246,9 +248,13 @@ export interface JudgedPrecisionSnapshot {
     readonly UnsupportedCount: number;
     readonly JudgedPrecision: number;
     readonly ConceptEvaluatedCount: number;
+    readonly ConceptJudgedCount?: number;
     readonly ConceptSupportedCount: number;
+    readonly ConceptJudgedPrecision?: number | null;
     readonly EdgeEvaluatedCount: number;
+    readonly EdgeJudgedCount?: number;
     readonly EdgeSupportedCount: number;
+    readonly EdgeJudgedPrecision?: number | null;
     readonly TotalJudgeCostUSD: number;
     readonly JudgeCostUnknown: boolean;
     readonly PromptRunIDs: readonly string[];
@@ -358,7 +364,9 @@ export function AssertNoEphemeralConceptIDsInDocuments(
 
 /**
  * Resolves D50/D59/D49 Canon evaluation target floors from `MJ: Application Settings` (`Knowledge Hub`),
- * overlaying any explicit `configOverrides` and falling back to documented defaults if not yet synced.
+ * overlaying any explicit `configOverrides` and falling back to documented defaults ONLY when a setting
+ * row genuinely does not exist. Provider / database errors from `settingSource.Config(...)` or
+ * `GetSetting(...)` always propagate and are never swallowed (Finding 128).
  */
 export async function ResolveCanonEvalTargets(
     contextUser?: UserInfo,
@@ -367,21 +375,14 @@ export async function ResolveCanonEvalTargets(
     settingSource: CanonEvalSettingSource = ApplicationSettingEngine.Instance,
 ): Promise<CanonEvalTargets> {
     const khAppID = resolveKnowledgeHubApplicationID(provider);
-    let activeSource: CanonEvalSettingSource | null = null;
-    try {
-        await settingSource.Config(false, contextUser, provider);
-        activeSource = settingSource;
-    } catch {
-        // Minimal unit-test providers without Application Settings fall back cleanly to defaults + overrides.
-        activeSource = null;
-    }
+    await settingSource.Config(false, contextUser, provider);
 
     const readRateTarget = (key: string, fallback: number): number => {
         const overrideVal = parseUnitIntervalNumber(configOverrides?.[key]);
         if (overrideVal !== null) {
             return overrideVal;
         }
-        const stored = activeSource?.GetSetting(key, khAppID) ?? activeSource?.GetSetting(key);
+        const stored = settingSource.GetSetting(key, khAppID) ?? settingSource.GetSetting(key);
         const storedVal = parseUnitIntervalNumber(stored);
         if (storedVal !== null) {
             return storedVal;

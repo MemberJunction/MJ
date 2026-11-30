@@ -86,20 +86,37 @@ describe('GraphOverlayConfigurationPanel', () => {
         expect(readOverlay(record)?.EnableGraphOverlay).toBeUndefined();
     });
 
-    it('clears legacy EnableGraphOverlay alias when toggling off so pipeline cannot stay enabled', () => {
-        const record = createFakeRecord({
+    it('rejects legacy EnableGraphOverlay and string Enabled shapes in Validate() and never treats them as enabled (Finding 141)', () => {
+        const legacyRecord = createFakeRecord({
             ConfigurationObject: {
                 GraphOverlay: { EnableGraphOverlay: true } as GraphOverlayWithTargets,
             },
         });
-        const panel = createPanel(record);
+        const legacyPanel = createPanel(legacyRecord);
 
-        expect(panel.GraphBuildingEnabled).toBe(true);
+        expect(legacyPanel.GraphBuildingEnabled).toBe(false);
+        const legacyValidation = legacyPanel.Validate();
+        expect('Success' in legacyValidation && legacyValidation.Success).toBe(false);
+        expect(legacyPanel.ConfigurationValidationErrors.length).toBeGreaterThan(0);
 
-        panel.GraphBuildingEnabled = false;
-        expect(panel.GraphBuildingEnabled).toBe(false);
-        expect(readOverlay(record)?.Enabled).toBe(false);
-        expect('EnableGraphOverlay' in (readOverlay(record) ?? {})).toBe(false);
+        // Toggling via the panel writes canonical `Enabled` and clears the legacy key so Validate() passes.
+        legacyPanel.GraphBuildingEnabled = false;
+        expect(legacyPanel.GraphBuildingEnabled).toBe(false);
+        expect(readOverlay(legacyRecord)?.Enabled).toBe(false);
+        expect('EnableGraphOverlay' in (readOverlay(legacyRecord) ?? {})).toBe(false);
+        const cleanedValidation = legacyPanel.Validate();
+        expect('Success' in cleanedValidation && cleanedValidation.Success).toBe(true);
+
+        // String "true" is also rejected on Validate() and never treated as enabled.
+        const stringEnabledRecord = createFakeRecord({
+            ConfigurationObject: {
+                GraphOverlay: { Enabled: 'true' } as unknown as GraphOverlayWithTargets,
+            },
+        });
+        const stringEnabledPanel = createPanel(stringEnabledRecord);
+        expect(stringEnabledPanel.GraphBuildingEnabled).toBe(false);
+        const stringValidation = stringEnabledPanel.Validate();
+        expect('Success' in stringValidation && stringValidation.Success).toBe(false);
     });
 
     it('does not toggle when EditMode is false', () => {

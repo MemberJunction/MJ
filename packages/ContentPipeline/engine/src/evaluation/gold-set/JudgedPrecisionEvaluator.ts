@@ -62,6 +62,10 @@ export interface ExtractionJudgeCallResult {
     readonly Verdict: ParsedJudgeVerdict;
     readonly PromptRunID: string | null;
     readonly CostUSD: number | null;
+    /** Concrete judge model that actually answered this call (from `promptRun` / `modelInfo`; Finding 145). */
+    readonly JudgeModelName?: string;
+    /** Concrete judge vendor that actually answered this call (from `promptRun` / `modelInfo`; Finding 145). */
+    readonly JudgeVendorName?: string;
 }
 
 /** Abstraction over the D49 cross-vendor judge invocation for testability and real AIPromptRunner wiring. */
@@ -218,6 +222,53 @@ export function ParseJudgeVerdictPayload(raw: ExtractionRawValue): ParsedJudgeVe
     };
 }
 
+/** Minimal lookup surface for resolving runtime judge model/vendor IDs after failover. */
+export interface JudgeRuntimeModelCatalog {
+    readonly Models: ReadonlyArray<{ readonly ID: string; readonly Name: string }>;
+    readonly Vendors: ReadonlyArray<{ readonly ID: string; readonly Name: string }>;
+}
+
+/**
+ * Resolves the concrete judge model and vendor that actually executed a prompt call from
+ * `runResult.promptRun` (authoritative after failover) and `runResult.modelInfo`, falling back to
+ * the configured primary binding only when runtime model info is absent (Finding 145).
+ */
+export function ResolveRuntimeJudgeModelAndVendor(
+    runResult: Pick<AIPromptRunResult<ExtractionRawRecord>, 'promptRun' | 'modelInfo'>,
+    primaryBinding: Pick<ResolvedPromptModelBinding, 'ModelName' | 'VendorName'>,
+    allBindings: readonly Pick<ResolvedPromptModelBinding, 'ModelID' | 'ModelName' | 'VendorName'>[],
+    catalog: JudgeRuntimeModelCatalog,
+): { readonly JudgeModelName: string; readonly JudgeVendorName: string } {
+    const runModelID = runResult.promptRun?.ModelID?.trim() || runResult.modelInfo?.modelId?.trim() || null;
+    const runVendorID = runResult.promptRun?.VendorID?.trim() || runResult.modelInfo?.vendorId?.trim() || null;
+
+    const matchedBinding = runModelID
+        ? allBindings.find((b) => UUIDsEqual(b.ModelID, runModelID))
+        : undefined;
+    const modelFromCatalog = runModelID
+        ? catalog.Models.find((m) => UUIDsEqual(m.ID, runModelID))?.Name?.trim()
+        : undefined;
+    const vendorFromCatalog = runVendorID
+        ? catalog.Vendors.find((v) => UUIDsEqual(v.ID, runVendorID))?.Name?.trim()
+        : undefined;
+
+    const judgeModelName =
+        modelFromCatalog ||
+        matchedBinding?.ModelName?.trim() ||
+        runResult.modelInfo?.modelName?.trim() ||
+        primaryBinding.ModelName;
+    const judgeVendorName =
+        vendorFromCatalog ||
+        runResult.modelInfo?.vendorName?.trim() ||
+        matchedBinding?.VendorName?.trim() ||
+        primaryBinding.VendorName;
+
+    return {
+        JudgeModelName: judgeModelName,
+        JudgeVendorName: judgeVendorName,
+    };
+}
+
 /**
  * Creates a live MJ `AIPromptRunner`-backed judge using the metadata-configured D49 judge configuration.
  * Exposes `AllBindings` so callers verify every primary and fallback judge vendor against extractor vendors.
@@ -279,12 +330,20 @@ export async function CreateManagedExtractionJudgeRunner(
                 );
             }
 
+            const runtimeJudge = ResolveRuntimeJudgeModelAndVendor(
+                runResult,
+                resolved.PrimaryBinding,
+                resolved.AllBindings,
+                engine,
+            );
             const rawOutput: ExtractionRawValue = runResult.result ?? runResult.rawResult ?? null;
             const verdict = ParseJudgeVerdictPayload(rawOutput);
             return {
                 Verdict: verdict,
                 PromptRunID: promptRunID,
                 CostUSD: costUSD,
+                JudgeModelName: runtimeJudge.JudgeModelName,
+                JudgeVendorName: runtimeJudge.JudgeVendorName,
             };
         },
     };
@@ -436,6 +495,9 @@ export async function EvaluateExtractionPrecisionWithJudge(
             } else {
                 costUnknown = true;
             }
+            const actualJudgeModelName = result.JudgeModelName?.trim() || judgeRunner.JudgeModelName;
+            const actualJudgeVendorName = result.JudgeVendorName?.trim() || judgeRunner.JudgeVendorName;
+            AssertDistinctExtractionJudgeVendor(options.ExtractorVendorNames, actualJudgeVendorName);
             verdicts.push({
                 DocumentID: doc.DocumentID,
                 ItemKind: 'concept',
@@ -447,8 +509,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 EvidenceQuote: result.Verdict.EvidenceQuote,
                 PromptRunID: result.PromptRunID,
                 CostUSD: result.CostUSD,
-                JudgeModelName: judgeRunner.JudgeModelName,
-                JudgeVendorName: judgeRunner.JudgeVendorName,
+                JudgeModelName: actualJudgeModelName,
+                JudgeVendorName: actualJudgeVendorName,
             });
         }
 
@@ -469,6 +531,9 @@ export async function EvaluateExtractionPrecisionWithJudge(
             } else {
                 costUnknown = true;
             }
+            const actualJudgeModelName = result.JudgeModelName?.trim() || judgeRunner.JudgeModelName;
+            const actualJudgeVendorName = result.JudgeVendorName?.trim() || judgeRunner.JudgeVendorName;
+            AssertDistinctExtractionJudgeVendor(options.ExtractorVendorNames, actualJudgeVendorName);
             const label = `${edge.SourceName} --[${edge.EdgeTypeName}]--> ${edge.TargetName}`;
             verdicts.push({
                 DocumentID: doc.DocumentID,
@@ -481,8 +546,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 EvidenceQuote: result.Verdict.EvidenceQuote,
                 PromptRunID: result.PromptRunID,
                 CostUSD: result.CostUSD,
-                JudgeModelName: judgeRunner.JudgeModelName,
-                JudgeVendorName: judgeRunner.JudgeVendorName,
+                JudgeModelName: actualJudgeModelName,
+                JudgeVendorName: actualJudgeVendorName,
             });
         }
     }
@@ -495,6 +560,12 @@ export async function EvaluateExtractionPrecisionWithJudge(
     const supportedCount = verdicts.filter((v) => v.Supported).length;
     const conceptVerdicts = verdicts.filter((v) => v.ItemKind === 'concept');
     const edgeVerdicts = verdicts.filter((v) => v.ItemKind === 'edge');
+    const conceptSupportedCount = conceptVerdicts.filter((v) => v.Supported).length;
+    const edgeSupportedCount = edgeVerdicts.filter((v) => v.Supported).length;
+    const conceptJudgedPrecision =
+        conceptVerdicts.length > 0 ? RoundEvaluationMetric(conceptSupportedCount / conceptVerdicts.length) : null;
+    const edgeJudgedPrecision =
+        edgeVerdicts.length > 0 ? RoundEvaluationMetric(edgeSupportedCount / edgeVerdicts.length) : null;
 
     const auditCount = Math.max(1, Math.ceil(totalEvaluated * HUMAN_AUDIT_REQUIRED_SHARE));
     const allIndices = Array.from({ length: totalEvaluated }, (_, idx) => idx);
@@ -516,17 +587,22 @@ export async function EvaluateExtractionPrecisionWithJudge(
         ExtractorModelName: options.ExtractorModelName,
         ExtractorVendorName: options.ExtractorVendorNames.join(', '),
         SampleSeed: sampleSeed,
+        HumanAuditStatus: 'pending',
         HumanAuditRequiredShare: HUMAN_AUDIT_REQUIRED_SHARE,
         HumanAuditSampleIndices: humanAuditIndices,
-        HumanAuditNote: `D49 requires human spot-audit of ${Math.round(HUMAN_AUDIT_REQUIRED_SHARE * 100)}% (${humanAuditIndices.length}/${totalEvaluated}) of judge verdicts at Verdicts indices [${humanAuditIndices.join(', ')}].`,
+        HumanAuditNote: `PROVISIONAL (HumanAuditStatus='pending'): D49 requires human spot-audit of ${Math.round(HUMAN_AUDIT_REQUIRED_SHARE * 100)}% (${humanAuditIndices.length}/${totalEvaluated}) of judge verdicts at Verdicts indices [${humanAuditIndices.join(', ')}] before treating judged precision as final.`,
         TotalEvaluatedCount: totalEvaluated,
         SupportedCount: supportedCount,
         UnsupportedCount: totalEvaluated - supportedCount,
         JudgedPrecision: RoundEvaluationMetric(supportedCount / totalEvaluated),
         ConceptEvaluatedCount: conceptVerdicts.length,
-        ConceptSupportedCount: conceptVerdicts.filter((v) => v.Supported).length,
+        ConceptJudgedCount: conceptVerdicts.length,
+        ConceptSupportedCount: conceptSupportedCount,
+        ConceptJudgedPrecision: conceptJudgedPrecision,
         EdgeEvaluatedCount: edgeVerdicts.length,
-        EdgeSupportedCount: edgeVerdicts.filter((v) => v.Supported).length,
+        EdgeJudgedCount: edgeVerdicts.length,
+        EdgeSupportedCount: edgeSupportedCount,
+        EdgeJudgedPrecision: edgeJudgedPrecision,
         TotalJudgeCostUSD: Math.round(totalCostUSD * COST_ROUNDING_SCALE) / COST_ROUNDING_SCALE,
         JudgeCostUnknown: costUnknown,
         PromptRunIDs: [...seenPromptRunIDs],
@@ -538,6 +614,13 @@ export async function EvaluateExtractionPrecisionWithJudge(
 export function VerifyJudgedPrecisionSnapshot(snapshot: JudgedPrecisionSnapshot): void {
     if (snapshot.SchemaVersion !== 'canon-wave1b-judged-precision/v1') {
         throw new Error(`Unsupported judge snapshot SchemaVersion '${String(snapshot.SchemaVersion)}'`);
+    }
+    if (
+        snapshot.HumanAuditStatus !== undefined &&
+        snapshot.HumanAuditStatus !== 'pending' &&
+        snapshot.HumanAuditStatus !== 'completed'
+    ) {
+        throw new Error(`Judge snapshot HumanAuditStatus must be 'pending' or 'completed', got '${String(snapshot.HumanAuditStatus)}'`);
     }
     const extractorVendors = snapshot.ExtractorVendorName.split(',').map((v) => v.trim()).filter(Boolean);
     AssertDistinctExtractionJudgeVendor(extractorVendors, snapshot.JudgeVendorName);
@@ -576,6 +659,57 @@ export function VerifyJudgedPrecisionSnapshot(snapshot: JudgedPrecisionSnapshot)
             `Judge snapshot JudgedPrecision (${snapshot.JudgedPrecision}) does not match recomputed (${expectedPrecision})`,
         );
     }
+
+    const conceptVerdicts = snapshot.Verdicts.filter((v) => v.ItemKind === 'concept');
+    const edgeVerdicts = snapshot.Verdicts.filter((v) => v.ItemKind === 'edge');
+    const conceptSupportedCount = conceptVerdicts.filter((v) => v.Supported).length;
+    const edgeSupportedCount = edgeVerdicts.filter((v) => v.Supported).length;
+    const expectedConceptPrecision =
+        conceptVerdicts.length > 0 ? RoundEvaluationMetric(conceptSupportedCount / conceptVerdicts.length) : null;
+    const expectedEdgePrecision =
+        edgeVerdicts.length > 0 ? RoundEvaluationMetric(edgeSupportedCount / edgeVerdicts.length) : null;
+
+    if (snapshot.ConceptEvaluatedCount !== conceptVerdicts.length) {
+        throw new Error(
+            `Judge snapshot ConceptEvaluatedCount (${snapshot.ConceptEvaluatedCount}) does not match concept verdicts (${conceptVerdicts.length})`,
+        );
+    }
+    if (snapshot.ConceptJudgedCount !== undefined && snapshot.ConceptJudgedCount !== conceptVerdicts.length) {
+        throw new Error(
+            `Judge snapshot ConceptJudgedCount (${snapshot.ConceptJudgedCount}) does not match concept verdicts (${conceptVerdicts.length})`,
+        );
+    }
+    if (snapshot.ConceptSupportedCount !== conceptSupportedCount) {
+        throw new Error(
+            `Judge snapshot ConceptSupportedCount (${snapshot.ConceptSupportedCount}) does not match concept verdicts (${conceptSupportedCount})`,
+        );
+    }
+    if (snapshot.ConceptJudgedPrecision !== undefined && snapshot.ConceptJudgedPrecision !== expectedConceptPrecision) {
+        throw new Error(
+            `Judge snapshot ConceptJudgedPrecision (${String(snapshot.ConceptJudgedPrecision)}) does not match recomputed (${String(expectedConceptPrecision)})`,
+        );
+    }
+    if (snapshot.EdgeEvaluatedCount !== edgeVerdicts.length) {
+        throw new Error(
+            `Judge snapshot EdgeEvaluatedCount (${snapshot.EdgeEvaluatedCount}) does not match edge verdicts (${edgeVerdicts.length})`,
+        );
+    }
+    if (snapshot.EdgeJudgedCount !== undefined && snapshot.EdgeJudgedCount !== edgeVerdicts.length) {
+        throw new Error(
+            `Judge snapshot EdgeJudgedCount (${snapshot.EdgeJudgedCount}) does not match edge verdicts (${edgeVerdicts.length})`,
+        );
+    }
+    if (snapshot.EdgeSupportedCount !== edgeSupportedCount) {
+        throw new Error(
+            `Judge snapshot EdgeSupportedCount (${snapshot.EdgeSupportedCount}) does not match edge verdicts (${edgeSupportedCount})`,
+        );
+    }
+    if (snapshot.EdgeJudgedPrecision !== undefined && snapshot.EdgeJudgedPrecision !== expectedEdgePrecision) {
+        throw new Error(
+            `Judge snapshot EdgeJudgedPrecision (${String(snapshot.EdgeJudgedPrecision)}) does not match recomputed (${String(expectedEdgePrecision)})`,
+        );
+    }
+
     if (snapshot.PromptRunIDs.length === 0) {
         throw new Error('Judge snapshot must reference at least one real MJ: AI Prompt Runs ID');
     }

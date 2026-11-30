@@ -1,12 +1,13 @@
 /**
  * @fileoverview Multi-target extraction & isolated item-state persistence helpers for
- * {@link GraphStage} (Slice 1b.3 / D60 + Finding 116).
+ * {@link GraphStage} (Slice 1b.3 / D60 + Findings 116, 127, 139, 140, 147).
  *
  * When a Content Source targets 2+ graphs, {@link ExecuteMultiTargetExtraction} invokes the
  * extraction model strictly ONCE per section, enforces cross-graph reader isolation on the shared
- * prompt candidates (Finding 82 + D60), and fans out validation, semantic concept matching, and
- * persistence independently to each target graph using its own authority tier, taxonomy mode,
- * grounding mode, match threshold, new-concept cap, and hash cache.
+ * prompt candidates (Finding 82 + D60), verifies target graph existence and user write permission
+ * (Finding 131/147), and fans out validation, semantic concept matching, and persistence
+ * independently to each target graph using its own authority tier, taxonomy mode, grounding mode,
+ * match threshold, new-concept cap, and hash cache.
  *
  * @module @memberjunction/content-pipeline
  */
@@ -20,15 +21,12 @@ import {
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
     GraphExtractionSectionInput,
-    GraphModelExtractionError,
     IGraphModelExtractor,
     Outcome,
     ResolvedGraphOverlayConfig,
     SchemaGroundingTarget,
     StageContext,
     StageOutcome,
-    TransientGraphModelExtractionError,
-    TransientStageError,
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import { LookupFetchedVector } from '../graph/CanonVectorStore.js';
@@ -37,13 +35,26 @@ import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
 import { CostFromExtractionError, type GraphExtractionCostTracker, ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
 import { PROMPT_CONCEPT_CANDIDATE_CAP_KEY, ResolvePromptConceptCandidateCap } from './GraphPromptCandidates.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
-import { type GraphItemState, NormalizeFatalSectionKey } from './GraphStageItemState.js';
 import {
+    type GraphItemState,
+    type GraphSourceConfigSnapshot,
+    IsFatalModelExtractionError,
+    NormalizeFatalSectionKey,
+    NormalizeSkippedSectionKey,
+    PersistGraphItemOutcome,
+    type PersistItemOutcomeParams,
+    type PersistItemOutcomeResult,
+} from './GraphStageItemState.js';
+export { IsFatalModelExtractionError, PersistGraphItemOutcome, type PersistItemOutcomeParams, type PersistItemOutcomeResult };
+import {
+    AugmentPromptFingerprintWithModels,
     BuildMultiTargetSummary,
+    CheckUserCanWriteTargetGraph,
     CombineTargetOutcomes,
     ComputeCombinedSectionHash,
     FilterGroundingForMode,
     HasRemainingSectionForAnyBucket,
+    MediaSkipTagForSection,
     MergeEdgeTypeRules,
     PickBroadestGroundingMode,
     SectionCacheKey,
@@ -74,20 +85,9 @@ export interface MultiTargetExtractionParams {
     readonly VectorAdapter: ICanonVectorPipelineAdapter | null;
     readonly Extractor: IGraphModelExtractor;
     readonly SourceID: string | null;
+    readonly SourceSnapshot?: GraphSourceConfigSnapshot | null;
     readonly ItemState: GraphItemState;
     readonly Context: StageContext;
-}
-
-/** Parameters for persisting `GraphStage`'s isolated item state (Finding 116). */
-export interface PersistItemOutcomeParams {
-    readonly Record: WorkingRecord;
-    readonly Store: IGraphOverlayStore | null;
-    readonly Context: StageContext;
-    readonly ItemState: GraphItemState;
-    readonly NewFatalSectionHashes: ReadonlyMap<string, string>;
-    readonly Outcome: StageOutcome | null;
-    readonly FirstError: Error | null;
-    readonly HasRemainingWork: boolean;
 }
 
 interface TargetExecutionBucket {
@@ -116,59 +116,11 @@ interface MultiTargetSectionLoopState {
     readonly ItemState: GraphItemState;
     readonly StoredChunkVectors: ReadonlyMap<string, number[]>;
     readonly NewFatalSectionHashes: Map<string, string>;
+    readonly NewSkippedSectionHashes: Map<string, string>;
+    SkippedOverLimitCount: number;
+    LastSkipReason: string | null;
     SharedModelCallCount: number;
     readonly Context: StageContext;
-}
-
-/**
- * Persists `GraphFatal:<sectionKey>` hashes and `GraphOverlay:State` / `RetryCount` /
- * `RetryDelaySeconds` attributes on `MJ: Content Item Attributes` without touching
- * `ContentItem.RetryCount` or `ContentItem.RetryAfter` (Finding 116).
- */
-export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams): Promise<void> {
-    const { Record: record, Store: store, Context: context, ItemState: itemState } = params;
-    const recordID = record.Identity.RecordID;
-    if (context.IsTest || !store || !recordID) {
-        return;
-    }
-
-    if (params.NewFatalSectionHashes.size > 0 && store.SaveFatalSectionHashes) {
-        await store.SaveFatalSectionHashes(recordID, params.NewFatalSectionHashes, context.ContextUser, context.Provider);
-    }
-
-    if (params.FirstError) {
-        if (params.FirstError instanceof TransientStageError) {
-            if (!context.Signal.aborted && store.SaveGraphItemRetry) {
-                await store.SaveGraphItemRetry(recordID, itemState.RetryCount + 1, context.ContextUser, context.Provider);
-            }
-            return;
-        }
-        if (params.HasRemainingWork) {
-            if (!context.Signal.aborted && store.SaveGraphItemRetry) {
-                await store.SaveGraphItemRetry(recordID, itemState.RetryCount + 1, context.ContextUser, context.Provider);
-            }
-        } else if (store.SaveGraphItemFatal) {
-            await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider);
-        }
-        return;
-    }
-
-    const outcome = params.Outcome;
-    if (!outcome) {
-        return;
-    }
-    if (outcome.Status === 'Complete' && store.SaveGraphItemComplete) {
-        await store.SaveGraphItemComplete(recordID, context.ContextUser, context.Provider);
-    } else if (outcome.Status === 'Retry' && !context.Signal.aborted && store.SaveGraphItemRetry) {
-        await store.SaveGraphItemRetry(recordID, itemState.RetryCount + 1, context.ContextUser, context.Provider);
-    } else if (outcome.Status === 'Failed' && store.SaveGraphItemFatal) {
-        await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider);
-    }
-}
-
-/** True when an error thrown by an extractor is a non-transient fatal model error (not transient). */
-export function IsFatalModelExtractionError(err: unknown): boolean {
-    return err instanceof GraphModelExtractionError && !(err instanceof TransientGraphModelExtractionError);
 }
 
 /**
@@ -187,6 +139,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         VectorAdapter: vectorAdapter,
         Extractor: extractor,
         SourceID: sourceID,
+        SourceSnapshot: sourceSnapshot,
         ItemState: itemState,
         Context: context,
     } = params;
@@ -198,7 +151,12 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     let buckets: TargetExecutionBucket[];
     let promptFingerprint: string;
     try {
-        promptFingerprint = await ResolveExtractionPromptFingerprint(primaryConfig.ExtractionPromptName, context);
+        const baseFingerprint = await ResolveExtractionPromptFingerprint(primaryConfig.ExtractionPromptName, context);
+        promptFingerprint = AugmentPromptFingerprintWithModels(
+            baseFingerprint,
+            primaryConfig.ExtractionPromptName,
+            primaryConfig.AIConfigurationID,
+        );
         buckets = await loadTargetBuckets(
             itemID,
             record,
@@ -216,7 +174,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         context.Log.Error(message);
         context.ReportProgress(message);
         const retryOutcome = Outcome.Retry(message);
-        await PersistGraphItemOutcome({
+        const persisted = await PersistGraphItemOutcome({
             Record: record,
             Store: store,
             Context: context,
@@ -225,8 +183,9 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
             Outcome: retryOutcome,
             FirstError: null,
             HasRemainingWork: true,
+            SourceSnapshot: sourceSnapshot,
         });
-        return retryOutcome;
+        return persisted.TransitionedToFatal ? Outcome.Fatal(persisted.FatalReason ?? message) : retryOutcome;
     }
 
     const sectionCount = buckets[0]?.Sections.length ?? 0;
@@ -238,6 +197,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         vectorAdapter,
         record,
         store,
+        sourceSnapshot,
         context,
     );
     if (chunkVectorsOrRetry instanceof StageOutcome) {
@@ -258,6 +218,9 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         ItemState: itemState,
         StoredChunkVectors: chunkVectorsOrRetry,
         NewFatalSectionHashes: new Map<string, string>(),
+        NewSkippedSectionHashes: new Map<string, string>(),
+        SkippedOverLimitCount: 0,
+        LastSkipReason: null,
         SharedModelCallCount: 0,
         Context: context,
     };
@@ -283,6 +246,18 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     firstError = await persistMultiTargetHashes(itemID, buckets, record, store, context, firstError);
 
     if (interruption?.Status === 'Skipped') {
+        await PersistGraphItemOutcome({
+            Record: record,
+            Store: store,
+            Context: context,
+            ItemState: itemState,
+            NewFatalSectionHashes: loopState.NewFatalSectionHashes,
+            NewSkippedSectionHashes: loopState.NewSkippedSectionHashes,
+            Outcome: interruption,
+            FirstError: null,
+            HasRemainingWork: false,
+            SourceSnapshot: sourceSnapshot,
+        });
         return interruption;
     }
 
@@ -293,24 +268,45 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
 
     const hasRemainingWork =
         stoppedAtIndex < sectionCount &&
-        HasRemainingSectionForAnyBucket(buckets, stoppedAtIndex - 1, itemState.FatalHashes, loopState.NewFatalSectionHashes);
+        HasRemainingSectionForAnyBucket(
+            buckets,
+            stoppedAtIndex - 1,
+            itemState.FatalHashes,
+            loopState.NewFatalSectionHashes,
+            itemState.SkippedHashes,
+            loopState.NewSkippedSectionHashes,
+        );
     const finalOutcome = firstError
         ? null
-        : (interruption ?? CombineTargetOutcomes(buckets, targetSummaries, loopState.SharedModelCallCount, accumulatedCostUSD, context));
+        : (interruption ??
+              CombineTargetOutcomes(
+                  buckets,
+                  targetSummaries,
+                  loopState.SharedModelCallCount,
+                  accumulatedCostUSD,
+                  context,
+                  loopState.SkippedOverLimitCount,
+                  loopState.LastSkipReason,
+              ));
 
-    await PersistGraphItemOutcome({
+    const persisted = await PersistGraphItemOutcome({
         Record: record,
         Store: store,
         Context: context,
         ItemState: itemState,
         NewFatalSectionHashes: loopState.NewFatalSectionHashes,
+        NewSkippedSectionHashes: loopState.NewSkippedSectionHashes,
         Outcome: finalOutcome,
         FirstError: firstError,
         HasRemainingWork: hasRemainingWork,
+        SourceSnapshot: sourceSnapshot,
     });
 
     if (firstError) {
         throw firstError;
+    }
+    if (persisted.TransitionedToFatal) {
+        return Outcome.Fatal(persisted.FatalReason ?? finalOutcome?.Message ?? 'GraphStage max retries exceeded');
     }
     return finalOutcome!;
 }
@@ -323,6 +319,7 @@ async function fetchMultiTargetChunkVectors(
     vectorAdapter: ICanonVectorPipelineAdapter | null,
     record: WorkingRecord,
     store: IGraphOverlayStore | null,
+    sourceSnapshot: GraphSourceConfigSnapshot | null | undefined,
     context: StageContext,
 ): Promise<Map<string, number[]> | StageOutcome> {
     if (!vectorAdapter || sectionCount === 0) {
@@ -333,6 +330,10 @@ async function fetchMultiTargetChunkVectors(
         const combinedHash = ComputeCombinedSectionHash(buckets, idx);
         const baseSec = buckets[0].Sections[idx];
         if (itemState.FatalHashes.get(NormalizeFatalSectionKey(baseSec.SectionID)) === combinedHash) {
+            continue;
+        }
+        const skipKey = NormalizeSkippedSectionKey(baseSec.SectionID);
+        if (baseSec.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === MediaSkipTagForSection(baseSec)) {
             continue;
         }
         const needsAny = buckets.some(
@@ -352,7 +353,7 @@ async function fetchMultiTargetChunkVectors(
         context.Log.Error(message);
         context.ReportProgress(message);
         const retryOutcome = Outcome.Retry(message);
-        await PersistGraphItemOutcome({
+        const persisted = await PersistGraphItemOutcome({
             Record: record,
             Store: store,
             Context: context,
@@ -361,8 +362,9 @@ async function fetchMultiTargetChunkVectors(
             Outcome: retryOutcome,
             FirstError: null,
             HasRemainingWork: true,
+            SourceSnapshot: sourceSnapshot,
         });
-        return retryOutcome;
+        return persisted.TransitionedToFatal ? Outcome.Fatal(persisted.FatalReason ?? message) : retryOutcome;
     }
 }
 
@@ -382,6 +384,19 @@ async function processMultiTargetSection(
     if (state.ItemState.FatalHashes.get(fatalKey) === combinedHash) {
         for (const bucket of buckets) {
             bucket.Run.FatalSkippedSectionCount++;
+        }
+        return { Kind: 'next' };
+    }
+
+    // Finding 139: check MediaSkippedOverLimit BEFORE MediaLoadError so oversized files are permanently skipped, never retried.
+    const skipKey = NormalizeSkippedSectionKey(baseSection.SectionID);
+    const skipTag = MediaSkipTagForSection(baseSection);
+    if (baseSection.MediaSkippedOverLimit || state.ItemState.SkippedHashes?.get(skipKey) === skipTag) {
+        state.SkippedOverLimitCount++;
+        state.LastSkipReason = baseSection.SkipReason ?? state.LastSkipReason ?? 'Media payload exceeded configured size limit';
+        if (state.ItemState.SkippedHashes?.get(skipKey) !== skipTag) {
+            state.NewSkippedSectionHashes.set(skipKey, skipTag);
+            context.Log.Warning(`GraphStage: permanently skipping oversized section '${baseSection.SectionID}': ${state.LastSkipReason}`);
         }
         return { Kind: 'next' };
     }
@@ -481,6 +496,22 @@ async function processMultiTargetSection(
         return { Kind: 'next' };
     }
 
+    // Finding 142: stop before calling the extractor if backfill/grounding embedding spend hit unknown cost or cap.
+    if (costTracker.IsCostUnknown?.(spendKey)) {
+        for (const b of activeBuckets) {
+            b.Run.CostUnknown = true;
+            b.Run.SectionsLeft = true;
+        }
+        return { Kind: 'stop', Interruption: null, StoppedAtIndex: idx };
+    }
+    if (costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD) {
+        for (const b of activeBuckets) {
+            b.Run.StoppedAtCostCap = true;
+            b.Run.SectionsLeft = true;
+        }
+        return { Kind: 'stop', Interruption: null, StoppedAtIndex: idx };
+    }
+
     const sharedOverlayForPrompt: ResolvedGraphOverlayConfig = {
         ...primaryConfig,
         GroundingMode: broadestGroundingMode,
@@ -536,10 +567,18 @@ async function processMultiTargetSection(
     const neutralResult = StripCrossGraphConceptBindings(rawResult, sharedCandidates);
     await fanOutSectionToTargets(activeBuckets, idx, cacheKey, neutralResult, candidatesByGraph, sharedGroundingTargets, state);
 
-    const hasMore = HasRemainingSectionForAnyBucket(buckets, idx, state.ItemState.FatalHashes, state.NewFatalSectionHashes);
-    const anyUnknownCost = activeBuckets.some((b) => b.Run.CostUnknown);
+    const hasMore = HasRemainingSectionForAnyBucket(
+        buckets,
+        idx,
+        state.ItemState.FatalHashes,
+        state.NewFatalSectionHashes,
+        state.ItemState.SkippedHashes,
+        state.NewSkippedSectionHashes,
+    );
+    const anyUnknownCost = activeBuckets.some((b) => b.Run.CostUnknown) || Boolean(costTracker.IsCostUnknown?.(spendKey));
     if (hasMore && (anyUnknownCost || costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD)) {
         for (const b of buckets) {
+            if (anyUnknownCost) b.Run.CostUnknown = true;
             b.Run.StoppedAtCostCap = !anyUnknownCost;
             b.Run.SectionsLeft = true;
         }
@@ -665,12 +704,19 @@ async function loadTargetBuckets(
     const buckets: TargetExecutionBucket[] = [];
     for (const cfg of targetConfigs) {
         const graphID = cfg.GraphID!;
-        // Finding 131: verify each target graph exists before loading per-graph data or writing to it.
+        // Finding 131 & 147: verify each target graph exists AND the run's user may write to it.
         let missingGraphReason: string | undefined;
         if (store?.LoadGraphType) {
             const graphType = await store.LoadGraphType(graphID, context.ContextUser, context.Provider);
             if (!graphType) {
                 missingGraphReason = `target graph '${graphID}' does not exist in MJ: Graphs`;
+                context.Log.Error(`GraphStage: ${missingGraphReason}; skipping writes to it`);
+            }
+        }
+        if (!missingGraphReason) {
+            const writeCheck = await CheckUserCanWriteTargetGraph(graphID, store, context);
+            if (!writeCheck.Allowed) {
+                missingGraphReason = writeCheck.Reason ?? `write permission denied on target graph '${graphID}'`;
                 context.Log.Error(`GraphStage: ${missingGraphReason}; skipping writes to it`);
             }
         }

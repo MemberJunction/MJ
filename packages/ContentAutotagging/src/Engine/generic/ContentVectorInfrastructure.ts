@@ -12,6 +12,7 @@
 import { BaseEntity, FieldValueCollection, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
+    IsGraphBuildingEnabled,
     KnowledgeHubMetadataEngine,
     MJContentItemEntity,
     MJContentSourceEntity,
@@ -583,35 +584,14 @@ function legacyEmbeddingAccessor(driverClass: string): () => BaseEmbeddings | un
     };
 }
 
-/** True when a Content Source has Graph overlay enabled via `GraphID` or `Configuration.GraphOverlay`. */
+/**
+ * True when a Content Source has Graph building enabled under the canonical rule
+ * (`Configuration.GraphOverlay.Enabled === true`, Finding 141).
+ */
 function isGraphOverlayEnabledForSource(
     source: Partial<Pick<MJContentSourceEntity, 'GraphID' | 'Configuration'>> | undefined | null,
 ): boolean {
-    if (!source) {
-        return false;
-    }
-    if (typeof source.GraphID === 'string' && source.GraphID.trim().length > 0) {
-        return true;
-    }
-    if (!source.Configuration) {
-        return false;
-    }
-    const parsed = SafeJSONParse<Record<string, unknown>>(source.Configuration);
-    if (!parsed || typeof parsed !== 'object') {
-        return false;
-    }
-    const optionsObj = parsed.Options as Record<string, unknown> | undefined;
-    const overlay = (parsed.GraphOverlay ?? optionsObj?.GraphOverlay) as Record<string, unknown> | undefined;
-    if (!overlay || typeof overlay !== 'object') {
-        return false;
-    }
-    if (overlay.Enabled === false || overlay.EnableGraphOverlay === false) {
-        return false;
-    }
-    if (overlay.Enabled === true || overlay.EnableGraphOverlay === true) {
-        return true;
-    }
-    return typeof overlay.GraphID === 'string' && overlay.GraphID.trim().length > 0;
+    return IsGraphBuildingEnabled(source?.Configuration);
 }
 
 /** True when two vector indexes share the same embedding model and reduced dimension setting. */

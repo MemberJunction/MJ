@@ -160,13 +160,14 @@ function makeStageContext(store: IGraphOverlayStore, config: StageContext['Confi
         Provider: minimalProvider as IMetadataProvider,
         Configuration: {
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: 'graph-wave1b',
                 ConceptTaxonomyMode: 'auto-grow',
                 GroundingMode: 'full-canon',
                 ...((config.GraphOverlay as StageContext['Configuration'] | undefined) ?? {}),
             },
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
             ...config,
         },
         IsTest: false,
@@ -446,7 +447,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
                 ModelExtractor: extractor,
                 GraphCostTracker: tracker,
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'graph-wave1b',
                     MaxCostPerRunUSD: 0.05,
                 },
@@ -477,7 +478,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
                 ModelExtractor: extractor,
                 GraphCostTracker: tracker,
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'graph-wave1b',
                     MaxCostPerRunUSD: 0.05,
                 },
@@ -529,7 +530,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
                 ModelExtractor: extractor,
                 GraphCostTracker: tracker,
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'graph-wave1b',
                     MaxCostPerRunUSD: 5,
                 },
@@ -575,7 +576,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
                 rec,
                 makeStageContext(itemStore, {
                     GraphOverlay: {
-                        EnableGraphOverlay: true,
+                        Enabled: true,
                         GraphID: 'graph-wave1b',
                         SynthesizerKey: synthesizerKey,
                         ExtractionPromptName: missingPromptName,
@@ -672,7 +673,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
             makeStageContext(store, {
                 ModelExtractor: rawExtractor,
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'graph-wave1b',
                     ConceptTaxonomyMode: 'constrained',
                     GroundingMode: 'full-canon',
@@ -723,7 +724,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
             seedRec,
             makeStageContext(store, {
                 ModelExtractor: seedExtractor,
-                GraphOverlay: { EnableGraphOverlay: true, GraphID: 'graph-wave1b', MaxNewConceptsPerRun: 1, MaxCostPerRunUSD: 1.0 },
+                GraphOverlay: { Enabled: true, GraphID: 'graph-wave1b', MaxNewConceptsPerRun: 1, MaxCostPerRunUSD: 1.0 },
             }),
         );
 
@@ -776,7 +777,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
                 ModelExtractor: extractor,
                 GraphCostTracker: CreateGraphExtractionCostTracker(),
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'graph-wave1b',
                     MaxNewConceptsPerRun: 1,
                     MaxCostPerRunUSD: 1.0,

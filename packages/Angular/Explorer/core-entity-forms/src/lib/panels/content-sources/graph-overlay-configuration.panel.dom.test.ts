@@ -96,6 +96,18 @@ async function render(options: {
     return { fixture, record };
 }
 
+function assertElement<T extends Element>(
+    el: Element | null | undefined,
+    ctor: { new (): T; prototype: T },
+    description: string,
+): T {
+    expect(el, `${description} must exist`).toBeInstanceOf(ctor);
+    if (!(el instanceof ctor)) {
+        throw new Error(`Expected ${description} to be an instance of ${ctor.name}`);
+    }
+    return el;
+}
+
 describe('GraphOverlayConfigurationPanel (DOM)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
@@ -114,15 +126,14 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY])]);
         const { fixture, record } = await render({ editMode: true });
 
-        const toggle = query(fixture, 'button.go-switch') as HTMLButtonElement | null;
-        expect(toggle).not.toBeNull();
-        expect(toggle?.getAttribute('aria-checked')).toBe('false');
+        const toggle = assertElement(query(fixture, 'button.go-switch'), HTMLButtonElement, 'graph building switch');
+        expect(toggle.getAttribute('aria-checked')).toBe('false');
         expect(query(fixture, '.go-status-banner')).not.toBeNull();
 
-        toggle!.click();
+        toggle.click();
         fixture.detectChanges();
 
-        expect(toggle?.getAttribute('aria-checked')).toBe('true');
+        expect(toggle.getAttribute('aria-checked')).toBe('true');
         expect(query(fixture, '.go-status-banner')).toBeNull();
         expect((record.ConfigurationObject?.GraphOverlay as GraphOverlayWithTargets | undefined)?.Enabled).toBe(true);
     });
@@ -131,11 +142,12 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY, TIER_REF])]);
         const { fixture, record } = await render({ editMode: true });
 
-        const selectEl = query(fixture, '.go-add-bar select') as HTMLSelectElement;
+        const selectEl = assertElement(query(fixture, '.go-add-bar select'), HTMLSelectElement, 'add target graph select');
+        const addButton = assertElement(query(fixture, '.go-add-bar button'), HTMLButtonElement, 'add target graph button');
         selectEl.value = GRAPH_A.ID;
         selectEl.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        (query(fixture, '.go-add-bar button') as HTMLButtonElement).click();
+        addButton.click();
         fixture.detectChanges();
 
         expect(record.GraphID).toBe(GRAPH_A.ID);
@@ -146,15 +158,19 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         selectEl.value = GRAPH_B.ID;
         selectEl.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        (query(fixture, '.go-add-bar button') as HTMLButtonElement).click();
+        addButton.click();
         fixture.detectChanges();
 
         expect(queryAll(fixture, '.go-target-card')).toHaveLength(2);
         expect(record.GraphID).toBe(GRAPH_A.ID);
 
         // Move second target up to index 0
-        const secondCardMoveUp = queryAll(fixture, '.go-target-card')[1].querySelector<HTMLButtonElement>('button[aria-label="Move target up"]');
-        secondCardMoveUp!.click();
+        const secondCardMoveUp = assertElement(
+            queryAll(fixture, '.go-target-card')[1].querySelector('button[aria-label="Move target up"]'),
+            HTMLButtonElement,
+            'move second target up button',
+        );
+        secondCardMoveUp.click();
         fixture.detectChanges();
 
         expect(record.GraphID).toBe(GRAPH_B.ID);
@@ -162,13 +178,25 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
 
         // Apply per-target overrides via DOM selects on primary card
         const primaryCard = queryAll(fixture, '.go-target-card')[0];
-        const tierSelect = primaryCard.querySelector<HTMLSelectElement>('select[aria-label="Authority tier override"]')!;
+        const tierSelect = assertElement(
+            primaryCard.querySelector('select[aria-label="Authority tier override"]'),
+            HTMLSelectElement,
+            'authority tier override select',
+        );
         tierSelect.value = TIER_POLICY.ID;
         tierSelect.dispatchEvent(new Event('change'));
-        const taxSelect = primaryCard.querySelector<HTMLSelectElement>('select[aria-label="Taxonomy mode override"]')!;
+        const taxSelect = assertElement(
+            primaryCard.querySelector('select[aria-label="Taxonomy mode override"]'),
+            HTMLSelectElement,
+            'taxonomy mode override select',
+        );
         taxSelect.value = 'constrained';
         taxSelect.dispatchEvent(new Event('change'));
-        const groundSelect = primaryCard.querySelector<HTMLSelectElement>('select[aria-label="Grounding mode override"]')!;
+        const groundSelect = assertElement(
+            primaryCard.querySelector('select[aria-label="Grounding mode override"]'),
+            HTMLSelectElement,
+            'grounding mode override select',
+        );
         groundSelect.value = 'full-canon';
         groundSelect.dispatchEvent(new Event('change'));
         fixture.detectChanges();
@@ -183,8 +211,12 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         });
 
         // Remove new primary target; Graph A becomes primary again
-        const firstCardRemove = queryAll(fixture, '.go-target-card')[0].querySelector<HTMLButtonElement>('button[aria-label="Remove target graph"]');
-        firstCardRemove!.click();
+        const firstCardRemove = assertElement(
+            queryAll(fixture, '.go-target-card')[0].querySelector('button[aria-label="Remove target graph"]'),
+            HTMLButtonElement,
+            'remove primary target button',
+        );
+        firstCardRemove.click();
         fixture.detectChanges();
 
         expect(record.GraphID).toBe(GRAPH_A.ID);
@@ -198,10 +230,12 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
             record: { GraphID: GRAPH_A.ID },
         });
 
-        expect((query(fixture, 'button.go-switch') as HTMLButtonElement | null)?.disabled).toBe(true);
+        const toggle = assertElement(query(fixture, 'button.go-switch'), HTMLButtonElement, 'disabled graph switch');
+        const spendInput = assertElement(query(fixture, '#go-max-cost-usd'), HTMLInputElement, 'disabled spend cap input');
+        expect(toggle.disabled).toBe(true);
         expect(query(fixture, '.go-add-bar')).toBeNull();
         expect(query(fixture, '.go-target-actions')).toBeNull();
-        expect((query(fixture, '#go-max-cost-usd') as HTMLInputElement | null)?.disabled).toBe(true);
+        expect(spendInput.disabled).toBe(true);
     });
 
     it('renders an error banner when loading lookups fails', async () => {

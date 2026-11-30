@@ -113,8 +113,9 @@ export function makeContext(
         ContextUser: user,
         Provider: provider as IMetadataProvider,
         Configuration: {
-            GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID, ConceptTaxonomyMode: 'auto-grow', GroundingMode: 'none', ...((config.GraphOverlay as StageContext['Configuration'] | undefined) ?? {}) },
+            GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, ConceptTaxonomyMode: 'auto-grow', GroundingMode: 'none', ...((config.GraphOverlay as StageContext['Configuration'] | undefined) ?? {}) },
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
             ...Object.fromEntries(Object.entries(config).filter(([k]) => k !== 'GraphOverlay')),
         },
         IsTest: false,

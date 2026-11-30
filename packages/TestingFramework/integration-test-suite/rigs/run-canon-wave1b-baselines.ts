@@ -22,7 +22,8 @@
  *   --sample-seed=<seed>      Explicit deterministic PRNG seed for D49 judge sampling
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
@@ -43,6 +44,7 @@ import {
     type ModelTierBaselineSnapshot,
     type RawDocumentExtractionOutput,
     type RealPipelineGoldDocument,
+    type ResolvedExtractionTierConfig,
 } from '@memberjunction/content-pipeline';
 import { BootstrapAI } from './lib/ai-bootstrap';
 
@@ -58,7 +60,16 @@ interface RunnerCliOptions {
     readonly SampleSeed: string | undefined;
 }
 
+/** Composite cache-key metadata preventing stale cache reuse across config, model, effort, or prompt changes (Finding 145). */
+interface TierCacheKey {
+    readonly ConfigurationName: string;
+    readonly PrimaryModelID: string;
+    readonly EffortLevel: number | null;
+    readonly PromptTemplateSha256: string;
+}
+
 interface CachedDocExtraction {
+    readonly CacheKey?: TierCacheKey;
     readonly Document: CandidateDocumentExtraction;
     readonly RawOutput: RawDocumentExtractionOutput;
 }
@@ -70,6 +81,14 @@ const RETRY_BASE_BACKOFF_MS = 5_000; // Linear backoff multiplier (5s, 10s) betw
 const DEFAULT_MAX_CONCEPTS_PER_DOC = 5; // 5 concepts * 10 docs = 50 sampled concepts for D49 judge
 const DEFAULT_MAX_EDGES_PER_DOC = 5; // 5 semantic edges * 10 docs = 50 sampled edges for D49 judge
 const MAX_REPO_SEARCH_DEPTH = 10; // Directory-walk cap when locating repository root
+const CACHE_KEY_HASH_PREFIX_LENGTH = 12; // 48-bit hex prefix keeps cache directory names readable while avoiding collisions
+const EXTRACTION_PROMPT_TEMPLATE_REL_PATH = join(
+    'metadata',
+    'prompts',
+    'templates',
+    'knowledge-hub',
+    'graph-concept-extraction.template.md',
+);
 
 function locateRepoRoot(): string {
     let dir = process.cwd();
@@ -135,7 +154,86 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
     };
 }
 
-function isUsableCachedDoc(cached: CachedDocExtraction): boolean {
+function tryReadFileUtf8(filePath: string): string | null {
+    try {
+        return readFileSync(filePath, 'utf8');
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return null;
+        }
+        throw err;
+    }
+}
+
+function computePromptTemplateSha256(repoRoot: string): string {
+    const templatePath = join(repoRoot, EXTRACTION_PROMPT_TEMPLATE_REL_PATH);
+    const content = tryReadFileUtf8(templatePath);
+    if (content === null) {
+        throw new Error(`Extraction prompt template not found at '${templatePath}'`);
+    }
+    return createHash('sha256').update(content).digest('hex');
+}
+
+function buildTierCacheKey(tierConfig: ResolvedExtractionTierConfig, promptTemplateSha256: string): TierCacheKey {
+    return {
+        ConfigurationName: tierConfig.ConfigurationName,
+        PrimaryModelID: tierConfig.PrimaryBinding.ModelID,
+        EffortLevel: tierConfig.PrimaryBinding.EffortLevel,
+        PromptTemplateSha256: promptTemplateSha256,
+    };
+}
+
+function formatTierCacheDirName(key: TierCacheKey): string {
+    const configSlug = key.ConfigurationName.trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+    const modelSlug = key.PrimaryModelID.trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-');
+    const effortSlug = key.EffortLevel === null ? 'default' : String(key.EffortLevel);
+    const tplPrefix = key.PromptTemplateSha256.slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
+    const compositeHash = createHash('sha256')
+        .update(JSON.stringify([key.ConfigurationName, key.PrimaryModelID, key.EffortLevel, key.PromptTemplateSha256]))
+        .digest('hex')
+        .slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
+    return `${configSlug}__${modelSlug}__effort-${effortSlug}__tpl-${tplPrefix}__${compositeHash}`;
+}
+
+function cacheKeyMatches(actual: TierCacheKey | undefined, expected: TierCacheKey): boolean {
+    if (!actual) {
+        return false;
+    }
+    return (
+        actual.ConfigurationName === expected.ConfigurationName &&
+        actual.PrimaryModelID.toLowerCase() === expected.PrimaryModelID.toLowerCase() &&
+        actual.EffortLevel === expected.EffortLevel &&
+        actual.PromptTemplateSha256 === expected.PromptTemplateSha256
+    );
+}
+
+function writeFileAtomically(filePath: string, content: string): void {
+    const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmpPath, content, 'utf8');
+    renameSync(tmpPath, filePath);
+}
+
+function tryReadCacheFileUtf8(filePath: string): string | null {
+    try {
+        return readFileSync(filePath, 'utf8');
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return null;
+        }
+        console.warn(`  [cache] Failed reading '${filePath}': ${err instanceof Error ? err.message : String(err)} — treating as cache miss.`);
+        return null;
+    }
+}
+
+function isUsableCachedDoc(cached: CachedDocExtraction, expectedCacheKey: TierCacheKey): boolean {
+    if (!cacheKeyMatches(cached.CacheKey, expectedCacheKey)) {
+        return false;
+    }
     const doc = cached.Document;
     const raw = cached.RawOutput;
     if (!doc || !raw || !Array.isArray(raw.Sections)) {
@@ -151,7 +249,10 @@ function isUsableCachedDoc(cached: CachedDocExtraction): boolean {
     try {
         AssertNoEphemeralConceptIDsInDocuments([doc], `cache(${doc.DocumentID})`);
         return true;
-    } catch {
+    } catch (err) {
+        console.warn(
+            `  [cache] Rejecting cached entry for '${doc.DocumentID}': ${err instanceof Error ? err.message : String(err)}`,
+        );
         return false;
     }
 }
@@ -162,23 +263,31 @@ async function runSingleDocWithRetry(
     configID: string,
     repoRoot: string,
     cacheRoot: string,
+    cacheKey: TierCacheKey,
     user: UserInfo,
     provider: IMetadataProvider,
     label: string,
     index: number,
     total: number,
 ): Promise<CachedDocExtraction> {
-    const cacheDir = join(cacheRoot, label);
+    const cacheDir = join(cacheRoot, formatTierCacheDirName(cacheKey), label);
     mkdirSync(cacheDir, { recursive: true });
     const cacheFile = join(cacheDir, `${doc.DocumentID}.json`);
-    if (existsSync(cacheFile)) {
-        const cached = JSON.parse(readFileSync(cacheFile, 'utf8')) as CachedDocExtraction;
-        if (isUsableCachedDoc(cached)) {
-            const d = cached.Document;
-            console.log(
-                `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: CACHED calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} concepts=${d.Concepts.length} edges=${d.Edges.length}`,
+    const cachedRaw = tryReadCacheFileUtf8(cacheFile);
+    if (cachedRaw !== null) {
+        try {
+            const cached = JSON.parse(cachedRaw) as CachedDocExtraction;
+            if (isUsableCachedDoc(cached, cacheKey)) {
+                const d = cached.Document;
+                console.log(
+                    `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: CACHED calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} concepts=${d.Concepts.length} edges=${d.Edges.length}`,
+                );
+                return cached;
+            }
+        } catch (err) {
+            console.warn(
+                `  [cache] Failed parsing '${cacheFile}': ${err instanceof Error ? err.message : String(err)} — treating as cache miss.`,
             );
-            return cached;
         }
     }
 
@@ -198,8 +307,8 @@ async function runSingleDocWithRetry(
             const raw = out.RawModelOutputs?.[0] ?? { DocumentID: doc.DocumentID, Sections: [] };
             if (d.GraphStageStatus === 'Complete' && !d.CostUnknown) {
                 AssertNoEphemeralConceptIDsInDocuments([d], `${label}/${doc.DocumentID}`);
-                const entry: CachedDocExtraction = { Document: d, RawOutput: raw };
-                writeFileSync(cacheFile, JSON.stringify(entry, null, 2) + '\n', 'utf8');
+                const entry: CachedDocExtraction = { CacheKey: cacheKey, Document: d, RawOutput: raw };
+                writeFileAtomically(cacheFile, JSON.stringify(entry, null, 2) + '\n');
                 console.log(
                     `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
                 );
@@ -225,6 +334,7 @@ async function runCorpusConcurrent(
     configID: string,
     repoRoot: string,
     cacheRoot: string,
+    cacheKey: TierCacheKey,
     user: UserInfo,
     provider: IMetadataProvider,
     label: string,
@@ -243,6 +353,7 @@ async function runCorpusConcurrent(
                 configID,
                 repoRoot,
                 cacheRoot,
+                cacheKey,
                 user,
                 provider,
                 label,
@@ -285,18 +396,21 @@ async function main(): Promise<void> {
 
     const strongConfig = await ResolveExtractionTierConfig('STRONG', user, provider);
     strongVendorNames = strongConfig.AllBindings.map((b) => b.VendorName);
+    const promptTemplateSha256 = computePromptTemplateSha256(repoRoot);
 
     // 1. STRONG tier baseline
     if (!cli.JudgeOnly && (cli.Tier === 'STRONG' || cli.Tier === 'ALL')) {
+        const strongCacheKey = buildTierCacheKey(strongConfig, promptTemplateSha256);
         console.log('\n=== [1/3] Running STRONG tier baseline (concurrency=10, cached) ===');
         console.log(
-            `STRONG resolved: ${strongConfig.ConfigurationName} -> ${strongConfig.PrimaryBinding.ModelName} (effort=${String(strongConfig.PrimaryBinding.EffortLevel)}, vendor=${strongConfig.PrimaryBinding.VendorName})`,
+            `STRONG resolved: ${strongConfig.ConfigurationName} -> ${strongConfig.PrimaryBinding.ModelName} (effort=${String(strongConfig.PrimaryBinding.EffortLevel)}, vendor=${strongConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(strongCacheKey)})`,
         );
         const strongCandidate = await runCorpusConcurrent(
             'STRONG',
             strongConfig.ConfigurationID,
             repoRoot,
             cli.CacheDir,
+            strongCacheKey,
             user,
             provider,
             'STRONG',
@@ -314,8 +428,9 @@ async function main(): Promise<void> {
     if (!cli.JudgeOnly && (cli.Tier === 'DRAFT' || cli.Tier === 'ALL')) {
         console.log(`\n=== [2/3] Running DRAFT tier (${DRAFT_RUN_COUNT} runs, concurrency=10, cached) ===`);
         const draftConfig = await ResolveExtractionTierConfig('DRAFT', user, provider);
+        const draftCacheKey = buildTierCacheKey(draftConfig, promptTemplateSha256);
         console.log(
-            `DRAFT resolved: ${draftConfig.ConfigurationName} -> ${draftConfig.PrimaryBinding.ModelName} (effort=${String(draftConfig.PrimaryBinding.EffortLevel)}, vendor=${draftConfig.PrimaryBinding.VendorName})`,
+            `DRAFT resolved: ${draftConfig.ConfigurationName} -> ${draftConfig.PrimaryBinding.ModelName} (effort=${String(draftConfig.PrimaryBinding.EffortLevel)}, vendor=${draftConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(draftCacheKey)})`,
         );
         const draftSnapshots: ModelTierBaselineSnapshot[] = [];
         for (let i = 0; i < DRAFT_RUN_COUNT; i++) {
@@ -325,6 +440,7 @@ async function main(): Promise<void> {
                 draftConfig.ConfigurationID,
                 repoRoot,
                 cli.CacheDir,
+                draftCacheKey,
                 user,
                 provider,
                 `DRAFT_${i + 1}`,
@@ -352,10 +468,11 @@ async function main(): Promise<void> {
     if (cli.JudgeOnly || (!cli.SkipJudge && (cli.Tier === 'STRONG' || cli.Tier === 'ALL'))) {
         console.log('\n=== [3/3] Running D49 Cross-Vendor Judge on committed STRONG predictions ===');
         if (!strongSnapshot) {
-            if (!existsSync(strongPath)) {
+            const rawStrong = tryReadFileUtf8(strongPath);
+            if (rawStrong === null) {
                 throw new Error(`Cannot run --judge-only: '${strongPath}' does not exist.`);
             }
-            strongSnapshot = JSON.parse(readFileSync(strongPath, 'utf8')) as ModelTierBaselineSnapshot;
+            strongSnapshot = JSON.parse(rawStrong) as ModelTierBaselineSnapshot;
             VerifyModelTierBaselineSnapshot(strongSnapshot, REAL_DOCS_GOLD_CORPUS, 'STRONG');
         }
         const extractorVendors =
@@ -384,7 +501,7 @@ async function main(): Promise<void> {
         writeFileSync(judgePath, JSON.stringify(judged, null, 2) + '\n', 'utf8');
         totalSpendUSD += judged.TotalJudgeCostUSD;
         console.log(
-            `D49 JUDGE DONE: Judge=${judged.JudgeModelName} (${judged.JudgeVendorName}) | Seed=${judged.SampleSeed} | Evaluated=${judged.TotalEvaluatedCount} Supported=${judged.SupportedCount} Precision=${judged.JudgedPrecision} | Cost=$${judged.TotalJudgeCostUSD}`,
+            `D49 JUDGE DONE: Judge=${judged.JudgeModelName} (${judged.JudgeVendorName}) | Seed=${judged.SampleSeed} | HumanAuditStatus=${judged.HumanAuditStatus ?? 'pending'} | Evaluated=${judged.TotalEvaluatedCount} Supported=${judged.SupportedCount} Precision=${judged.JudgedPrecision} | Concepts=${judged.ConceptSupportedCount}/${judged.ConceptJudgedCount ?? judged.ConceptEvaluatedCount} (${String(judged.ConceptJudgedPrecision ?? 'n/a')}) | Edges=${judged.EdgeSupportedCount}/${judged.EdgeJudgedCount ?? judged.EdgeEvaluatedCount} (${String(judged.EdgeJudgedPrecision ?? 'n/a')}) | Cost=$${judged.TotalJudgeCostUSD}`,
         );
     }
 

@@ -405,7 +405,7 @@ async function runThreeStagesForDocument(
             SegmenterKey: STRUCTURAL_TEXT_SEGMENTER_KEY,
             ClassifierKey: DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: EVAL_GRAPH_ID,
                 ConceptTaxonomyMode: 'propose-only',
                 AuthorityTier: doc.AuthorityTier,

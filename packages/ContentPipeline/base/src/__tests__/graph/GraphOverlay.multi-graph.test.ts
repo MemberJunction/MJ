@@ -83,31 +83,26 @@ describe('GraphOverlay.types multi-graph resolution (Slice 1b.3 / D60)', () => {
         expect(targets[2].MaxNewConceptsPerRun).toBe(5);
     });
 
-    it('ensures explicit Enabled: false or EnableGraphOverlay: false ALWAYS wins over GraphID and TargetGraphs', () => {
+    it('ensures explicit Enabled: false ALWAYS wins over GraphID and TargetGraphs', () => {
         const disabledViaEnabled = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {
             GraphOverlay: {
                 Enabled: false,
                 TargetGraphs: [{ GraphID: GRAPH_A_UPPER }, { GraphID: GRAPH_B }],
             },
         });
+        expect(disabledViaEnabled.Enabled).toBe(false);
         expect(disabledViaEnabled.EnableGraphOverlay).toBe(false);
         expect(disabledViaEnabled.TargetGraphs.every((t) => t.EnableGraphOverlay === false)).toBe(true);
-
-        const disabledViaLegacyKey = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {
-            GraphOverlay: {
-                EnableGraphOverlay: false,
-                TargetGraphs: [{ GraphID: GRAPH_B }],
-            },
-        });
-        expect(disabledViaLegacyKey.EnableGraphOverlay).toBe(false);
     });
 
-    it('defaults EnableGraphOverlay to false when neither Enabled nor EnableGraphOverlay is set (even if GraphID or TargetGraphs is present — Finding 126 / D58)', () => {
+    it('defaults Enabled to false when omitted and rejects legacy/invalid enablement shapes (Finding 141 / D58)', () => {
         const empty = ResolveGraphOverlayConfig(null, {});
+        expect(empty.Enabled).toBe(false);
         expect(empty.EnableGraphOverlay).toBe(false);
         expect(empty.TargetGraphs).toEqual([]);
 
         const graphIDOnly = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {});
+        expect(graphIDOnly.Enabled).toBe(false);
         expect(graphIDOnly.EnableGraphOverlay).toBe(false);
         expect(graphIDOnly.GraphID).toBe(GRAPH_A_UPPER);
         expect(graphIDOnly.TargetGraphs.every((t) => t.EnableGraphOverlay === false)).toBe(true);
@@ -117,10 +112,16 @@ describe('GraphOverlay.types multi-graph resolution (Slice 1b.3 / D60)', () => {
                 TargetGraphs: [{ GraphID: GRAPH_A_UPPER }, { GraphID: GRAPH_B }],
             },
         });
-        expect(targetsOnly.EnableGraphOverlay).toBe(false);
+        expect(targetsOnly.Enabled).toBe(false);
+
+        // Finding 141: string "true", legacy EnableGraphOverlay, top-level EnableGraphOverlay, and Options.GraphOverlay are ALL off!
+        expect(ResolveGraphOverlayConfig(GRAPH_A_UPPER, { GraphOverlay: { Enabled: 'true' } }).Enabled).toBe(false);
+        expect(ResolveGraphOverlayConfig(GRAPH_A_UPPER, { GraphOverlay: { EnableGraphOverlay: true } }).Enabled).toBe(false);
+        expect(ResolveGraphOverlayConfig(GRAPH_A_UPPER, { EnableGraphOverlay: true }).Enabled).toBe(false);
+        expect(ResolveGraphOverlayConfig(GRAPH_A_UPPER, { Options: { GraphOverlay: { Enabled: true } } }).Enabled).toBe(false);
     });
 
-    it('gives canonical Enabled precedence over legacy EnableGraphOverlay within a layer (Finding 126)', () => {
+    it('ignores legacy EnableGraphOverlay even when combined with Enabled (Finding 141)', () => {
         const enabledFalseWins = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {
             GraphOverlay: {
                 Enabled: false,
@@ -128,6 +129,7 @@ describe('GraphOverlay.types multi-graph resolution (Slice 1b.3 / D60)', () => {
                 GraphID: GRAPH_A_UPPER,
             },
         });
+        expect(enabledFalseWins.Enabled).toBe(false);
         expect(enabledFalseWins.EnableGraphOverlay).toBe(false);
 
         const enabledTrueWins = ResolveGraphOverlayConfig(GRAPH_A_UPPER, {
@@ -137,6 +139,7 @@ describe('GraphOverlay.types multi-graph resolution (Slice 1b.3 / D60)', () => {
                 GraphID: GRAPH_A_UPPER,
             },
         });
+        expect(enabledTrueWins.Enabled).toBe(true);
         expect(enabledTrueWins.EnableGraphOverlay).toBe(true);
     });
 

@@ -49,7 +49,7 @@ async function renderHostileSection(): Promise<string> {
     const params = synthesizer.BuildPromptParams({ Name: 'Graph Concept Extraction' } as MJAIPromptEntityExtended, {
         GraphID: 'graph-1',
         OverlayConfig: FinalizeGraphOverlayConfig(
-            { EnableGraphOverlay: true, GraphID: 'graph-1', AuthorityTier: 'Bylaws', GroundingMode: 'none' },
+            { Enabled: true, GraphID: 'graph-1', AuthorityTier: 'Bylaws', GroundingMode: 'none' },
             { GraphType: null, AuthorityTiers: [] },
         ),
         Section: {

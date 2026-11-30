@@ -1254,6 +1254,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      *     `TRY_CONVERT(INT, expr)`     -> regex-guarded integer cast returning NULL on non-integers
      *   - `DATEADD(unit, n, expr)`     -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
      *
+     * PostgreSQL version requirement: `pg_input_is_valid(..., 'jsonb')` relies on
+     * MemberJunction's PostgreSQL 16+ supported floor (CI runs `postgres:16`, and
+     * `pg_input_is_valid` was added in PostgreSQL 16).
+     *
      * Public so it can be unit-tested directly (same convention as
      * `autoQuoteIdentifiers`).
      */
@@ -1262,9 +1266,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         let out = sql;
         // Zero-arg "now" variants first, so a DATEADD's inner expression is
         // already PG-native before the DATEADD rewrite walks it.
-        out = out.replace(/\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
-        out = out.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
-        out = out.replace(/\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
         // JSON & TRY_CAST/TRY_CONVERT run before DATEADD so expressions like
         // `DATEADD(second, TRY_CAST("Value" AS INT), "__mj_UpdatedAt")` translate cleanly in one pass.
         out = this.translateIsJson(out);
@@ -1280,35 +1284,65 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Returns true when `targetIndex` falls inside a single-quoted SQL string literal
-     * (respecting SQL `''` escapes), so function-name regexes never rewrite string data.
+     * Tracks single-quoted SQL string literal state (`'...'` with `''` escapes) in a single
+     * forward O(N) pass across monotonically increasing query positions. Replaces per-match
+     * rescans from index 0 so long filters with many function tokens stay strictly linear.
      */
-    private isInsideSingleQuotedLiteral(sql: string, targetIndex: number): boolean {
+    private createQuoteStateScanner(sql: string): (targetIndex: number) => boolean {
+        let pos = 0;
         let inString = false;
-        for (let i = 0; i < targetIndex; i++) {
-            if (sql[i] === "'") {
-                if (inString && sql[i + 1] === "'") {
-                    i++; // escaped quote inside literal
-                } else {
+        return (targetIndex: number): boolean => {
+            while (pos < targetIndex) {
+                if (sql[pos] === "'") {
+                    if (inString && pos + 1 < sql.length && sql[pos + 1] === "'") {
+                        pos += 2; // escaped quote '' inside literal
+                        continue;
+                    }
                     inString = !inString;
                 }
+                pos++;
             }
+            return inString;
+        };
+    }
+
+    /**
+     * Replaces matches of a global `RegExp` only when the match falls outside single-quoted SQL
+     * string literals, scanning quote state once in O(N).
+     */
+    private replaceOutsideSingleQuotedLiterals(sql: string, pattern: RegExp, replacement: string): string {
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = pattern.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = m.index + m[0].length;
         }
-        return inString;
+        if (cursor === 0) {
+            return sql;
+        }
+        result += sql.slice(cursor);
+        return result;
     }
 
     /**
      * Rewrites `ISJSON(expr)` into a PostgreSQL 16+ `pg_input_is_valid(..., 'jsonb')`-guarded
      * check returning `1` for valid JSON objects/arrays, `0` otherwise, and `NULL` for `NULL`
      * inputs (matching SQL Server's `ISJSON` semantics without ever throwing on malformed JSON).
+     * Relies on MemberJunction's PostgreSQL 16+ supported floor (CI runs `postgres:16`).
      */
     private translateIsJson(sql: string): string {
         const re = /\bISJSON\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
-            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+            if (isInsideString(m.index)) {
                 continue;
             }
             const openParen = m.index + m[0].length - 1;
@@ -1335,14 +1369,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * Returns text (`'true'`/`'false'` for booleans, matching SQL Server's `JSON_VALUE`),
      * and `NULL` on NULL, missing path, or malformed JSON. Complex JSON paths outside
      * simple dot-separated object keys are left verbatim.
+     * Relies on MemberJunction's PostgreSQL 16+ supported floor (CI runs `postgres:16`).
      */
     private translateJsonValue(sql: string): string {
         const re = /\bJSON_VALUE\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
-            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+            if (isInsideString(m.index)) {
                 continue;
             }
             const openParen = m.index + m[0].length - 1;
@@ -1385,11 +1421,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
     private translateTryCast(sql: string): string {
         const re = /\bTRY_CAST\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
-            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+            if (isInsideString(m.index)) {
                 continue;
             }
             const openParen = m.index + m[0].length - 1;
@@ -1397,15 +1434,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (!parsed || parsed.args.length !== 1) {
                 continue;
             }
-            const asMatch = /^([\s\S]+?)\s+AS\s+("?[A-Za-z_][A-Za-z0-9_]*"?)\s*$/i.exec(parsed.args[0]);
-            if (!asMatch) {
+            const split = this.splitTryCastExpressionAndType(parsed.args[0]);
+            if (!split) {
                 continue;
             }
-            const pgType = this.mapTryCastIntegerType(asMatch[2]);
+            const pgType = this.mapTryCastIntegerType(split.targetType);
             if (!pgType) {
                 continue;
             }
-            const expr = this.translateTryCastAndConvert(asMatch[1].trim());
+            const expr = this.translateTryCastAndConvert(split.expr);
             const replacement = `(CASE WHEN btrim((${expr})::text) ~ '^[+-]?[0-9]+$' THEN (${expr})::${pgType} ELSE NULL END)`;
             result += sql.slice(cursor, m.index) + replacement;
             cursor = parsed.end + 1;
@@ -1415,13 +1452,68 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return result;
     }
 
+    /**
+     * Parses `<expr> AS <targetType>` from the right end of a `TRY_CAST(...)` argument in
+     * strictly linear O(N) time with zero backtracking regexes, preventing polynomial runtime
+     * on adversarial long-whitespace inputs.
+     */
+    private splitTryCastExpressionAndType(rawArg: string): { expr: string; targetType: string } | null {
+        const trimmed = rawArg.trim();
+        if (trimmed.length === 0) {
+            return null;
+        }
+        const end = trimmed.length;
+        let typeStart = end;
+        if (trimmed[end - 1] === '"') {
+            typeStart = trimmed.lastIndexOf('"', end - 2);
+            if (typeStart < 0) {
+                return null;
+            }
+        } else {
+            while (typeStart > 0 && /[A-Za-z0-9_]/.test(trimmed[typeStart - 1])) {
+                typeStart--;
+            }
+        }
+        const targetType = trimmed.slice(typeStart, end);
+        const unquotedType = targetType.startsWith('"') && targetType.endsWith('"')
+            ? targetType.slice(1, -1)
+            : targetType;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(unquotedType)) {
+            return null;
+        }
+
+        let wsBeforeType = typeStart;
+        while (wsBeforeType > 0 && /\s/.test(trimmed[wsBeforeType - 1])) {
+            wsBeforeType--;
+        }
+        if (wsBeforeType === typeStart) {
+            return null;
+        }
+
+        if (wsBeforeType < 2 || trimmed.slice(wsBeforeType - 2, wsBeforeType).toUpperCase() !== 'AS') {
+            return null;
+        }
+        const asStart = wsBeforeType - 2;
+
+        let exprEnd = asStart;
+        while (exprEnd > 0 && /\s/.test(trimmed[exprEnd - 1])) {
+            exprEnd--;
+        }
+        if (exprEnd === asStart || exprEnd === 0) {
+            return null;
+        }
+
+        return { expr: trimmed.slice(0, exprEnd), targetType };
+    }
+
     private translateTryConvert(sql: string): string {
         const re = /\bTRY_CONVERT\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
-            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+            if (isInsideString(m.index)) {
                 continue;
             }
             const openParen = m.index + m[0].length - 1;
@@ -1469,11 +1561,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      */
     private translateDateAdd(sql: string): string {
         const re = /\bDATEADD\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
-            if (this.isInsideSingleQuotedLiteral(sql, m.index)) {
+            if (isInsideString(m.index)) {
                 continue;
             }
             const openParen = m.index + m[0].length - 1; // index of '('

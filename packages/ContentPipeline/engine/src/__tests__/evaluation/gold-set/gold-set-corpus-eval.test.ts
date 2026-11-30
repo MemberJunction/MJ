@@ -134,11 +134,12 @@ function buildWorldStageContext(
         Provider: minimalProvider as IMetadataProvider,
         Configuration: {
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: graphID,
                 ...overrides,
             },
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
         },
         IsTest: false,
         Signal: new AbortController().signal,

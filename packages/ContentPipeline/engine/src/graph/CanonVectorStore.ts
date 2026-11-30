@@ -16,7 +16,7 @@ import {
     type MJGraphConceptEntity,
     type MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
-import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
+import { AIEmbeddingRunner, type EmbeddingRunResult } from '@memberjunction/ai-prompts';
 import type {
     QueryResponse,
     RecordMetadata,
@@ -508,6 +508,22 @@ export async function QueryGroundingCandidatesByVector(
     return { Selected: selected, DroppedCount: Math.max(0, readable.length - selected.length) };
 }
 
+/** USD cost accounting returned by every Canon embedding call (Findings 130 & 142). */
+export interface CanonEmbeddingSpend {
+    readonly CostUSD: number;
+    readonly CostUnknown: boolean;
+}
+
+/** Result of {@link EmbedTextsForCanon} including actual spend / unknown-cost flag (Finding 142). */
+export interface CanonBatchEmbeddingResult extends CanonEmbeddingSpend {
+    readonly Vectors: number[][];
+}
+
+/** Result of {@link EmbedSingleTextForCanon} and {@link SyncConceptVector} including spend (Finding 142). */
+export interface CanonSingleEmbeddingResult extends CanonEmbeddingSpend {
+    readonly Vector: number[];
+}
+
 /** Input to {@link SyncConceptVector}. */
 export interface SyncConceptVectorParams {
     readonly GraphID: string;
@@ -521,15 +537,16 @@ export interface SyncConceptVectorParams {
     readonly Provider: IMetadataProvider;
     readonly Signal?: AbortSignal;
     /** Optional override for embedding text when `ExistingVector` is omitted. */
-    readonly EmbedText?: (text: string) => Promise<number[]>;
+    readonly EmbedText?: (text: string) => Promise<number[] | CanonSingleEmbeddingResult>;
 }
 
 /**
  * Syncs a newly persisted concept into Canon's shared vector index and `MJ: Entity Record Documents`
  * (matching `EntityVectorSyncer`'s exact vector ID and metadata schema) and caches it in
  * `InRunConceptVectors` so subsequent sections of the same run see it immediately.
+ * Reuses `ExistingVector` when provided (zero embedding call / zero spend).
  */
-export async function SyncConceptVector(params: SyncConceptVectorParams): Promise<number[]> {
+export async function SyncConceptVector(params: SyncConceptVectorParams): Promise<CanonSingleEmbeddingResult> {
     const {
         GraphID: graphID,
         Concept: concept,
@@ -546,19 +563,31 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
 
     const documentText = RenderConceptEmbeddingText(concept);
     let vector: number[];
+    let costUSD = 0;
+    let costUnknown = false;
     if (existingVector && existingVector.length > 0) {
         vector = [...existingVector];
     } else if (embedText) {
-        vector = await embedText(documentText);
+        const embedded = await embedText(documentText);
+        if (Array.isArray(embedded)) {
+            vector = embedded;
+        } else {
+            vector = embedded.Vector;
+            costUSD = embedded.CostUSD;
+            costUnknown = embedded.CostUnknown;
+        }
     } else {
-        vector = await EmbedSingleTextForCanon(documentText, config, contextUser, provider, signal);
+        const embedded = await EmbedSingleTextForCanon(documentText, config, contextUser, provider, signal);
+        vector = embedded.Vector;
+        costUSD = embedded.CostUSD;
+        costUnknown = embedded.CostUnknown;
     }
 
     // Always cache in-run immediately so section i+1 sees section i's concept even before remote indexing settles.
     inRunConceptVectors.set(NormalizeUUID(concept.ConceptID), { Seed: concept, Vector: vector });
 
     if (!canonDoc) {
-        return vector;
+        return { Vector: vector, CostUSD: costUSD, CostUnknown: costUnknown };
     }
 
     const compositeKey = CompositeKey.FromID(concept.ConceptID).ToConcatenatedString(); // first-pk-ok: single PK ID
@@ -598,10 +627,19 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
         Provider: provider,
     });
 
-    return vector;
+    return { Vector: vector, CostUSD: costUSD, CostUnknown: costUnknown };
 }
 
-/** Embeds a batch of texts through `AIEmbeddingRunner` pinned strictly to Canon's embedding model & dimensions. */
+/** Extracts USD spend or marks `CostUnknown: true` when `AIEmbeddingRunner` returns null/undefined/invalid cost. */
+function extractEmbeddingSpend(res: EmbeddingRunResult): CanonEmbeddingSpend {
+    const rawCost: number | null | undefined = (res as { Cost?: number | null }).Cost;
+    if (typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0) {
+        return { CostUSD: rawCost, CostUnknown: false };
+    }
+    return { CostUSD: 0, CostUnknown: true };
+}
+
+/** Embeds a batch of texts through `AIEmbeddingRunner` pinned strictly to Canon's embedding model & dimensions, returning spend telemetry (Finding 142). */
 export async function EmbedTextsForCanon(
     texts: readonly string[],
     config: CanonEmbeddingConfigResolved,
@@ -609,9 +647,9 @@ export async function EmbedTextsForCanon(
     provider: IMetadataProvider,
     signal?: AbortSignal,
     description = 'Canon semantic vector operation',
-): Promise<number[][]> {
+): Promise<CanonBatchEmbeddingResult> {
     if (texts.length === 0) {
-        return [];
+        return { Vectors: [], CostUSD: 0, CostUnknown: false };
     }
     const runner = new AIEmbeddingRunner();
     const res = await runner.RunEmbedding({
@@ -635,19 +673,20 @@ export async function EmbedTextsForCanon(
             throw new Error(`Canon embedding call returned an empty vector at index ${i}`);
         }
     }
-    return res.Vectors;
+    const spend = extractEmbeddingSpend(res);
+    return { Vectors: res.Vectors, CostUSD: spend.CostUSD, CostUnknown: spend.CostUnknown };
 }
 
-/** Embeds a single text string through `AIEmbeddingRunner` pinned strictly to Canon's embedding model & dimensions. */
+/** Embeds a single text string through `AIEmbeddingRunner` pinned strictly to Canon's embedding model & dimensions, returning spend telemetry (Finding 142). */
 export async function EmbedSingleTextForCanon(
     text: string,
     config: CanonEmbeddingConfigResolved,
     contextUser: UserInfo,
     provider: IMetadataProvider,
     signal?: AbortSignal,
-): Promise<number[]> {
-    const vectors = await EmbedTextsForCanon([text], config, contextUser, provider, signal);
-    return vectors[0];
+): Promise<CanonSingleEmbeddingResult> {
+    const batch = await EmbedTextsForCanon([text], config, contextUser, provider, signal);
+    return { Vector: batch.Vectors[0], CostUSD: batch.CostUSD, CostUnknown: batch.CostUnknown };
 }
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────
@@ -794,7 +833,11 @@ async function loadActiveEntityDocumentsByName(
         rows = (KnowledgeHubMetadataEngine.Instance.EntityDocuments ?? []).filter(
             (d) => d.Status === 'Active' && wanted.has(d.Name.trim().toLowerCase()),
         );
-    } catch {
+    } catch (err) {
+        LogError(
+            `CanonVectorStore: KnowledgeHubMetadataEngine.Config failed while loading Entity Documents [${names.join(', ')}]; falling back to RunView: ` +
+                `${err instanceof Error ? err.message : String(err)}`,
+        );
         rows = [];
     }
 
@@ -835,11 +878,37 @@ async function loadActiveEntityDocumentsByName(
 }
 
 function parseVectorIdStrategy(configuration: string | null | undefined): 'hash' | 'recordId' {
-    if (!configuration) {
-        return 'hash';
-    }
+    if (!configuration) return 'hash';
     const parsed = SafeJSONParse<{ vectorIdStrategy?: string }>(configuration);
     return parsed?.vectorIdStrategy === 'recordId' ? 'recordId' : 'hash';
+}
+
+/** Active `MJ: Template Contents` record resolved for an Entity Document template. */
+export interface ResolvedTemplateContent {
+    readonly ID: string;
+    readonly TemplateText: string | null;
+}
+
+/** Resolves the highest-priority active `MJ: Template Contents` ID and `TemplateText` for a template, if any. */
+export async function ResolveActiveTemplateContent(
+    templateID: string | null,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ResolvedTemplateContent | null> {
+    if (!templateID) return null;
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'IsActive' | 'Priority' | 'TemplateText'>>(
+        { EntityName: 'MJ: Template Contents', Fields: ['ID', 'IsActive', 'Priority', 'TemplateText'], ExtraFilter: WhereEqual({ TemplateID: templateID }), OrderBy: 'Priority ASC', ResultType: 'simple' },
+        contextUser,
+    );
+    if (!res.Success) {
+        const msg = `ResolveActiveTemplateContent failed for TemplateID '${templateID}': ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    if (!Array.isArray(res.Results) || res.Results.length === 0) return null;
+    const active = res.Results.find((c) => c.IsActive) ?? res.Results[0];
+    return active ? { ID: active.ID, TemplateText: active.TemplateText ?? null } : null;
 }
 
 /** Resolves the highest-priority active `MJ: Template Contents` ID for a template, if any. */
@@ -848,30 +917,7 @@ export async function ResolveActiveTemplateContentID(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<string | null> {
-    if (!templateID) {
-        return null;
-    }
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'IsActive' | 'Priority'>>(
-        {
-            EntityName: 'MJ: Template Contents',
-            Fields: ['ID', 'IsActive', 'Priority'],
-            ExtraFilter: WhereEqual({ TemplateID: templateID }),
-            OrderBy: 'Priority ASC',
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    if (!res.Success) {
-        const msg = `ResolveActiveTemplateContentID failed for TemplateID '${templateID}': ${res.ErrorMessage}`;
-        LogError(msg);
-        throw new Error(msg);
-    }
-    if (!Array.isArray(res.Results)) {
-        return null;
-    }
-    const active = res.Results.find((c) => c.IsActive) ?? res.Results[0];
-    return active?.ID ?? null;
+    return (await ResolveActiveTemplateContent(templateID, contextUser, provider))?.ID ?? null;
 }
 
 /** Input to {@link UpsertCanonEntityRecordDocument}. */
@@ -889,21 +935,13 @@ export interface UpsertCanonEntityRecordDocumentParams {
     readonly Provider: IMetadataProvider;
 }
 
-/**
- * Upserts one `MJ: Entity Record Documents` row matching Canon's vector index and document schema.
- * Throws on either `RunView` read failure or `Save()` failure (finding 130 — never swallows DB errors).
- */
+/** Upserts one `MJ: Entity Record Documents` row; throws on read or save failure (finding 130). */
 export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityRecordDocumentParams): Promise<void> {
     const rv = RunView.FromMetadataProvider(params.Provider);
     const existingRes = await rv.RunView<MJEntityRecordDocumentEntity>(
         {
             EntityName: 'MJ: Entity Record Documents',
-            ExtraFilter: WhereEqual({
-                EntityID: params.EntityID,
-                EntityDocumentID: params.EntityDocumentID,
-                RecordID: params.RecordID,
-                VectorIndexID: params.VectorIndexID,
-            }),
+            ExtraFilter: WhereEqual({ EntityID: params.EntityID, EntityDocumentID: params.EntityDocumentID, RecordID: params.RecordID, VectorIndexID: params.VectorIndexID }),
             ResultType: 'entity_object',
             MaxRows: 1,
             BypassCache: true,
@@ -923,7 +961,6 @@ export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityR
         erd = await params.Provider.GetEntityObject<MJEntityRecordDocumentEntity>('MJ: Entity Record Documents', params.ContextUser);
         erd.NewRecord();
     }
-
     erd.EntityID = params.EntityID;
     erd.RecordID = params.RecordID;
     erd.DocumentText = params.DocumentText;
@@ -934,11 +971,8 @@ export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityR
     erd.EntityRecordUpdatedAt = params.EntityRecordUpdatedAt ?? new Date();
     erd.EntityDocumentID = params.EntityDocumentID;
 
-    const saved = await erd.Save({ SaveReturnMode: 'datestamps_only' });
-    if (!saved) {
-        const msg =
-            `UpsertCanonEntityRecordDocument: failed to save MJ: Entity Record Documents for RecordID '${params.RecordID}': ` +
-            `${erd.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+    if (!(await erd.Save({ SaveReturnMode: 'datestamps_only' }))) {
+        const msg = `UpsertCanonEntityRecordDocument: failed to save MJ: Entity Record Documents for RecordID '${params.RecordID}': ${erd.LatestResult?.CompleteMessage ?? 'unknown error'}`;
         LogError(msg);
         throw new Error(msg);
     }

@@ -1,4 +1,4 @@
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import { ApplicationSettingEngine } from '../engines/ApplicationSettingEngine';
@@ -10,15 +10,18 @@ const CONCEPT_ENTITY = 'MJ: Graph Concepts';
 const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const SEMANTIC_SEARCH_PROVIDER_STORE_KEY = '___MJ_CANON_SEMANTIC_CONCEPT_SEARCH_PROVIDER';
 
-const SETTING_SEMANTIC_TOP_K = 'canon.vector.promptConceptTopK';
-const SETTING_SEMANTIC_MIN_SCORE = 'canon.vector.promptConceptMinScore';
-const SETTING_COVERAGE_AMBIGUOUS_WEIGHT = 'canon.vector.coverageAmbiguousWeight';
+/** Dedicated `MJ: Application Settings` keys for question-time Canon semantic concept resolution (Finding 147). */
+export const CANON_SEARCH_SETTING_KEYS = {
+    TopK: 'canon.search.topK',
+    MinScore: 'canon.search.minScore',
+    AmbiguousWeight: 'canon.search.ambiguousWeight',
+} as const;
 
-/** Default partial-credit multiplier for `Ambiguous` terms in D44 coverage scoring (overridable via `canon.vector.coverageAmbiguousWeight`). */
+/** Default partial-credit multiplier for `Ambiguous` terms in D44 coverage scoring (overridable via `canon.search.ambiguousWeight`). */
 export const DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT = 0.5; // Half credit when a term matches multiple visible concepts equally
-/** Default top-K candidate count requested from {@link ISemanticConceptSearchProvider} (overridable via `canon.vector.promptConceptTopK`). */
+/** Default top-K candidate count requested from {@link ISemanticConceptSearchProvider} (overridable via `canon.search.topK`). */
 export const DEFAULT_SEMANTIC_CONCEPT_TOP_K = 15; // Bounds vector retrieval fan-out before post-search visibility filtering
-/** Default minimum cosine similarity floor passed to {@link ISemanticConceptSearchProvider} (overridable via `canon.vector.promptConceptMinScore`). */
+/** Default minimum cosine similarity floor passed to {@link ISemanticConceptSearchProvider} (overridable via `canon.search.minScore`). */
 export const DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE = 0.35; // Drops unrelated low-similarity tail hits while admitting paraphrases
 
 /** One semantic vector hit returned by {@link ISemanticConceptSearchProvider}. */
@@ -293,8 +296,10 @@ async function readSemanticSearchSettings(
     }
     try {
         await ApplicationSettingEngine.Instance.Config(false, contextUser, provider);
-    } catch {
-        return defaults;
+    } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        LogError(`CanonSemanticSearch: failed to load Knowledge Hub application settings: ${detail}`);
+        throw error instanceof Error ? error : new Error(detail);
     }
     const readNumber = (key: string, fallback: number, min: number, max?: number): number => {
         const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
@@ -308,8 +313,8 @@ async function readSemanticSearchSettings(
         return parsed;
     };
     return {
-        TopK: Math.floor(readNumber(SETTING_SEMANTIC_TOP_K, defaults.TopK, 1)),
-        MinScore: readNumber(SETTING_SEMANTIC_MIN_SCORE, defaults.MinScore, 0, 1),
-        AmbiguousWeight: readNumber(SETTING_COVERAGE_AMBIGUOUS_WEIGHT, defaults.AmbiguousWeight, 0, 1),
+        TopK: Math.floor(readNumber(CANON_SEARCH_SETTING_KEYS.TopK, defaults.TopK, 1)),
+        MinScore: readNumber(CANON_SEARCH_SETTING_KEYS.MinScore, defaults.MinScore, 0, 1),
+        AmbiguousWeight: readNumber(CANON_SEARCH_SETTING_KEYS.AmbiguousWeight, defaults.AmbiguousWeight, 0, 1),
     };
 }

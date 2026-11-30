@@ -49,7 +49,7 @@ export const CANON_GROUNDING_ENTITY_DOCUMENT_NAMES = {
     'MJ: AI Skills': 'Canon Grounding — AI Skills',
 } as const;
 
-/** Exact `MJ: Application Settings` keys owned by Canon's vector space and semantic matching. */
+/** Exact `MJ: Application Settings` keys owned by Canon's vector space, semantic matching, and question search. */
 export const CANON_VECTOR_SETTING_KEYS = {
     EmbeddingPromptName: 'canon.embedding.promptName',
     VectorIndexID: 'canon.embedding.vectorIndexId',
@@ -63,9 +63,12 @@ export const CANON_VECTOR_SETTING_KEYS = {
     ConceptMatchTopK: 'canon.vector.conceptMatchTopK',
     ConceptMatchMinScore: 'canon.vector.conceptMatchMinScore',
     CoverageAmbiguousWeight: 'canon.vector.coverageAmbiguousWeight',
+    SearchTopK: 'canon.search.topK',
+    SearchMinScore: 'canon.search.minScore',
+    SearchAmbiguousWeight: 'canon.search.ambiguousWeight',
 } as const;
 
-/** Resolved tuning and pointer settings for Canon's vector space and semantic matching. */
+/** Resolved tuning and pointer settings for Canon's vector space, semantic matching, and question search. */
 export interface CanonVectorSettings {
     readonly EmbeddingPromptName: string;
     readonly VectorIndexID: string;
@@ -79,9 +82,12 @@ export interface CanonVectorSettings {
     readonly ConceptMatchTopK: number;
     readonly ConceptMatchMinScore: number;
     readonly CoverageAmbiguousWeight: number;
+    readonly SearchTopK: number;
+    readonly SearchMinScore: number;
+    readonly SearchAmbiguousWeight: number;
 }
 
-/** Shipped defaults for the 12 Knowledge Hub Application Settings (see Slice 6.1 design §3.4). */
+/** Shipped defaults for Knowledge Hub Application Settings (see Slice 6.1 design §3.4 & Finding 147). */
 export const DEFAULT_CANON_VECTOR_SETTINGS: CanonVectorSettings = {
     EmbeddingPromptName: 'Canon Embedding',
     VectorIndexID: '',
@@ -95,6 +101,9 @@ export const DEFAULT_CANON_VECTOR_SETTINGS: CanonVectorSettings = {
     ConceptMatchTopK: 8, // Gives post-extraction resolution enough nearest neighbors for synonyms/conflicts
     ConceptMatchMinScore: 0.50, // Candidate floor before LLM verdict; similarity narrows, never decides (D63)
     CoverageAmbiguousWeight: 0.5, // Partial credit for ambiguous matches in D44 coverage score
+    SearchTopK: 15, // Dedicated question-resolution vector fan-out independent of extraction prompt cap (finding 147)
+    SearchMinScore: 0.35, // Dedicated question-resolution cosine floor admitting paraphrases while dropping tail noise
+    SearchAmbiguousWeight: 0.5, // Dedicated D44 partial-credit multiplier for ambiguous semantic search matches
 };
 
 /** Parameter name on the active default `MJ: AI Configurations` row naming the fallback vector index. */
@@ -166,12 +175,15 @@ export async function ReadCanonVectorSettings(
 ): Promise<CanonVectorSettings> {
     const khAppID = resolveKnowledgeHubApplicationID(provider);
     let engine: ApplicationSettingEngine | null = null;
-    try {
-        await ApplicationSettingEngine.Instance.Config(false, contextUser, provider);
-        engine = ApplicationSettingEngine.Instance;
-    } catch {
-        // Minimal unit-test providers without Application Settings fall back cleanly to defaults + overrides.
-        engine = null;
+    if (khAppID) {
+        try {
+            await ApplicationSettingEngine.Instance.Config(false, contextUser, provider);
+            engine = ApplicationSettingEngine.Instance;
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            LogError(`ReadCanonVectorSettings: failed to load Knowledge Hub application settings: ${detail}`);
+            throw err instanceof Error ? err : new Error(detail);
+        }
     }
 
     const rawString = (key: string, fallback: string): string => {
@@ -257,6 +269,23 @@ export async function ReadCanonVectorSettings(
         CoverageAmbiguousWeight: rawNumber(
             CANON_VECTOR_SETTING_KEYS.CoverageAmbiguousWeight,
             DEFAULT_CANON_VECTOR_SETTINGS.CoverageAmbiguousWeight,
+            0,
+            1,
+        ),
+        SearchTopK: rawInt(
+            CANON_VECTOR_SETTING_KEYS.SearchTopK,
+            DEFAULT_CANON_VECTOR_SETTINGS.SearchTopK,
+            1,
+        ),
+        SearchMinScore: rawNumber(
+            CANON_VECTOR_SETTING_KEYS.SearchMinScore,
+            DEFAULT_CANON_VECTOR_SETTINGS.SearchMinScore,
+            0,
+            1,
+        ),
+        SearchAmbiguousWeight: rawNumber(
+            CANON_VECTOR_SETTING_KEYS.SearchAmbiguousWeight,
+            DEFAULT_CANON_VECTOR_SETTINGS.SearchAmbiguousWeight,
             0,
             1,
         ),
@@ -573,7 +602,11 @@ function previewEmbeddingCandidates(
         const runner = new AIEmbeddingRunner();
         runner.Provider = provider;
         return runner.PreviewModelSelection(prompt);
-    } catch {
+    } catch (err) {
+        LogError(
+            `CanonEmbeddingConfig: PreviewModelSelection failed for prompt '${prompt.Name}': ` +
+                `${err instanceof Error ? err.message : String(err)}`,
+        );
         return [];
     }
 }

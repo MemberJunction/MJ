@@ -446,7 +446,7 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
             Provider: minimalProvider as IMetadataProvider,
             Configuration: {
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'GRAPH-CANON-REPLAY-UNIT',
                     TargetGraphType: 'Canon',
                     IsCanon: true,
@@ -454,6 +454,7 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
                     GroundingMode: 'full-canon',
                 },
                 GraphOverlayStore: store,
+                AllowLegacyInMemoryWithoutVectors: true,
                 ModelExtractor: replayExtractor,
             },
             IsTest: false,

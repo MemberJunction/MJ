@@ -221,6 +221,7 @@ async function checkConfigurationIndirectionRespected(ctx: IntegrationCheckConte
 
     const strongResolution = await promptSynth.CanResolveModel({
         OverlayConfig: {
+            Enabled: true,
             EnableGraphOverlay: true,
             GraphID: 'GRAPH-TEST',
             ExtractionPromptName: strong.PromptName,
@@ -242,6 +243,7 @@ async function checkConfigurationIndirectionRespected(ctx: IntegrationCheckConte
     });
     const draftResolution = await promptSynth.CanResolveModel({
         OverlayConfig: {
+            Enabled: true,
             EnableGraphOverlay: true,
             GraphID: 'GRAPH-TEST',
             ExtractionPromptName: draft.PromptName,
@@ -483,7 +485,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
         Provider: ctx.Provider,
         Configuration: {
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: 'GRAPH-CANON-IT203-REPLAY',
                 TargetGraphType: 'Canon',
                 IsCanon: true,
@@ -491,6 +493,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
                 GroundingMode: 'full-canon',
             },
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
             ModelExtractor: replayExtractor,
         },
         IsTest: false,

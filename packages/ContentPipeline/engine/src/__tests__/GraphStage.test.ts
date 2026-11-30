@@ -169,7 +169,10 @@ function buildStageContext(
         Provider: {
             RunView: async () => ({ Success: true, Results: [] }),
         } as never,
-        Configuration: configuration,
+        Configuration: {
+            AllowLegacyInMemoryWithoutVectors: true,
+            ...configuration,
+        },
         IsTest: isTest,
         Signal: new AbortController().signal,
         ReportProgress: () => {},
@@ -253,7 +256,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             record,
             buildStageContext({
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                 },
             }),
         );
@@ -380,7 +383,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             record,
             buildStageContext({
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'GRAPH-CANON-1',
                     TargetGraphType: 'Canon',
                     AuthorityTier: 'Bylaws',
@@ -466,7 +469,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             record,
             buildStageContext({
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'GRAPH-KNOWLEDGE-1',
                     TargetGraphType: 'Knowledge',
                     ConceptTaxonomyMode: 'auto-grow',
@@ -496,7 +499,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         abortedController.abort();
         const abortedCtx = {
             ...buildStageContext({
-                GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-1' },
+                GraphOverlay: { Enabled: true, GraphID: 'GRAPH-1' },
                 ModelExtractor: makeStubExtractor(() => null),
             }),
             Signal: abortedController.signal,
@@ -580,7 +583,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             buildStageContext(
                 {
                     GraphOverlay: {
-                        EnableGraphOverlay: true,
+                        Enabled: true,
                         GraphID: 'GRAPH-DRY-RUN',
                         TargetGraphType: 'Canon',
                         GroundingMode: 'schema-and-queries',
@@ -645,7 +648,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             record,
             buildStageContext({
                 GraphOverlay: {
-                    EnableGraphOverlay: true,
+                    Enabled: true,
                     GraphID: 'GRAPH-CANON-GOV',
                     TargetGraphType: 'Canon',
                     ConceptTaxonomyMode: 'propose-only',
@@ -715,7 +718,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             stage.Run(
                 record,
                 buildStageContext({
-                    GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-KNOWLEDGE-X', AuthorityTier: 'Bylawz' },
+                    GraphOverlay: { Enabled: true, GraphID: 'GRAPH-KNOWLEDGE-X', AuthorityTier: 'Bylawz' },
                     GraphOverlayStore: store,
                 }),
             ),
@@ -740,7 +743,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const outcome = await stage.Run(
             record,
             buildStageContext({
-                GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-CANON-Y' },
+                GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-Y' },
                 GraphOverlayStore: store,
                 ModelExtractor: makeStubExtractor(() => ({
                     Concepts: [

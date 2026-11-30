@@ -188,15 +188,18 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
 
     it('defines D50/D59/D49 Canon eval target settings in .canon-eval-settings.json with UPPER-CASE IDs and no sync blocks', () => {
         const settings = readJsonArray('metadata/application-settings/.canon-eval-settings.json');
-        expect(settings).toHaveLength(3);
+        expect(settings.length).toBeGreaterThanOrEqual(Object.keys(CANON_EVAL_TARGET_SETTING_KEYS).length);
         const byName = new Map(settings.map((s) => [String(s.fields['Name']), s]));
+
+        for (const entry of settings) {
+            expect(entry.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
+            expect(entry.sync).toBeUndefined();
+            expect(entry.fields['ApplicationID']).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
+        }
 
         for (const key of Object.values(CANON_EVAL_TARGET_SETTING_KEYS)) {
             const entry = byName.get(key);
             expect(entry, `Missing setting '${key}' in .canon-eval-settings.json`).toBeDefined();
-            expect(entry?.fields['ApplicationID']).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
-            expect(entry?.primaryKey.ID).toMatch(UPPERCASE_UUID_PATTERN);
-            expect(entry?.sync).toBeUndefined();
             const parsed = Number(entry?.fields['Value']);
             expect(Number.isFinite(parsed) && parsed > 0 && parsed <= 1).toBe(true);
         }
@@ -212,6 +215,8 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             'packages/TestingFramework/integration-test-suite/src/checks/canon-wave1b-extraction-live.checks.ts',
             'packages/TestingFramework/integration-test-suite/src/checks/canon-wave1b-extraction-replay.checks.ts',
             'packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts',
+            'packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-slice61-eval.ts',
+            'packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b4-multimodal-eval.ts',
         ];
         const forbiddenLiterals = [
             'gemini-4-neon',
@@ -420,6 +425,13 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         expect(withOverride.TargetJudgedPrecision).toBe(0.86);
 
         // Out-of-range or missing settings fall back cleanly to documented defaults
+        const missingSettings: CanonEvalSettingSource = {
+            Config: async () => undefined,
+            GetSetting: () => undefined,
+        };
+        const missingFallback = await ResolveCanonEvalTargets(user, provider, undefined, missingSettings);
+        expect(missingFallback).toEqual(DEFAULT_CANON_EVAL_TARGETS);
+
         const badSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
             GetSetting: (name: string) =>
@@ -427,6 +439,27 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
         };
         const fallbackTargets = await ResolveCanonEvalTargets(user, provider, undefined, badSettings);
         expect(fallbackTargets).toEqual(DEFAULT_CANON_EVAL_TARGETS);
+
+        // Provider / database errors from ApplicationSettingEngine MUST propagate and never be swallowed (Finding 128)
+        const failingConfigSource: CanonEvalSettingSource = {
+            Config: async () => {
+                throw new Error('Database connection refused while loading MJ: Application Settings');
+            },
+            GetSetting: () => undefined,
+        };
+        await expect(ResolveCanonEvalTargets(user, provider, undefined, failingConfigSource)).rejects.toThrow(
+            'Database connection refused while loading MJ: Application Settings',
+        );
+
+        const failingReadSource: CanonEvalSettingSource = {
+            Config: async () => undefined,
+            GetSetting: () => {
+                throw new Error('ApplicationSettingEngine cache read failed');
+            },
+        };
+        await expect(ResolveCanonEvalTargets(user, provider, undefined, failingReadSource)).rejects.toThrow(
+            'ApplicationSettingEngine cache read failed',
+        );
     });
 
     it('isolates IT202 strictly in the D35 Live Model suite and IT203 strictly in Deterministic (metadata-only check)', () => {

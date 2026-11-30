@@ -26,20 +26,19 @@
 
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
+    IsGraphBuildingEnabled,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    ResolveGraphOverlayTargetGraphIDs,
+    ValidateGraphOverlayConfigShape,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDMap } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import {
-    BaseConceptSynthesizer,
     BasePipelineStage,
     ContentChunkSeedInput,
-    ContentSourceGraphOverlayConfig,
-    DEFAULT_GRAPH_SYNTHESIZER_KEY,
     ExistingGraphConceptSeed,
     ExtractSectionConceptsRequest,
     ExtractSectionConceptsResult,
-    FinalizeGraphOverlayConfig,
     GraphAuthorityTier,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
@@ -47,7 +46,6 @@ import {
     GraphExtractionSectionInput,
     GraphTypeDescriptor,
     IGraphModelExtractor,
-    IsGraphModelExtractor,
     MergeGraphOverlayConfig,
     Outcome,
     ResolvedGraphOverlayConfig,
@@ -60,11 +58,6 @@ import {
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
-import {
-    CanonEmbeddingConfigResolver,
-    IsCanonEmbeddingConfigResolved,
-    NotifyAdminsCanonEmbeddingUnconfigured,
-} from '../graph/CanonEmbeddingConfig.js';
 import { LookupFetchedVector } from '../graph/CanonVectorStore.js';
 import {
     BuildGraphSectionInputs,
@@ -72,17 +65,33 @@ import {
     LoadTagsForGraphRecord,
     ResolveExtractionPromptFingerprint,
 } from '../graph/GraphStageSectionLoader.js';
-import {
-    LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER,
-    MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
-    ManagedPromptConceptSynthesizer,
-} from '../ManagedPromptConceptSynthesizer.js';
+import { ManagedPromptConceptSynthesizer } from '../ManagedPromptConceptSynthesizer.js';
 import { type ConceptReadabilityMemo, ConceptReadabilityReadError } from './EntityConceptReadabilityReader.js';
 import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
 import { GroundingTargetReadError, type GroundingCandidateRef } from './EntityGroundingTargetReader.js';
 import { CostFromExtractionError, type GraphExtractionCostTracker, ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
-import { type GraphItemState, NormalizeFatalSectionKey } from './GraphStageItemState.js';
-import { ExecuteMultiTargetExtraction, IsFatalModelExtractionError, PersistGraphItemOutcome } from './GraphStageMultiTarget.js';
+import {
+    type GraphItemState,
+    type GraphSourceConfigSnapshot,
+    IsFatalModelExtractionError,
+    NormalizeFatalSectionKey,
+    NormalizeSkippedSectionKey,
+    PersistGraphItemOutcome,
+} from './GraphStageItemState.js';
+import { ExecuteMultiTargetExtraction } from './GraphStageMultiTarget.js';
+import {
+    AugmentPromptFingerprintWithModels,
+    CheckUserCanWriteTargetGraph,
+    CollectExplicitTargetThresholds,
+    FetchSingleTargetChunkVectors,
+    HasRemainingUncachedSection,
+    LoadSingleTargetItemInputs,
+    MediaSkipTagForSection,
+    ResolveGraphModelExtractor,
+    ResolveGraphVectorAdapter,
+    SectionCacheKey,
+    StripEnablementFromTypeConfig,
+} from './GraphStageMultiTargetHelpers.js';
 import { BuildExecutionSummary, type ExtractionRunState, FailSection, FinalGraphOutcome, NewExtractionRunState } from './GraphStageRunState.js';
 import {
     type ICanonVectorPipelineAdapter,
@@ -90,10 +99,8 @@ import {
     ValidateAndPersistSection,
 } from './GraphStageSectionPersister.js';
 import {
-    BuildProductionCanonVectorAdapter,
     LoadGraphSourceConfiguration,
     ResolveGraphTargetOverlayConfigs,
-    ResolveInjectedCanonVectorAdapter,
     SelectLegacyInMemoryCandidates,
     SelectLegacyInMemoryGroundingTargets,
     SelectVectorPromptCandidates,
@@ -118,6 +125,12 @@ interface SectionLoopInputs {
     readonly LegacyInMemoryConcepts?: ExistingGraphConceptSeed[];
     /** Loaded per-item fatal section hashes & retry state (Finding 116). */
     readonly ItemState: GraphItemState;
+    /** Newly permanently skipped section tags (e.g. oversized media, Finding 139) collected during this run. */
+    readonly NewSkippedSectionHashes: Map<string, string>;
+    /** Count of sections skipped due to over-limit media in this run. */
+    SkippedOverLimitCount: number;
+    /** Most recent skip reason for over-limit media in this run. */
+    LastSkipReason: string | null;
     /** Optional explicit per-target similarity threshold override. */
     readonly ConceptMatchMinScoreOverride?: number;
 }
@@ -190,16 +203,22 @@ export interface IGraphOverlayStore {
     IsGraphReadableByEveryContentReader?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
     /** Optional cached check of whether every content reader AND every target graph reader may read `sourceGraphID` (Finding 124, D60). */
     IsGraphReadableByAllTargetGraphReaders?(sourceGraphID: string, targetGraphIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
+    /** Optional check of whether `contextUser` may write concepts/edges to `graphID` (Finding 147/131). */
+    CanUserWriteGraph?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
     /** Optional loader for `GraphStage`'s isolated per-item state (`MJ: Content Item Attributes`, finding 116). */
     LoadGraphItemState?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<GraphItemState>;
     /** Optional writer marking `GraphOverlay:State = 'Complete'` and clearing Graph retry attributes (finding 116). */
-    SaveGraphItemComplete?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
+    SaveGraphItemComplete?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
     /** Optional writer recording `GraphOverlay:State = 'Retry'` and exponential backoff delay (finding 116). */
     SaveGraphItemRetry?(contentItemID: string, nextRetryCount: number, contextUser: UserInfo, provider: IMetadataProvider): Promise<number>;
-    /** Optional writer marking `GraphOverlay:State = 'Fatal'` and clearing Graph retry attributes (finding 116). */
-    SaveGraphItemFatal?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
+    /** Optional writer marking `GraphOverlay:State = 'Fatal'` with optional reason and clearing Graph retry attributes (findings 116, 140). */
+    SaveGraphItemFatal?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, reason?: string | null, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
+    /** Optional writer marking `GraphOverlay:State = 'Skipped'` with optional reason so permanently skipped items are not endlessly re-selected (findings 139, 147). */
+    SaveGraphItemSkipped?(contentItemID: string, reason: string | null | undefined, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
     /** Optional writer recording `GraphFatal:<sectionKey> = <hash>` attributes (finding 116). */
     SaveFatalSectionHashes?(contentItemID: string, fatalHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
+    /** Optional writer recording `GraphSkipped:<sectionKey> = <tag>` attributes for permanently skipped sections (finding 139). */
+    SaveSkippedSectionHashes?(contentItemID: string, skippedHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
     /** Write a new concept into the target graph, or verify an existing one without modifying it. */
     UpsertConcept(
         graphID: string,
@@ -314,23 +333,47 @@ export class GraphStage extends BasePipelineStage {
 
         const sourceID = record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const { explicitGraphID, typeConfig, sourceConfig } = await LoadGraphSourceConfiguration(sourceID, context);
-        const mergedConfig = MergeGraphOverlayConfig(explicitGraphID, typeConfig, sourceConfig, context.Configuration);
-        const primaryGraphID = explicitGraphID?.trim() || mergedConfig.GraphID?.trim() || null;
-        const hasTargetGraphs = Boolean(mergedConfig.TargetGraphs && mergedConfig.TargetGraphs.length > 0);
-        const enabled = mergedConfig.EnableGraphOverlay === true;
+        const store = this.resolveStore(context);
+
+        // Finding 141: reject invalid or legacy shapes on persisted ContentSource.Configuration.
+        if (sourceConfig) {
+            const shapeCheck = ValidateGraphOverlayConfigShape(sourceConfig);
+            if (!shapeCheck.Valid) {
+                const invalidMessage = `Invalid GraphOverlay configuration on ContentSource '${sourceID ?? 'unknown'}': ${shapeCheck.Errors.join(' ')}`;
+                context.Log.Error(invalidMessage);
+                context.ReportProgress(invalidMessage);
+                return this.persistTerminalOutcome(record, store, context, Outcome.Fatal(invalidMessage));
+            }
+        }
+
+        // Finding 141: ONE canonical enablement decision (`IsGraphBuildingEnabled`); typeConfig never turns graph building on.
+        const sanitizedTypeConfig = StripEnablementFromTypeConfig(typeConfig);
+        const runOverlayObj = context.Configuration['GraphOverlay'];
+        const hasRunOverlay = typeof runOverlayObj === 'object' && runOverlayObj !== null && !Array.isArray(runOverlayObj);
+        const enabled = hasRunOverlay
+            ? IsGraphBuildingEnabled(context.Configuration) ||
+              ((runOverlayObj as Record<string, unknown>)['Enabled'] === undefined && IsGraphBuildingEnabled(sourceConfig))
+            : IsGraphBuildingEnabled(sourceConfig);
 
         if (!enabled) {
             return Outcome.Skipped('Graph overlay is disabled for this content source');
         }
-        if (!primaryGraphID && !hasTargetGraphs) {
+
+        const mergedConfig = MergeGraphOverlayConfig(explicitGraphID, sanitizedTypeConfig, sourceConfig, context.Configuration);
+        mergedConfig.Enabled = true;
+        mergedConfig.EnableGraphOverlay = true;
+        const targetGraphIDs = ResolveGraphOverlayTargetGraphIDs(
+            explicitGraphID,
+            hasRunOverlay ? context.Configuration : sourceConfig,
+        );
+        const primaryGraphID = targetGraphIDs[0] ?? explicitGraphID?.trim() ?? mergedConfig.GraphID?.trim() ?? null;
+        if (!primaryGraphID && !(mergedConfig.TargetGraphs && mergedConfig.TargetGraphs.length > 0)) {
             return Outcome.Skipped('Graph overlay is enabled but no GraphID is configured');
         }
 
-        const store = this.resolveStore(context);
-
-        // D64: Check Canon's ONE embedding configuration FIRST on production DB runs (before loading
-        // chunks or calling any LLM). Zero fallback to local embedding or word matching.
-        const vectorAdapterOrStop = await this.resolveVectorAdapter(record, mergedConfig, store, context);
+        // D64: Check Canon's ONE embedding configuration FIRST (before loading chunks or calling any LLM).
+        const spendKey = sourceID ?? primaryGraphID ?? '';
+        const vectorAdapterOrStop = await ResolveGraphVectorAdapter(record, mergedConfig, store, context, spendKey || undefined);
         if (vectorAdapterOrStop instanceof StageOutcome) {
             return vectorAdapterOrStop;
         }
@@ -348,7 +391,7 @@ export class GraphStage extends BasePipelineStage {
             TargetGraphs: targetConfigs,
         };
 
-        const extractor = this.resolveModelExtractor(primaryOverlayConfig, context.Configuration);
+        const extractor = ResolveGraphModelExtractor(primaryOverlayConfig, context.Configuration);
         if (!extractor) {
             return Outcome.Skipped(
                 `GraphStage skipped: no model-backed extractor resolved for SynthesizerKey '${primaryOverlayConfig.SynthesizerKey}'`,
@@ -361,8 +404,11 @@ export class GraphStage extends BasePipelineStage {
             Provider: context.Provider,
         });
         if (!resolution.Resolved) {
-            return Outcome.Skipped(
-                `GraphStage skipped: ${resolution.Reason ?? 'no resolvable AI model or AI configuration'}`,
+            return this.persistTerminalOutcome(
+                record,
+                store,
+                context,
+                Outcome.Skipped(`GraphStage skipped: ${resolution.Reason ?? 'no resolvable AI model or AI configuration'}`),
             );
         }
 
@@ -380,7 +426,12 @@ export class GraphStage extends BasePipelineStage {
             context,
         );
         if (chunks.length === 0) {
-            return Outcome.Skipped('Content Item has no sections/chunks for graph extraction');
+            return this.persistTerminalOutcome(
+                record,
+                store,
+                context,
+                Outcome.Skipped('Content Item has no sections/chunks for graph extraction'),
+            );
         }
 
         const itemState = await this.loadItemState(record, store, context);
@@ -388,7 +439,7 @@ export class GraphStage extends BasePipelineStage {
             return itemState;
         }
 
-        const explicitThresholds = this.collectExplicitThresholds(mergedConfig);
+        const explicitThresholds = CollectExplicitTargetThresholds(mergedConfig);
         if (targetConfigs.length >= 2) {
             return ExecuteMultiTargetExtraction({
                 Record: record,
@@ -420,54 +471,6 @@ export class GraphStage extends BasePipelineStage {
         );
     }
 
-    private async resolveVectorAdapter(
-        record: WorkingRecord,
-        mergedConfig: ContentSourceGraphOverlayConfig,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-    ): Promise<ICanonVectorPipelineAdapter | null | StageOutcome> {
-        const injected = ResolveInjectedCanonVectorAdapter(context.Configuration);
-        if (injected) {
-            return injected;
-        }
-
-        const requireConfig =
-            context.Configuration['RequireCanonEmbeddingConfig'] === true ||
-            store instanceof EntityGraphOverlayStore ||
-            (store === null && !context.IsTest);
-
-        if (!requireConfig) {
-            return null;
-        }
-
-        const resolved = await CanonEmbeddingConfigResolver.Resolve(
-            context.ContextUser,
-            context.Provider,
-            context.Configuration,
-        );
-        if (!IsCanonEmbeddingConfigResolved(resolved)) {
-            await NotifyAdminsCanonEmbeddingUnconfigured({
-                Failure: resolved,
-                GraphID: mergedConfig.GraphID ?? null,
-                ContextUser: context.ContextUser,
-                Provider: context.Provider,
-            });
-            context.Log.Error(resolved.UserMessage);
-            context.ReportProgress(resolved.UserMessage);
-            const partialOverlay = FinalizeGraphOverlayConfig(mergedConfig);
-            const emptyRun = NewExtractionRunState({});
-            emptyRun.UnavailableReason = resolved.UserMessage;
-            record.SetExtension(
-                GRAPH_STAGE,
-                'summary',
-                BuildExecutionSummary(emptyRun, mergedConfig.GraphID ?? '', partialOverlay, 0, 0),
-            );
-            return Outcome.Fatal(resolved.UserMessage);
-        }
-
-        return BuildProductionCanonVectorAdapter(resolved, store, context);
-    }
-
     private async executeExtractionOverSections(
         record: WorkingRecord,
         chunks: readonly ContentChunkSeedInput[],
@@ -483,9 +486,19 @@ export class GraphStage extends BasePipelineStage {
     ): Promise<StageOutcome> {
         const targetGraphID = overlayConfig.GraphID!;
         const itemID = record.Identity.RecordID ?? record.Identity.EphemeralID;
-        const loaded = await this.loadItemInputs(itemID, record, overlayConfig, authorityTiers, store, vectorAdapter, context);
+
+        // Finding 147/131: verify the run's user may write concepts/edges to the target graph before extraction.
+        const writeCheck = await CheckUserCanWriteTargetGraph(targetGraphID, store, context);
+        if (!writeCheck.Allowed) {
+            const deniedMessage = writeCheck.Reason ?? `GraphStage denied: user cannot write to target graph '${targetGraphID}'`;
+            context.Log.Error(deniedMessage);
+            context.ReportProgress(deniedMessage);
+            return this.persistTerminalOutcome(record, store, context, Outcome.Fatal(deniedMessage), itemState);
+        }
+
+        const loaded = await LoadSingleTargetItemInputs(itemID, record, overlayConfig, authorityTiers, store, vectorAdapter, context);
         if (loaded instanceof StageOutcome) {
-            await PersistGraphItemOutcome({
+            const persisted = await PersistGraphItemOutcome({
                 Record: record,
                 Store: store,
                 Context: context,
@@ -495,47 +508,33 @@ export class GraphStage extends BasePipelineStage {
                 FirstError: null,
                 HasRemainingWork: true,
             });
-            return loaded;
+            return persisted.TransitionedToFatal ? Outcome.Fatal(persisted.FatalReason ?? loaded.Message ?? 'GraphStage max retries exceeded') : loaded;
         }
         const { Shared: shared, CachedHashes: cachedHashes, LegacyInMemoryConcepts: legacyConcepts } = loaded;
         const spendKey = sourceID ?? targetGraphID;
         const costTracker = ResolveGraphCostTracker(context.Configuration);
-        const promptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
+        const basePromptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
+        const promptFingerprint = AugmentPromptFingerprintWithModels(
+            basePromptFingerprint,
+            overlayConfig.ExtractionPromptName,
+            overlayConfig.AIConfigurationID,
+        );
         const sections = BuildGraphSectionInputs(record, chunks, overlayConfig, promptFingerprint);
 
-        // Batch-fetch stored chunk vectors ONCE per item for uncached non-fatal sections.
-        let storedChunkVectors = new Map<string, number[]>();
-        if (vectorAdapter) {
-            const uncachedVectorIDs = sections
-                .filter(
-                    (s) =>
-                        cachedHashes[this.sectionCacheKey(s)] !== s.ContentHash &&
-                        itemState.FatalHashes.get(NormalizeFatalSectionKey(s.SectionID)) !== s.ContentHash,
-                )
-                .map((s) => s.VectorRecordID)
-                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-            if (uncachedVectorIDs.length > 0) {
-                try {
-                    storedChunkVectors = await vectorAdapter.FetchChunkVectors(uncachedVectorIDs);
-                } catch (err) {
-                    const message = `GraphStage could not fetch stored chunk vectors for item '${itemID}': ${err instanceof Error ? err.message : String(err)}`;
-                    context.Log.Error(message);
-                    context.ReportProgress(message);
-                    const retryOutcome = Outcome.Retry(message);
-                    await PersistGraphItemOutcome({
-                        Record: record,
-                        Store: store,
-                        Context: context,
-                        ItemState: itemState,
-                        NewFatalSectionHashes: new Map(),
-                        Outcome: retryOutcome,
-                        FirstError: null,
-                        HasRemainingWork: true,
-                    });
-                    return retryOutcome;
-                }
-            }
+        const chunkVectorsOrStop = await FetchSingleTargetChunkVectors(
+            itemID,
+            sections,
+            cachedHashes,
+            itemState,
+            vectorAdapter,
+            record,
+            store,
+            context,
+        );
+        if (chunkVectorsOrStop instanceof StageOutcome) {
+            return chunkVectorsOrStop;
         }
+        const storedChunkVectors = chunkVectorsOrStop;
 
         const run = NewExtractionRunState(cachedHashes);
         const loop: SectionLoopInputs = {
@@ -551,6 +550,9 @@ export class GraphStage extends BasePipelineStage {
             StoredChunkVectors: storedChunkVectors,
             LegacyInMemoryConcepts: legacyConcepts,
             ItemState: itemState,
+            NewSkippedSectionHashes: new Map<string, string>(),
+            SkippedOverLimitCount: 0,
+            LastSkipReason: null,
             ...(conceptMatchMinScoreOverride !== undefined ? { ConceptMatchMinScoreOverride: conceptMatchMinScoreOverride } : {}),
         };
 
@@ -578,18 +580,55 @@ export class GraphStage extends BasePipelineStage {
             }
         }
         if (interruption?.Status === 'Skipped') {
+            await PersistGraphItemOutcome({
+                Record: record,
+                Store: store,
+                Context: context,
+                ItemState: itemState,
+                NewFatalSectionHashes: run.NewFatalSectionHashes,
+                NewSkippedSectionHashes: loop.NewSkippedSectionHashes,
+                Outcome: interruption,
+                FirstError: null,
+                HasRemainingWork: false,
+            });
             return interruption;
         }
         const accumulatedCostUSD = costTracker.GetSpend(spendKey);
         record.SetExtension(GRAPH_STAGE, 'summary', BuildExecutionSummary(run, targetGraphID, overlayConfig, sections.length, accumulatedCostUSD));
-        const finalOutcome = firstError ? null : (interruption ?? FinalGraphOutcome(run, overlayConfig, accumulatedCostUSD, targetGraphID, context));
-        const hasRemainingWork = lastSectionIdx >= 0 && this.hasRemainingUncachedSection(sections, lastSectionIdx, run.NextHashes, itemState.FatalHashes, run.NewFatalSectionHashes);
-        await PersistGraphItemOutcome({
+        const allSectionsPermanentlySkipped =
+            !firstError &&
+            !interruption &&
+            loop.SkippedOverLimitCount > 0 &&
+            loop.SkippedOverLimitCount >= sections.length &&
+            run.ModelCallCount === 0 &&
+            run.CachedSectionCount === 0 &&
+            run.FailedSections.length === 0 &&
+            run.FatalSkippedSectionCount === 0;
+        const finalOutcome = firstError
+            ? null
+            : allSectionsPermanentlySkipped
+              ? Outcome.Skipped(
+                    `GraphStage skipped ${loop.SkippedOverLimitCount} over-limit media section(s)${loop.LastSkipReason ? `: ${loop.LastSkipReason}` : ''}`,
+                )
+              : (interruption ?? FinalGraphOutcome(run, overlayConfig, accumulatedCostUSD, targetGraphID, context));
+        const hasRemainingWork =
+            lastSectionIdx >= 0 &&
+            HasRemainingUncachedSection(
+                sections,
+                lastSectionIdx,
+                run.NextHashes,
+                itemState.FatalHashes,
+                run.NewFatalSectionHashes,
+                itemState.SkippedHashes,
+                loop.NewSkippedSectionHashes,
+            );
+        const persisted = await PersistGraphItemOutcome({
             Record: record,
             Store: store,
             Context: context,
             ItemState: itemState,
             NewFatalSectionHashes: run.NewFatalSectionHashes,
+            NewSkippedSectionHashes: loop.NewSkippedSectionHashes,
             Outcome: finalOutcome,
             FirstError: firstError,
             HasRemainingWork: hasRemainingWork,
@@ -597,56 +636,10 @@ export class GraphStage extends BasePipelineStage {
         if (firstError) {
             throw firstError;
         }
-        return finalOutcome!;
-    }
-
-    /**
-     * Loads ONLY small lookup tables (`ConceptTypes`, `EdgeTypeRules`, `CachedHashes`).
-     * Never loads the full graph or full grounding catalog on production stores (Slice 6.1 §7).
-     */
-    private async loadItemInputs(
-        itemID: string,
-        record: WorkingRecord,
-        overlayConfig: ResolvedGraphOverlayConfig,
-        authorityTiers: readonly GraphAuthorityTierDescriptor[],
-        store: IGraphOverlayStore | null,
-        vectorAdapter: ICanonVectorPipelineAdapter | null,
-        context: StageContext,
-    ): Promise<{ Shared: SectionRunInputs; CachedHashes: Record<string, string>; LegacyInMemoryConcepts?: ExistingGraphConceptSeed[] } | StageOutcome> {
-        const graphID = overlayConfig.GraphID!;
-        try {
-            const conceptTypes = store?.LoadConceptTypes ? await store.LoadConceptTypes(context.ContextUser, context.Provider) : [];
-            const edgeTypeRules = store?.LoadEdgeTypeRules ? await store.LoadEdgeTypeRules(graphID, context.ContextUser, context.Provider) : [];
-            const cachedHashes = await this.loadSectionHashMap(itemID, graphID, record, store, context);
-
-            let legacyConcepts: ExistingGraphConceptSeed[] | undefined;
-            let legacyGroundingTargets: SchemaGroundingTarget[] | undefined;
-            // Only consult deprecated in-memory hooks for injected non-DB test stores with no vector adapter.
-            if (!vectorAdapter && store && !(store instanceof EntityGraphOverlayStore)) {
-                if (store.LoadExistingConcepts) {
-                    legacyConcepts = [...(await store.LoadExistingConcepts(graphID, context.ContextUser, context.Provider))];
-                }
-                if (store.LoadGroundingTargets && overlayConfig.GroundingMode !== 'none') {
-                    legacyGroundingTargets = await store.LoadGroundingTargets(overlayConfig.GroundingMode, context.ContextUser, context.Provider);
-                }
-            }
-
-            return {
-                Shared: {
-                    ConceptTypes: conceptTypes,
-                    EdgeTypeRules: edgeTypeRules,
-                    AuthorityTiers: authorityTiers,
-                    ...(legacyGroundingTargets ? { LegacyInMemoryGroundingTargets: legacyGroundingTargets } : {}),
-                },
-                CachedHashes: cachedHashes,
-                ...(legacyConcepts ? { LegacyInMemoryConcepts: legacyConcepts } : {}),
-            };
-        } catch (err) {
-            const message = `GraphStage could not read what item '${itemID}' needs, so nothing was extracted and it will be retried: ${err instanceof Error ? err.message : String(err)}`;
-            context.Log.Error(message);
-            context.ReportProgress(message);
-            return Outcome.Retry(message);
+        if (persisted.TransitionedToFatal) {
+            return Outcome.Fatal(persisted.FatalReason ?? finalOutcome?.Message ?? 'GraphStage max retries exceeded');
         }
+        return finalOutcome!;
     }
 
     /** Extracts each section not already extracted or fatally failed, until done or stopped. */
@@ -664,6 +657,18 @@ export class GraphStage extends BasePipelineStage {
             const fatalKey = NormalizeFatalSectionKey(section.SectionID);
             if (itemState.FatalHashes.get(fatalKey) === section.ContentHash) {
                 run.FatalSkippedSectionCount++;
+                continue;
+            }
+            // Finding 139: check MediaSkippedOverLimit BEFORE MediaLoadError so oversized media is permanently skipped.
+            const skipKey = NormalizeSkippedSectionKey(section.SectionID);
+            const skipTag = MediaSkipTagForSection(section);
+            if (section.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === skipTag) {
+                loop.SkippedOverLimitCount++;
+                loop.LastSkipReason = section.SkipReason ?? loop.LastSkipReason ?? 'Media payload exceeded configured size limit';
+                if (itemState.SkippedHashes?.get(skipKey) !== skipTag) {
+                    loop.NewSkippedSectionHashes.set(skipKey, skipTag);
+                    context.Log.Warning(`GraphStage: permanently skipping oversized section '${section.SectionID}': ${loop.LastSkipReason}`);
+                }
                 continue;
             }
             const cacheKey = this.sectionCacheKey(section);
@@ -692,9 +697,19 @@ export class GraphStage extends BasePipelineStage {
             if (step === 'stop') {
                 return { Interruption: null, LastIndex: sectionIdx };
             }
-            const moreToDo = this.hasRemainingUncachedSection(sections, sectionIdx, cachedHashes, itemState.FatalHashes, run.NewFatalSectionHashes);
-            if (moreToDo && (run.CostUnknown || costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD)) {
-                run.StoppedAtCostCap = !run.CostUnknown;
+            const moreToDo = HasRemainingUncachedSection(
+                sections,
+                sectionIdx,
+                cachedHashes,
+                itemState.FatalHashes,
+                run.NewFatalSectionHashes,
+                itemState.SkippedHashes,
+                loop.NewSkippedSectionHashes,
+            );
+            const isCostUnknown = run.CostUnknown || Boolean(costTracker.IsCostUnknown?.(spendKey));
+            if (moreToDo && (isCostUnknown || costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD)) {
+                if (isCostUnknown) run.CostUnknown = true;
+                run.StoppedAtCostCap = !isCostUnknown;
                 run.SectionsLeft = true;
                 return { Interruption: null, LastIndex: sectionIdx };
             }
@@ -772,6 +787,18 @@ export class GraphStage extends BasePipelineStage {
                 overlayConfig.GroundingMode,
                 context,
             );
+        }
+
+        // Finding 142: stop before calling the extractor if backfill/grounding embedding spend hit unknown cost or cap.
+        if (loop.CostTracker.IsCostUnknown?.(loop.SpendKey)) {
+            run.CostUnknown = true;
+            run.SectionsLeft = true;
+            return 'stop';
+        }
+        if (loop.CostTracker.GetSpend(loop.SpendKey) >= overlayConfig.MaxCostPerRunUSD) {
+            run.StoppedAtCostCap = true;
+            run.SectionsLeft = true;
+            return 'stop';
         }
 
         const rawResult = await this.callExtractor(
@@ -876,41 +903,8 @@ export class GraphStage extends BasePipelineStage {
         costTracker.AddSpend(spendKey, cost);
     }
 
-    private hasRemainingUncachedSection(
-        sections: readonly GraphExtractionSectionInput[],
-        currentIndex: number,
-        cachedHashes: Readonly<Record<string, string>>,
-        existingFatal?: ReadonlyMap<string, string>,
-        newFatal?: ReadonlyMap<string, string>,
-    ): boolean {
-        for (let i = currentIndex + 1; i < sections.length; i++) {
-            const candidate = sections[i];
-            const fatalKey = NormalizeFatalSectionKey(candidate.SectionID);
-            if (existingFatal?.get(fatalKey) === candidate.ContentHash || newFatal?.get(fatalKey) === candidate.ContentHash) {
-                continue;
-            }
-            if (cachedHashes[this.sectionCacheKey(candidate)] !== candidate.ContentHash) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private sectionCacheKey(section: GraphExtractionSectionInput): string {
-        return `sec-${section.Sequence}:${section.SectionID}`;
-    }
-
-    private async loadSectionHashMap(
-        itemID: string,
-        graphID: string,
-        record: WorkingRecord,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-    ): Promise<Record<string, string>> {
-        if (!context.IsTest && store?.LoadExtractionSectionHashes && record.Identity.RecordID) {
-            return store.LoadExtractionSectionHashes(record.Identity.RecordID, graphID, context.ContextUser, context.Provider);
-        }
-        return record.GetExtension<Record<string, string>>(GRAPH_STAGE, `hashes:${graphID}:${itemID}`) ?? {};
+        return SectionCacheKey(section);
     }
 
     private async saveSectionHashMap(
@@ -927,34 +921,24 @@ export class GraphStage extends BasePipelineStage {
         }
     }
 
-    private resolveModelExtractor(
-        overlayConfig: ResolvedGraphOverlayConfig,
-        configuration: StageContext['Configuration'],
-    ): IGraphModelExtractor | null {
-        const injected = configuration['ModelExtractor'];
-        if (IsGraphModelExtractor(injected)) {
-            return injected;
-        }
-
-        const requestedKey = overlayConfig.SynthesizerKey?.trim();
-        const effectiveKey =
-            !requestedKey || requestedKey === LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER
-                ? MANAGED_PROMPT_CONCEPT_SYNTHESIZER
-                : requestedKey;
-
-        const resolved = BaseConceptSynthesizer.Resolve(effectiveKey) ??
-            BaseConceptSynthesizer.Resolve(DEFAULT_GRAPH_SYNTHESIZER_KEY);
-        return IsGraphModelExtractor(resolved) ? resolved : null;
-    }
-
-    private collectExplicitThresholds(merged: ContentSourceGraphOverlayConfig): UUIDMap<number> {
-        const map = new UUIDMap<number>();
-        for (const t of merged.TargetGraphs ?? []) {
-            if (t.GraphID?.trim() && typeof t.ConceptMatchThreshold === 'number' && Number.isFinite(t.ConceptMatchThreshold)) {
-                map.Set(t.GraphID.trim(), t.ConceptMatchThreshold);
-            }
-        }
-        return map;
+    private async persistTerminalOutcome(
+        record: WorkingRecord,
+        store: IGraphOverlayStore | null,
+        context: StageContext,
+        outcome: StageOutcome,
+        itemState: GraphItemState = { State: null, RetryCount: 0, FatalHashes: new Map() },
+    ): Promise<StageOutcome> {
+        await PersistGraphItemOutcome({
+            Record: record,
+            Store: store,
+            Context: context,
+            ItemState: itemState,
+            NewFatalSectionHashes: new Map(),
+            Outcome: outcome,
+            FirstError: null,
+            HasRemainingWork: false,
+        });
+        return outcome;
     }
 
     private async loadItemState(

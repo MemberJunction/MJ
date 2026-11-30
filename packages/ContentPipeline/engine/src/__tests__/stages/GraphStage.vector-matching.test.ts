@@ -319,7 +319,7 @@ function makeVectorContext(
         Provider: provider,
         Configuration: {
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: GRAPH_ID,
                 ConceptTaxonomyMode: 'propose-only',
                 GroundingMode: 'none',
@@ -441,84 +441,12 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         store.RejectedIDs.Add(existingRejected.ConceptID);
 
         const verdictsByCandidate = new Map<string, ConceptResolutionModelResponse>([
-            [
-                'Late Payment Suspension Window',
-                {
-                    RawPayload: {
-                        decision: 'same',
-                        matchedConceptId: existingActive.ConceptID,
-                        confidence: 0.94,
-                        reason: 'Same concept under alternate phrasing.',
-                    },
-                    CostUSD: 0.001,
-                    PromptRunID: 'pr-same-active',
-                },
-            ],
-            [
-                'Cohort Recurring Revenue Expansion',
-                {
-                    RawPayload: {
-                        decision: 'same',
-                        matchedConceptId: existingRejected.ConceptID,
-                        confidence: 0.91,
-                        reason: 'Matches rejected concept.',
-                    },
-                    CostUSD: 0.001,
-                    PromptRunID: 'pr-same-rejected',
-                },
-            ],
-            [
-                'Member Billing Policies',
-                {
-                    RawPayload: {
-                        decision: 'broader',
-                        matchedConceptId: existingActive.ConceptID,
-                        confidence: 0.88,
-                        reason: 'Broader umbrella policy.',
-                    },
-                    CostUSD: 0.001,
-                    PromptRunID: 'pr-broader',
-                },
-            ],
-            [
-                'Annual Dues Grace Period',
-                {
-                    RawPayload: {
-                        decision: 'narrower',
-                        matchedConceptId: existingActive.ConceptID,
-                        confidence: 0.9,
-                        reason: 'Specific subtype of dues grace period.',
-                    },
-                    CostUSD: 0.001,
-                    PromptRunID: 'pr-narrower',
-                },
-            ],
-            [
-                'Strict 30-Day Refund Window',
-                {
-                    RawPayload: {
-                        decision: 'conflicts',
-                        matchedConceptId: existingRefund.ConceptID,
-                        confidence: 0.89,
-                        reason: '30 days contradicts approved 14 days.',
-                    },
-                    CostUSD: 0.001,
-                    PromptRunID: 'pr-conflicts',
-                },
-            ],
-            [
-                'Board Quorum Rule',
-                {
-                    RawPayload: {
-                        decision: 'distinct',
-                        matchedConceptId: null,
-                        confidence: 0.95,
-                        reason: 'Distinct governance rule.',
-                    },
-                    CostUSD: 0.001,
-                    PromptRunID: 'pr-distinct',
-                },
-            ],
+            ['Late Payment Suspension Window', { RawPayload: { decision: 'same', matchedConceptId: existingActive.ConceptID, confidence: 0.94, reason: 'Same concept under alternate phrasing.' }, CostUSD: 0.001, PromptRunID: 'pr-same-active' }],
+            ['Cohort Recurring Revenue Expansion', { RawPayload: { decision: 'same', matchedConceptId: existingRejected.ConceptID, confidence: 0.91, reason: 'Matches rejected concept.' }, CostUSD: 0.001, PromptRunID: 'pr-same-rejected' }],
+            ['Member Billing Policies', { RawPayload: { decision: 'broader', matchedConceptId: existingActive.ConceptID, confidence: 0.88, reason: 'Broader umbrella policy.' }, CostUSD: 0.001, PromptRunID: 'pr-broader' }],
+            ['Annual Dues Grace Period', { RawPayload: { decision: 'narrower', matchedConceptId: existingActive.ConceptID, confidence: 0.9, reason: 'Specific subtype of dues grace period.' }, CostUSD: 0.001, PromptRunID: 'pr-narrower' }],
+            ['Strict 30-Day Refund Window', { RawPayload: { decision: 'conflicts', matchedConceptId: existingRefund.ConceptID, confidence: 0.89, reason: '30 days contradicts approved 14 days.' }, CostUSD: 0.001, PromptRunID: 'pr-conflicts' }],
+            ['Board Quorum Rule', { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.95, reason: 'Distinct governance rule.' }, CostUSD: 0.001, PromptRunID: 'pr-distinct' }],
         ]);
 
         const harness = buildTestVectorHarness(
@@ -843,8 +771,9 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         const canonModelID = '88888888-8888-4888-8888-0000000000M1';
         const otherModelID = '88888888-8888-4888-8888-0000000000M2';
 
-        const graphSource = { ID: 'src-graph', Name: 'Bylaws', GraphID: GRAPH_ID, VectorIndexID: null, Configuration: null } as unknown as MJContentSourceEntity;
-        const incompatibleSource = { ID: 'src-bad', Name: 'Bad Source', GraphID: GRAPH_ID, VectorIndexID: incompatibleIndexID, Configuration: null } as unknown as MJContentSourceEntity;
+        const enabledConfig = JSON.stringify({ GraphOverlay: { Enabled: true } });
+        const graphSource = { ID: 'src-graph', Name: 'Bylaws', GraphID: GRAPH_ID, VectorIndexID: null, Configuration: enabledConfig } as unknown as MJContentSourceEntity;
+        const incompatibleSource = { ID: 'src-bad', Name: 'Bad Source', GraphID: GRAPH_ID, VectorIndexID: incompatibleIndexID, Configuration: enabledConfig } as unknown as MJContentSourceEntity;
 
         vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockImplementation((id: string) =>
@@ -984,5 +913,30 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         ).rejects.toThrow(/provider failure/);
         expect(costTracker.GetSpend('spend-err')).toBeCloseTo(0.042, 6);
         expect(run.ModelCallCount).toBe(1);
+    });
+
+    it('counts ALL embedding spend (candidate embed + sync) toward GraphStage cost tracker & CostUnknown cap (finding 142)', async () => {
+        const store = new VectorBackedTestStore();
+        const harness = buildTestVectorHarness(store, () => ({ RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null }));
+        harness.chunkVectors.set('vec-spend', harness.embedder.EmbedTextSync('Policy text.'));
+        const costTracker = CreateGraphExtractionCostTracker();
+        const adapterWithSpend: ICanonVectorPipelineAdapter = {
+            ...harness.adapter,
+            EmbedConceptTextWithSpend: async (text) => ({ Vector: harness.embedder.EmbedTextSync(text), CostUSD: 0.015, CostUnknown: false }),
+            SyncConceptVector: async (_gid, c, _st, existing, inRun) => {
+                const vec = existing && existing.length > 0 ? [...existing] : harness.embedder.EmbedTextSync(c.Name);
+                inRun.set(NormalizeUUID(c.ConceptID), { Seed: c, Vector: vec });
+                // Reusing existingVector incurs $0.00 extra spend (zero double-embedding!)
+                return { Vector: vec, CostUSD: existing && existing.length > 0 ? 0 : 0.015, CostUnknown: false };
+            },
+        };
+        const extractor = extractorReturning(() => ({ Concepts: [concept('Tracked Cost Concept')], Edges: [], ModelResolved: true, CostUSD: 0.005 }));
+        const ctx = makeVectorContext(store, adapterWithSpend, extractor, { MaxCostPerRunUSD: 0.025 });
+        ctx.Configuration['GraphCostTracker'] = costTracker;
+        const rec = makeVectorRecord('item-embed-cost', [{ id: 's1', text: 'Policy text.', vectorRecordID: 'vec-spend' }]);
+        const out = await new GraphStage().Run(rec, ctx);
+        expect(out.Status).toBe('Complete');
+        // 0.005 (extract) + 0.015 (candidate embed) + 0 (reused vector sync) = 0.020
+        expect(summaryOf(rec).AccumulatedCostUSD).toBeCloseTo(0.02, 6);
     });
 });

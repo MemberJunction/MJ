@@ -24,15 +24,62 @@ import {
 } from '@memberjunction/ai-vectordb';
 import { CosineSimilarity } from '@memberjunction/content-pipeline';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { DEFAULT_TEST_EMBEDDING_DIMENSIONS, DeterministicHashEmbedding } from './canon-wave1b-extraction-vector-adapter';
+import { DEFAULT_TEST_EMBEDDING_DIMENSIONS, DEFAULT_TEST_SYNONYM_BUCKETS, DeterministicHashEmbedding, type SemanticSynonymBucket } from './canon-wave1b-extraction-vector-adapter';
 
 export const W1B_V7_EMBEDDING_DRIVER = 'CanonW1BV7DeterministicEmbeddings';
 export const W1B_V7_VECTOR_DB_CLASS = 'CanonW1BV7WritableVectorDB';
 
-/** Zero-network deterministic `BaseEmbeddings` driver for `W1B_V7`. */
+/** Per-text deterministic test embedding cost in USD so W1B_V7 exercises non-zero cost tracking. */
+const W1B_V7_COST_PER_TEXT_USD = 0.0001; // Small deterministic per-text fee for cost-tracker verification
+
+/**
+ * Semantic synonym buckets for `W1B_V7`, mapping zero-shared-token paraphrases
+ * (`"Dues Grace Period"` vs `"Arrears Tolerance Interval"`) to close unit vectors.
+ */
+const W1B_V7_SYNONYM_BUCKETS: readonly SemanticSynonymBucket[] = [
+    ...DEFAULT_TEST_SYNONYM_BUCKETS,
+    {
+        Key: 'bucket:w1b-v7-zero-token-grace',
+        Phrases: [
+            'dues grace period',
+            'arrears tolerance interval',
+            'post billing forbearance',
+        ],
+    },
+];
+
+/** Returns normalized alphanumeric tokens (`length >= 2`) shared between `left` and `right`. */
+export function SharedNormalizedTokens(left: string, right: string): string[] {
+    const tokenize = (text: string): Set<string> =>
+        new Set(
+            text
+                .toLowerCase()
+                .replace(/[^a-z0-9\s]+/g, ' ')
+                .split(/\s+/)
+                .filter((t) => t.length >= 2),
+        );
+    const leftTokens = tokenize(left);
+    const shared: string[] = [];
+    for (const token of tokenize(right)) {
+        if (leftTokens.has(token)) {
+            shared.push(token);
+        }
+    }
+    return shared.sort();
+}
+
+/** Creates the deterministic embedder configured with `W1B_V7`'s zero-shared-token semantic projection. */
+export function CreateW1BV7DeterministicEmbedder(): DeterministicHashEmbedding {
+    return new DeterministicHashEmbedding(DEFAULT_TEST_EMBEDDING_DIMENSIONS, W1B_V7_SYNONYM_BUCKETS);
+}
+
+/** Zero-network deterministic `BaseEmbeddings` driver for `W1B_V7` with controllable poison-text failures. */
 @RegisterClass(BaseEmbeddings, W1B_V7_EMBEDDING_DRIVER)
 export class CanonW1BV7DeterministicEmbeddings extends BaseEmbeddings {
-    private readonly hasher = new DeterministicHashEmbedding(DEFAULT_TEST_EMBEDDING_DIMENSIONS);
+    /** Any input containing a substring in this set throws (used to test non-blocking bad concept handling). */
+    public static readonly FailOnSubstrings = new Set<string>();
+
+    private readonly hasher = CreateW1BV7DeterministicEmbedder();
 
     public constructor(apiKey: string) {
         super(apiKey || 'test-local');
@@ -46,21 +93,40 @@ export class CanonW1BV7DeterministicEmbeddings extends BaseEmbeddings {
         return true;
     }
 
+    private assertNotPoisoned(texts: readonly string[]): void {
+        if (CanonW1BV7DeterministicEmbeddings.FailOnSubstrings.size === 0) {
+            return;
+        }
+        for (const text of texts) {
+            for (const poison of CanonW1BV7DeterministicEmbeddings.FailOnSubstrings) {
+                if (poison.length > 0 && text.includes(poison)) {
+                    throw new Error(`Simulated unembeddable concept text containing '${poison}'`);
+                }
+            }
+        }
+    }
+
     public override async EmbedText(params: EmbedTextParams): Promise<EmbedTextResult> {
+        this.assertNotPoisoned([params.text]);
+        const usage = new ModelUsage(1, 0);
+        usage.cost = W1B_V7_COST_PER_TEXT_USD;
         return {
             object: 'object',
             model: params.model,
             vector: this.hasher.EmbedTextSync(params.text),
-            ModelUsage: new ModelUsage(1, 0),
+            ModelUsage: usage,
         };
     }
 
     protected override async embedBatch(params: EmbedTextsParams): Promise<EmbedTextsResult> {
+        this.assertNotPoisoned(params.texts);
+        const usage = new ModelUsage(params.texts.length, 0);
+        usage.cost = Number((params.texts.length * W1B_V7_COST_PER_TEXT_USD).toFixed(6));
         return {
             object: 'list',
             model: params.model,
             vectors: params.texts.map((t) => this.hasher.EmbedTextSync(t)),
-            ModelUsage: new ModelUsage(params.texts.length, 0),
+            ModelUsage: usage,
         };
     }
 

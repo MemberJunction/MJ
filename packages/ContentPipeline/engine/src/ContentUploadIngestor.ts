@@ -10,14 +10,16 @@
 import { createHash } from 'node:crypto';
 import { CompositeKey, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
+    IsGraphBuildingEnabled,
     KnowledgeHubMetadataEngine,
     MJContentItemChunkEntity,
     MJContentItemEntity,
     MJContentSourceEntity,
     MJEntityDocumentEntity,
     MJEntityRecordDocumentEntity,
+    ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
-import { ConfidenceScale, FieldConfidenceMap, ResolveGraphOverlayConfig } from '@memberjunction/content-pipeline-base';
+import { ConfidenceScale, FieldConfidenceMap } from '@memberjunction/content-pipeline-base';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
@@ -924,8 +926,8 @@ export class ContentUploadIngestor {
         const parsedConfig = source.Configuration
             ? (SafeJSONParse<Record<string, unknown>>(source.Configuration) ?? undefined)
             : undefined;
-        const overlayConfig = ResolveGraphOverlayConfig(source.GraphID ?? null, parsedConfig);
-        if (overlayConfig.EnableGraphOverlay && overlayConfig.GraphID) {
+        const targetGraphIDs = ResolveGraphOverlayTargetGraphIDs(source.GraphID ?? null, parsedConfig);
+        if (IsGraphBuildingEnabled(parsedConfig) && targetGraphIDs.length > 0) {
             await this.executeProcessStage(
                 CONTENT_PIPELINE_GRAPH_PROCESS_ID,
                 'Graph',

@@ -9,12 +9,14 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import type {
     MJActionEntity,
     MJAISkillEntity,
     MJEntityAlternateBaseViewEntity,
     MJEntityEntity,
+    MJEntityRecordDocumentEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
     MJQueryEntity,
@@ -28,7 +30,7 @@ import {
     UUIDSet,
 } from '@memberjunction/global';
 import type { ResolvedGraphOverlayConfig } from '@memberjunction/content-pipeline-base';
-import { WhereEqual } from '../Filters.js';
+import { WhereAnyOf, WhereEqual } from '../Filters.js';
 import {
     CANON_CONCEPTS_ENTITY_DOCUMENT_NAME,
     CanonEmbeddingConfigResolver,
@@ -40,6 +42,7 @@ import {
     EmbedSingleTextForCanon,
     EmbedTextsForCanon,
     RenderConceptEmbeddingText,
+    ResolveActiveTemplateContent,
     ResolveActiveTemplateContentID,
     ResolveCanonConceptsEntityDocument,
     ResolveCanonGroundingEntityDocuments,
@@ -49,6 +52,12 @@ import {
 
 /** Global store key shared with `MJGraphConceptEntityServer` for post-save concept vector sync. */
 export const GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_SYNC_HOOK__';
+
+/** Global store key shared with `MJGraphConceptEntityServer` for post-delete / deprecation vector cleanup. */
+export const GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_DELETE_HOOK__';
+
+/** Global store key shared with `MJGraphConceptEntityServer` for suppressing post-save hook during pipeline saves. */
+export const GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY = '___MJ_GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_ALS__';
 
 /** Global store key backing the process-wide short-TTL sync freshness cache. */
 const SYNC_CACHE_GLOBAL_KEY = '___CANON_VECTOR_SYNC_TTL_CACHE__';
@@ -65,16 +74,44 @@ const EMBED_BATCH_SIZE = 32; // Stays comfortably inside provider batch request 
 /** Safety ceiling on pagination iterations per sync invocation to prevent infinite loops on clock anomalies. */
 const MAX_SYNC_PAGES = 200; // Caps one sync call at 20,000 rows even if a misconfigured clock never clears the diff predicate
 
+function getConceptVectorSyncSuppressALS(): AsyncLocalStorage<boolean> {
+    const g = GetGlobalObjectStore();
+    if (!(g[GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY] instanceof AsyncLocalStorage)) {
+        g[GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY] = new AsyncLocalStorage<boolean>();
+    }
+    return g[GRAPH_CONCEPT_VECTOR_SYNC_SUPPRESS_STORE_KEY] as AsyncLocalStorage<boolean>;
+}
+
+/**
+ * Runs `work` with `MJGraphConceptEntityServer`'s post-save vector sync hook suppressed on this
+ * async context so `EntityGraphOverlayStore.UpsertConcept` never double-embeds concepts that
+ * `GraphStageSectionPersister` syncs with precomputed vectors (finding 142).
+ */
+export function RunWithSuppressedConceptVectorSync<T>(work: () => Promise<T>): Promise<T> {
+    return getConceptVectorSyncSuppressALS().run(true, work);
+}
+
+/** True when the current async context is suppressing the post-save concept vector sync hook. */
+export function IsConceptVectorSyncSuppressed(): boolean {
+    return getConceptVectorSyncSuppressALS().getStore() === true;
+}
+
 /** Options for {@link EnsureCanonConceptsIndexedForGraph}. */
 export interface EnsureCanonConceptsIndexedOptions {
     /** Bypass the short-TTL process cache and immediately probe the database. */
     readonly Force?: boolean;
+    /** Optional page limit override (defaults to {@link MAX_SYNC_PAGES}; intended for bounded tests). */
+    readonly MaxPages?: number;
 }
 
 /** Result of {@link EnsureCanonConceptsIndexedForGraph}. */
 export interface EnsureCanonConceptsIndexedResult {
     readonly SyncedCount: number;
     readonly SkippedFromCache: boolean;
+    readonly CostUSD: number;
+    readonly CostUnknown: boolean;
+    readonly FailedCount: number;
+    readonly HitPageCap: boolean;
 }
 
 /** Result of {@link SyncSingleGraphConceptVector}. */
@@ -82,6 +119,15 @@ export interface SyncSingleGraphConceptResult {
     readonly Synced: boolean;
     readonly SkippedUnconfigured: boolean;
     readonly VectorID?: string;
+    readonly CostUSD: number;
+    readonly CostUnknown: boolean;
+}
+
+/** Result of {@link DeleteCanonConceptVector}. */
+export interface DeleteCanonConceptVectorResult {
+    readonly DeletedVector: boolean;
+    readonly DeletedERDCount: number;
+    readonly SkippedUnconfigured: boolean;
 }
 
 /** Options for {@link EnsureCanonGroundingTargetsIndexed}. */
@@ -92,6 +138,8 @@ export interface EnsureCanonGroundingTargetsOptions {
     readonly EntityDocumentNames?: readonly string[];
     /** Optional per-document row cap (useful for bounded incremental or test runs). */
     readonly MaxRecordsPerDocument?: number;
+    /** Optional page limit override (defaults to {@link MAX_SYNC_PAGES}; intended for bounded tests). */
+    readonly MaxPages?: number;
 }
 
 /** Result of {@link EnsureCanonGroundingTargetsIndexed}. */
@@ -99,34 +147,23 @@ export interface EnsureCanonGroundingTargetsResult {
     readonly SyncedCount: number;
     readonly DocumentCount: number;
     readonly SkippedFromCache: boolean;
+    readonly CostUSD: number;
+    readonly CostUnknown: boolean;
+    readonly HitPageCap: boolean;
 }
 
 /** Minimal concept shape accepted by {@link SyncSingleGraphConceptVector}. */
 export type SyncableGraphConceptRecord = Pick<
     MJGraphConceptEntity,
-    | 'ID'
-    | 'GraphID'
-    | 'Name'
-    | 'ConceptType'
-    | 'ConceptTypeID'
-    | 'Synonyms'
-    | 'Description'
-    | 'Specification'
-    | 'Status'
-    | '__mj_UpdatedAt'
+    'ID' | 'GraphID' | 'Name' | 'ConceptType' | 'ConceptTypeID' | 'Synonyms' | 'Description' | 'Specification' | 'Status' | '__mj_UpdatedAt'
 >;
 
 type ConceptSyncRow = SyncableGraphConceptRecord;
-
 type GroundingEntityRow = Pick<MJEntityEntity, 'ID' | 'SchemaName' | 'Name' | 'Description' | '__mj_UpdatedAt'>;
-type GroundingAbvRow = Pick<
-    MJEntityAlternateBaseViewEntity,
-    'ID' | 'Entity' | 'DisplayName' | 'Name' | 'SchemaName' | 'ViewName' | 'Description' | '__mj_UpdatedAt'
->;
+type GroundingAbvRow = Pick<MJEntityAlternateBaseViewEntity, 'ID' | 'Entity' | 'DisplayName' | 'Name' | 'SchemaName' | 'ViewName' | 'Description' | '__mj_UpdatedAt'>;
 type GroundingQueryRow = Pick<MJQueryEntity, 'ID' | 'Name' | 'Category' | 'UserQuestion' | 'Description' | '__mj_UpdatedAt'>;
 type GroundingActionRow = Pick<MJActionEntity, 'ID' | 'Name' | 'Category' | 'Description' | '__mj_UpdatedAt'>;
 type GroundingSkillRow = Pick<MJAISkillEntity, 'ID' | 'Name' | 'Category' | 'Description' | '__mj_UpdatedAt'>;
-
 type AnyGroundingRow = GroundingEntityRow | GroundingAbvRow | GroundingQueryRow | GroundingActionRow | GroundingSkillRow;
 
 interface GroundingEntitySpec {
@@ -136,10 +173,42 @@ interface GroundingEntitySpec {
 }
 
 /**
- * Renders grounding target text matching the shipped `metadata/entity-documents/templates/*-canon.njk`
- * templates so sync vectors match `EntityVectorSyncer` output byte-for-byte.
+ * Renders the simple Nunjucks subset used by `metadata/entity-documents/templates/*-canon.njk`
+ * (`{% if Field %}...{% endif %}`, `{{ FieldA or FieldB }}`, `{{ Field }}`) directly from the
+ * active `MJ: Template Contents.TemplateText` so runtime vector sync uses the single template
+ * source with zero silent drift (Finding 147).
  */
-export function RenderGroundingTargetEmbeddingText(entityName: string, row: AnyGroundingRow): string {
+export function RenderSimpleCanonTemplate(templateText: string, data: Readonly<Record<string, string | null | undefined>>): string {
+    const readValue = (key: string): string => {
+        const raw = data[key.trim()];
+        return typeof raw === 'string' ? raw : '';
+    };
+    const withConditionals = templateText.replace(
+        /\{%\s*if\s+([A-Za-z0-9_]+)\s*%\}([\s\S]*?)\{%\s*endif\s*%\}/g,
+        (_match: string, field: string, body: string) => (readValue(field).length > 0 ? body : ''),
+    );
+    return withConditionals
+        .replace(/\{\{\s*([A-Za-z0-9_]+)(?:\s+or\s+([A-Za-z0-9_]+))?\s*\}\}/g, (_m: string, primary: string, fallback?: string) => {
+            const first = readValue(primary);
+            return first.length > 0 ? first : (fallback ? readValue(fallback) : '');
+        })
+        .trim();
+}
+
+function groundingRowToTemplateData(row: AnyGroundingRow): Record<string, string | null | undefined> {
+    const out: Record<string, string | null | undefined> = {};
+    for (const [k, v] of Object.entries(row as Record<string, unknown>)) {
+        if (typeof v === 'string') out[k] = v;
+        else if (v == null) out[k] = null;
+    }
+    return out;
+}
+
+/** Renders grounding target text from `templateText` (when seeded) or matching `*-canon.njk` fallback. */
+export function RenderGroundingTargetEmbeddingText(entityName: string, row: AnyGroundingRow, templateText?: string | null): string {
+    if (templateText && templateText.trim().length > 0) {
+        return RenderSimpleCanonTemplate(templateText, groundingRowToTemplateData(row));
+    }
     switch (entityName) {
         case 'MJ: Entities': {
             const r = row as GroundingEntityRow;
@@ -153,25 +222,18 @@ export function RenderGroundingTargetEmbeddingText(entityName: string, row: AnyG
         }
         case 'MJ: Queries': {
             const r = row as GroundingQueryRow;
-            const header = `Query: ${r.Name}${r.Category ? ` (Category: ${r.Category})` : ''}`;
-            const parts = [header];
-            if (r.UserQuestion) {
-                parts.push(`Question: ${r.UserQuestion}`);
-            }
-            if (r.Description) {
-                parts.push(r.Description);
-            }
+            const parts = [`Query: ${r.Name}${r.Category ? ` (Category: ${r.Category})` : ''}`];
+            if (r.UserQuestion) parts.push(`Question: ${r.UserQuestion}`);
+            if (r.Description) parts.push(r.Description);
             return parts.join('\n').trim();
         }
         case 'MJ: Actions': {
             const r = row as GroundingActionRow;
-            const header = `Action: ${r.Name}${r.Category ? ` (Category: ${r.Category})` : ''}`;
-            return [header, r.Description ?? ''].join('\n').trim();
+            return [`Action: ${r.Name}${r.Category ? ` (Category: ${r.Category})` : ''}`, r.Description ?? ''].join('\n').trim();
         }
         case 'MJ: AI Skills': {
             const r = row as GroundingSkillRow;
-            const header = `AI Skill: ${r.Name}${r.Category ? ` (Category: ${r.Category})` : ''}`;
-            return [header, r.Description ?? ''].join('\n').trim();
+            return [`AI Skill: ${r.Name}${r.Category ? ` (Category: ${r.Category})` : ''}`, r.Description ?? ''].join('\n').trim();
         }
         default: {
             const fallback = row as { Name?: string; Description?: string | null };
@@ -181,31 +243,11 @@ export function RenderGroundingTargetEmbeddingText(entityName: string, row: AnyG
 }
 
 const GROUNDING_ENTITY_SPECS: Readonly<Record<string, GroundingEntitySpec>> = {
-    'MJ: Entities': {
-        Fields: ['ID', 'SchemaName', 'Name', 'Description', '__mj_UpdatedAt'],
-        BaseFilter: WhereEqual({ Status: 'Active' }),
-        RenderText: (row) => RenderGroundingTargetEmbeddingText('MJ: Entities', row),
-    },
-    'MJ: Entity Alternate Base Views': {
-        Fields: ['ID', 'Entity', 'DisplayName', 'Name', 'SchemaName', 'ViewName', 'Description', '__mj_UpdatedAt'],
-        BaseFilter: WhereEqual({ Status: 'Active' }),
-        RenderText: (row) => RenderGroundingTargetEmbeddingText('MJ: Entity Alternate Base Views', row),
-    },
-    'MJ: Queries': {
-        Fields: ['ID', 'Name', 'Category', 'UserQuestion', 'Description', '__mj_UpdatedAt'],
-        BaseFilter: WhereEqual({ Status: 'Approved' }),
-        RenderText: (row) => RenderGroundingTargetEmbeddingText('MJ: Queries', row),
-    },
-    'MJ: Actions': {
-        Fields: ['ID', 'Name', 'Category', 'Description', '__mj_UpdatedAt'],
-        BaseFilter: WhereEqual({ Status: 'Active' }),
-        RenderText: (row) => RenderGroundingTargetEmbeddingText('MJ: Actions', row),
-    },
-    'MJ: AI Skills': {
-        Fields: ['ID', 'Name', 'Category', 'Description', '__mj_UpdatedAt'],
-        BaseFilter: WhereEqual({ Status: 'Active' }),
-        RenderText: (row) => RenderGroundingTargetEmbeddingText('MJ: AI Skills', row),
-    },
+    'MJ: Entities': { Fields: ['ID', 'SchemaName', 'Name', 'Description', '__mj_UpdatedAt'], BaseFilter: WhereEqual({ Status: 'Active' }), RenderText: (r) => RenderGroundingTargetEmbeddingText('MJ: Entities', r) },
+    'MJ: Entity Alternate Base Views': { Fields: ['ID', 'Entity', 'DisplayName', 'Name', 'SchemaName', 'ViewName', 'Description', '__mj_UpdatedAt'], BaseFilter: WhereEqual({ Status: 'Active' }), RenderText: (r) => RenderGroundingTargetEmbeddingText('MJ: Entity Alternate Base Views', r) },
+    'MJ: Queries': { Fields: ['ID', 'Name', 'Category', 'UserQuestion', 'Description', '__mj_UpdatedAt'], BaseFilter: WhereEqual({ Status: 'Approved' }), RenderText: (r) => RenderGroundingTargetEmbeddingText('MJ: Queries', r) },
+    'MJ: Actions': { Fields: ['ID', 'Name', 'Category', 'Description', '__mj_UpdatedAt'], BaseFilter: WhereEqual({ Status: 'Active' }), RenderText: (r) => RenderGroundingTargetEmbeddingText('MJ: Actions', r) },
+    'MJ: AI Skills': { Fields: ['ID', 'Name', 'Category', 'Description', '__mj_UpdatedAt'], BaseFilter: WhereEqual({ Status: 'Active' }), RenderText: (r) => RenderGroundingTargetEmbeddingText('MJ: AI Skills', r) },
 };
 
 /**
@@ -230,7 +272,7 @@ export async function EnsureCanonConceptsIndexedForGraph(
     if (!options?.Force) {
         const lastSynced = cache.get(cacheKey);
         if (lastSynced !== undefined && now - lastSynced < SYNC_FRESHNESS_TTL_MS) {
-            return { SyncedCount: 0, SkippedFromCache: true };
+            return { SyncedCount: 0, SkippedFromCache: true, CostUSD: 0, CostUnknown: false, FailedCount: 0, HitPageCap: false };
         }
     }
 
@@ -243,13 +285,22 @@ export async function EnsureCanonConceptsIndexedForGraph(
         throw new Error(msg);
     }
 
-    const templateContentID = await ResolveActiveTemplateContentID(conceptsDoc.TemplateID, contextUser, provider);
-    const diffFilter = buildMissingOrStaleConceptFilter(graphID, conceptsDoc.ID, config.VectorIndex.ID, provider);
+    const templateContent = await ResolveActiveTemplateContent(conceptsDoc.TemplateID, contextUser, provider);
+    const templateContentID = templateContent?.ID ?? null;
+    const baseDiffFilter = buildMissingOrStaleConceptFilter(graphID, conceptsDoc.ID, config.VectorIndex.ID, provider);
     const rv = RunView.FromMetadataProvider(provider);
     const processed = new UUIDSet();
+    const failedIDs = new UUIDSet();
+    const maxPages = Math.max(1, options?.MaxPages ?? MAX_SYNC_PAGES);
     let syncedCount = 0;
+    let failedCount = 0;
+    let totalCostUSD = 0;
+    let costUnknown = false;
+    let hitPageCap = false;
 
-    for (let page = 0; page < MAX_SYNC_PAGES; page++) {
+    for (let page = 0; page < maxPages; page++) {
+        const pageFilter =
+            failedIDs.Size > 0 ? `${baseDiffFilter} AND NOT (${WhereAnyOf('ID', [...failedIDs])})` : baseDiffFilter;
         const res = await rv.RunView<ConceptSyncRow>(
             {
                 EntityName: 'MJ: Graph Concepts',
@@ -265,7 +316,7 @@ export async function EnsureCanonConceptsIndexedForGraph(
                     'Status',
                     '__mj_UpdatedAt',
                 ],
-                ExtraFilter: diffFilter,
+                ExtraFilter: pageFilter,
                 OrderBy: 'ID ASC',
                 MaxRows: SYNC_QUERY_PAGE_SIZE,
                 ResultType: 'simple',
@@ -279,6 +330,7 @@ export async function EnsureCanonConceptsIndexedForGraph(
             throw new Error(msg);
         }
 
+        const rawCount = res.Results?.length ?? 0;
         const batchRows = (res.Results ?? []).filter((r) => !processed.Has(r.ID));
         if (batchRows.length === 0) {
             break;
@@ -295,27 +347,55 @@ export async function EnsureCanonConceptsIndexedForGraph(
                     Specification: row.Specification,
                 }),
             );
-            const vectors = await EmbedTextsForCanon(
-                texts,
-                config,
-                contextUser,
-                provider,
-                signal,
-                'Canon graph concepts vector sync',
-            );
+
+            // Finding 121: embed batch; on failure fall back to per-concept embedding so 1 bad concept
+            // logs an error and is skipped instead of blocking every section of its graph forever.
+            const embeddedItems: Array<{ Row: ConceptSyncRow; Text: string; Vector: number[] }> = [];
+            try {
+                const batchRes = await EmbedTextsForCanon(
+                    texts,
+                    config,
+                    contextUser,
+                    provider,
+                    signal,
+                    'Canon graph concepts vector sync',
+                );
+                totalCostUSD += batchRes.CostUSD;
+                if (batchRes.CostUnknown) costUnknown = true;
+                for (let j = 0; j < chunk.length; j++) {
+                    embeddedItems.push({ Row: chunk[j], Text: texts[j], Vector: batchRes.Vectors[j] });
+                }
+            } catch (batchErr) {
+                LogError(
+                    `EnsureCanonConceptsIndexedForGraph: batch embed of ${chunk.length} concept(s) failed for GraphID '${graphID}' ` +
+                        `(${batchErr instanceof Error ? batchErr.message : String(batchErr)}); falling back to per-concept embedding.`,
+                );
+                for (let j = 0; j < chunk.length; j++) {
+                    const row = chunk[j];
+                    try {
+                        const singleRes = await EmbedSingleTextForCanon(texts[j], config, contextUser, provider, signal);
+                        totalCostUSD += singleRes.CostUSD;
+                        if (singleRes.CostUnknown) costUnknown = true;
+                        embeddedItems.push({ Row: row, Text: texts[j], Vector: singleRes.Vector });
+                    } catch (singleErr) {
+                        failedCount++;
+                        processed.Add(row.ID);
+                        failedIDs.Add(row.ID);
+                        LogError(
+                            `EnsureCanonConceptsIndexedForGraph: skipping unembeddable concept '${row.ID}' ('${row.Name}') ` +
+                                `in GraphID '${graphID}': ${singleErr instanceof Error ? singleErr.message : String(singleErr)}`,
+                        );
+                    }
+                }
+            }
+
+            if (embeddedItems.length === 0) {
+                continue;
+            }
 
             const vectorRecords: VectorRecord[] = [];
-            const erdPayloads: Array<{
-                Row: ConceptSyncRow;
-                DocumentText: string;
-                VectorID: string;
-                Vector: number[];
-            }> = [];
-
-            for (let j = 0; j < chunk.length; j++) {
-                const row = chunk[j];
-                const vector = vectors[j];
-                const documentText = texts[j];
+            const erdPayloads: Array<{ Row: ConceptSyncRow; DocumentText: string; VectorID: string; Vector: number[] }> = [];
+            for (const { Row: row, Text: documentText, Vector: vector } of embeddedItems) {
                 const compositeKey = CompositeKey.FromID(row.ID).ToConcatenatedString(); // first-pk-ok: single PK ID
                 const vectorID = BuildEntityDocumentVectorID(conceptsDoc.ID, row.ID, conceptsDoc.VectorIdStrategy);
                 const metadata: RecordMetadata = {
@@ -334,52 +414,66 @@ export async function EnsureCanonConceptsIndexedForGraph(
 
             const upsertRes = await config.VectorDB.CreateRecords(vectorRecords, config.IndexName, config.ProviderConfig);
             if (!upsertRes.success) {
-                const msg =
-                    `EnsureCanonConceptsIndexedForGraph: vector upsert failed on index '${config.IndexName}' ` +
-                    `for GraphID '${graphID}': ${upsertRes.message || 'unknown error'}`;
+                const msg = `EnsureCanonConceptsIndexedForGraph: vector upsert failed on index '${config.IndexName}' for GraphID '${graphID}': ${upsertRes.message || 'unknown error'}`;
                 LogError(msg);
                 throw new Error(msg);
             }
 
             const writeTimestamp = new Date();
-            for (const payload of erdPayloads) {
+            for (const p of erdPayloads) {
                 await UpsertCanonEntityRecordDocument({
                     EntityID: conceptsDoc.EntityID,
                     EntityDocumentID: conceptsDoc.ID,
-                    RecordID: payload.Row.ID,
-                    DocumentText: payload.DocumentText,
-                    VectorID: payload.VectorID,
-                    Vector: payload.Vector,
+                    RecordID: p.Row.ID,
+                    DocumentText: p.DocumentText,
+                    VectorID: p.VectorID,
+                    Vector: p.Vector,
                     VectorIndexID: config.VectorIndex.ID,
-                    EntityRecordUpdatedAt: maxDate(payload.Row.__mj_UpdatedAt, writeTimestamp),
+                    EntityRecordUpdatedAt: maxDate(p.Row.__mj_UpdatedAt, writeTimestamp),
                     ContextUser: contextUser,
                     Provider: provider,
                 });
-                processed.Add(payload.Row.ID);
+                processed.Add(p.Row.ID);
                 syncedCount++;
             }
         }
 
-        if ((res.Results?.length ?? 0) < SYNC_QUERY_PAGE_SIZE) {
+        if (rawCount < SYNC_QUERY_PAGE_SIZE) {
             break;
+        }
+        if (page === maxPages - 1) {
+            hitPageCap = true;
+            LogError(
+                `EnsureCanonConceptsIndexedForGraph: reached page ceiling (${maxPages} pages / ${syncedCount} synced) ` +
+                    `for GraphID '${graphID}' with more stale concepts remaining; leaving freshness cache unset so the next run continues.`,
+            );
         }
     }
 
-    cache.set(cacheKey, Date.now());
+    if (!hitPageCap) {
+        cache.set(cacheKey, Date.now());
+    }
     if (syncedCount > 0) {
         LogStatus(
             `[CanonVectorSyncService] Synced ${syncedCount} concept(s) for GraphID '${graphID}' into index '${config.IndexName}'.`,
         );
     }
-    return { SyncedCount: syncedCount, SkippedFromCache: false };
+    return {
+        SyncedCount: syncedCount,
+        SkippedFromCache: false,
+        CostUSD: Number(totalCostUSD.toFixed(6)),
+        CostUnknown: costUnknown,
+        FailedCount: failedCount,
+        HitPageCap: hitPageCap,
+    };
 }
 
 /**
  * Embeds and upserts a single `MJ: Graph Concepts` record into Canon's configured vector index
  * and `MJ: Entity Record Documents`.
  *
- * When Canon embedding is unconfigured (`!CanonEmbeddingConfigResolver.Resolve().Ok`), returns
- * silently as a no-op so saving concepts on unconfigured hosts never fails or incurs spend.
+ * When Canon embedding is unconfigured (`!CanonEmbeddingConfigResolver.Resolve().Ok`), logs an
+ * explicit warning/error (Finding 142 — never silently swallows) and returns without breaking `Save()`.
  */
 export async function SyncSingleGraphConceptVector(
     concept: SyncableGraphConceptRecord,
@@ -389,7 +483,11 @@ export async function SyncSingleGraphConceptVector(
 ): Promise<SyncSingleGraphConceptResult> {
     const config = await CanonEmbeddingConfigResolver.Resolve(contextUser, provider);
     if (!IsCanonEmbeddingConfigResolved(config)) {
-        return { Synced: false, SkippedUnconfigured: true };
+        LogError(
+            `[CanonVectorSyncService] Skipping concept vector sync for '${concept.ID}' (GraphID '${concept.GraphID}'): ` +
+                `Canon embedding configuration failed to resolve (${config.Code}): ${config.AdminDetail}`,
+        );
+        return { Synced: false, SkippedUnconfigured: true, CostUSD: 0, CostUnknown: false };
     }
 
     const conceptsDoc = await ResolveCanonConceptsEntityDocument(contextUser, provider);
@@ -410,7 +508,8 @@ export async function SyncSingleGraphConceptVector(
         Specification: concept.Specification,
     });
 
-    const vector = await EmbedSingleTextForCanon(documentText, config, contextUser, provider, signal);
+    const embedded = await EmbedSingleTextForCanon(documentText, config, contextUser, provider, signal);
+    const vector = embedded.Vector;
     const templateContentID = await ResolveActiveTemplateContentID(conceptsDoc.TemplateID, contextUser, provider);
     const compositeKey = CompositeKey.FromID(concept.ID).ToConcatenatedString(); // first-pk-ok: single PK ID
     const vectorID = BuildEntityDocumentVectorID(conceptsDoc.ID, concept.ID, conceptsDoc.VectorIdStrategy);
@@ -453,7 +552,91 @@ export async function SyncSingleGraphConceptVector(
     });
 
     InvalidateCanonVectorSyncCache(concept.GraphID);
-    return { Synced: true, SkippedUnconfigured: false, VectorID: vectorID };
+    return {
+        Synced: true,
+        SkippedUnconfigured: false,
+        VectorID: vectorID,
+        CostUSD: embedded.CostUSD,
+        CostUnknown: embedded.CostUnknown,
+    };
+}
+
+/**
+ * Deletes a concept's vector from Canon's vector index AND deletes its matching
+ * `MJ: Entity Record Documents` row(s) (Finding 121 — concept delete / deprecation cleanup).
+ */
+export async function DeleteCanonConceptVector(
+    conceptID: string,
+    graphID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    resolvedConfig?: CanonEmbeddingConfigResolved,
+): Promise<DeleteCanonConceptVectorResult> {
+    const config = resolvedConfig ?? (await CanonEmbeddingConfigResolver.Resolve(contextUser, provider));
+    if (!IsCanonEmbeddingConfigResolved(config)) {
+        LogError(
+            `[CanonVectorSyncService] Skipping concept vector delete for '${conceptID}' (GraphID '${graphID}'): ` +
+                `Canon embedding configuration failed to resolve (${config.Code}): ${config.AdminDetail}`,
+        );
+        return { DeletedVector: false, DeletedERDCount: 0, SkippedUnconfigured: true };
+    }
+
+    const conceptsDoc = await ResolveCanonConceptsEntityDocument(contextUser, provider);
+    if (!conceptsDoc) {
+        LogError(
+            `DeleteCanonConceptVector: active Entity Document '${CANON_CONCEPTS_ENTITY_DOCUMENT_NAME}' was not found.`,
+        );
+        return { DeletedVector: false, DeletedERDCount: 0, SkippedUnconfigured: true };
+    }
+
+    const vectorID = BuildEntityDocumentVectorID(conceptsDoc.ID, conceptID, conceptsDoc.VectorIdStrategy);
+    const delRes = await config.VectorDB.DeleteRecords(
+        [{ id: vectorID, values: [] }],
+        config.IndexName,
+        config.ProviderConfig,
+    );
+    if (!delRes.success) {
+        const msg =
+            `DeleteCanonConceptVector: vector delete failed for concept '${conceptID}' on index '${config.IndexName}': ` +
+            `${delRes.message || 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+
+    const compositeKey = CompositeKey.FromID(conceptID).ToConcatenatedString(); // first-pk-ok: single PK ID
+    const rv = RunView.FromMetadataProvider(provider);
+    const erdRes = await rv.RunView<MJEntityRecordDocumentEntity>(
+        {
+            EntityName: 'MJ: Entity Record Documents',
+            ExtraFilter:
+                `${WhereEqual({ EntityDocumentID: conceptsDoc.ID, VectorIndexID: config.VectorIndex.ID })} ` +
+                `AND (${WhereAnyOf('RecordID', [conceptID, compositeKey])})`,
+            ResultType: 'entity_object',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!erdRes.Success) {
+        const msg = `DeleteCanonConceptVector: failed looking up ERD rows for concept '${conceptID}': ${erdRes.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+
+    let deletedERDCount = 0;
+    for (const erd of erdRes.Results ?? []) {
+        const removed = await erd.Delete();
+        if (!removed) {
+            const msg =
+                `DeleteCanonConceptVector: failed deleting ERD row '${erd.ID}' for concept '${conceptID}': ` +
+                `${erd.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        deletedERDCount++;
+    }
+
+    InvalidateCanonVectorSyncCache(graphID);
+    return { DeletedVector: true, DeletedERDCount: deletedERDCount, SkippedUnconfigured: false };
 }
 
 /**
@@ -471,7 +654,7 @@ export async function EnsureCanonGroundingTargetsIndexed(
     options?: EnsureCanonGroundingTargetsOptions,
 ): Promise<EnsureCanonGroundingTargetsResult> {
     if (groundingMode === 'none') {
-        return { SyncedCount: 0, DocumentCount: 0, SkippedFromCache: false };
+        return { SyncedCount: 0, DocumentCount: 0, SkippedFromCache: false, CostUSD: 0, CostUnknown: false, HitPageCap: false };
     }
 
     const cacheKey = groundingSyncCacheKey(groundingMode, config.VectorIndex.ID);
@@ -481,7 +664,7 @@ export async function EnsureCanonGroundingTargetsIndexed(
     if (useCache) {
         const lastSynced = cache.get(cacheKey);
         if (lastSynced !== undefined && now - lastSynced < SYNC_FRESHNESS_TTL_MS) {
-            return { SyncedCount: 0, DocumentCount: 0, SkippedFromCache: true };
+            return { SyncedCount: 0, DocumentCount: 0, SkippedFromCache: true, CostUSD: 0, CostUnknown: false, HitPageCap: false };
         }
     }
 
@@ -491,19 +674,28 @@ export async function EnsureCanonGroundingTargetsIndexed(
         groundingDocs = groundingDocs.filter((d) => wanted.has(d.Name.trim().toLowerCase()));
     }
 
+    const maxPages = Math.max(1, options?.MaxPages ?? MAX_SYNC_PAGES);
     let totalSynced = 0;
+    let totalCostUSD = 0;
+    let costUnknown = false;
+    let hitPageCap = false;
     for (const doc of groundingDocs) {
-        totalSynced += await syncSingleGroundingDocument(
+        const docRes = await syncSingleGroundingDocument(
             doc,
             config,
             contextUser,
             provider,
             signal,
             options?.MaxRecordsPerDocument,
+            maxPages,
         );
+        totalSynced += docRes.Synced;
+        totalCostUSD += docRes.CostUSD;
+        if (docRes.CostUnknown) costUnknown = true;
+        if (docRes.HitPageCap) hitPageCap = true;
     }
 
-    if (useCache) {
+    if (useCache && !hitPageCap) {
         cache.set(cacheKey, Date.now());
     }
     if (totalSynced > 0) {
@@ -511,7 +703,14 @@ export async function EnsureCanonGroundingTargetsIndexed(
             `[CanonVectorSyncService] Synced ${totalSynced} grounding target(s) across ${groundingDocs.length} document(s) for mode '${groundingMode}' into index '${config.IndexName}'.`,
         );
     }
-    return { SyncedCount: totalSynced, DocumentCount: groundingDocs.length, SkippedFromCache: false };
+    return {
+        SyncedCount: totalSynced,
+        DocumentCount: groundingDocs.length,
+        SkippedFromCache: false,
+        CostUSD: Number(totalCostUSD.toFixed(6)),
+        CostUnknown: costUnknown,
+        HitPageCap: hitPageCap,
+    };
 }
 
 /** Clears cached sync timestamps (for a single `graphID` or the entire cache, e.g. in tests). */
@@ -530,8 +729,8 @@ export function InvalidateCanonVectorSyncCache(graphID?: string): void {
 }
 
 /**
- * Registers Canon's post-save `MJ: Graph Concepts` vector sync handler into the process-wide
- * global store consumed by `MJGraphConceptEntityServer.Save()`.
+ * Registers Canon's post-save sync AND post-delete/deprecation cleanup handlers into the
+ * process-wide global store consumed by `MJGraphConceptEntityServer`.
  */
 export function RegisterCanonGraphConceptVectorSyncHook(): void {
     const g = GetGlobalObjectStore();
@@ -540,12 +739,23 @@ export function RegisterCanonGraphConceptVectorSyncHook(): void {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<void> => {
+        if (IsConceptVectorSyncSuppressed()) {
+            return;
+        }
         await SyncSingleGraphConceptVector(concept, contextUser, provider);
+    };
+    g[GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY] = async (
+        conceptID: string,
+        graphID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> => {
+        await DeleteCanonConceptVector(conceptID, graphID, contextUser, provider);
     };
 }
 
 // Register immediately at module load so any server process loading @memberjunction/content-pipeline
-// keeps edited MJ: Graph Concepts vectors fresh on save without circular package dependencies.
+// keeps edited/deleted MJ: Graph Concepts vectors fresh without circular package dependencies.
 RegisterCanonGraphConceptVectorSyncHook();
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────
@@ -557,13 +767,16 @@ async function syncSingleGroundingDocument(
     provider: IMetadataProvider,
     signal?: AbortSignal,
     maxRecords?: number,
-): Promise<number> {
+    maxPages: number = MAX_SYNC_PAGES,
+): Promise<{ Synced: number; CostUSD: number; CostUnknown: boolean; HitPageCap: boolean }> {
     const spec = GROUNDING_ENTITY_SPECS[doc.EntityName];
     if (!spec) {
-        return 0;
+        return { Synced: 0, CostUSD: 0, CostUnknown: false, HitPageCap: false };
     }
 
-    const templateContentID = await ResolveActiveTemplateContentID(doc.TemplateID, contextUser, provider);
+    const templateContent = await ResolveActiveTemplateContent(doc.TemplateID, contextUser, provider);
+    const templateContentID = templateContent?.ID ?? null;
+    const templateText = templateContent?.TemplateText ?? null;
     const diffFilter = buildMissingOrStaleEntityFilter(
         doc.EntityName,
         spec.BaseFilter,
@@ -574,8 +787,11 @@ async function syncSingleGroundingDocument(
     const rv = RunView.FromMetadataProvider(provider);
     const processed = new UUIDSet();
     let synced = 0;
+    let totalCostUSD = 0;
+    let costUnknown = false;
+    let hitPageCap = false;
 
-    for (let page = 0; page < MAX_SYNC_PAGES; page++) {
+    for (let page = 0; page < maxPages; page++) {
         const remaining = maxRecords !== undefined ? maxRecords - synced : SYNC_QUERY_PAGE_SIZE;
         if (remaining <= 0) {
             break;
@@ -602,6 +818,7 @@ async function syncSingleGroundingDocument(
             throw new Error(msg);
         }
 
+        const rawCount = res.Results?.length ?? 0;
         const batchRows = (res.Results ?? []).filter((r) => !processed.Has(r.ID));
         if (batchRows.length === 0) {
             break;
@@ -609,8 +826,10 @@ async function syncSingleGroundingDocument(
 
         for (let i = 0; i < batchRows.length; i += EMBED_BATCH_SIZE) {
             const chunk = batchRows.slice(i, i + EMBED_BATCH_SIZE);
-            const texts = chunk.map((row) => spec.RenderText(row));
-            const vectors = await EmbedTextsForCanon(
+            const texts = chunk.map((row) =>
+                templateText ? RenderGroundingTargetEmbeddingText(doc.EntityName, row, templateText) : spec.RenderText(row),
+            );
+            const batchRes = await EmbedTextsForCanon(
                 texts,
                 config,
                 contextUser,
@@ -618,6 +837,8 @@ async function syncSingleGroundingDocument(
                 signal,
                 `Canon grounding sync (${doc.EntityName})`,
             );
+            totalCostUSD += batchRes.CostUSD;
+            if (batchRes.CostUnknown) costUnknown = true;
 
             const vectorRecords: VectorRecord[] = [];
             const erdPayloads: Array<{
@@ -629,7 +850,7 @@ async function syncSingleGroundingDocument(
 
             for (let j = 0; j < chunk.length; j++) {
                 const row = chunk[j];
-                const vector = vectors[j];
+                const vector = batchRes.Vectors[j];
                 const documentText = texts[j];
                 const compositeKey = CompositeKey.FromID(row.ID).ToConcatenatedString(); // first-pk-ok: single PK ID
                 const vectorID = BuildEntityDocumentVectorID(doc.ID, row.ID, doc.VectorIdStrategy);
@@ -671,38 +892,31 @@ async function syncSingleGroundingDocument(
             }
         }
 
-        if ((res.Results?.length ?? 0) < pageSize) {
+        if (rawCount < pageSize) {
             break;
+        }
+        if (page === maxPages - 1 && (maxRecords === undefined || synced < maxRecords)) {
+            hitPageCap = true;
+            LogError(
+                `EnsureCanonGroundingTargetsIndexed: reached page ceiling (${maxPages} pages / ${synced} synced) ` +
+                    `for '${doc.Name}' (${doc.EntityName}) with more stale rows remaining; leaving freshness cache unset.`,
+            );
         }
     }
 
-    return synced;
+    return { Synced: synced, CostUSD: totalCostUSD, CostUnknown: costUnknown, HitPageCap: hitPageCap };
 }
 
 function isPostgresProvider(provider: IMetadataProvider): boolean {
     return (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
 }
 
-function buildMissingOrStaleConceptFilter(
-    graphID: string,
-    entityDocumentID: string,
-    vectorIndexID: string,
-    provider: IMetadataProvider,
-): string {
-    return buildMissingOrStaleEntityFilter(
-        'MJ: Graph Concepts',
-        WhereEqual({ GraphID: graphID }),
-        entityDocumentID,
-        vectorIndexID,
-        provider,
-    );
+function buildMissingOrStaleConceptFilter(graphID: string, entityDocumentID: string, vectorIndexID: string, provider: IMetadataProvider): string {
+    const statusNotDeprecated = isPostgresProvider(provider) ? `"Status" <> 'Deprecated'` : `[Status] <> 'Deprecated'`;
+    return buildMissingOrStaleEntityFilter('MJ: Graph Concepts', `(${WhereEqual({ GraphID: graphID })}) AND ${statusNotDeprecated}`, entityDocumentID, vectorIndexID, provider);
 }
 
-/**
- * Builds a cross-database (SQL Server + PostgreSQL) `ExtraFilter` matching rows in `entityName`
- * whose `ID` has no `MJ: Entity Record Documents` row for `(entityDocumentID, vectorIndexID)`
- * OR whose `__mj_UpdatedAt > erd.__mj_UpdatedAt` (same database clock & precision on both sides).
- */
+/** Builds a cross-DB (SQL Server + PostgreSQL) `NOT EXISTS` filter for missing or stale ERD rows. */
 function buildMissingOrStaleEntityFilter(
     entityName: string,
     baseFilter: string,
@@ -717,101 +931,50 @@ function buildMissingOrStaleEntityFilter(
     const outerView = targetEntity?.BaseView || fallbackBaseViewForEntity(entityName);
     const safeDocID = EscapeSQLString(entityDocumentID);
     const safeIndexID = EscapeSQLString(vectorIndexID);
-
     if (isPostgresProvider(provider)) {
-        const outerIDText = `LOWER(CAST("${outerView}"."ID" AS TEXT))`;
-        const notFresh =
-            `NOT EXISTS (` +
-            `SELECT 1 FROM "${erdSchema}"."${erdView}" erd ` +
-            `WHERE erd."EntityDocumentID" = '${safeDocID}' ` +
-            `AND erd."VectorIndexID" = '${safeIndexID}' ` +
-            `AND LOWER(erd."RecordID") IN (${outerIDText}, 'id|' || ${outerIDText}) ` +
-            `AND erd."__mj_UpdatedAt" >= "${outerView}"."__mj_UpdatedAt"` +
-            `)`;
-        return `(${baseFilter}) AND (${notFresh})`;
+        const idTxt = `LOWER(CAST("${outerView}"."ID" AS TEXT))`;
+        return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM "${erdSchema}"."${erdView}" erd WHERE erd."EntityDocumentID" = '${safeDocID}' AND erd."VectorIndexID" = '${safeIndexID}' AND LOWER(erd."RecordID") IN (${idTxt}, 'id|' || ${idTxt}) AND erd."__mj_UpdatedAt" >= "${outerView}"."__mj_UpdatedAt"))`;
     }
-
-    const outerIDText = `LOWER(CAST([${outerView}].[ID] AS NVARCHAR(100)))`;
-    const notFresh =
-        `NOT EXISTS (` +
-        `SELECT 1 FROM [${erdSchema}].[${erdView}] erd ` +
-        `WHERE erd.[EntityDocumentID] = '${safeDocID}' ` +
-        `AND erd.[VectorIndexID] = '${safeIndexID}' ` +
-        `AND LOWER(erd.[RecordID]) IN (${outerIDText}, 'id|' + ${outerIDText}) ` +
-        `AND erd.[__mj_UpdatedAt] >= [${outerView}].[__mj_UpdatedAt]` +
-        `)`;
-    return `(${baseFilter}) AND (${notFresh})`;
+    const idTxt = `LOWER(CAST([${outerView}].[ID] AS NVARCHAR(100)))`;
+    return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM [${erdSchema}].[${erdView}] erd WHERE erd.[EntityDocumentID] = '${safeDocID}' AND erd.[VectorIndexID] = '${safeIndexID}' AND LOWER(erd.[RecordID]) IN (${idTxt}, 'id|' + ${idTxt}) AND erd.[__mj_UpdatedAt] >= [${outerView}].[__mj_UpdatedAt]))`;
 }
+
+const FALLBACK_BASE_VIEWS: Readonly<Record<string, string>> = {
+    'MJ: Graph Concepts': 'vwGraphConcepts',
+    'MJ: Entities': 'vwEntities',
+    'MJ: Entity Alternate Base Views': 'vwEntityAlternateBaseViews',
+    'MJ: Queries': 'vwQueries',
+    'MJ: Actions': 'vwActions',
+    'MJ: AI Skills': 'vwAISkills',
+};
 
 function fallbackBaseViewForEntity(entityName: string): string {
-    switch (entityName) {
-        case 'MJ: Graph Concepts':
-            return 'vwGraphConcepts';
-        case 'MJ: Entities':
-            return 'vwEntities';
-        case 'MJ: Entity Alternate Base Views':
-            return 'vwEntityAlternateBaseViews';
-        case 'MJ: Queries':
-            return 'vwQueries';
-        case 'MJ: Actions':
-            return 'vwActions';
-        case 'MJ: AI Skills':
-            return 'vwAISkills';
-        default:
-            return 'vwEntities';
-    }
+    return FALLBACK_BASE_VIEWS[entityName] ?? 'vwEntities';
 }
 
-async function resolveConceptTypeName(
-    concept: SyncableGraphConceptRecord,
-    contextUser: UserInfo,
-    provider: IMetadataProvider,
-): Promise<string> {
-    if (concept.ConceptType && concept.ConceptType.trim().length > 0) {
-        return concept.ConceptType.trim();
-    }
+async function resolveConceptTypeName(concept: SyncableGraphConceptRecord, contextUser: UserInfo, provider: IMetadataProvider): Promise<string> {
+    if (concept.ConceptType && concept.ConceptType.trim().length > 0) return concept.ConceptType.trim();
     if (concept.ConceptTypeID) {
-        const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<Pick<MJGraphConceptTypeEntity, 'Name'>>(
-            {
-                EntityName: 'MJ: Graph Concept Types',
-                Fields: ['Name'],
-                ExtraFilter: WhereEqual({ ID: concept.ConceptTypeID }),
-                MaxRows: 1,
-                ResultType: 'simple',
-            },
+        const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphConceptTypeEntity, 'Name'>>(
+            { EntityName: 'MJ: Graph Concept Types', Fields: ['Name'], ExtraFilter: WhereEqual({ ID: concept.ConceptTypeID }), MaxRows: 1, ResultType: 'simple' },
             contextUser,
         );
-        if (res.Success && res.Results?.[0]?.Name) {
-            return res.Results[0].Name;
-        }
+        if (res.Success && res.Results?.[0]?.Name) return res.Results[0].Name;
     }
     return 'Term';
 }
 
 function parseSynonyms(raw: string | null | undefined): string[] {
-    if (!raw || raw.trim().length === 0) {
-        return [];
-    }
+    if (!raw || raw.trim().length === 0) return [];
     const parsed = SafeJSONParse<string[]>(raw);
-    if (Array.isArray(parsed)) {
-        return parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
-    }
-    return raw
-        .split(',')
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
+    if (Array.isArray(parsed)) return parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+    return raw.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
 }
 
 function maxDate(recordUpdatedAt: Date | string | null | undefined, fallback: Date): Date {
-    if (!recordUpdatedAt) {
-        return fallback;
-    }
+    if (!recordUpdatedAt) return fallback;
     const ms = recordUpdatedAt instanceof Date ? recordUpdatedAt.getTime() : Date.parse(String(recordUpdatedAt));
-    if (Number.isNaN(ms)) {
-        return fallback;
-    }
-    return ms > fallback.getTime() ? new Date(ms) : fallback;
+    return !Number.isNaN(ms) && ms > fallback.getTime() ? new Date(ms) : fallback;
 }
 
 function conceptSyncCacheKey(graphID: string, vectorIndexID: string): string {
@@ -824,8 +987,6 @@ function groundingSyncCacheKey(groundingMode: string, vectorIndexID: string): st
 
 function getSyncFreshnessCache(): Map<string, number> {
     const g = GetGlobalObjectStore();
-    if (!(g[SYNC_CACHE_GLOBAL_KEY] instanceof Map)) {
-        g[SYNC_CACHE_GLOBAL_KEY] = new Map<string, number>();
-    }
+    if (!(g[SYNC_CACHE_GLOBAL_KEY] instanceof Map)) g[SYNC_CACHE_GLOBAL_KEY] = new Map<string, number>();
     return g[SYNC_CACHE_GLOBAL_KEY] as Map<string, number>;
 }

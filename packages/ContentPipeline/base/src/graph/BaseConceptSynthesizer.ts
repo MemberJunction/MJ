@@ -16,6 +16,7 @@ import { TransientStageError } from '../Stage.types.js';
 import type {
     GraphExtractionMediaBlock,
     GraphExtractionModality,
+    MediaChunkRange,
 } from './GraphExtractionInputs.js';
 import type {
     GraphAuthorityTier,
@@ -134,8 +135,18 @@ export interface GraphExtractionSectionInput {
     readonly PageNumber?: number | null;
     /** Resolved non-text media payloads attached to this section (images, audio, video, PDF). */
     readonly MediaBlocks?: readonly GraphExtractionMediaBlock[];
-    /** Explicit media-loading failure (e.g. oversized payload > 20 MiB) so GraphStage fails the section cleanly without caching its hash. */
+    /** Timed chunk ranges collapsed into this single media-file section so timed recordings make 1 model call per file (Finding 138). */
+    readonly MediaChunkRanges?: readonly MediaChunkRange[];
+    /** Explicit media-loading failure so GraphStage fails the section cleanly without caching its hash. */
     readonly MediaLoadError?: string | null;
+    /** True when media exceeded configured size/count limits and was skipped prior to downloading bytes (Finding 139). */
+    readonly MediaSkippedOverLimit?: boolean;
+    /** Human-readable explanation when `MediaSkippedOverLimit` is true. */
+    readonly SkipReason?: string | null;
+    /** Reported media size in bytes (from storage metadata or inline payload) when `MediaSkippedOverLimit` is true. */
+    readonly MediaSizeBytes?: number | null;
+    /** Deterministic fingerprint (`FileID + SizeBytes + UpdatedAt/ETag` SHA-256) used to permanently skip unchanged oversized files until modified. */
+    readonly MediaContentTag?: string | null;
 }
 
 /** Request payload for {@link IGraphModelExtractor.ExtractSection}. */

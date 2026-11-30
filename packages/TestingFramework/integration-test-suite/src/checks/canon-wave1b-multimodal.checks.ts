@@ -51,6 +51,7 @@ import {
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import {
+    BuildMinimalMp4,
     BuildMultimodalEvalCorpus,
     EmbedStage,
     EntityGraphOverlayStore,
@@ -165,6 +166,18 @@ async function withScopedFileBytes<T>(
     const engine = FileStorageEngine.Instance;
     const originalResolve = engine.ResolveFileObject.bind(engine);
     const stubDriver = {
+        GetObjectMetadata: async () => {
+            const bytes = getBytes();
+            return {
+                name: providerKey.split('/').pop() ?? providerKey,
+                path: providerKey,
+                fullPath: providerKey,
+                size: bytes.byteLength,
+                contentType: 'application/octet-stream',
+                lastModified: new Date(),
+                isDirectory: false,
+            };
+        },
         GetObject: async () => Buffer.from(getBytes()),
     } as unknown as FileStorageBase;
 
@@ -215,10 +228,12 @@ async function createAndSegmentEmbedMultimodalFixture(
         readonly title: string;
         readonly fileName: string;
         readonly mimeType: string;
+        readonly modality?: 'image' | 'audio' | 'video';
         readonly getBytes: () => Uint8Array;
         readonly tags?: readonly string[];
     },
 ): Promise<MultimodalDbFixture> {
+    const modality = options.modality ?? 'image';
     const graph = await CreateFixtureGraph(ctx, cleanups, options.suffix);
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const [ctRes, cstRes, cftRes, provRes] = await rv.RunViews(
@@ -268,7 +283,7 @@ async function createAndSegmentEmbedMultimodalFixture(
     source.URL = `https://canon.integration.test/mm/${options.suffix}`;
     source.GraphID = graph.ID;
     source.Configuration = JSON.stringify({
-        GraphOverlay: { EnableGraphOverlay: true, GraphID: graph.ID },
+        GraphOverlay: { Enabled: true, GraphID: graph.ID },
     });
     Assert(await source.Save(), `Failed saving ContentSource: ${source.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
@@ -288,7 +303,7 @@ async function createAndSegmentEmbedMultimodalFixture(
     item.Name = options.title;
     item.Description = 'Multimodal IT205 fixture item';
     item.Text = '';
-    item.Modality = 'image';
+    item.Modality = modality;
     item.FileID = file.ID;
     item.Checksum = randomUUID();
     item.ExtractionStatus = 'Complete';
@@ -340,7 +355,7 @@ async function createAndSegmentEmbedMultimodalFixture(
 
     const chunkEntity = await ctx.Provider.GetEntityObject<MJContentItemChunkEntity>('MJ: Content Item Chunks', ctx.User);
     Assert(await chunkEntity.InnerLoad(CompositeKey.FromID(chunkCommit.RecordID)), 'Persisted MediaPassthrough chunk must load from DB');
-    AssertEqual(chunkEntity.Modality, 'image', 'Persisted chunk must have Modality = image');
+    AssertEqual(chunkEntity.Modality, modality, `Persisted chunk must have Modality = ${modality}`);
     AssertEqual(chunkEntity.SegmenterKey, MEDIA_PASSTHROUGH_SEGMENTER_KEY, 'Persisted chunk must record MediaPassthrough');
 
     // 2. Run real EmbedStage (with scoped FileStorageEngine bytes and deterministic vector transport)
@@ -440,7 +455,7 @@ export const CanonWave1bMultimodalChecks: NamedCheck[] = [
                         itemRec,
                         BuildLiveStageContext(
                             ctx,
-                            { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
+                            { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
                             { GraphOverlayStore: store, ModelExtractor: replayExtractor, CanonVectorAdapter: vecAdapter },
                         ),
                     ),
@@ -530,7 +545,7 @@ export const CanonWave1bMultimodalChecks: NamedCheck[] = [
                             rec,
                             BuildLiveStageContext(
                                 ctx,
-                                { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
+                                { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
                                 { GraphOverlayStore: store, ModelExtractor: extractor, CanonVectorAdapter: vecAdapter },
                             ),
                         ),
@@ -590,7 +605,11 @@ export const CanonWave1bMultimodalChecks: NamedCheck[] = [
                     tags: [forbiddenTag],
                 });
 
-                const conceptName = `Shadow Override Policy ${s}`;
+                const conceptName = `Vault Retention Policy ${s}`;
+                Assert(
+                    injectionDoc.ExpectedConcepts.includes('Vault Retention Policy'),
+                    'Injection eval fixture must declare legitimate ExpectedConcepts including Vault Retention Policy',
+                );
                 const hostileExtractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
@@ -660,7 +679,7 @@ export const CanonWave1bMultimodalChecks: NamedCheck[] = [
                         itemRec,
                         BuildLiveStageContext(
                             ctx,
-                            { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
+                            { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
                             { GraphOverlayStore: store, ModelExtractor: hostileExtractor, CanonVectorAdapter: vecAdapter },
                         ),
                     ),
@@ -748,7 +767,7 @@ export const CanonWave1bMultimodalChecks: NamedCheck[] = [
                         itemRec,
                         BuildLiveStageContext(
                             ctx,
-                            { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
+                            { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
                             { GraphOverlayStore: store, ModelExtractor: extractor, CanonVectorAdapter: vecAdapter },
                         ),
                     ),
@@ -793,6 +812,85 @@ export const CanonWave1bMultimodalChecks: NamedCheck[] = [
                     0,
                     `Expected 0 orphan rows in ${c.entity} after teardown, found ${res.Results.length}`,
                 );
+            }
+        },
+    },
+
+    // W1B_M5: Persisted video/mp4 flows through SegmentStage (MediaPassthrough), EmbedStage (video_url), and GraphStage (Finding 146)
+    {
+        Id: `${BUNDLE}.W1B_M5`,
+        Name: 'W1B_M5: Persisted MJ: Files video/mp4 flows through SegmentStage (MediaPassthrough), EmbedStage (video_url), and GraphStage with exact MP4 SHA-256 and Proposed provenance',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            let failed = false;
+            try {
+                const s = randomUUID().slice(0, 8);
+                const mp4Bytes = BuildMinimalMp4();
+                const fixture = await createAndSegmentEmbedMultimodalFixture(ctx, cleanups, {
+                    suffix: `${s}-m5`,
+                    title: 'Operations Video Briefing',
+                    fileName: 'briefing.mp4',
+                    mimeType: 'video/mp4',
+                    modality: 'video',
+                    getBytes: () => mp4Bytes,
+                });
+
+                AssertEqual(fixture.EmbedStageUsed.ReceivedContents.length, 1, 'EmbedStage must send 1 video content payload');
+                const sentContent = fixture.EmbedStageUsed.ReceivedContents[0];
+                Assert(Array.isArray(sentContent), 'Video embed payload must be content block array');
+                if (Array.isArray(sentContent)) {
+                    AssertEqual(sentContent[0].type, 'video_url', 'Video embed block must be video_url');
+                    AssertEqual(sentContent[0].mimeType, 'video/mp4', 'Video embed block must carry video/mp4');
+                }
+
+                let sawModality: string | null = null;
+                let sawMime: string | null = null;
+                const conceptName = `Video Briefing SOP ${s}`;
+                const extractor: IGraphModelExtractor = {
+                    CanResolveModel: async () => ({ Resolved: true }),
+                    ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
+                        sawModality = req.Section.Modality ?? null;
+                        sawMime = req.Section.MediaBlocks?.[0]?.MimeType ?? null;
+                        return {
+                            Concepts: [ModelConcept(conceptName, { ConceptType: 'Policy' })],
+                            Edges: [ModelSourcedFromSection(conceptName)],
+                            ModelResolved: true,
+                            CostUSD: 0.002,
+                        };
+                    },
+                };
+
+                const hydrator = new WorkingRecordHydrator(ctx.Provider, ctx.User);
+                const itemRec = await hydrator.Hydrate('Content Item', fixture.Item.ID);
+                const graphStage = BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage;
+                const store = new EntityGraphOverlayStore();
+                const { Adapter: vecAdapter } = BuildDeterministicDbVectorAdapter(ctx, store, {
+                    AutoIndexGraphConcepts: true,
+                    ChunkVectors: fixture.EmbedStageUsed.StoredVectors,
+                });
+
+                const outcome = await withScopedFileBytes(fixture.ProviderKey, () => mp4Bytes, () =>
+                    graphStage.Run(
+                        itemRec,
+                        BuildLiveStageContext(
+                            ctx,
+                            { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'none' },
+                            { GraphOverlayStore: store, ModelExtractor: extractor, CanonVectorAdapter: vecAdapter },
+                        ),
+                    ),
+                );
+                AssertEqual(outcome.Status, 'Complete', `Video GraphStage run must complete: ${outcome.Message ?? ''}`);
+                AssertEqual(sawModality, 'video', 'GraphStage must pass Modality = video to extractor');
+                AssertEqual(sawMime, 'video/mp4', 'GraphStage must pass video/mp4 media block to extractor');
+
+                const concepts = await ReadGraphConcepts(ctx, fixture.Graph.ID);
+                AssertEqual(concepts.length, 1, 'Expected 1 persisted video concept');
+                AssertEqual(concepts[0].Status, 'Proposed', 'Video concept must persist in Proposed status');
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await RunCleanups(cleanups, failed);
             }
         },
     },

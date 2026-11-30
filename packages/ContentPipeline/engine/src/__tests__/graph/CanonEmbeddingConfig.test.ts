@@ -26,11 +26,13 @@ import {
     IsConceptRejected,
     LoadRejectedConceptIDs,
     NotifyAdminsCanonEmbeddingUnconfigured,
+    ReadCanonVectorSettings,
     ResetCanonAdminNoticeThrottleForTests,
 } from '../../graph/CanonEmbeddingConfig.js';
 import { CanonSemanticConceptSearchProvider } from '../../graph/CanonSemanticConceptSearchProvider.js';
 import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js';
-import { GRAPH_STAGE, GraphStage, type GraphStageExecutionSummary } from '../../stages/GraphStage.js';
+import { GRAPH_STAGE, GraphStage, type GraphStageExecutionSummary, type IGraphOverlayStore } from '../../stages/GraphStage.js';
+import { ShouldRequireCanonEmbeddingConfig } from '../../stages/GraphStageVectorAdapter.js';
 
 const USER = new UserInfo(undefined, { ID: '10000000-0000-4000-8000-000000000001', Name: 'Runner', Email: 'runner@test.mj' });
 const ADMIN_1 = '10000000-0000-4000-8000-0000000000A1';
@@ -248,7 +250,7 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
             ContextUser: USER,
             Provider: provider,
             Configuration: {
-                GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID },
+                GraphOverlay: { Enabled: true, GraphID: GRAPH_ID },
                 GraphOverlayStore: new EntityGraphOverlayStore(),
                 ModelExtractor: {
                     CanResolveModel: async () => {
@@ -412,6 +414,60 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         });
         expect(sendSpy).not.toHaveBeenCalled();
         expect(res.NotifiedUserIDs).toEqual([]);
+    });
+
+    it('ReadCanonVectorSettings rethrows DB errors instead of swallowing them and reads dedicated canon.search.* settings independently from prompt settings (finding 147)', async () => {
+        vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockRejectedValueOnce(new Error('app settings db offline'));
+        await expect(ReadCanonVectorSettings(USER, makeProvider())).rejects.toThrow(/app settings db offline/);
+
+        vi.restoreAllMocks();
+        vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key: string) => {
+            if (key === CANON_VECTOR_SETTING_KEYS.PromptConceptTopK) return '25';
+            if (key === CANON_VECTOR_SETTING_KEYS.PromptConceptMinScore) return '0.65';
+            if (key === CANON_VECTOR_SETTING_KEYS.SearchTopK) return '7';
+            if (key === CANON_VECTOR_SETTING_KEYS.SearchMinScore) return '0.42';
+            if (key === CANON_VECTOR_SETTING_KEYS.SearchAmbiguousWeight) return '0.3';
+            return undefined;
+        });
+
+        const settings = await ReadCanonVectorSettings(USER, makeProvider());
+        expect(settings.PromptConceptTopK).toBe(25);
+        expect(settings.PromptConceptMinScore).toBeCloseTo(0.65, 6);
+        expect(settings.SearchTopK).toBe(7);
+        expect(settings.SearchMinScore).toBeCloseTo(0.42, 6);
+        expect(settings.SearchAmbiguousWeight).toBeCloseTo(0.3, 6);
+    });
+
+    it('ShouldRequireCanonEmbeddingConfig enforces D64 even on custom IGraphOverlayStore unless CanonVectorAdapter is explicitly injected (finding 147)', () => {
+        const customStore: IGraphOverlayStore = {
+            UpsertConcept: async () => 'c1',
+            UpsertEdges: async () => 0,
+        };
+        const baseCtx: StageContext = {
+            ContextUser: USER,
+            Provider: makeProvider(),
+            Configuration: {},
+            IsTest: false,
+            Signal: new AbortController().signal,
+            ReportProgress: () => {},
+            Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+            ResolveAccess: async () => null,
+        };
+        expect(ShouldRequireCanonEmbeddingConfig(customStore, baseCtx)).toBe(true);
+        expect(ShouldRequireCanonEmbeddingConfig(customStore, { ...baseCtx, IsTest: true })).toBe(false);
+        expect(
+            ShouldRequireCanonEmbeddingConfig(customStore, {
+                ...baseCtx,
+                Configuration: {
+                    CanonVectorAdapter: {
+                        FetchChunkVectors: async () => new Map(),
+                        QueryConceptCandidates: async () => [],
+                        SyncConceptVector: async () => [],
+                    },
+                },
+            }),
+        ).toBe(false);
     });
 });
 

@@ -228,16 +228,41 @@ export interface IContentSourceArtifactsConfiguration {
 }
 
 /**
+ * Per-target graph entry stored under `ContentSource.Configuration.GraphOverlay.TargetGraphs` (D60).
+ * Index 0 mirrors `ContentSource.GraphID`; extraction runs once per section and fans out per target.
+ */
+export interface IContentSourceGraphOverlayTargetConfig {
+    /** Target `MJ: Graphs` ID. */
+    GraphID: string;
+    /** Optional evidentiary authority tier name overriding the graph type's default. */
+    AuthorityTier?: string;
+    /** Optional `MJ: Graph Authority Tiers` ID overriding `AuthorityTier` and the graph type default. */
+    AuthorityTierID?: string | null;
+    /** Optional per-target concept taxonomy mode override. */
+    ConceptTaxonomyMode?: 'constrained' | 'propose-only' | 'auto-grow';
+    /** Optional per-target metadata grounding depth override. */
+    GroundingMode?: 'none' | 'schema-and-queries' | 'full-canon';
+    /** Optional minimum similarity score (0..1) to bind extracted candidates to existing concepts. */
+    ConceptMatchThreshold?: number;
+    /** Optional maximum new `MJ: Graph Concepts` rows proposed per pipeline run (`null` = unlimited). */
+    MaxNewConceptsPerRun?: number | null;
+}
+
+/**
  * Per-source Semantic Graph overlay configuration for the Content Pipeline `Graph` stage.
  *
+ * Canonical persisted shape: `{ GraphOverlay: { Enabled: boolean, GraphID?: string | null, TargetGraphs?: IContentSourceGraphOverlayTargetConfig[] } }` (Finding 141).
  * `GraphStage` extracts concepts and edges with a model, one document section at a time, through the
  * `Graph Concept Extraction` managed prompt (D56). Everything it writes is `Status = 'Proposed'`; when no
- * model or AI configuration resolves it skips with no writes (D58). The pipeline also accepts its own key
- * spellings here (`EnableGraphOverlay`, `AuthorityTier`, `AuthorityTierID`).
+ * model or AI configuration resolves it skips with no writes (D58).
  */
 export interface IContentSourceGraphOverlayConfig {
-    /** Enable the Graph overlay stage after Embed for this Content Source. Default false. */
+    /** Enable the Graph overlay stage after Embed for this Content Source (strict boolean). Default false. */
     Enabled?: boolean;
+    /** Optional primary target `MJ: Graphs` ID (overridden by the first-class `ContentSource.GraphID` column when set). */
+    GraphID?: string | null;
+    /** Ordered target graphs with optional per-target overrides (`ContentSource.GraphID` always comes first, D60). */
+    TargetGraphs?: IContentSourceGraphOverlayTargetConfig[];
     /**
      * Concept taxonomy mode:
      * - 'constrained': only link chunks to existing GraphConcepts in the target Graph; never propose new ones.
@@ -247,10 +272,16 @@ export interface IContentSourceGraphOverlayConfig {
      * Unset: the target graph type's `DefaultConceptTaxonomyMode`.
      */
     ConceptTaxonomyMode?: 'constrained' | 'propose-only' | 'auto-grow' | 'free-flow';
+    /** Metadata grounding depth. Unset: the target graph type's `DefaultGroundingMode`. */
+    GroundingMode?: 'none' | 'schema-and-queries' | 'full-canon';
     /** Default evidentiary authority tier name (from MJ: Graph Authority Tiers) assigned to concepts extracted from this Content Source. */
     DefaultAuthorityTier?: string;
     /** Optional default GraphAuthorityTier ID assigned to concepts extracted from this Content Source. */
     DefaultAuthorityTierID?: string;
+    /** Minimum vector similarity score (0..1) to bind extracted concepts to existing concepts. Default 0.82. */
+    ConceptMatchThreshold?: number;
+    /** Maximum new `MJ: Graph Concepts` rows proposed per pipeline run (`null` = unlimited). */
+    MaxNewConceptsPerRun?: number | null;
     /** Not read by the pipeline (left from the removed rule-based path). */
     SynthesizeConcepts?: boolean;
     /** Not read by the pipeline (left from the removed rule-based clustering). */
@@ -263,7 +294,7 @@ export interface IContentSourceGraphOverlayConfig {
     DetectContradictions?: boolean;
     /** ClassFactory key of the `BaseConceptSynthesizer` model extractor. Default 'ManagedPrompt'. */
     SynthesizerKey?: string;
-    /** Not read by the pipeline; use `MaxNewConceptsPerRun` on the pipeline overlay settings to cap new concepts per run. */
+    /** Not read by the pipeline; use `MaxNewConceptsPerRun` to cap new concepts per run. */
     MaxConceptsPerRun?: number;
     /**
      * USD spend ceiling for model extraction calls in one run of this source. Default 5.0. A call whose cost is

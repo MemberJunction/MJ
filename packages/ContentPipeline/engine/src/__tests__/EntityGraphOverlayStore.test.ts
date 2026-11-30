@@ -9,6 +9,7 @@ import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams
 import { GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION, type MJGraphConceptEntity, type MJGraphEdgeEntity } from '@memberjunction/core-entities';
 import type { SynthesizedGraphConcept, SynthesizedGraphEdge } from '@memberjunction/content-pipeline-base';
 import { EntityGraphOverlayStore } from '../stages/EntityGraphOverlayStore.js';
+import { IsConceptVectorSyncSuppressed } from '../graph/CanonVectorSyncService.js';
 
 const GRAPH_ID = '9C1E2F00-0000-4000-8000-000000000001';
 const CONCEPT_ID = '9C1E2F00-0000-4000-8000-000000000002';
@@ -228,6 +229,7 @@ interface ConceptSaveRecord {
     Name: string;
     Status: string;
     InScope: boolean;
+    VectorSyncSuppressed?: boolean;
 }
 
 class RecordingConcept {
@@ -273,6 +275,7 @@ class RecordingConcept {
             Name: this.Name,
             Status: this.Status,
             InScope: ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Concepts', this.user),
+            VectorSyncSuppressed: IsConceptVectorSyncSuppressed(),
         });
         return true;
     }
@@ -330,12 +333,14 @@ function synthesizedConcept(existingId?: string): SynthesizedGraphConcept {
 }
 
 describe('EntityGraphOverlayStore.UpsertConcept', () => {
-    it('saves a newly created Approved concept inside the pipeline approval scope bound to the run user', async () => {
+    it('saves a newly created Approved concept inside the pipeline approval scope AND suppresses post-save vector sync to prevent double-embedding (finding 142)', async () => {
         const saves: ConceptSaveRecord[] = [];
+        expect(IsConceptVectorSyncSuppressed()).toBe(false);
         const id = await new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(), 'Approved', runUser, makeConceptProvider(saves));
         expect(id).toBe(CONCEPT_ID);
-        expect(saves).toEqual([{ Name: 'Grace Period', Status: 'Approved', InScope: true }]);
+        expect(saves).toEqual([{ Name: 'Grace Period', Status: 'Approved', InScope: true, VectorSyncSuppressed: true }]);
         expect(ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Concepts', runUser)).toBe(false);
+        expect(IsConceptVectorSyncSuppressed()).toBe(false);
     });
 
     it('never changes an existing concept, whatever its status: no Save() for Draft, Proposed, Provisional, Approved or Deprecated (finding 84)', async () => {

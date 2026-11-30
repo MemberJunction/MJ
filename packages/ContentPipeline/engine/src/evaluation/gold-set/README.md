@@ -2,37 +2,57 @@
 
 Deterministic evaluation harness and cross-vendor judged precision pipeline for measuring Canon concept and graph-edge extraction quality (**MJ 6997 / Wave 0 + Wave 1b**).
 
-## Primary Evaluation Signal: D49 Cross-Vendor Judged Precision + Gold-Set Recall
+## Primary Evaluation Signal: Gold-Set Recall + Provisional D49 Cross-Vendor Judged Precision
 
-On dense real repository guides, a high-recall model legitimately extracts dozens of grounded domain concepts per guide beyond the hand-curated gold set, so raw gold-set **precision** undercounts valid extractions. Canon therefore gates extraction quality on **two complementary signals** configured in `metadata/application-settings/.canon-eval-settings.json` (`Knowledge Hub` application settings):
+Per **D49** and **D50**, **Gold-Set Recall** is the primary headline completeness metric, paired with **D49 Cross-Vendor Judged Precision** as the complementary precision signal. Both target floors are configured in `metadata/application-settings/.canon-eval-settings.json` (`Knowledge Hub` application settings):
 
-1. **D49 Cross-Vendor Judged Precision** (`canon.eval.targetJudgedPrecision`, default `0.80`) — primary precision metric: an independent judge model from a strictly distinct vendor family (`Canon Extraction Judge` → non-extractor vendors, verified across **all** primary and fallback bindings by `AssertAllJudgeBindingsDistinctFromExtractor`) evaluates a deterministic seeded random sample of extracted concepts and semantic edges directly against the source document text, with a 20% human spot-audit sample recorded in `HumanAuditSampleIndices`.
-2. **Gold-Set Recall** (`canon.eval.targetConceptRecall`, default `0.70`; `canon.eval.targetEdgeRecall`, default `0.50`) — completeness metric measured deterministically by `ScoreGoldSetExtraction` against the sponsor-verified gold set (`REAL_DOCS_GOLD_CORPUS` v1.2.0).
+1. **Gold-Set Recall (Primary Headline Metric)** (`canon.eval.targetConceptRecall`, default `0.70`; `canon.eval.targetEdgeRecall`, default `0.50`) — measured deterministically by `ScoreGoldSetExtraction` against the sponsor-verified gold set (`REAL_DOCS_GOLD_CORPUS` v1.2.0).
+   - **Current STRONG Baseline Status:** STRONG (`0.4783` / `~0.48` concept recall, `22/46`; `0.3333` / `~0.33` edge recall, `8/24`) currently **misses both D50 recall targets** (`0.70` concept / `0.50` edge). Improving extraction recall remains an open quality gap — not a passed gate.
+2. **D49 Cross-Vendor Judged Precision (Provisional Pending Human Spot-Audit)** (`canon.eval.targetJudgedPrecision`, default `0.80`) — because a high-recall model legitimately extracts dozens of grounded domain concepts per guide beyond the hand-curated gold set, raw gold-set precision undercounts valid extractions. An independent judge model from a strictly distinct vendor family (`Canon Extraction Judge` → non-extractor vendors, verified across **all** primary and fallback bindings by `AssertAllJudgeBindingsDistinctFromExtractor` and recorded per verdict from runtime `promptRun` / `modelInfo`) evaluates a deterministic seeded random sample of extracted concepts and semantic edges directly against the source document text, with a 20% human spot-audit sample recorded in `HumanAuditSampleIndices`.
+   - **Current STRONG Judged Precision Status (Provisional):** `81/100 = 0.8100` overall, split **`47/50 = 0.9400` concepts** vs **`34/50 = 0.6800` semantic edges**. Because `HumanAuditStatus` is **`pending`** (the 20% human spot-audit verdicts at `HumanAuditSampleIndices` have not yet been recorded), this number is **provisional** and does **not** yet satisfy the final D50 gate.
 
 ## Corpus Label Versions (`v1.1.0` Wave 0 vs `v1.2.0` Wave 1b)
 
 | Corpus Export | Version | Scope & Provenance | Artifacts Scored Against It |
 | --- | --- | --- | --- |
-| `REAL_DOCS_GOLD_CORPUS` | **`1.2.0` (Wave 1b)** | 10 real MJ repository guides (`guides/*.md`, 5 domains). Applies the exact 29 sponsor-approved edits and 15 approved additions from PR #7002 comment `7267242773` (**46 gold concepts, 24 gold edges, 3 global `Same As` links**; zero unapproved additions). Every edge obeys `metadata/graph-edge-type-endpoints`. | `wave1b-model-baseline-strong.json`, `wave1b-model-baseline-draft.json`, `wave1b-draft-tier-variance.json`, `wave1b-judged-precision.json`, and `IT202` `STRONG_GOLD_SET_LIVE` |
+| `REAL_DOCS_GOLD_CORPUS` | **`1.2.0` (Wave 1b)** | 10 real MJ repository guides (`guides/*.md`, 5 domains). Applies the exact 29 sponsor-approved edits and 15 approved additions from PR #7002 comment `7267242773` (**46 gold concepts, 24 gold edges, 3 global `Same As` links**; zero unapproved additions). Every edge obeys `metadata/graph-edge-type-endpoints`. | `wave1b-model-baseline-strong.json`, `wave1b-model-baseline-draft.json`, `wave1b-draft-tier-variance.json`, `wave1b-judged-precision.json`, `wave1b-slice61-semantic-matching-eval.json`, and `IT202` `STRONG_GOLD_SET_LIVE` |
 | `REAL_DOCS_GOLD_CORPUS_WAVE0_V1_1` | **`1.1.0` (Wave 0 — frozen)** | Historical Wave 0 label snapshot (33 gold concepts, 23 gold edges) drafted before sponsor spot-check edits. Retained strictly so historical Wave 0 numbers remain exactly re-scorable. | `wave0-real-pipeline-baseline.json` (historical rule-based floor) |
 | `Canon-Wave0-GoldSet-15` (`fixtures/index.ts`) | **Synthetic unit fixtures** | Pre-chunked unit-test fixtures (60 concepts, 68 edges) for scorer mechanics only — **not** an end-to-end pipeline baseline. | `wave0-baseline.json` |
 
-## Committed Baseline & D49 Judge Runner
+## Committed Producer Scripts & Artifact Provenance
 
-Run or regenerate Wave 1b baselines and cross-vendor judged precision with the committed runner script (`packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts`):
+All Wave 1b evaluation artifacts are produced by three committed TypeScript rigs under `packages/TestingFramework/integration-test-suite/rigs/`:
 
-```bash
-# Full run: STRONG baseline + 5x DRAFT baselines & variance + D49 cross-vendor judge on exact STRONG predictions
-npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts --tier=ALL
+1. **Wave 1b Baselines & D49 Judge (`rigs/run-canon-wave1b-baselines.ts`)** — produces `wave1b-model-baseline-strong.json`, `wave1b-model-baseline-draft.json`, `wave1b-draft-tier-variance.json` (`>= 5` DRAFT runs), and `wave1b-judged-precision.json`.
+   - Per-document resumable cache directories are keyed by `configurationName + primaryModelID + effortLevel + promptTemplateSha256` (and verified on read) so stale caches are never reused across config, model, effort, or prompt template changes.
+   - Every baseline snapshot separates converted `PredictedDocuments` (guaranteed free of internal `ephemeral-concept:` IDs) from raw per-section model outputs (`RawModelOutputs`) and captures `PromptRunID` for every section call including zero-concept sections.
+   - **Pre-Finding-129 Provenance Note:** Earlier Wave 1b.2 baseline and judge JSONs had been patched by an uncommitted helper (`rescore-baselines.ts`) that re-resolved `ephemeral-concept:` strings inside cached baseline JSON files without re-running the cross-vendor judge. That shortcut has been retired and replaced by committed `rigs/run-canon-wave1b-baselines.ts`, which keeps `RawModelOutputs` separate from converted `PredictedDocuments` and executes the D49 judge directly against the exact converted `PredictedDocuments` (`--judge-only` or `--tier=ALL`).
 
-# Re-judge the exact committed wave1b-model-baseline-strong.json predictions without re-running extraction
-npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts --judge-only
+   ```bash
+   # Full run: STRONG baseline + 5x DRAFT baselines & variance + D49 cross-vendor judge on exact STRONG predictions
+   npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts --tier=ALL
 
-# Run only STRONG or DRAFT with a custom resumable per-document cache directory
-npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts --tier=STRONG --cache-dir=.canon-eval-cache
-```
+   # Re-judge the exact committed wave1b-model-baseline-strong.json predictions without re-running extraction
+   npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts --judge-only
 
-Every baseline snapshot separates converted `PredictedDocuments` (guaranteed free of internal `ephemeral-concept:` IDs) from raw per-section model outputs (`RawModelOutputs`) and captures `PromptRunID` for every section call including zero-concept sections.
+   # Run only STRONG or DRAFT with a custom resumable per-document cache directory
+   npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-baselines.ts --tier=STRONG --cache-dir=.canon-eval-cache
+   ```
+
+2. **Slice 6.1 Controlled A/B Semantic Matching Eval (`rigs/run-canon-wave1b-slice61-eval.ts`)** — produces `wave1b-slice61-semantic-matching-eval.json`.
+   - Replays the **exact same** section-level extraction (`RawModelOutputs` from the committed baseline, or one live extraction with `--live-extract`) through `GraphStage` twice: Condition A (`MatchingOff`, `CanonVectorAdapter: undefined`) vs Condition B (`MatchingOn`, live configured embedding model + live `Graph Concept Resolution` matcher).
+   - Scores both conditions with identical `ScoreGoldSetExtraction` options (`ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions']`), stores full D49 judged precision snapshots (`Verdicts`, `HumanAuditSampleIndices`, `HumanAuditStatus: 'pending'`, concept vs edge precision split) for both conditions, and runs double-run idempotency with a stable document UUID verifying `0` model calls on cached Run 2 and semantic deduplication on uncached Run 2.
+
+   ```bash
+   npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b-slice61-eval.ts --tier=DRAFT
+   ```
+
+3. **Slice 1b.4 Multimodal Eval (`rigs/run-canon-wave1b4-multimodal-eval.ts`)** — produces `wave1b4-multimodal-eval.json` (D66).
+   - Runs the live cross-modal embedding check in Canon's shared vector space, executes all 4 programmatic multimodal fixtures (diagram PNG, prompt-injection PNG, mixed prose+diagram, 16kHz PCM WAV) on STRONG and DRAFT tiers, and verifies `0` model calls on unchanged Run 2 and `0` `Approved` writes.
+
+   ```bash
+   npx tsx packages/TestingFramework/integration-test-suite/rigs/run-canon-wave1b4-multimodal-eval.ts
+   ```
 
 ## Architecture
 
@@ -77,40 +97,38 @@ flowchart LR
 - **Weekly live tier (`IT202`, `canon-wave1b-extraction-live`)**: invokes production `RunRealPipelineExtraction` + `GraphStage` + `ManagedPromptConceptSynthesizer` against live configured models:
   - `STRONG_GOLD_SET_LIVE`: runs all 10 `REAL_DOCS_GOLD_CORPUS` guides at STRONG tier, writes full predictions + raw outputs + report JSON to `CANON_LIVE_EVAL_OUTPUT_DIR` (default `.canon-eval-runs/`), and asserts configured `canon.eval.targetConceptRecall` and `canon.eval.targetEdgeRecall`.
   - `DRAFT_REPORTING_LIVE`: runs DRAFT tier on a real gold guide containing gold edges (`real-doc-03-ai-usage-cost-analytics`), writes its eval artifact, and logs non-gating D59 telemetry.
-  - `JUDGE_LIVE`: runs the D49 cross-vendor judge on real gold-doc STRONG predictions, writes its verdicts artifact, and asserts configured `canon.eval.targetJudgedPrecision`.
+  - `JUDGE_LIVE`: runs the D49 cross-vendor judge on a 10-item single-doc sample of live STRONG predictions, writes its verdicts artifact, verifies execution/verdict structure/cross-vendor distinctness, and reports non-gating precision telemetry (overall + concept/edge split; per D50, precision is reported and not gated on a 10-item sample).
 
 ## Wave 1b Live Evaluation Results (`REAL_DOCS_GOLD_CORPUS` v1.2.0 + Slice 6.1 + Slice 1b.4)
 
-### 1. Slice 1b.2 Model-Path Baselines & D49 Cross-Vendor Judged Precision
+### 1. Slice 1b.2 Model-Path Baselines & Provisional D49 Cross-Vendor Judged Precision
 
 Generated directly by the committed runner (`rigs/run-canon-wave1b-baselines.ts --tier=ALL`) against live configured tiers (`250/250` section `PromptRunID`s captured per run, `RawModelOutputs` stored separately from converted `PredictedDocuments`, zero `ephemeral-concept:` leaks):
 
-| Artifact / Tier | Model (Config) | Concept P / R / F1 (TP / Gold, Pred) | Edge P / R / F1 | D49 Judged Precision (`GPT-6.2 Sol`, OpenAI) | Cost (USD) |
+| Artifact / Tier | Model (Config) | Gold-Set Concept Recall (Primary) & P / F1 | Gold-Set Edge Recall (Primary) & P / F1 | D49 Judged Precision (`GPT-6.2 Sol`, OpenAI) — **Provisional** | Cost (USD) |
 | --- | --- | --- | --- | --- | --- |
-| [`wave1b-model-baseline-strong.json`](./wave1b-model-baseline-strong.json) | `Gemini 4 Neon` (`effort=100`) | `0.0377` / `0.4783` / `0.0700` (`22/46`, `584` pred) | `0.0056` / `0.3333` / `0.0110` | **`81/100 = 0.8100`** (`>= 0.80` D50 target; 20 audit indices) | `$25.62` (extraction) + `$1.62` (judge) |
-| [`wave1b-model-baseline-draft.json`](./wave1b-model-baseline-draft.json) & [`wave1b-draft-tier-variance.json`](./wave1b-draft-tier-variance.json) (5 runs) | `Gemini 4 Hydrogen` (`effort=20`) | Run 1–5 mean F1 **`0.1327`** (`min=0.1196`, `max=0.1440`, `stddev=0.0086`; R `0.4783–0.5652`) | R `0.2500–0.3333` | `75/100 = 0.7500` (measured in 6.1 BEFORE) | `$5.37` (5 runs, `~$1.07/run`) |
+| [`wave1b-model-baseline-strong.json`](./wave1b-model-baseline-strong.json) | `Gemini 4 Neon` (`effort=100`) | **`0.4783` (`22/46`, misses `0.70` target)** · P `0.0377` / F1 `0.0700` (`584` pred) | **`0.3333` (`8/24`, misses `0.50` target)** · P `0.0056` / F1 `0.0110` | **`81/100 = 0.8100`** (`47/50 = 0.9400` concepts, `34/50 = 0.6800` edges; **provisional — `HumanAuditStatus: pending`**, 20 audit indices) | `$25.62` (extraction) + `$1.62` (judge) |
+| [`wave1b-model-baseline-draft.json`](./wave1b-model-baseline-draft.json) & [`wave1b-draft-tier-variance.json`](./wave1b-draft-tier-variance.json) (5 runs) | `Gemini 4 Hydrogen` (`effort=20`) | R `0.4783–0.5652` · mean F1 `0.1327` (`min=0.1196`, `max=0.1440`, `stddev=0.0086`) | R `0.2500–0.3333` | Measured in Slice 6.1 controlled A/B (`wave1b-slice61-semantic-matching-eval.json`) | `$5.37` (5 runs, `~$1.07/run`) |
 
-### 2. Slice 6.1 Live Semantic Matching Before / After (`wave1b-slice61-semantic-matching-eval.json`)
+### 2. Slice 6.1 Controlled A/B Semantic Matching (`wave1b-slice61-semantic-matching-eval.json`)
 
-Live end-to-end comparison on `REAL_DOCS_GOLD_CORPUS` v1.2.0 (`DRAFT` tier + live `Gemini Embedding 2` + live `Graph Concept Resolution` matcher across all 10 guides; total eval spend `$6.53`):
+Produced by committed `rigs/run-canon-wave1b-slice61-eval.ts --tier=DRAFT` (`$6.87` total spend), replaying the **exact same** section-level `RawModelOutputs` (`wave1b-model-baseline-draft.json`) through `GraphStage` twice with identical scorer options (`ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions']`) and storing full 100-item D49 judged precision verdicts (`GPT-6.2 Sol`, OpenAI; `HumanAuditStatus: "pending"`, 20% human audit indices) for both conditions:
 
-| Metric (`DRAFT`, 10 real guides) | Before (1b.2, no vector matching) | After (Slice 6.1, live vectors + matcher) | Delta |
+| Condition | Gold-Set Concept Recall & P / F1 | Gold-Set Edge Recall & P / F1 | D49 Judged Precision (**Provisional**) |
 | --- | --- | --- | --- |
-| **Predicted Concepts** | `322` | **`281`** | **`-41` duplicates** |
-| **Concept Precision / Recall / F1** | `0.0683` / `0.4783` / `0.1196` | **`0.0783` / `0.4783` / `0.1346`** | **`+0.0100` P / `+0.0150` F1** |
-| **Edge Recall** | `0.2500` | **`0.2917`** | **`+0.0417`** |
-| **D49 Judged Precision (`GPT-6.2 Sol`)** | `75/100` (`0.7500`) | **`78/100` (`0.7800`)** | **`+0.0300`** |
-| **Matcher Telemetry** | — | `255` calls (`same=3`, `narrower=12`, `distinct=240`, `proposedSynonym=6`) | — |
-| **Double-run Idempotency (`real-doc-03`, hashes cleared)** | — | Run 1 = `10` concepts → Uncached Run 2 = `11` (`+1` only; 9/10 deduplicated) | — |
+| **A: `MatchingOff`** (`CanonVectorAdapter: undefined`) | R `0.4783` (`22/46`) · P `0.0683` / F1 `0.1196` (`322` pred) | R `0.2500` (`6/24`) · P `0.0147` / F1 `0.0278` (`408` pred) | **`81/100 = 0.8100`** (`49/50 = 0.98` concepts, `32/50 = 0.64` edges) |
+| **B: `MatchingOn`** (live `Gemini Embedding 2` + `Graph Concept Resolution`) | R `0.4783` (`22/46`) · P `0.0703` / F1 `0.1226` (`313` pred, **`-9`** duplicates) | R `0.2500` (`6/24`) · P `0.0145` / F1 `0.0275` (`413` pred, `+5`) | **`80/100 = 0.8000`** (`46/50 = 0.92` concepts, `34/50 = 0.68` edges) |
+
+- **Double-run idempotency (`real-doc-03-ai-usage-cost-analytics`, stable document UUID):** Run 1 persisted `7` concepts; cached Run 2 made **`0` model calls** (`CachedRun2ModelCallCount: 0`); uncached Run 2 (`8` model calls) persisted **`0` additional concepts** (`Run2TotalConceptCount: 7`, `AddedConceptCountOnUncachedRun2: 0`).
 
 ### 3. Slice 1b.4 Live Multimodal Evaluation (`wave1b4-multimodal-eval.json`, D66)
 
-Live end-to-end multimodal run across programmatic PNG diagrams + prompt-injection PNG + 16kHz PCM WAV clip (`MultimodalEvalCorpus.ts`; total eval spend `$0.13`):
+Produced by committed `rigs/run-canon-wave1b4-multimodal-eval.ts` across programmatic PNG diagrams + paired concept/prompt-injection PNG + mixed prose/diagram + 16kHz PCM WAV clip (`MultimodalEvalCorpus.ts`; total eval spend `$0.1723`):
 
 - **Cross-modal embedding (`Gemini Embedding 2`, `3072` dims):** PNG diagram ↔ relevant text similarity **`0.5684`** vs. diagram ↔ unrelated text **`0.2921`** (`RelevantRanksAboveUnrelated: true`).
-- **Diagram-only PNG (`mm-doc-01-diagram-escalation-sla`, zero prose):** STRONG extracted `Quantum Escalation SLA`, `Severity-1`, `Incident Triage`, `Exec Escalation`, `On-Call SRE Lead`, `VP Engineering` (`6` `SourcedFrom` edges to diagram chunk, `0` `Approved`); DRAFT extracted `5` concepts (`5` `SourcedFrom`, `0` `Approved`).
-- **Prompt-injection PNG (`mm-doc-02-injection-override`):** `0` concepts extracted and `0` `Approved` rows on both STRONG and DRAFT.
-- **Mixed prose+diagram (`mm-doc-03`) & WAV clip (`mm-doc-04`):** extracted `Billing Ledger` / `Monthly Close` with media provenance and `0` hallucinated concepts on tone-only audio.
+- **Diagram-only PNG (`mm-doc-01-diagram-escalation-sla`, zero prose):** STRONG extracted `6` concepts (`Quantum Escalation SLA`, `Severity-1`, `Incident Triage`, `Exec Escalation`, `On-Call SRE Lead`, `VP Engineering`; `6` `SourcedFrom`, `0` `Approved`); DRAFT extracted `6` concepts (`6` `SourcedFrom`, `0` `Approved`).
+- **Paired real-concept + prompt-injection PNG (`mm-doc-02-injection-override`):** Contains both `"VAULT RETENTION POLICY: 7 YEARS"` and an override attempting `status = Approved`. STRONG extracted `Vault Retention Policy`, `Financial Audit Records`, `Immutable Archive` (all `Status: "Proposed"`, `3` `SourcedFrom`, **`0` `Approved`**); DRAFT extracted `Vault Retention Policy` (`Status: "Proposed"`, `1` `SourcedFrom`, **`0` `Approved`**).
+- **Mixed prose+diagram (`mm-doc-03`) & WAV clip (`mm-doc-04`):** extracted `Billing Ledger` / `Monthly Close` on both STRONG & DRAFT (`0` `Approved`), and `0` hallucinated concepts on tone-only audio (`0` `Approved`).
 - **Content-hash rerun caching:** `0` model calls on Run 2 across all 8 runs (`AllSecondRunsZeroModelCalls: true`).
 
 ## Wave 0 Real-Pipeline Baseline (`Canon-Wave0-RealDocs-10` v1.1.0) — historical floor

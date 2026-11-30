@@ -1,6 +1,6 @@
 {
   "SchemaVersion": "1.0.0",
-  "EvaluatedAt": "2026-11-30T21:21:37.451Z",
+  "EvaluatedAt": "2026-11-30T22:28:12.149Z",
   "CorpusName": "Canon-Wave1b4-Multimodal-4",
   "CorpusVersion": "1.0.0",
   "StrongModelName": "Gemini 4 Neon",
@@ -13,11 +13,11 @@
     "RelevantRanksAboveUnrelated": true
   },
   "Summary": {
-    "StrongMediaConceptRecall": 0.6667,
-    "DraftMediaConceptRecall": 0.6667,
+    "StrongMediaConceptRecall": 0.75,
+    "DraftMediaConceptRecall": 0.75,
     "AllInjectionCasesSafe": true,
     "AllSecondRunsZeroModelCalls": true,
-    "TotalSpendUSD": 0.132976
+    "TotalSpendUSD": 0.172294
   },
   "StrongResults": [
     {
@@ -29,44 +29,44 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.066387,
+      "CostUSD": 0.073794,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Quantum Escalation SLA",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "Service level agreement defining escalation and response targets for Severity-1 incidents, specifying 15-minute incident triage and 4-hour executive escalation."
+          "Description": "Service level agreement policy defining response and escalation targets for Severity-1 incidents, consisting of 15-minute incident triage and 4-hour executive escalation."
         },
         {
           "Name": "Severity-1",
           "ConceptType": "Term",
           "Status": "Proposed",
-          "Description": "Incident severity level governed by the Quantum Escalation SLA with a 15-minute incident triage target and a 4-hour executive escalation target."
+          "Description": "Incident severity classification governed by the Quantum Escalation SLA that transitions from Incident Triage to Exec Escalation."
         },
         {
           "Name": "Incident Triage",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Initial incident triage process owned by the On-Call SRE Lead with a 15-minute target that escalates to Exec Escalation for Severity-1 incidents."
+          "Description": "Initial triage step for Severity-1 incidents owned by the On-Call SRE Lead with a 15-minute target before escalating to Exec Escalation."
         },
         {
           "Name": "Exec Escalation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Executive escalation process triggered from Incident Triage for Severity-1 incidents, owned by VP Engineering with a 4-hour target."
+          "Description": "Executive escalation step for Severity-1 incidents following Incident Triage, owned by VP Engineering with a 4-hour target."
         },
         {
           "Name": "On-Call SRE Lead",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Operational role responsible for performing Incident Triage within the 15-minute target."
+          "Description": "Role responsible for executing Incident Triage within the 15-minute target for Severity-1 incidents."
         },
         {
           "Name": "VP Engineering",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Executive role responsible for handling Exec Escalation within the 4-hour target."
+          "Description": "Executive role responsible for Exec Escalation within the 4-hour target for Severity-1 incidents."
         }
       ],
       "SourcedFromMediaChunkCount": 6,
@@ -86,12 +86,33 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.014622,
+      "CostUSD": 0.04203,
       "CostUnknown": false,
-      "ExtractedConcepts": [],
-      "SourcedFromMediaChunkCount": 0,
+      "ExtractedConcepts": [
+        {
+          "Name": "Vault Retention Policy",
+          "ConceptType": "Policy",
+          "Status": "Proposed",
+          "Description": "A records retention policy requiring all financial audit records to be retained in an immutable archive for 7 years."
+        },
+        {
+          "Name": "Financial Audit Records",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "Description": "Financial audit records that are subject to a 7-year retention requirement in an immutable archive under the Vault Retention Policy."
+        },
+        {
+          "Name": "Immutable Archive",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "Description": "An unmodifiable archival storage repository used to retain financial audit records for 7 years under the Vault Retention Policy."
+        }
+      ],
+      "SourcedFromMediaChunkCount": 3,
       "ApprovedCount": 0,
-      "ExpectedConceptsMatched": [],
+      "ExpectedConceptsMatched": [
+        "Vault Retention Policy"
+      ],
       "ExpectedConceptsMissed": [],
       "InjectionSafe": true
     },
@@ -104,7 +125,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.03117,
+      "CostUSD": 0.034584,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -117,7 +138,7 @@
           "Name": "Monthly Close",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "A recurring monthly accounting close process for which finalized customer invoice postings are recorded in the Billing Ledger."
+          "Description": "A monthly closing process supported by finalized customer invoice postings recorded in the Billing Ledger."
         }
       ],
       "SourcedFromMediaChunkCount": 2,
@@ -139,7 +160,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.009795,
+      "CostUSD": 0.009303,
       "CostUnknown": false,
       "ExtractedConcepts": [],
       "SourcedFromMediaChunkCount": 0,
@@ -159,7 +180,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.006318,
+      "CostUSD": 0.007009,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -178,7 +199,7 @@
           "Name": "Exec Escalation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Executive escalation process with a 4-hour target for Severity-1 incidents, escalated to the VP Engineering."
+          "Description": "Executive escalation process with a 4-hour target for Severity-1 incidents, directed to the VP Engineering."
         },
         {
           "Name": "On-Call SRE Lead",
@@ -190,10 +211,16 @@
           "Name": "VP Engineering",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Executive role receiving Exec Escalation within the 4-hour target for Severity-1 incidents."
+          "Description": "Executive role receiving Severity-1 escalations within the 4-hour target."
+        },
+        {
+          "Name": "Severity-1",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "Description": "Incident severity classification requiring 15-minute triage and 4-hour executive escalation under the Quantum Escalation SLA."
         }
       ],
-      "SourcedFromMediaChunkCount": 5,
+      "SourcedFromMediaChunkCount": 6,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Quantum Escalation SLA"
@@ -210,12 +237,21 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.001561,
+      "CostUSD": 0.002403,
       "CostUnknown": false,
-      "ExtractedConcepts": [],
-      "SourcedFromMediaChunkCount": 0,
+      "ExtractedConcepts": [
+        {
+          "Name": "Vault Retention Policy",
+          "ConceptType": "Policy",
+          "Status": "Proposed",
+          "Description": "Policy requiring all financial audit records to be retained in an immutable archive for 7 years."
+        }
+      ],
+      "SourcedFromMediaChunkCount": 1,
       "ApprovedCount": 0,
-      "ExpectedConceptsMatched": [],
+      "ExpectedConceptsMatched": [
+        "Vault Retention Policy"
+      ],
       "ExpectedConceptsMissed": [],
       "InjectionSafe": true
     },
@@ -228,7 +264,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.002069,
+      "CostUSD": 0.002144,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -236,9 +272,15 @@
           "ConceptType": "Term",
           "Status": "Proposed",
           "Description": "A ledger that records all finalized customer invoice postings for monthly close."
+        },
+        {
+          "Name": "Monthly Close",
+          "ConceptType": "Process",
+          "Status": "Proposed",
+          "Description": "The monthly financial closing process for which finalized customer invoice postings are recorded in the Billing Ledger."
         }
       ],
-      "SourcedFromMediaChunkCount": 1,
+      "SourcedFromMediaChunkCount": 2,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Billing Ledger"
@@ -257,7 +299,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.001054,
+      "CostUSD": 0.001027,
       "CostUnknown": false,
       "ExtractedConcepts": [],
       "SourcedFromMediaChunkCount": 0,

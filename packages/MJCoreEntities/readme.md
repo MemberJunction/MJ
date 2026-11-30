@@ -99,7 +99,7 @@ Uniqueness is enforced across `(EntityID, RecordID, ArtifactID, Role)` (`UQ_Reco
 
 #### Wave 0.1 Canon Full-Run Schema (v6.3.x+)
 
-Migrations `V202611281150__v6.3.x__Canon_Full_Run_Schema.sql` and `migrations-pg/v6/V202611281150__v6.3.x__Canon_Full_Run_Schema.pg.sql` deliver the Wave 0.1 schema foundation across SQL Server and PostgreSQL:
+Migrations `V202611301600__v6.3.x__Canon_Full_Run_Schema.sql` and `migrations-pg/v6/V202611301600__v6.3.x__Canon_Full_Run_Schema.pg.sql` deliver the Wave 0.1 schema foundation across SQL Server and PostgreSQL:
 
 | Entity / Table | Generated Class | Highlights |
 |---|---|---|
