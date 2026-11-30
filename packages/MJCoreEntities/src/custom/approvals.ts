@@ -12,8 +12,8 @@
  * (a query's dialect variants and parameters) are sorted by a semantic key first, so the same
  * rows read back in a different order give the same fingerprint.
  */
-import { AuthorizationEvaluator, CONTEXT_TOKEN_CONTRACT_VERSION } from '@memberjunction/core';
-import type { IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
+import { AuthorizationEvaluator, CONTEXT_TOKEN_CONTRACT_VERSION, LogError } from '@memberjunction/core';
+import type { IMetadataProvider, IRunViewProvider, RunViewResult, UserInfo } from '@memberjunction/core';
 import { ComputeContentHashAsync, EscapeSQLString, NormalizeUUID, OrdinalCompare, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJComponentEntity,
@@ -213,8 +213,49 @@ function isRunViewProvider(provider: unknown): provider is IRunViewProvider {
 }
 
 /**
+ * Re-reads a query's stored approval after its missing fingerprint was recorded. Throws, with the
+ * reason and logged, when the row cannot be read in full: the approval cannot be verified, which is
+ * not the same as its definition having changed.
+ */
+async function rereadStoredQueryApprovalAsync(
+    provider: IRunViewProvider,
+    query: Pick<MJQueryEntity, 'ID'> & Partial<Pick<MJQueryEntity, 'Name'>>,
+    contextUser: UserInfo | undefined,
+): Promise<StoredApproval> {
+    const refuse = (detail: string): Error => {
+        const message = `The approval of query '${query.Name ?? query.ID}' (ID: ${query.ID}) cannot be verified: its stored approval could not be re-read after recording its fingerprint (${detail}).`;
+        LogError(message);
+        return new Error(message);
+    };
+    let read: RunViewResult<{ Status: string | null; ApprovedFingerprint: string | null }>;
+    try {
+        read = await provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null }>(
+            {
+                EntityName: 'MJ: Queries',
+                ExtraFilter: `ID='${EscapeSQLString(query.ID)}'`,
+                Fields: ['Status', 'ApprovedFingerprint'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+    } catch (e) {
+        throw refuse(e instanceof Error ? e.message : String(e));
+    }
+    if (!read.Success || !read.Results?.length) {
+        throw refuse(read.ErrorMessage || 'record not found');
+    }
+    const row = read.Results[0];
+    if (!Object.prototype.hasOwnProperty.call(row, 'Status') || !Object.prototype.hasOwnProperty.call(row, 'ApprovedFingerprint')) {
+        throw refuse('the approval columns were not returned');
+    }
+    return { Status: row.Status ?? null, ApprovedFingerprint: row.ApprovedFingerprint ?? null };
+}
+
+/**
  * Where a query's approval stands. The child rows default to the `QueryEngine`'s, the ones a run
- * executes.
+ * executes. With `RecordMissingFingerprint`, throws when the stored approval cannot be re-read after
+ * recording (the run gate refuses with that reason).
  */
 export async function GetQueryApprovalStateAsync(
     query: QueryDefinitionFields & Pick<MJQueryEntity, 'ID' | 'Status' | 'ApprovedFingerprint'>,
@@ -225,27 +266,7 @@ export async function GetQueryApprovalStateAsync(
     if (options?.RecordMissingFingerprint && query.Status === 'Approved' && IsApprovedFingerprintMissing(query.ApprovedFingerprint) && query.ID) {
         await CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider);
         if (isRunViewProvider(options.Provider)) {
-            try {
-                const read = await options.Provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null }>(
-                    {
-                        EntityName: 'MJ: Queries',
-                        ExtraFilter: `ID='${EscapeSQLString(query.ID)}'`,
-                        Fields: ['Status', 'ApprovedFingerprint'],
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                    options.ContextUser,
-                );
-                if (!read.Success || !read.Results?.length) {
-                    return 'Stale';
-                }
-                stored = {
-                    Status: read.Results[0].Status ?? null,
-                    ApprovedFingerprint: read.Results[0].ApprovedFingerprint ?? null,
-                };
-            } catch {
-                return 'Stale';
-            }
+            stored = await rereadStoredQueryApprovalAsync(options.Provider, query, options.ContextUser);
         }
     }
     const fingerprint = await ComputeQueryFingerprintAsync(query, rows ?? QueryDefinitionRowsFromEngine(query.ID));

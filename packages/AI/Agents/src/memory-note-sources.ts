@@ -564,12 +564,25 @@ export const PROVISIONAL_RECENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
  * Slice 1.1 `AIAgentNoteCanonMemberAdapter` (D54). Never restates the approval rule here.
  */
 export function IsCanonicalApprovedNote(note: CanonMemberRecord): boolean {
+    return resolveAgentNoteAdapter().EvaluateSync(note).State === 'Approved';
+}
+
+/** The registered `MJ: AI Agent Notes` canon member adapter (or a fresh one when none is registered). */
+function resolveAgentNoteAdapter(): AIAgentNoteCanonMemberAdapter {
     LoadCoreCanonMemberAdapters();
     const registered = CanonMemberAdapterRegistry.Instance.GetAdapter('MJ: AI Agent Notes');
-    const adapter = registered instanceof AIAgentNoteCanonMemberAdapter
+    return registered instanceof AIAgentNoteCanonMemberAdapter
         ? registered
         : new AIAgentNoteCanonMemberAdapter();
-    return adapter.EvaluateSync(note).State === 'Approved';
+}
+
+/**
+ * The fields the note adapter reads (its `RequiredFields`) that the note's own user may not read.
+ * A loaded note leaves such a field not-loaded and empty, so the adapter would see no approval and
+ * call an approved note unapproved; callers that act on the answer must refuse instead.
+ */
+export function AgentNoteCanonFieldsUnreadable(note: MJAIAgentNoteEntity): string[] {
+    return resolveAgentNoteAdapter().RequiredFields.filter((field) => !note.IsFieldReadableByActiveUser(field));
 }
 
 /** Resolves bounded Lane 1 Canon slot budget from `maxNotes` and optional `maxCanonNotes`. */

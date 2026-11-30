@@ -114,7 +114,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         if (typeof this.WillRegenerateWhereClauseOnSave === 'function' && this.WillRegenerateWhereClauseOnSave()) {
             return false;
         }
-        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeUserViewFingerprintAsync(this), () => super.Save());
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeUserViewFingerprintAsync(this), (writeOptions) => super.Save(writeOptions));
     }
 
     private hasDefinitionChangeAgainstStored(stored: StoredUserViewApproval, options?: EntitySaveOptions): boolean {

@@ -19,7 +19,7 @@ import {
     MJAIAgentNoteEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
-import { IsCanonicalApprovedNote } from './memory-note-sources';
+import { RetireAgentNoteAsync } from './canonical-note-protection';
 
 /** Number of recent completed runs scanned when falling back from `maintenanceRan` JSON filtering. Bounds lookback query cost while covering >1 day of hourly extraction runs. */
 export const RECENT_MAINTENANCE_LOOKBACK_RUNS = 25;
@@ -139,6 +139,21 @@ export function ReadTaintProvenanceFromRunData(dataJson: string | null | undefin
     };
 }
 
+/** `RefuseReason` sentinel for a merge target outside the candidate note's scope. */
+const MERGE_SCOPE_MISMATCH = 'scope mismatch with candidate note';
+
+/** Records on a protected merge target that the extraction model asked to merge it and protection prevented the revocation. */
+async function AnnotateProtectedMergeTarget(
+    note: MJAIAgentNoteEntity,
+    protectionLabel: string,
+    sourceConversationId: string | undefined
+): Promise<void> {
+    note.Comments = `${note.Comments || ''} [Merge-target conflict: extraction LLM flagged this ${protectionLabel} note for merge from conversation ${sourceConversationId || 'unknown'} but protection prevents auto-revocation]`.trim();
+    if (!(await note.Save())) {
+        LogError(`Memory Manager: Failed to annotate ${protectionLabel} merge target ${note.ID}`);
+    }
+}
+
 /**
  * Revokes or annotates merge-target notes while strictly enforcing {@link SameNoteScope}
  * and `Immutable`/`Protected` protection tiers.
@@ -161,33 +176,45 @@ export async function RevokeSameScopeMergeTargets(params: {
         }
         const normalizedTarget = NormalizeUUID(mergeTargetId);
         if (params.revokedTargetIds.has(normalizedTarget)) continue;
-        const existingNote = await params.md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', params.contextUser);
-        if (await existingNote.Load(mergeTargetId)) {
-            if (!SameNoteScope(existingNote, params.candidateScope, true)) {
-                LogError(
-                    `Memory Manager: Refused cross-scope merge revocation of note ${existingNote.ID} (scope mismatch with candidate note)`
-                );
-                continue;
-            }
-            const tier = existingNote.ProtectionTier || 'Standard';
-            const isCanonApproved = IsCanonicalApprovedNote(existingNote);
-            if (tier === 'Immutable' || tier === 'Protected' || isCanonApproved) {
-                const protectionLabel = isCanonApproved ? 'canonical' : tier;
-                existingNote.Comments = `${existingNote.Comments || ''} [Merge-target conflict: extraction LLM flagged this ${protectionLabel} note for merge from conversation ${params.sourceConversationId || 'unknown'} but protection prevents auto-revocation]`.trim();
-                if (!(await existingNote.Save())) {
-                    LogError(`Memory Manager: Failed to annotate ${protectionLabel} merge target ${existingNote.ID}`);
-                }
-                continue;
-            }
-            existingNote.Status = 'Revoked';
-            existingNote.Comments = `Superseded: contradiction detected, replaced by new note from conversation ${params.sourceConversationId || 'unknown'}`;
-            if (await existingNote.Save()) {
+        // Finding 72: the retire function loads the row and checks it with the adapter before revoking.
+        const retirement = await RetireAgentNoteAsync({
+            NoteID: mergeTargetId,
+            Status: 'Revoked',
+            Actor: 'Memory Manager merge revocation',
+            RefuseReason: (loaded) => {
+                if (!SameNoteScope(loaded, params.candidateScope, true)) return MERGE_SCOPE_MISMATCH;
+                const tier = loaded.ProtectionTier || 'Standard';
+                return tier === 'Immutable' || tier === 'Protected' ? tier : null;
+            },
+            Annotate: (loaded) => {
+                loaded.Comments = `Superseded: contradiction detected, replaced by new note from conversation ${params.sourceConversationId || 'unknown'}`;
+            },
+            MetadataProvider: params.md,
+            ContextUser: params.contextUser,
+        });
+        const loaded = retirement.Note;
+        switch (retirement.Outcome) {
+            case 'Retired':
                 merged++;
                 params.revokedTargetIds.add(normalizedTarget);
-                revokedIDs.push(existingNote.ID);
-            } else {
+                revokedIDs.push(loaded ? loaded.ID : mergeTargetId);
+                break;
+            case 'SaveFailed':
+            case 'CheckFailed':
                 failed++;
-            }
+                break;
+            case 'Refused':
+            case 'ApprovedCanonical':
+                if (!loaded) break;
+                // A note outside the candidate's scope is neither revoked nor annotated, canonical or not.
+                if (retirement.Reason === MERGE_SCOPE_MISMATCH || !SameNoteScope(loaded, params.candidateScope, true)) {
+                    LogError(`Memory Manager: Refused cross-scope merge revocation of note ${loaded.ID} (scope mismatch with candidate note)`);
+                    break;
+                }
+                await AnnotateProtectedMergeTarget(loaded, retirement.Outcome === 'ApprovedCanonical' ? 'canonical' : retirement.Reason || 'Protected', params.sourceConversationId);
+                break;
+            default:
+                break;
         }
     }
     return { Merged: merged, Failed: failed, RevokedIDs: revokedIDs };

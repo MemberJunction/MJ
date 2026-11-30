@@ -303,6 +303,7 @@ export * from './checks/agent-instances-and-inheritance.checks';
 export * from './checks/agent-extensions-and-config-cascade.checks';
 export * from './checks/canon-wave0.checks';
 export * from './checks/canon-wave1-u1.checks';
+export * from './checks/canon-wave1-push.checks';
 export * from './checks/canon-wave1-lookups.checks';
 export * from './checks/canon-wave1-memory.checks';
 export * from './checks/canon-wave1b-extraction.checks';

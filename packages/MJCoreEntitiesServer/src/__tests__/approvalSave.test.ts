@@ -35,6 +35,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
 
+    /** A row as a database returns it for a field list: every requested column, null when unset. */
+    const asDatabaseRow = (row: Record<string, unknown>, fields: string[] | undefined): Record<string, unknown> =>
+        fields?.length ? Object.fromEntries(fields.map(f => [f, row[f] ?? null])) : row;
+
     /** Stands in for each generated base: plain fields, a stored row, and a Save that records the write. */
     class StubEntity {
         public ID = 'rec-1';
@@ -58,11 +62,15 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
                 RunView: async (params: RunViewParams) => {
                     db.views.push(params);
                     if (db.readFails) return { Success: false, Results: [], ErrorMessage: 'connection lost' };
-                    return { Success: true, Results: db.stored ? [db.stored] : [], ErrorMessage: '' };
+                    return { Success: true, Results: db.stored ? [asDatabaseRow(db.stored, params.Fields)] : [], ErrorMessage: '' };
                 },
                 RunViews: async (params: RunViewParams[]) => {
                     db.views.push(...params);
-                    return params.map(p => ({ Success: true, Results: p.EntityName === 'MJ: Query SQLs' ? db.querySQLs : db.queryParameters, ErrorMessage: '' }));
+                    return params.map(p => ({
+                        Success: true,
+                        Results: (p.EntityName === 'MJ: Query SQLs' ? db.querySQLs : db.queryParameters).map(r => asDatabaseRow(r, p.Fields)),
+                        ErrorMessage: '',
+                    }));
                 },
             };
         }
@@ -527,5 +535,50 @@ describe('Finding 62 (D55): non-approving definition edit on Approved row with m
         expect(writes[1].ApprovedFingerprint).toBe(expectedStoredFp);
         expect(writes[1].DefinitionFingerprint).toBe(await ComputeQueryFingerprintAsync(edited, rows));
         expect(ApprovalStateOf({ Status: 'Approved', ApprovedFingerprint: expectedStoredFp }, await ComputeQueryFingerprintAsync(edited, rows))).toBe('Stale');
+    });
+});
+
+describe('Finding 70: a query save that will extract counts as a definition change', () => {
+    beforeEach(() => {
+        db.querySQLs = [];
+        db.queryParameters = [{ Name: 'Region', Type: 'string', IsRequired: true, ValidationFilters: null, IsServerSet: false }];
+    });
+
+    it('records the stored fingerprint before a save that declares child rows on unchanged SQL (extraction will rewrite them)', async () => {
+        db.stored = {
+            Status: 'Approved',
+            ApprovedByUserID: 'original',
+            ApprovedAt: null,
+            ApprovedFingerprint: null,
+            SQL: 'SELECT 1',
+            UsesTemplate: false,
+            ExternalDataSourceID: null,
+        };
+        const query = create(MJQueryEntityServer);
+        // A declared field row the save writes: the SQL is the same, but extraction runs (refresh rules).
+        Object.assign(query, { DeclaredFields: { Items: [{ IsSaved: false, Dirty: true, Name: 'HealthCheck' }] } });
+        // Extraction itself is not stubbed in this file; only the approval step before any write is under test.
+        await query.Save().catch(() => false);
+        const rows = { SQLs: [] as never[], Parameters: db.queryParameters as never[] };
+        const expected = MarkFingerprintRecordedAfterApproval(
+            await ComputeQueryFingerprintAsync({ SQL: 'SELECT 1', UsesTemplate: false, ExternalDataSourceID: null }, rows),
+        );
+        // Taken before anything is written, whatever extraction then does.
+        expect(query.ApprovedFingerprint).toBe(expected);
+    });
+
+    it('leaves the fingerprint unrecorded on a save that neither changes the definition nor extracts', async () => {
+        db.stored = {
+            Status: 'Approved',
+            ApprovedByUserID: 'original',
+            ApprovedAt: null,
+            ApprovedFingerprint: null,
+            SQL: 'SELECT 1',
+            UsesTemplate: false,
+            ExternalDataSourceID: null,
+        };
+        const query = create(MJQueryEntityServer);
+        expect(await query.Save()).toBe(true);
+        expect(writes[0].ApprovedFingerprint).toBeNull();
     });
 });

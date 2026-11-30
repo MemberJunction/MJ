@@ -36,6 +36,7 @@ import {
     MJGraphEntity,
     MJQueryCategoryEntity,
     MJQueryEntity,
+    MJQueryParameterEntity,
     MJRoleEntity,
     MJUserViewEntity,
     QueryEngine,
@@ -69,13 +70,25 @@ function isRunQueryProvider(provider: object): provider is IRunQueryProvider {
     return typeof Reflect.get(provider, 'RunQuery') === 'function';
 }
 
+/** The entities the ordinary editor edits: the query row (Finding 62) and its parameter rows (Finding 70). */
+const ORDINARY_EDITOR_ENTITIES = ['MJ: Queries', 'MJ: Query Parameters'];
+
+/**
+ * A user who may update queries and their parameter rows but does not hold `Queries: Approve`: an
+ * existing role when one qualifies, else a throwaway role granting exactly that.
+ */
 async function resolveOrdinaryQueryEditorAsync(
     ctx: IntegrationCheckContext,
     suffix: string,
     cleanups: CleanupFn[],
 ): Promise<UserInfo> {
-    const queryEntityInfo = ctx.Provider.EntityByName('MJ: Queries');
-    Assert(queryEntityInfo != null, 'MJ: Queries entity metadata required');
+    const editorEntityInfos = ORDINARY_EDITOR_ENTITIES.map((name) => {
+        const info = ctx.Provider.EntityByName(name);
+        Assert(info != null, `${name} entity metadata required`);
+        return info!;
+    });
+    const canEditAll = (candidate: UserInfo): boolean =>
+        ORDINARY_EDITOR_ENTITIES.every((name) => ctx.Provider.EntityByName(name)?.GetUserPermisions(candidate)?.CanUpdate === true);
     const buildCandidate = (roleId: string): UserInfo =>
         new UserInfo(ctx.Provider, {
             ID: ctx.User.ID,
@@ -93,7 +106,7 @@ async function resolveOrdinaryQueryEditorAsync(
     });
     for (const role of roles) {
         const candidate = buildCandidate(role.ID);
-        if (queryEntityInfo!.GetUserPermisions(candidate)?.CanUpdate === true && !UserCanApproveQueries(candidate, ctx.Provider)) {
+        if (canEditAll(candidate) && !UserCanApproveQueries(candidate, ctx.Provider)) {
             return candidate;
         }
     }
@@ -109,29 +122,29 @@ async function resolveOrdinaryQueryEditorAsync(
         await ctx.Provider.Refresh();
     });
 
-    const tempPerm = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
-    tempPerm.NewRecord();
-    tempPerm.EntityID = queryEntityInfo!.ID;
-    tempPerm.RoleID = tempRole.ID;
-    tempPerm.CanCreate = false;
-    tempPerm.CanRead = true;
-    tempPerm.CanUpdate = true;
-    tempPerm.CanDelete = false;
-    tempPerm.Type = 'Allow';
-    Assert(await tempPerm.Save(), `Failed creating throwaway query Update permission: ${tempPerm.LatestResult?.CompleteMessage}`);
-    cleanups.push(async () => {
-        await deleteRecordChangesForRecord(ctx, 'MJ: Entity Permissions', tempPerm.ID);
-        await tempPerm.Delete();
-        await ctx.Provider.Refresh();
-    });
+    for (const entityInfo of editorEntityInfos) {
+        const tempPerm = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
+        tempPerm.NewRecord();
+        tempPerm.EntityID = entityInfo.ID;
+        tempPerm.RoleID = tempRole.ID;
+        tempPerm.CanCreate = false;
+        tempPerm.CanRead = true;
+        tempPerm.CanUpdate = true;
+        tempPerm.CanDelete = false;
+        tempPerm.Type = 'Allow';
+        Assert(await tempPerm.Save(), `Failed creating throwaway ${entityInfo.Name} Update permission: ${tempPerm.LatestResult?.CompleteMessage}`);
+        cleanups.push(async () => {
+            await deleteRecordChangesForRecord(ctx, 'MJ: Entity Permissions', tempPerm.ID);
+            await tempPerm.Delete();
+            await ctx.Provider.Refresh();
+        });
+    }
 
     await ctx.Provider.Refresh();
-    const refreshedQueryEntity = ctx.Provider.EntityByName('MJ: Queries');
-    Assert(refreshedQueryEntity != null, 'MJ: Queries entity metadata required after Refresh');
     const candidate = buildCandidate(tempRole.ID);
     Assert(
-        refreshedQueryEntity!.GetUserPermisions(candidate)?.CanUpdate === true && !UserCanApproveQueries(candidate, ctx.Provider),
-        'Temporary ordinary role must grant Update on MJ: Queries without Queries: Approve',
+        canEditAll(candidate) && !UserCanApproveQueries(candidate, ctx.Provider),
+        'Temporary ordinary role must grant Update on MJ: Queries and MJ: Query Parameters without Queries: Approve',
     );
     return candidate;
 }
@@ -840,7 +853,7 @@ export const CanonWave1U1Checks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.U1_5`,
-        Name: 'U1.5: Findings 62 & 63 — pre-edit fingerprint recording on ordinary-user edit before evaluation, and approved-query run gate recording',
+        Name: 'U1.5: Findings 62, 63 & 70 — pre-edit fingerprint recording on an ordinary-user query or parameter edit before evaluation (with an unedited sibling as positive control), and approved-query run gate recording',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -925,6 +938,43 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     await edge62.Delete();
                 });
 
+                /** An Approved query with its fingerprint cleared, linked to concept62 by an approved Measures edge. */
+                const createSeededApprovedQueryAsync = async (label: string, sql: string): Promise<MJQueryEntity> => {
+                    const q = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                    q.NewRecord();
+                    q.Name = `CW1 U1 ${label} Query ${suffix} ${FIXTURE_TAG}`;
+                    q.CategoryID = categoryId;
+                    q.SQL = sql;
+                    q.Status = 'Approved';
+                    Assert(await q.Save(FixtureQuerySaveOptions()), `${label} approved query save failed: ${q.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q.ID);
+                        await q.Delete(FixtureQuerySaveOptions());
+                    });
+                    await p.ExecuteSQL!(`UPDATE ${queryTable} SET ${fpColumn} = NULL WHERE ${idColumn} = '${EscapeSQLString(q.ID)}'`);
+                    const e = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                    e.NewRecord();
+                    e.GraphID = primaryGraph!.ID;
+                    e.EdgeTypeID = edgeTypesRes.Results[0].ID;
+                    e.SourceEntityID = queryEntityInfo!.ID;
+                    e.SourceRecordID = q.ID;
+                    e.TargetEntityID = conceptEntityInfo!.ID;
+                    e.TargetRecordID = concept62.ID;
+                    e.Status = 'Approved';
+                    e.Origin = 'Declared';
+                    e.Weight = 0.95;
+                    Assert(await e.Save(), `Failed saving ${label} edge: ${e.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', e.ID);
+                        await e.Delete();
+                    });
+                    return q;
+                };
+                // Finding 73: the positive control — same concept, same edge, same cleared fingerprint, never edited.
+                const sibling = await createSeededApprovedQueryAsync('F62 Sibling', `SELECT 3 AS HealthCheck -- u1-f62-sibling-${suffix}`);
+                // Finding 70: a query with a parameter row, for the parameter edit below.
+                const q70 = await createSeededApprovedQueryAsync('F70 Param', `SELECT {{ Region | sqlString }} AS RegionVal -- u1-f70-${suffix}`);
+
                 CanonFingerprintRecording.Instance.Reset();
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
@@ -947,9 +997,59 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     ctx.User,
                     ctx.Provider,
                 );
+                const queryInContext = (nodes: typeof contextAfterOrdinaryEdit.Nodes, id: string): boolean =>
+                    nodes.some((n) => n.EntityName === 'MJ: Queries' && UUIDsEqual(n.RecordID, id));
                 Assert(
-                    !contextAfterOrdinaryEdit.Nodes.some((n) => n.EntityName === 'MJ: Queries' && UUIDsEqual(n.RecordID, q62.ID)),
+                    queryInContext(contextAfterOrdinaryEdit.Nodes, sibling.ID),
+                    'Finding 73 positive control: the unedited sibling query on the same concept, edge and depth must be in CanonContext',
+                );
+                Assert(
+                    !queryInContext(contextAfterOrdinaryEdit.Nodes, q62.ID),
                     'Finding 62: pre-evaluation ordinary-user edit on unrecorded Approved query must make it Stale and leave CanonContext',
+                );
+                // Finding 75: that evaluation started recording q70's fingerprint in the background (D55).
+                // Wait for it to finish, then clear q70's fingerprint again, so the parameter edit below
+                // starts from "none on record" whatever the timing.
+                await CanonFingerprintRecording.Instance.WhenIdle();
+                await p.ExecuteSQL!(`UPDATE ${queryTable} SET ${fpColumn} = NULL WHERE ${idColumn} = '${EscapeSQLString(q70.ID)}'`);
+
+                // Finding 70: with the fingerprint cleared, an ordinary user changes a parameter's IsRequired.
+                // The parent's stored definition is recorded (marked) before the parameter row is written, so
+                // the query leaves CanonContext; the unedited sibling stays.
+                const paramRows = await rv.RunView<{ ID: string }>({
+                    EntityName: 'MJ: Query Parameters',
+                    ExtraFilter: `QueryID = '${EscapeSQLString(q70.ID)}' AND Name = 'Region'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                }, ctx.User);
+                Assert(paramRows.Success && paramRows.Results.length === 1, `Finding 70 fixture: extraction must create the Region parameter row (${paramRows.ErrorMessage})`);
+                const storedQ70 = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                Assert(await storedQ70.InnerLoad(CompositeKey.FromID(q70.ID)), 'Failed loading the F70 query');
+                Assert(storedQ70.Status === 'Approved' && storedQ70.ApprovedFingerprint == null, 'Fixture: the F70 query must be Approved with no fingerprint on record');
+                const paramAsOrdinary = await ctx.Provider.GetEntityObject<MJQueryParameterEntity>('MJ: Query Parameters', ordinaryUser);
+                Assert(await paramAsOrdinary.InnerLoad(CompositeKey.FromID(paramRows.Results[0].ID)), 'Failed loading the F70 parameter as the ordinary user');
+                paramAsOrdinary.IsRequired = !paramAsOrdinary.IsRequired;
+                Assert(await paramAsOrdinary.Save(), `Finding 70: the ordinary-user parameter edit failed: ${paramAsOrdinary.LatestResult?.CompleteMessage}`);
+                const recordedQ70 = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                Assert(await recordedQ70.InnerLoad(CompositeKey.FromID(q70.ID)), 'Failed reloading the F70 query');
+                Assert(
+                    IsFingerprintRecordedAfterApproval(recordedQ70.ApprovedFingerprint),
+                    `Finding 70: the parameter edit must record the parent's pre-edit fingerprint, marked (got ${recordedQ70.ApprovedFingerprint})`,
+                );
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                const contextAfterParamEdit = await CanonGraphEngine.Instance.CanonContext(
+                    conceptToken,
+                    { GraphName: canonGraphName, Depth: 2 },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                Assert(
+                    queryInContext(contextAfterParamEdit.Nodes, sibling.ID),
+                    'Finding 73 positive control: the unedited sibling query must still be in CanonContext after the parameter edit',
+                );
+                Assert(
+                    !queryInContext(contextAfterParamEdit.Nodes, q70.ID),
+                    'Finding 70: a parameter edit on an unrecorded Approved query must make it Stale and leave CanonContext',
                 );
 
                 // Finding 63: Approved query with no fingerprint runs under RequireApproved (server records & awaits), then is refused after edit.
