@@ -1286,9 +1286,10 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (106 classes)
+// @memberjunction/core-entities-server (107 classes)
 import {
     AgentChannelConversationDriver,
+    CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
@@ -2699,6 +2700,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
     AgentChannelConversationDriver,
+    CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
@@ -2726,11 +2728,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIRemoteBrowserProviderEntityServer,
     MJAISkillEntityServer,
     MJAISkillPermissionEntityServer,
-    MJAPIApplicationScopeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
@@ -2930,11 +2932,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
-    JSONTransformAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    JSONTransformAction,
     ListAvailableRhythmsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
@@ -3103,7 +3105,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1351;
+export const CLASS_REGISTRATIONS_COUNT = 1352;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

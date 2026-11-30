@@ -1,0 +1,116 @@
+/**
+ * D55: recording the fingerprint of an approved item that has none.
+ *
+ * Queries, components, user views and dashboards approved before fingerprints existed (and every
+ * approved item a migration seeds) carry no `ApprovedFingerprint`. The Canon member adapters treat
+ * such an item as approved and flag the evaluation with `FingerprintNotRecorded`. The first time the
+ * server evaluates it, the server records the fingerprint of the definition as it stands then, marked
+ * as recorded after the fact; from then on an edit makes the item stale as D20 says.
+ *
+ * Evaluation is shared code, so the write is a plug-in: the server registers a
+ * {@link BaseCanonFingerprintRecorder} subclass (in `@memberjunction/core-entities-server`), and a
+ * process with none registered (a browser client) records nothing. The adapters stay pure.
+ */
+import { LogError, type IMetadataProvider } from '@memberjunction/core';
+import { BaseSingleton, MJGlobal, NormalizeUUID } from '@memberjunction/global';
+import type { CanonMemberEvaluation } from './BaseCanonMemberAdapter';
+
+/** The item whose fingerprint the server should record. */
+export interface CanonFingerprintRecordRequest {
+    /** One of the fingerprinted entities: `MJ: Queries`, `MJ: Components`, `MJ: User Views`, `MJ: Dashboards`. */
+    EntityName: string;
+    RecordID: string;
+    /** The provider the evaluation ran against; the recorder may use it to load the record. */
+    Provider?: IMetadataProvider;
+}
+
+/**
+ * Writes the fingerprint of an approved item that has none. The server registers the one subclass;
+ * it loads the record as the server and writes through the entity's server class, which recomputes
+ * the fingerprint from the stored definition and never trusts a value passed in.
+ */
+export abstract class BaseCanonFingerprintRecorder {
+    /**
+     * Records the fingerprint when the stored item is still Approved with none on record.
+     * @returns true when a fingerprint was written
+     */
+    public abstract RecordMissingFingerprint(request: CanonFingerprintRecordRequest): Promise<boolean>;
+}
+
+/**
+ * Starts the recording for evaluations flagged `FingerprintNotRecorded`, at most once at a time per
+ * item in this process. Recording never changes an evaluation: the item is Approved whether or not
+ * the write succeeds, and a failed write is tried again the next time the item is evaluated.
+ */
+export class CanonFingerprintRecording extends BaseSingleton<CanonFingerprintRecording> {
+    private readonly inFlight = new Map<string, Promise<boolean>>();
+    private readonly recorded = new Set<string>();
+    private recorder: BaseCanonFingerprintRecorder | null | undefined = undefined;
+
+    protected constructor() {
+        super();
+    }
+
+    public static get Instance(): CanonFingerprintRecording {
+        return super.getInstance<CanonFingerprintRecording>();
+    }
+
+    /**
+     * Starts recording the fingerprint of `entityName`/`recordId` when `evaluation` says none is on
+     * record. Returns at once; {@link WhenIdle} waits for the writes started so far.
+     */
+    public RequestIfNeeded(
+        evaluation: CanonMemberEvaluation | null | undefined,
+        entityName: string,
+        recordId: string | null | undefined,
+        provider?: IMetadataProvider,
+    ): void {
+        if (!evaluation?.FingerprintNotRecorded || !recordId || !recordId.trim()) {
+            return;
+        }
+        const key = `${entityName.trim().toLowerCase()}|${NormalizeUUID(recordId.trim())}`;
+        if (this.inFlight.has(key) || this.recorded.has(key)) {
+            return;
+        }
+        const recorder = this.resolveRecorder();
+        if (!recorder) {
+            return;
+        }
+        const write = recorder
+            .RecordMissingFingerprint({ EntityName: entityName, RecordID: recordId.trim(), Provider: provider })
+            .then((written) => {
+                this.recorded.add(key);
+                return written;
+            })
+            .catch((error: unknown) => {
+                const message = error instanceof Error ? error.message : String(error);
+                LogError(`Canon: recording the fingerprint of ${entityName} ${recordId} failed; it stays approved and is tried again: ${message}`);
+                return false;
+            })
+            .finally(() => {
+                this.inFlight.delete(key);
+            });
+        this.inFlight.set(key, write);
+    }
+
+    /** Waits for every recording started so far. */
+    public async WhenIdle(): Promise<void> {
+        while (this.inFlight.size > 0) {
+            await Promise.all(Array.from(this.inFlight.values()));
+        }
+    }
+
+    /** Forgets which items were recorded in this process, so the next evaluation checks again. */
+    public Reset(): void {
+        this.recorded.clear();
+        this.recorder = undefined;
+    }
+
+    private resolveRecorder(): BaseCanonFingerprintRecorder | null {
+        if (this.recorder === undefined) {
+            const result = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseCanonFingerprintRecorder>(BaseCanonFingerprintRecorder);
+            this.recorder = result.Resolved && result.Instance ? result.Instance : null;
+        }
+        return this.recorder;
+    }
+}

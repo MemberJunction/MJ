@@ -6,6 +6,7 @@ import {
     ComputeDashboardFingerprintAsync,
     ComputeQueryFingerprintAsync,
     ComputeUserViewFingerprintAsync,
+    IsApprovedFingerprintMissing,
     QueryDefinitionRowsFromEngine,
     type ApprovalState,
     type ComponentDefinitionFields,
@@ -101,6 +102,31 @@ function fingerprintedResult(
     };
 }
 
+/**
+ * D55: an item marked Approved with no fingerprint on record is treated as approved; a missing
+ * fingerprint is not evidence of a change. `FingerprintNotRecorded` tells the server to record the
+ * fingerprint from the definition as it stands now (see `CanonFingerprintRecording`).
+ */
+function approvedWithoutRecordedFingerprint(approvedAt: Date | null, approvedByUserID: string | null): CanonMemberEvaluation {
+    return {
+        State: 'Approved',
+        IsFingerprinted: true,
+        ApprovedAt: approvedAt,
+        ApprovedByUserID: approvedByUserID,
+        ApprovedFingerprint: null,
+        FingerprintNotRecorded: true,
+    };
+}
+
+/**
+ * D55: no fingerprint is on record only when the row carries the `ApprovedFingerprint` key with no
+ * value. A row from which field-level security left the key out is not that case: it fails closed
+ * and is compared like any other fingerprint, so it reads as `Stale`.
+ */
+function bagFingerprintNotRecorded(record: CanonMemberFieldBag): boolean {
+    return 'ApprovedFingerprint' in record && IsApprovedFingerprintMissing(readString(record, 'ApprovedFingerprint'));
+}
+
 function nonFingerprintedResult(
     state: CanonState,
     approvedAt: Date | null = null,
@@ -154,6 +180,9 @@ export class QueryCanonMemberAdapter extends BaseCanonMemberAdapter {
             return { ...nonFingerprintedResult('Draft', data.ApprovedAt, data.ApprovedByUserID), IsFingerprinted: true, ApprovedFingerprint: data.ApprovedFingerprint };
         }
 
+        if (data.FingerprintNotRecorded) {
+            return approvedWithoutRecordedFingerprint(data.ApprovedAt, data.ApprovedByUserID);
+        }
         const rows = ctx?.QueryRows ?? (data.ID ? QueryDefinitionRowsFromEngine(data.ID) : { SQLs: [], Parameters: [] });
         const currentFp = await ComputeQueryFingerprintAsync(data.Definition, rows);
         const approvalState = ApprovalStateOf({ Status: data.Status, ApprovedFingerprint: data.ApprovedFingerprint }, currentFp);
@@ -174,6 +203,7 @@ function extractQueryFields(record: CanonMemberRecord): {
     Name: string | null;
     Status: string | null;
     ApprovedFingerprint: string | null;
+    FingerprintNotRecorded: boolean;
     ApprovedAt: Date | null;
     ApprovedByUserID: string | null;
     Definition: QueryDefinitionFields;
@@ -184,6 +214,7 @@ function extractQueryFields(record: CanonMemberRecord): {
             Name: record.Name ?? null,
             Status: record.Status ?? null,
             ApprovedFingerprint: record.ApprovedFingerprint ?? null,
+            FingerprintNotRecorded: IsApprovedFingerprintMissing(record.ApprovedFingerprint),
             ApprovedAt: record.ApprovedAt ?? null,
             ApprovedByUserID: record.ApprovedByUserID ?? null,
             Definition: {
@@ -201,6 +232,7 @@ function extractQueryFields(record: CanonMemberRecord): {
         Name: readString(record, 'Name'),
         Status: readString(record, 'Status'),
         ApprovedFingerprint: readString(record, 'ApprovedFingerprint'),
+        FingerprintNotRecorded: bagFingerprintNotRecorded(record),
         ApprovedAt: readDate(record, 'ApprovedAt'),
         ApprovedByUserID: readString(record, 'ApprovedByUserID'),
         Definition: {
@@ -249,6 +281,9 @@ export class ComponentCanonMemberAdapter extends BaseCanonMemberAdapter {
             return { ...nonFingerprintedResult('Draft', data.ApprovedAt, data.ApprovedByUserID), IsFingerprinted: true, ApprovedFingerprint: data.ApprovedFingerprint };
         }
 
+        if (data.FingerprintNotRecorded) {
+            return approvedWithoutRecordedFingerprint(data.ApprovedAt, data.ApprovedByUserID);
+        }
         const currentFp = await ComputeComponentFingerprintAsync(data.Definition);
         const approvalState = ApprovalStateOf({ Status: data.ApprovalStatus, ApprovedFingerprint: data.ApprovedFingerprint }, currentFp);
         return fingerprintedResult(
@@ -268,6 +303,7 @@ function extractComponentFields(record: CanonMemberRecord): {
     Status: MJComponentEntity['Status'];
     ApprovalStatus: MJComponentEntity['ApprovalStatus'] | null;
     ApprovedFingerprint: string | null;
+    FingerprintNotRecorded: boolean;
     ApprovedAt: Date | null;
     ApprovedByUserID: string | null;
     Definition: ComponentDefinitionFields;
@@ -278,6 +314,7 @@ function extractComponentFields(record: CanonMemberRecord): {
             Status: record.Status ?? null,
             ApprovalStatus: record.ApprovalStatus ?? null,
             ApprovedFingerprint: record.ApprovedFingerprint ?? null,
+            FingerprintNotRecorded: IsApprovedFingerprintMissing(record.ApprovedFingerprint),
             ApprovedAt: record.ApprovedAt ?? null,
             ApprovedByUserID: record.ApprovedByUserID ?? null,
             Definition: {
@@ -300,6 +337,7 @@ function extractComponentFields(record: CanonMemberRecord): {
         Status: status,
         ApprovalStatus: approvalStatus,
         ApprovedFingerprint: readString(record, 'ApprovedFingerprint'),
+        FingerprintNotRecorded: bagFingerprintNotRecorded(record),
         ApprovedAt: readDate(record, 'ApprovedAt'),
         ApprovedByUserID: readString(record, 'ApprovedByUserID'),
         Definition: {
@@ -353,6 +391,9 @@ export class UserViewCanonMemberAdapter extends BaseCanonMemberAdapter {
             return { ...nonFingerprintedResult('Draft', data.ApprovedAt, data.ApprovedByUserID), IsFingerprinted: true, ApprovedFingerprint: data.ApprovedFingerprint };
         }
 
+        if (data.FingerprintNotRecorded) {
+            return approvedWithoutRecordedFingerprint(data.ApprovedAt, data.ApprovedByUserID);
+        }
         const currentFp = await ComputeUserViewFingerprintAsync(data.Definition);
         const approvalState = ApprovalStateOf({ Status: data.ApprovalStatus, ApprovedFingerprint: data.ApprovedFingerprint }, currentFp);
         return fingerprintedResult(
@@ -371,6 +412,7 @@ function extractUserViewFields(record: CanonMemberRecord): {
     Name: string | null;
     ApprovalStatus: MJUserViewEntity['ApprovalStatus'] | null;
     ApprovedFingerprint: string | null;
+    FingerprintNotRecorded: boolean;
     ApprovedAt: Date | null;
     ApprovedByUserID: string | null;
     Definition: UserViewDefinitionFields;
@@ -380,6 +422,7 @@ function extractUserViewFields(record: CanonMemberRecord): {
             Name: record.Name ?? null,
             ApprovalStatus: record.ApprovalStatus ?? null,
             ApprovedFingerprint: record.ApprovedFingerprint ?? null,
+            FingerprintNotRecorded: IsApprovedFingerprintMissing(record.ApprovedFingerprint),
             ApprovedAt: record.ApprovedAt ?? null,
             ApprovedByUserID: record.ApprovedByUserID ?? null,
             Definition: {
@@ -404,6 +447,7 @@ function extractUserViewFields(record: CanonMemberRecord): {
         Name: readString(record, 'Name'),
         ApprovalStatus: approvalStatus,
         ApprovedFingerprint: readString(record, 'ApprovedFingerprint'),
+        FingerprintNotRecorded: bagFingerprintNotRecorded(record),
         ApprovedAt: readDate(record, 'ApprovedAt'),
         ApprovedByUserID: readString(record, 'ApprovedByUserID'),
         Definition: {
@@ -449,6 +493,9 @@ export class DashboardCanonMemberAdapter extends BaseCanonMemberAdapter {
             return { ...nonFingerprintedResult('Draft', data.ApprovedAt, data.ApprovedByUserID), IsFingerprinted: true, ApprovedFingerprint: data.ApprovedFingerprint };
         }
 
+        if (data.FingerprintNotRecorded) {
+            return approvedWithoutRecordedFingerprint(data.ApprovedAt, data.ApprovedByUserID);
+        }
         const currentFp = await ComputeDashboardFingerprintAsync(data.Definition);
         const approvalState = ApprovalStateOf({ Status: data.ApprovalStatus, ApprovedFingerprint: data.ApprovedFingerprint }, currentFp);
         return fingerprintedResult(
@@ -467,6 +514,7 @@ function extractDashboardFields(record: CanonMemberRecord): {
     Name: string | null;
     ApprovalStatus: MJDashboardEntity['ApprovalStatus'] | null;
     ApprovedFingerprint: string | null;
+    FingerprintNotRecorded: boolean;
     ApprovedAt: Date | null;
     ApprovedByUserID: string | null;
     Definition: DashboardDefinitionFields;
@@ -476,6 +524,7 @@ function extractDashboardFields(record: CanonMemberRecord): {
             Name: record.Name ?? null,
             ApprovalStatus: record.ApprovalStatus ?? null,
             ApprovedFingerprint: record.ApprovedFingerprint ?? null,
+            FingerprintNotRecorded: IsApprovedFingerprintMissing(record.ApprovedFingerprint),
             ApprovedAt: record.ApprovedAt ?? null,
             ApprovedByUserID: record.ApprovedByUserID ?? null,
             Definition: {
@@ -499,6 +548,7 @@ function extractDashboardFields(record: CanonMemberRecord): {
         Name: readString(record, 'Name'),
         ApprovalStatus: approvalStatus,
         ApprovedFingerprint: readString(record, 'ApprovedFingerprint'),
+        FingerprintNotRecorded: bagFingerprintNotRecorded(record),
         ApprovedAt: readDate(record, 'ApprovedAt'),
         ApprovedByUserID: readString(record, 'ApprovedByUserID'),
         Definition: {
@@ -805,7 +855,7 @@ export class GraphEdgeCanonMemberAdapter extends BaseCanonMemberAdapter {
 
 /**
  * Server-only `ServerOperationScopeManager` operation key authorizing transitions of `IsCanonical`
- * on `MJ: AI Agent Notes` prior to Wave 5's promotion path (Finding 41, awaiting ruling).
+ * on `MJ: AI Agent Notes` prior to Wave 5's promotion path (D54).
  *
  * Client CRUD boundaries mask every outer scope; `MJAIAgentNoteEntityServer` refuses client writes
  * to `IsCanonical`, `CanonApprovedByUserID`, and `CanonApprovedAt` and stamps/clears the approval
@@ -817,14 +867,14 @@ export const AI_AGENT_NOTE_CANON_PROMOTION_OPERATION = 'Canon.AIAgentNote.Promot
  * Canon member adapter for `MJ: AI Agent Notes` (`Status`: Pending / Active / Provisional / Archived / Revoked,
  * plus governed canonical approval columns `IsCanonical`, `CanonApprovedByUserID`, `CanonApprovedAt`).
  *
- * State mapping (Finding 41, awaiting ruling):
- * - `Status === 'Active' && IsCanonical === true && CanonApprovedByUserID && CanonApprovedAt` -> `'Approved'`
- * - `Status === 'Active' && IsCanonical === true` (missing approver/timestamp)                -> `'Proposed'`
- * - `Status === 'Active' && IsCanonical !== true`                                             -> `'Draft'`
- * - `Status === 'Pending' || Status === 'Provisional'`                                        -> `'Proposed'`
- * - `Status === 'Archived'`                                                                   -> `'Deprecated'`
- * - `Status === 'Revoked'`                                                                    -> `'Rejected'`
- * - Any other / unknown status                                                                -> `'Draft'`
+ * State mapping (D54). A note is a Canon member only when it is flagged (`IsCanonical === true`):
+ * - unflagged, whatever its `Status`                                          -> `'Draft'` (not a member)
+ * - flagged, `Status === 'Active'`, with `CanonApprovedByUserID` and `CanonApprovedAt` -> `'Approved'`
+ * - flagged, `Status === 'Active'` but missing the approver or the time         -> `'Proposed'`
+ * - flagged, `Status === 'Pending' || Status === 'Provisional'`                 -> `'Proposed'`
+ * - flagged, `Status === 'Archived'`                                            -> `'Deprecated'`
+ * - flagged, `Status === 'Revoked'`                                             -> `'Rejected'`
+ * - flagged, any other / unknown status                                         -> `'Draft'`
  */
 @RegisterClass(BaseCanonMemberAdapter, 'MJ: AI Agent Notes')
 export class AIAgentNoteCanonMemberAdapter extends BaseCanonMemberAdapter {
@@ -842,7 +892,7 @@ export class AIAgentNoteCanonMemberAdapter extends BaseCanonMemberAdapter {
 
     /**
      * Synchronous evaluation for non-fingerprinted `MJ: AI Agent Notes` so both async selection
-     * and synchronous prompt-formatting call sites share one single source of truth (Finding 41).
+     * and synchronous prompt-formatting call sites share one single source of truth (D54).
      */
     public EvaluateSync(record: CanonMemberRecord): CanonMemberEvaluation {
         let status: string | null = null;
@@ -862,15 +912,16 @@ export class AIAgentNoteCanonMemberAdapter extends BaseCanonMemberAdapter {
             approvedBy = readString(record, 'CanonApprovedByUserID');
         }
 
+        if (!isCanonical) {
+            // D54: an unflagged note is not a Canon member, whatever its status.
+            return nonFingerprintedResult('Draft', approvedAt, approvedBy);
+        }
         switch (status) {
             case 'Active':
-                if (isCanonical && Boolean(approvedBy && approvedBy.trim().length > 0) && approvedAt != null) {
+                if (Boolean(approvedBy && approvedBy.trim().length > 0) && approvedAt != null) {
                     return nonFingerprintedResult('Approved', approvedAt, approvedBy);
                 }
-                if (isCanonical) {
-                    return nonFingerprintedResult('Proposed', approvedAt, approvedBy);
-                }
-                return nonFingerprintedResult('Draft', approvedAt, approvedBy);
+                return nonFingerprintedResult('Proposed', approvedAt, approvedBy);
             case 'Pending':
             case 'Provisional':
                 return nonFingerprintedResult('Proposed', approvedAt, approvedBy);

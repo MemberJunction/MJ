@@ -10,7 +10,7 @@ import { ComputeComponentFingerprintAsync, MJComponentEntityExtended } from "@me
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
 import { FormScopeRefusalResult } from "./FormScopeGuard";
 import { ComponentGuardRefusal, type GuardedComponentRow } from "./FormComponentGuard";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
 
 /**
  * Server-side `MJ: Components` entity.
@@ -85,6 +85,15 @@ export class MJComponentEntityServer extends MJComponentEntityExtended  {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
         }
+    }
+
+    /**
+     * D55: records the fingerprint of this component version when it is Approved with none on record
+     * (see `RecordMissingApprovedFingerprintAsync`). Writes the row directly, without the guard,
+     * embeddings and approval rules in {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeComponentFingerprintAsync(this), () => super.Save());
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {

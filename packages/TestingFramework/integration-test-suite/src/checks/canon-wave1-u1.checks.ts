@@ -11,16 +11,21 @@
  *     honoring caller `'Hide'` tightening
  *   - Real-DB D53 action approval: a code-bearing action stays `Pending` through a Type flip to
  *     `Custom` and never reads as Approved Canon; hand-written `Custom` actions are Approved when Active
+ *   - Real-DB D55: an approved query with no fingerprint on record stays in `CanonContext`, gets its
+ *     fingerprint from the server without a new approval, then leaves when edited and returns when re-approved
  */
 
 import { randomUUID } from 'node:crypto';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import {
     BaseCanonMemberAdapter,
+    CanonFingerprintRecording,
     CanonGraphEngine,
     CanonMemberAdapterRegistry,
     CORE_CANON_MEMBER_ADAPTERS,
+    GetQueryApprovalStateAsync,
     GraphEngine,
+    IsFingerprintRecordedAfterApproval,
     LoadCoreCanonMemberAdapters,
     MJActionEntity,
     MJComponentEntity,
@@ -606,6 +611,147 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 throw err;
             } finally {
                 await runCleanups(cleanups, failed);
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.U1_4`,
+        Name: 'U1.4: D55 — an approved query with no fingerprint stays in CanonContext, gets its fingerprint from the server without a new approval, then leaves when edited and returns when re-approved',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const suffix = randomUUID().slice(0, 8);
+            const conceptToken = `CanonU1D55Term_${suffix}`;
+            let failed = false;
+            try {
+                const canonGraphName = CanonGraphEngine.Instance.ResolvePrimaryCanonGraphName();
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                const primaryGraph = GraphEngine.Instance.GetGraph(canonGraphName);
+                Assert(primaryGraph != null && primaryGraph.StaleMemberPolicy === 'Hide', `Primary Canon graph '${canonGraphName}' must exist with StaleMemberPolicy='Hide'`);
+                const [conceptTypesRes, edgeTypesRes] = await rv.RunViews<{ ID: string }>([
+                    { EntityName: 'MJ: Graph Concept Types', ExtraFilter: `Name = 'Term'`, Fields: ['ID'], ResultType: 'simple' },
+                    { EntityName: 'MJ: Graph Edge Types', ExtraFilter: `Name = 'Measures'`, Fields: ['ID'], ResultType: 'simple' },
+                ], ctx.User);
+                Assert(conceptTypesRes.Success && conceptTypesRes.Results.length > 0, 'Seeded Term ConceptType required');
+                Assert(edgeTypesRes.Success && edgeTypesRes.Results.length > 0, 'Seeded Measures EdgeType required');
+                const queryEntityInfo = ctx.Provider.EntityByName('MJ: Queries');
+                const conceptEntityInfo = ctx.Provider.EntityByName('MJ: Graph Concepts');
+                Assert(queryEntityInfo != null && conceptEntityInfo != null, 'Queries and Graph Concepts metadata required');
+
+                // 1. An approved query, then its fingerprint cleared the way a migration-seeded approval has none.
+                const categoryId = await resolveQueryCategoryId(ctx, suffix, cleanups);
+                const query = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                query.NewRecord();
+                query.Name = `CW1 U1 D55 Query ${suffix} ${FIXTURE_TAG}`;
+                query.CategoryID = categoryId;
+                query.SQL = `SELECT 1 AS HealthCheck -- u1-d55-${suffix}-v1`;
+                query.Status = 'Approved';
+                Assert(await query.Save(FixtureQuerySaveOptions()), `Approved query save failed: ${query.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Queries', query.ID);
+                    await query.Delete(FixtureQuerySaveOptions());
+                });
+                const p = ctx.Provider as IntegrationCheckContext['Provider'] & SqlExecProvider;
+                Assert(typeof p.ExecuteSQL === 'function', 'D55 fixture needs a SQL-capable provider');
+                const isPg = p.PlatformKey === 'postgresql';
+                const schema = ctx.Schema || '__mj';
+                const queryTable = isPg ? `"${schema}"."Query"` : `[${schema}].[Query]`;
+                const fpColumn = isPg ? '"ApprovedFingerprint"' : '[ApprovedFingerprint]';
+                const idColumn = isPg ? '"ID"' : '[ID]';
+                await p.ExecuteSQL!(`UPDATE ${queryTable} SET ${fpColumn} = NULL WHERE ${idColumn} = '${EscapeSQLString(query.ID)}'`);
+                const seeded = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                Assert(await seeded.InnerLoad(CompositeKey.FromID(query.ID)), 'Failed reloading the seeded query');
+                Assert(seeded.ApprovedFingerprint == null && seeded.Status === 'Approved', 'Fixture: the query must be Approved with no fingerprint on record');
+                const approvedBy = seeded.ApprovedByUserID;
+                const approvedAt = seeded.ApprovedAt?.getTime() ?? null;
+                Assert(approvedBy != null && approvedAt != null, 'Fixture: the approval must name an approver and a time');
+
+                const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                concept.NewRecord();
+                concept.GraphID = primaryGraph!.ID;
+                concept.ConceptTypeID = conceptTypesRes.Results[0].ID;
+                concept.Name = conceptToken;
+                concept.Description = `Wave 1 D55 test concept ${suffix}`;
+                concept.Status = 'Approved';
+                concept.Origin = 'Declared';
+                Assert(await concept.Save(), `Failed saving the D55 concept: ${concept.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Concepts', concept.ID);
+                    await concept.Delete();
+                });
+                const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                edge.NewRecord();
+                edge.GraphID = primaryGraph!.ID;
+                edge.EdgeTypeID = edgeTypesRes.Results[0].ID;
+                edge.SourceEntityID = queryEntityInfo!.ID;
+                edge.SourceRecordID = query.ID;
+                edge.TargetEntityID = conceptEntityInfo!.ID;
+                edge.TargetRecordID = concept.ID;
+                edge.Status = 'Approved';
+                edge.Origin = 'Declared';
+                edge.Weight = 0.95;
+                Assert(await edge.Save(), `Failed saving the D55 Measures edge: ${edge.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', edge.ID);
+                    await edge.Delete();
+                });
+
+                const queryStateInContext = async (): Promise<string | null> => {
+                    const context = await CanonGraphEngine.Instance.CanonContext(conceptToken, { GraphName: canonGraphName, Depth: 2 }, ctx.User, ctx.Provider);
+                    const node = context.Nodes.find((n) => n.EntityName === 'MJ: Queries' && UUIDsEqual(n.RecordID, query.ID));
+                    return node ? node.CanonState ?? 'Approved' : null;
+                };
+
+                // 2. No fingerprint on record: still in CanonContext as Approved, and the server records the fingerprint.
+                CanonFingerprintRecording.Instance.Reset();
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                AssertEqual(await queryStateInContext(), 'Approved', 'D55: an approved query with no fingerprint must stay in CanonContext as Approved');
+                await CanonFingerprintRecording.Instance.WhenIdle();
+
+                const recorded = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                Assert(await recorded.InnerLoad(CompositeKey.FromID(query.ID)), 'Failed reloading the recorded query');
+                Assert(IsFingerprintRecordedAfterApproval(recorded.ApprovedFingerprint), `D55: the server must record the fingerprint, marked as recorded after the approval (got ${recorded.ApprovedFingerprint})`);
+                AssertEqual(await GetQueryApprovalStateAsync(recorded), 'Current', 'D55: the recorded fingerprint must match the definition as it stood');
+                Assert(UUIDsEqual(recorded.ApprovedByUserID, approvedBy), 'D55: recording must not change the approver');
+                AssertEqual(recorded.ApprovedAt?.getTime() ?? null, approvedAt, 'D55: recording must not change the approval time');
+                AssertEqual(recorded.Status, 'Approved', 'D55: recording must not change the status');
+                const history = await rv.RunView<{ ChangesJSON: string | null }>({
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: `EntityID = '${queryEntityInfo!.ID}' AND RecordID IN ('${EscapeSQLString(query.ID)}', 'ID|${EscapeSQLString(query.ID)}')`,
+                    OrderBy: 'ChangedAt DESC',
+                    MaxRows: 1,
+                    Fields: ['ChangesJSON'],
+                    ResultType: 'simple',
+                }, ctx.User);
+                if (history.Success && history.Results.length > 0 && history.Results[0].ChangesJSON) {
+                    const latest = history.Results[0].ChangesJSON;
+                    Assert(latest.includes('ApprovedFingerprint'), 'D55: the latest history entry must be the fingerprint write');
+                    Assert(!latest.includes('"ApprovedAt"') && !latest.includes('"ApprovedByUserID"') && !latest.includes('"Status"'), 'D55: the fingerprint write must not appear in the history as a new approval');
+                }
+
+                // 3. From now on an edit makes it stale (hidden under 'Hide'), and re-approval returns it.
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                AssertEqual(await queryStateInContext(), 'Approved', 'D55: after recording, the query must stay Approved');
+                recorded.SQL = `SELECT 2 AS HealthCheck -- u1-d55-${suffix}-v2`;
+                Assert(await recorded.Save(FixtureQuerySaveOptions()), `Post-recording edit failed: ${recorded.LatestResult?.CompleteMessage}`);
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                AssertEqual(await queryStateInContext(), null, 'D55: an edit after the fingerprint was recorded must remove the query from CanonContext');
+
+                recorded.Status = 'Pending';
+                Assert(await recorded.Save(FixtureQuerySaveOptions()), `Re-approval Pending save failed: ${recorded.LatestResult?.CompleteMessage}`);
+                recorded.Status = 'Approved';
+                Assert(await recorded.Save(FixtureQuerySaveOptions()), `Re-approval save failed: ${recorded.LatestResult?.CompleteMessage}`);
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                AssertEqual(await queryStateInContext(), 'Approved', 'D55: re-approval must return the query to CanonContext');
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await CanonFingerprintRecording.Instance.WhenIdle();
+                await runCleanups(cleanups, failed);
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
             }
         },
     },

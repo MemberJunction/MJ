@@ -24,6 +24,7 @@ import {
     type CanonMemberEvaluation,
     type StaleMemberPolicy,
 } from './canon-members/BaseCanonMemberAdapter';
+import { CanonFingerprintRecording } from './canon-members/CanonFingerprintRecording';
 import { CanonMemberAdapterRegistry } from './canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from './canon-members/CoreCanonMemberAdapters';
 import {
@@ -1770,6 +1771,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return null;
         }
         const evaluation = await this.evaluateWithAdapter(kind, query, provider);
+        CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, kind, query.ID, provider);
         if (evaluation && !IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
             return null;
         }
@@ -1897,6 +1899,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 continue; // not returned to this principal: entity permission or row-level security
             }
             const evaluation = adapter ? await adapter.Evaluate(row, { Provider: provider }) : null;
+            CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, bucket.Entity.Name, item.Ref.RecordID, provider);
             if (evaluation) {
                 if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
                     continue;

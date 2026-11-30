@@ -24,7 +24,7 @@ import { IsSetByTransactionVariable } from "./anonymousOwnershipKeyGuard";
 const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
 /**
- * Governed Canon authority columns on `MJ: AI Agent Notes` (Finding 41, awaiting ruling).
+ * Governed Canon authority columns on `MJ: AI Agent Notes` (D54).
  * Prior to Wave 5's promotion path, `IsCanonical` transitions are permitted ONLY inside
  * {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}, and `CanonApprovedByUserID` / `CanonApprovedAt`
  * are maintained exclusively by the server.
@@ -90,7 +90,7 @@ export function IsInAgentNoteCanonPromotionScope(user: UserInfo | undefined): bo
 
 /**
  * Server-side extension of MJAIAgentNoteEntity that:
- *   1. Enforces Finding 41 (awaiting ruling) server-only governance on `IsCanonical`,
+ *   1. Enforces D54 server-only governance on `IsCanonical`,
  *      `CanonApprovedByUserID`, and `CanonApprovedAt` and Finding 58 material-field invalidation:
  *      clients may never set or modify the governed Canon fields; `IsCanonical` transitions are
  *      allowed only inside {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}; the server stamps
@@ -326,7 +326,7 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
     private clientStampError(field: AgentNoteCanonStampField, value: unknown): ValidationErrorInfo {
         return new ValidationErrorInfo(
             field,
-            `"${field}" is a server-maintained Canon approval stamp (Finding 41, awaiting ruling) and cannot be set or modified by a client.`,
+            `"${field}" is a server-maintained Canon approval stamp (D54) and cannot be set or modified by a client.`,
             value,
             ValidationErrorType.Failure,
         );

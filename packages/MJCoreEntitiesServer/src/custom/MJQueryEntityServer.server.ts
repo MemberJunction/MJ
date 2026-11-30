@@ -59,7 +59,7 @@ import type {
     ChildRowWriteSummary,
     CompositionTargetRead,
 } from "./query-extraction";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
 
 /** The provider shape extraction reads and writes through. */
@@ -241,6 +241,21 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      */
     public async RestampDefinitionFingerprintAsync(): Promise<void> {
         await this.stampFingerprintsAsync(undefined, false);
+    }
+
+    /**
+     * D55: records the fingerprint of this query when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`), from the definition as stored: the query row and its
+     * dialect and parameter rows. Writes the row directly, without the extraction and approval rules in
+     * {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(
+            this,
+            'Status',
+            async () => ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync()),
+            () => super.Save(),
+        );
     }
 
     private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {

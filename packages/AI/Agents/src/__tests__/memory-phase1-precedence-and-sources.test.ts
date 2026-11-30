@@ -788,7 +788,7 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
         expect(selected.map(n => n.ID)).toEqual(['new-provisional-bar']);
     });
 
-    it('Finding 41: a note with IsCanonical=true but missing CanonApprovedByUserID/CanonApprovedAt (or Provisional status) is NOT canonical in selection or formatting', async () => {
+    it('D54: a note with IsCanonical=true but missing CanonApprovedByUserID/CanonApprovedAt (or Provisional status) is NOT canonical in selection or formatting', async () => {
         const unapprovedFlaggedConstraint = makeNoteEntity('forged-canon-no-approver', {
             IsCanonical: true,
             Status: 'Active',

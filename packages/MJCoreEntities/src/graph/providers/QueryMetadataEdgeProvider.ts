@@ -8,6 +8,7 @@ import {
     type CanonMemberEvaluation,
     type StaleMemberPolicy,
 } from '../canon-members/BaseCanonMemberAdapter';
+import { CanonFingerprintRecording } from '../canon-members/CanonFingerprintRecording';
 import { CanonMemberAdapterRegistry } from '../canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from '../canon-members/CoreCanonMemberAdapters';
 import {
@@ -301,6 +302,7 @@ export class QueryMetadataEdgeProvider extends BaseGraphEdgeProvider<QueryMetada
             return null;
         }
         const evaluation = await adapter.Evaluate(query, { Provider: ctx.Provider });
+        CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, adapter.EntityName, query.ID, ctx.Provider);
         evalCache.Set(queryId, evaluation);
         return evaluation;
     }

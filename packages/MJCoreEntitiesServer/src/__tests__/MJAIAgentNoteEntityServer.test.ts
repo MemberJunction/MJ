@@ -1,5 +1,5 @@
 /**
- * Unit tests for `MJAIAgentNoteEntityServer.server.ts` (Finding 41, awaiting ruling):
+ * Unit tests for `MJAIAgentNoteEntityServer.server.ts` (D54):
  * - Server-only governance on `IsCanonical` until Wave 5 (`AI_AGENT_NOTE_CANON_PROMOTION_OPERATION`).
  * - Client writes to `IsCanonical`, `CanonApprovedByUserID`, and `CanonApprovedAt` are refused on
  *   create, update, `ReplayOnly`, `SkipAsyncValidation`, transaction variables, and nested client
@@ -188,7 +188,7 @@ beforeEach(() => {
     vectorOps.removed.length = 0;
 });
 
-describe('MJAIAgentNoteEntityServer — Finding 41, awaiting ruling server-only Canon governance', () => {
+describe('MJAIAgentNoteEntityServer — D54 server-only Canon governance', () => {
     it('allows normal client create and update of non-canonical notes', async () => {
         const note = makeNote({ IsSaved: false, IsCanonical: false, User: regularUser });
         expect(await note.Save()).toBe(true);

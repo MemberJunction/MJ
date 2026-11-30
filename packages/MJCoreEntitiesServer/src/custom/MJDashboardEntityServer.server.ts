@@ -1,7 +1,7 @@
 import { BaseEntity, EntitySaveOptions } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { ComputeDashboardFingerprintAsync, MJDashboardEntityExtended } from "@memberjunction/core-entities";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
 
 /**
  * Server-side `MJ: Dashboards` entity.
@@ -24,5 +24,14 @@ export class MJDashboardEntityServer extends MJDashboardEntityExtended {
             return false;
         }
         return super.Save(options);
+    }
+
+    /**
+     * D55: records the fingerprint of this dashboard when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`). Writes the row directly, without the approval rules in
+     * {@link Save}, which keep every client-sent fingerprint out.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeDashboardFingerprintAsync(this), () => super.Save());
     }
 }

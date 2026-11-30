@@ -21,6 +21,7 @@ import {
     ResolveStaleMemberPolicy,
     type StaleMemberPolicy,
 } from './canon-members/BaseCanonMemberAdapter';
+import { CanonFingerprintRecording } from './canon-members/CanonFingerprintRecording';
 import { CanonMemberAdapterRegistry } from './canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from './canon-members/CoreCanonMemberAdapters';
 import type { MJGraphEntity } from '../generated/entity_subclasses';
@@ -943,6 +944,7 @@ async function renderGovernedQueriesSection(
         const evaluation = queryAdapter
             ? await queryAdapter.Evaluate(query, { Provider: provider })
             : null;
+        CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, ENTITY_QUERIES, query.ID, provider);
         if (evaluation) {
             if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
                 continue;

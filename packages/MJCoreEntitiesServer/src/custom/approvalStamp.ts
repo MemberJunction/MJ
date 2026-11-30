@@ -8,8 +8,13 @@
  * caller passes an {@link ApproverRule} that narrows it (queries need the `Queries: Approve`
  * authorization).
  */
-import { BaseEntity, BaseEntityResult } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, ServerOperationScopeManager } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
+import {
+    CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
+    IsApprovedFingerprintMissing,
+    MarkFingerprintRecordedAfterApproval,
+} from '@memberjunction/core-entities';
 
 /** The approval columns every approvable entity carries. */
 export interface ApprovalColumns {
@@ -82,6 +87,39 @@ export async function ApplyApprovalRulesAsync(
     record.ApprovedAt = stored?.ApprovedAt ? new Date(stored.ApprovedAt) : null;
     record.ApprovedFingerprint = stored?.ApprovedFingerprint ?? null;
     return false;
+}
+
+/**
+ * D55: records the fingerprint of an item that is Approved with none on record, taking the definition
+ * as it is stored now as the approved one and marking the value as recorded after the fact.
+ *
+ * Only for an unedited, stored row, and only inside {@link CANON_RECORD_APPROVED_FINGERPRINT_OPERATION}
+ * (a client save never reaches it). The stored row is read again first, so an item approved since, or
+ * recorded by another evaluation, is left alone. The approver and the approval time are not touched,
+ * so the write is not a new approval. `computeFingerprint` works from the record's stored definition;
+ * `writeRow` writes the row without the server class's own approval rules.
+ *
+ * @returns true when the fingerprint was written
+ */
+export async function RecordMissingApprovedFingerprintAsync(
+    record: BaseEntity & ApprovalColumns,
+    statusField: ApprovalStatusField,
+    computeFingerprint: () => Promise<string>,
+    writeRow: () => Promise<boolean>,
+): Promise<boolean> {
+    if (!record.IsSaved || record.Dirty) {
+        return false;
+    }
+    const scope = ServerOperationScopeManager.Instance;
+    if (!scope.IsOperationActive([CANON_RECORD_APPROVED_FINGERPRINT_OPERATION], record.EntityInfo.Name, record.ContextCurrentUser)) {
+        return false;
+    }
+    const stored = await readStoredApproval(record, statusField);
+    if (stored[statusField] !== 'Approved' || !IsApprovedFingerprintMissing(stored.ApprovedFingerprint)) {
+        return false;
+    }
+    record.ApprovedFingerprint = MarkFingerprintRecordedAfterApproval(await computeFingerprint());
+    return writeRow();
 }
 
 /** A failed save result for a save refused before anything was written. */

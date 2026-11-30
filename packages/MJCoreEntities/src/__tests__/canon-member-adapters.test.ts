@@ -380,7 +380,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect((await adapter.Evaluate({ ...baseRow, ApprovalStatus: null })).State).toBe('Draft');
         });
 
-        it('maps all 7 non-fingerprinted core entities across their lifecycle states (including D53 action rule and Finding 41 note rule)', async () => {
+        it('maps all 7 non-fingerprinted core entities across their lifecycle states (including D53 action rule and D54 note rule)', async () => {
             // Decision D53: IsGeneratedOrRuntimeAction single test
             expect(IsGeneratedOrRuntimeAction({ Type: 'Custom', Code: null, RuntimeActionConfiguration: null })).toBe(false);
             expect(IsGeneratedOrRuntimeAction({ Type: 'Custom', Code: '   ', RuntimeActionConfiguration: '' })).toBe(false);
@@ -439,7 +439,7 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect((await edgeAdapter.Evaluate({ Status: 'Proposed' })).State).toBe('Proposed');
             expect((await edgeAdapter.Evaluate({ Status: 'Rejected' })).State).toBe('Rejected');
 
-            // Finding 41: AIAgentNoteCanonMemberAdapter requires Status='Active', IsCanonical=true, CanonApprovedByUserID, and CanonApprovedAt
+            // D54: AIAgentNoteCanonMemberAdapter requires Status='Active', IsCanonical=true, CanonApprovedByUserID, and CanonApprovedAt
             const noteAdapter = new AIAgentNoteCanonMemberAdapter();
             expect((await noteAdapter.Evaluate({
                 Status: 'Active',
@@ -450,8 +450,14 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect((await noteAdapter.Evaluate({ Status: 'Active', IsCanonical: true, CanonApprovedByUserID: null, CanonApprovedAt: null })).State).toBe('Proposed');
             expect((await noteAdapter.Evaluate({ Status: 'Active', IsCanonical: false })).State).toBe('Draft');
             expect((await noteAdapter.Evaluate({ Status: 'Provisional', IsCanonical: true, CanonApprovedByUserID: 'u-steward', CanonApprovedAt: '2026-11-29T00:00:00.000Z' })).State).toBe('Proposed');
-            expect((await noteAdapter.Evaluate({ Status: 'Archived' })).State).toBe('Deprecated');
-            expect((await noteAdapter.Evaluate({ Status: 'Revoked' })).State).toBe('Rejected');
+            expect((await noteAdapter.Evaluate({ Status: 'Pending', IsCanonical: true })).State).toBe('Proposed');
+            expect((await noteAdapter.Evaluate({ Status: 'Archived', IsCanonical: true })).State).toBe('Deprecated');
+            expect((await noteAdapter.Evaluate({ Status: 'Revoked', IsCanonical: true })).State).toBe('Rejected');
+            // D54: an unflagged note is not a Canon member, whatever its status
+            for (const status of ['Active', 'Pending', 'Provisional', 'Archived', 'Revoked']) {
+                expect((await noteAdapter.Evaluate({ Status: status, IsCanonical: false })).State).toBe('Draft');
+                expect((await noteAdapter.Evaluate({ Status: status })).State).toBe('Draft');
+            }
 
             const exampleAdapter = new AIAgentExampleCanonMemberAdapter();
             expect((await exampleAdapter.Evaluate({ Status: 'Active' })).State).toBe('Approved');

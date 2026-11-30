@@ -244,7 +244,7 @@ async function createNoteRecord(
     if (fields.IsCanonical === true && (fields.Status ?? 'Active') === 'Active') {
         Assert(
             UUIDsEqual(note.CanonApprovedByUserID, ctx.User.ID) && note.CanonApprovedAt != null,
-            'Finding 41, awaiting ruling: server-scoped promotion of an Active canonical note must stamp CanonApprovedByUserID and CanonApprovedAt',
+            'D54: server-scoped promotion of an Active canonical note must stamp CanonApprovedByUserID and CanonApprovedAt',
         );
     }
     if (fields.ControlledVector && fields.ControlledVector.length > 0) {
@@ -459,7 +459,7 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 });
                 Assert(
                     pendingCanon.CanonApprovedByUserID == null && pendingCanon.CanonApprovedAt == null,
-                    'Finding 41, awaiting ruling: Pending canonical note must have null approval stamps',
+                    'D54: Pending canonical note must have null approval stamps',
                 );
 
                 // Seed 1 private user canonical note (must exclude under SharedOnly=true;
@@ -578,7 +578,7 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                     `Finding 42: fresh Provisional preference must beat older personal User note for 1 slot (got ${oneSlotSelected[0].ID}, old=${oldPersonalNote.ID}, fresh=${freshProvisionalPref.ID})`,
                 );
 
-                // Finding 41, awaiting ruling: Server-only governance on IsCanonical / CanonApprovedByUserID / CanonApprovedAt
+                // D54: server-only governance on IsCanonical / CanonApprovedByUserID / CanonApprovedAt
                 const clientForgedCanon = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
                 clientForgedCanon.NewRecord();
                 clientForgedCanon.AgentID = agent.ID;
@@ -589,7 +589,7 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 clientForgedCanon.Note = `W1_2 Client forged canon ${suffix}`;
                 clientForgedCanon.IsCanonical = true;
                 const clientForgedSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => clientForgedCanon.Save());
-                Assert(!clientForgedSaved, 'Finding 41, awaiting ruling: client create with IsCanonical = true must be refused');
+                Assert(!clientForgedSaved, 'D54: client create with IsCanonical = true must be refused');
 
                 const clientForgedStamp = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
                 clientForgedStamp.NewRecord();
@@ -602,12 +602,12 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 clientForgedStamp.IsCanonical = false;
                 clientForgedStamp.CanonApprovedByUserID = ctx.User.ID;
                 const clientStampSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => clientForgedStamp.Save());
-                Assert(!clientStampSaved, 'Finding 41, awaiting ruling: client create setting CanonApprovedByUserID must be refused');
+                Assert(!clientStampSaved, 'D54: client create setting CanonApprovedByUserID must be refused');
 
                 // Client update attempting to flip IsCanonical false -> true must be refused
                 oldPersonalNote.IsCanonical = true;
                 const clientPromoteSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => oldPersonalNote.Save());
-                Assert(!clientPromoteSaved, 'Finding 41, awaiting ruling: client update flipping IsCanonical false -> true must be refused');
+                Assert(!clientPromoteSaved, 'D54: client update flipping IsCanonical false -> true must be refused');
                 oldPersonalNote.IsCanonical = false;
 
                 // Leaving Active clears stamps; re-activating outside scope leaves stamps null -> Proposed (NOT Approved)
@@ -620,23 +620,23 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 Assert(await lifecycleNote.Save(), `Archiving canonical note must succeed: ${lifecycleNote.LatestResult?.CompleteMessage}`);
                 Assert(
                     lifecycleNote.CanonApprovedByUserID == null && lifecycleNote.CanonApprovedAt == null,
-                    'Finding 41, awaiting ruling: leaving Active must clear CanonApprovedByUserID and CanonApprovedAt',
+                    'D54: leaving Active must clear CanonApprovedByUserID and CanonApprovedAt',
                 );
                 lifecycleNote.Status = 'Active';
                 Assert(await lifecycleNote.Save(), `Re-activating note outside promotion scope must succeed: ${lifecycleNote.LatestResult?.CompleteMessage}`);
                 Assert(
                     lifecycleNote.CanonApprovedByUserID == null && lifecycleNote.CanonApprovedAt == null,
-                    'Finding 41, awaiting ruling: re-activating outside scope must not stamp approval',
+                    'D54: re-activating outside scope must not stamp approval',
                 );
                 const noteAdapter = new AIAgentNoteCanonMemberAdapter();
                 AssertEqual(
                     noteAdapter.EvaluateSync(lifecycleNote).State,
                     'Proposed',
-                    'Finding 41, awaiting ruling: Active note with IsCanonical=true but missing approval stamps must evaluate as Proposed, not Approved',
+                    'D54: Active note with IsCanonical=true but missing approval stamps must evaluate as Proposed, not Approved',
                 );
                 Assert(
                     !injector.FormatNotesForInjection([lifecycleNote], false).includes('(canonical)'),
-                    'Finding 41, awaiting ruling: unapproved flagged note must not be formatted as (canonical)',
+                    'D54: unapproved flagged note must not be formatted as (canonical)',
                 );
 
                 // Server-scoped demotion clears stamps cleanly
@@ -654,7 +654,7 @@ const CanonWave1MemoryChecks: NamedCheck[] = [
                 );
                 Assert(
                     lifecycleNote.IsCanonical === false && lifecycleNote.CanonApprovedByUserID == null && lifecycleNote.CanonApprovedAt == null,
-                    'Finding 41, awaiting ruling: server-scoped demotion must clear IsCanonical and approval stamps',
+                    'D54: server-scoped demotion must clear IsCanonical and approval stamps',
                 );
             } catch (err) {
                 failed = true;

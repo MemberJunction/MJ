@@ -4,7 +4,7 @@ import { ComputeUserViewFingerprintAsync, MJUserViewEntityExtended } from '@memb
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { AIEngine } from "@memberjunction/aiengine";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
 import { IsClientClauseScreeningProvider } from "@memberjunction/generic-database-provider";
 
 /**
@@ -61,6 +61,15 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             await this.stampFingerprintsAsync(options, approving);
         }
         return true;
+    }
+
+    /**
+     * D55: records the fingerprint of this view when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`). Writes the row directly, without the approval rules in
+     * {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeUserViewFingerprintAsync(this), () => super.Save());
     }
 
     /**

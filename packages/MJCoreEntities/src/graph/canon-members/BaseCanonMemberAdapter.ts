@@ -95,6 +95,11 @@ export interface CanonMemberEvaluation {
     ApprovedByUserID?: string | null;
     /** Stored definition fingerprint, when available on fingerprinted entities. */
     ApprovedFingerprint?: string | null;
+    /**
+     * D55: true when the item is Approved with no fingerprint on record. It evaluates `Approved`,
+     * and the server records its fingerprint the first time it sees it (`CanonFingerprintRecording`).
+     */
+    FingerprintNotRecorded?: boolean;
 }
 
 /** Options controlling whether a {@link CanonState} is admitted during traversal. */

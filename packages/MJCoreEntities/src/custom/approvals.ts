@@ -63,12 +63,54 @@ interface StoredApproval {
     ApprovedFingerprint: string | null;
 }
 
-/** Where an approval stands, given its stored status and fingerprint and the current fingerprint. */
+/**
+ * Marks an `ApprovedFingerprint` the server recorded after the approval rather than at it (D55): an
+ * item approved before fingerprints existed, or seeded by a migration, gets its fingerprint from the
+ * definition as it stood the first time the server evaluated it. The marker is part of the stored
+ * value, so no column is needed; {@link StoredFingerprintHash} strips it before any comparison.
+ */
+export const FINGERPRINT_RECORDED_AFTER_APPROVAL_PREFIX = 'recorded-after-approval:';
+
+/**
+ * Server operation key under which the server records the fingerprint of an approved item that has
+ * none (D55). Only the entity's server class writes it, and only inside this operation.
+ */
+export const CANON_RECORD_APPROVED_FINGERPRINT_OPERATION = 'Canon.RecordApprovedFingerprint';
+
+/** The stored form of a fingerprint the server recorded after the approval (D55). */
+export function MarkFingerprintRecordedAfterApproval(fingerprint: string): string {
+    return `${FINGERPRINT_RECORDED_AFTER_APPROVAL_PREFIX}${fingerprint}`;
+}
+
+/** True when the stored fingerprint was recorded by the server after the approval (D55). */
+export function IsFingerprintRecordedAfterApproval(stored: string | null | undefined): boolean {
+    return typeof stored === 'string' && stored.startsWith(FINGERPRINT_RECORDED_AFTER_APPROVAL_PREFIX);
+}
+
+/** The fingerprint hash a stored value carries, without the D55 marker; null when none is stored. */
+export function StoredFingerprintHash(stored: string | null | undefined): string | null {
+    if (typeof stored !== 'string') {
+        return null;
+    }
+    const hash = IsFingerprintRecordedAfterApproval(stored) ? stored.slice(FINGERPRINT_RECORDED_AFTER_APPROVAL_PREFIX.length) : stored;
+    return hash.trim().length > 0 ? hash : null;
+}
+
+/** True when no fingerprint is on record (D55: not evidence of a change). */
+export function IsApprovedFingerprintMissing(stored: string | null | undefined): boolean {
+    return StoredFingerprintHash(stored) === null;
+}
+
+/**
+ * Where an approval stands, given its stored status and fingerprint and the current fingerprint.
+ * A fingerprint the server recorded after the approval (D55) compares by its hash. No fingerprint
+ * on record stays `Stale` here; the Canon member adapters treat that case as approved (D55).
+ */
 export function ApprovalStateOf(stored: StoredApproval, currentFingerprint: string): ApprovalState {
     if (stored.Status !== 'Approved') {
         return 'NotApproved';
     }
-    return stored.ApprovedFingerprint === currentFingerprint ? 'Current' : 'Stale';
+    return StoredFingerprintHash(stored.ApprovedFingerprint) === currentFingerprint ? 'Current' : 'Stale';
 }
 
 /**

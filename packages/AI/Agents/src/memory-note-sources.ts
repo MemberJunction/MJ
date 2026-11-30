@@ -561,7 +561,7 @@ export const PROVISIONAL_RECENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Evaluates whether a note (entity or FLS-projected view) is an approved Canon member via the
- * Slice 1.1 `AIAgentNoteCanonMemberAdapter` (Finding 41). Never restates the approval rule here.
+ * Slice 1.1 `AIAgentNoteCanonMemberAdapter` (D54). Never restates the approval rule here.
  */
 export function IsCanonicalApprovedNote(note: CanonMemberRecord): boolean {
     LoadCoreCanonMemberAdapters();
