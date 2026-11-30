@@ -1420,4 +1420,6 @@
 .home-card-grid-viewer-wrap {
   width: 100%;
   min-height: 240px;
+  --dashboard-bg: transparent;
+  --mj-card-grid-padding: 0;
 }
