@@ -3395,7 +3395,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
        * Greenwich: a stored 2026-11-20 rendered as `11/19/2026, 7:00:00 PM` in America/New_York,
        * and 2026-01-01 rendered as `12/31/2025` — the wrong YEAR.
        *
-       * The edit path does not have this bug: `DateInputValue` uses `toISOString()`, which is UTC.
+       * The edit path does not have this bug: for a date-only field `DateInputValue` uses
+       * `toISOString()`, which is UTC.
        * So the two modes DISAGREED — a rep opened a record and saw 19 November, clicked Edit and
        * saw the 20th, on the same field, with no invalid data anywhere. Read mode was simply wrong.
        *
@@ -3823,10 +3824,40 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Handle value change from a date input.
+   *
+   * The picker hands back a bare `YYYY-MM-DD`, and what that day MEANS depends on the column.
+   *
+   * A `date` column is a calendar day stored as UTC midnight, so `new Date('YYYY-MM-DD')` (which
+   * the spec parses as UTC) is exactly right for it.
+   *
+   * A `datetime` / `datetimeoffset` is an instant, and read mode shows it in the reader's local
+   * zone. Parsing the picked day as UTC midnight there stores an instant that is still the
+   * PREVIOUS local day for everyone west of Greenwich: a rep picks 26 November, saves, and reads
+   * `Nov 25, 7:00 PM`. So a timestamp takes the picked day in LOCAL time, and keeps the time of
+   * day it already had, because a control that cannot show the time has no business erasing it.
    */
   OnDateChange(event: Event): void {
     const input = event.target as HTMLInputElement;
-    this.Value = input.value ? new Date(input.value) : null;
+    if (!input.value) {
+      this.Value = null;
+      return;
+    }
+    this.Value = this.isDateOnlyField ? new Date(input.value) : this.localTimestampForPickedDay(input.value);
+  }
+
+  /**
+   * The instant a timestamp field should hold after the user picks `day` (`YYYY-MM-DD`): that day
+   * in the browser's zone, at the field's current local time of day, or local midnight when the
+   * field is empty or unreadable.
+   */
+  private localTimestampForPickedDay(day: string): Date {
+    const [year, month, dayOfMonth] = day.split('-').map(Number);
+    const current = this.Value;
+    const prior = current instanceof Date && !isNaN(current.getTime()) ? current : null;
+    const picked = prior ? new Date(prior.getTime()) : new Date(2000, 0, 1, 0, 0, 0, 0);
+    // setFullYear, not the Date constructor: the constructor maps years 0-99 onto 1900-1999.
+    picked.setFullYear(year, month - 1, dayOfMonth);
+    return picked;
   }
 
   /**
@@ -3839,13 +3870,19 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Get date value formatted for HTML date input.
+   *
+   * The day shown must be the day read mode shows, or Edit appears to change the value by itself:
+   * a `date` column's day is its UTC day, and a timestamp's day is the reader's local day (see
+   * `FormatValue` and `OnDateChange`).
    */
   get DateInputValue(): string {
     const val = this.Value;
     if (!val) return '';
     const date = val instanceof Date ? val : new Date(String(val));
     if (isNaN(date.getTime())) return '';
-    return date.toISOString().split('T')[0];
+    if (this.isDateOnlyField) return date.toISOString().split('T')[0];
+    const pad = (n: number, width = 2): string => String(n).padStart(width, '0');
+    return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
   /**
