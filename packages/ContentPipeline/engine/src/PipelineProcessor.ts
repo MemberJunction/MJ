@@ -401,6 +401,9 @@ export class PipelineProcessor implements IRecordProcessor {
         if (this.config.IsTest) {
             return null;
         }
+        if (this.lastStage.IsolatesRetryState) {
+            return null;
+        }
         if (working.GetExtension<boolean>('Pipeline', 'purged')) {
             return [];
         }

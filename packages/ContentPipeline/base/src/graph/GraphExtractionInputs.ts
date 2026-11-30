@@ -27,6 +27,8 @@ export interface ContentChunkSeedInput {
     readonly AuthorityTierID?: string | null;
     /** Optional document effective date for chronological supersession. */
     readonly EffectiveDate?: Date | null;
+    /** Vector record ID stored by `EmbedStage` in Canon's shared vector index (`MJ: Content Item Chunks.VectorRecordID`). */
+    readonly VectorRecordID?: string | null;
 }
 
 /** Existing `MJ: Graph Concepts` row in the target `GraphID`. */
@@ -48,7 +50,7 @@ export interface ExistingGraphConceptSeed {
 
 /** Lightweight MJ schema/query descriptor used when `GroundingMode !== 'none'`. */
 export interface SchemaGroundingTarget {
-    readonly EntityName: 'MJ: Entities' | 'MJ: Queries' | 'MJ: Entity Alternate Base Views' | 'MJ: AI Skills' | 'MJ: Actions';
+    readonly EntityName: 'MJ: Entities' | 'MJ: Queries' | 'MJ: Entity Alternate Base Views' | 'MJ: AI Skills' | 'MJ: Actions' | 'MJ: AI Agents';
     readonly RecordID: string;
     readonly Name: string;
     readonly Description?: string | null;

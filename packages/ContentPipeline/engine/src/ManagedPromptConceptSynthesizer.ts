@@ -62,7 +62,7 @@ export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
     { EdgeTypeName: 'Describes', IsDirected: true, AllowedSources: ['MJ: Entities'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Defines', IsDirected: true, AllowedSources: ['MJ: Entity Alternate Base Views'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Measures', IsDirected: true, AllowedSources: ['MJ: Queries'], AllowedTargets: ['MJ: Graph Concepts'] },
-    { EdgeTypeName: 'Implements', IsDirected: true, AllowedSources: ['MJ: Actions', 'MJ: AI Skills'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Implements', IsDirected: true, AllowedSources: ['MJ: Actions', 'MJ: AI Skills', 'MJ: AI Agents'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Governs', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Contradicts', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks', 'MJ: Graph Concepts'] },
     { EdgeTypeName: 'RelatedTo', IsDirected: false, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
@@ -175,7 +175,22 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
 
         const params = this.BuildPromptParams(prompt, request);
         const runner = this.CreatePromptRunner();
-        const runResult: AIPromptRunResult<ExtractionRawRecord> = await runner.ExecutePrompt<ExtractionRawRecord>(params);
+        let runResult: AIPromptRunResult<ExtractionRawRecord>;
+        try {
+            runResult = await runner.ExecutePrompt<ExtractionRawRecord>(params);
+        } catch (error) {
+            // Finding 120: a thrown error from ExecutePrompt (network blip, abort, SDK timeout) is transient
+            // rather than a permanent failure on the item.
+            const message = error instanceof Error ? error.message : String(error);
+            throw new TransientGraphModelExtractionError(`Graph concept extraction prompt threw: ${message}`, {
+                PromptRunID: null,
+            });
+        }
+        // Wait for the runner's queued prompt-run Save() so MJAIPromptRunEntityServer prices the run
+        // from MJ: AI Model Costs before ExtractPromptRunCostUSD reads Cost/TotalCost (finding 106).
+        if (typeof runner.FlushPendingSaves === 'function') {
+            await runner.FlushPendingSaves();
+        }
         const promptRunID = runResult.promptRun?.ID ?? null;
 
         if (!runResult.success) {

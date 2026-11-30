@@ -376,19 +376,30 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
             },
         });
         const store = new EntityGraphOverlayStore();
-        expect((await store.LoadExistingConcepts(GRAPH_ID, runUser, provider)).map((c) => c.ConceptID)).toEqual([hiddenID]);
+        expect((await store.LoadConceptsByIDs(GRAPH_ID, [hiddenID], runUser, provider)).map((c) => c.ConceptID)).toEqual([hiddenID]);
+        expect((await store.LookupConceptsByNames(GRAPH_ID, ['Secret Merger Plan'], runUser, provider)).map((c) => c.ConceptID)).toEqual([hiddenID]);
         await store.UpsertConcept(GRAPH_ID, { ...synthesizedConcept(), ParentConceptName: 'Secret Merger Plan' }, 'Proposed', runUser, provider);
         expect(created[0].ParentID).toBeNull();
         await store.UpsertConcept(GRAPH_ID, { ...synthesizedConcept(), Name: 'Child', ParentConceptName: 'Offered Parent' }, 'Proposed', runUser, provider, parentID);
         expect(created[1].ParentID).toBe(parentID);
     });
 
-    it('throws on a failed read of the existing concepts or the section hashes instead of returning nothing (finding 109)', async () => {
+    it('throws on a failed read of concepts by ID/name, metadata lookups, edge checks, or section hash saves (findings 109, 117, 118)', async () => {
         const provider = makeConceptProvider([]);
-        Object.assign(provider, { RunView: async (): Promise<RunViewResult> => ({ ...viewResult([]), Success: false, ErrorMessage: 'db down' }) });
+        Object.assign(provider, {
+            RunView: async (): Promise<RunViewResult> => ({ ...viewResult([]), Success: false, ErrorMessage: 'db down' }),
+            RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map(() => ({ ...viewResult([]), Success: false, ErrorMessage: 'db down' })),
+        });
         const store = new EntityGraphOverlayStore();
-        await expect(store.LoadExistingConcepts(GRAPH_ID, runUser, provider)).rejects.toThrow('db down');
+        await expect(store.LoadConceptsByIDs(GRAPH_ID, [CONCEPT_ID], runUser, provider)).rejects.toThrow('db down');
+        await expect(store.LookupConceptsByNames(GRAPH_ID, ['Grace Period'], runUser, provider)).rejects.toThrow('db down');
+        await expect(store.LoadGraphType(GRAPH_ID, runUser, provider)).rejects.toThrow('db down');
+        await expect(store.LoadConceptTypes(runUser, provider)).rejects.toThrow('db down');
+        await expect(store.LoadAuthorityTiers(runUser, provider)).rejects.toThrow('db down');
         await expect(store.LoadExtractionSectionHashes(CONTENT_ITEM_ID, GRAPH_ID, runUser, provider)).rejects.toThrow('db down');
+        await expect(store.SaveExtractionSectionHashes(CONTENT_ITEM_ID, GRAPH_ID, { a: 'h' }, runUser, provider)).rejects.toThrow('db down');
+        await expect(store.UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, provider)).rejects.toThrow('db down');
     });
 
     it('fails closed when ExistingConceptID is provided but cannot be loaded', async () => {

@@ -38,6 +38,24 @@ flowchart LR
    - Empty gold + empty prediction (`TP=0, FP=0, FN=0`) yields `Precision=1, Recall=1, F1=1`.
    - One side empty yields `Precision=0, Recall=0, F1=0`.
 
+## Model Tiers, Corrected Gold Corpus & D49 Judge (Wave 1b.2 — D57, D59, D49)
+
+- **Configuration-only tiers (`ModelTierConfig.ts`)**: `STRONG` (`Canon Extraction Strong` → `Gemini 4 Neon`, high effort) and `DRAFT` (`Canon Extraction Draft` → `Gemini 4 Hydrogen`, low effort) resolve exclusively from `MJ: AI Configurations` + `MJ: AI Prompt Models` metadata via `AIEngine`. Zero model names, API keys, or effort levels appear in TypeScript code; swapping a tier's model or effort is strictly a metadata edit.
+- **Corrected gold corpus (`RealDocsGoldCorpus.ts` v1.2.0)**: applies the exact 29 sponsor-approved edits and 15 approved additions from PR #7002 comment `7267242773` (46 concepts, 24 edges, 3 global `Same As` links; zero of the 13 unapproved additions). Every edge obeys `metadata/graph-edge-type-endpoints`. Domain and authority tier remain unscored. The frozen v1.1.0 snapshot (`REAL_DOCS_GOLD_CORPUS_WAVE0_V1_1`) is retained strictly for exact deterministic re-scoring of historical `wave0-real-pipeline-baseline.json`.
+- **Cross-vendor D49 judged precision (`JudgedPrecisionEvaluator.ts`)**: evaluates extracted concepts and edges against source document text via `Graph Extraction Judge` bound to `Canon Extraction Judge` (OpenAI / Anthropic — strictly distinct vendor family from Google / Vertex AI, enforced by `AssertDistinctExtractionJudgeVendor`).
+- **Replay vs. weekly live tier separation (D35 / D59)**:
+  - **Deterministic replay (`IT203`, `canon-wave1b-extraction-replay`, `ModelTierExtraction.replay.test.ts`)**: tests metadata resolution, config indirection, exact deterministic re-scoring of committed `wave1b-model-baseline-strong.json` / `wave1b-model-baseline-draft.json`, `>= 5`-run DRAFT spread (`wave1b-draft-tier-variance.json`), D49 judge artifact integrity (`wave1b-judged-precision.json`), and labeled SG5 replay (`sg5-gemini4-hydrogen-replay.json`). Never counts as extraction quality.
+  - **Weekly live tier (`IT202`, `canon-wave1b-extraction-live`, `ModelTierExtraction.live.test.ts`)**: invokes production `GraphStage` + `ManagedPromptConceptSynthesizer` against live configured models (`SG5_LIVE`, non-gating `DRAFT_REPORTING_LIVE`, and cross-vendor `JUDGE_LIVE`).
+- **Model-path baseline spend & variance** (executed 2026-11-30 on `Canon-Wave0-RealDocs-10` v1.2.0 — 46 gold concepts, 24 gold edges, 250 sections/run across 10 real MJ guides):
+  - **STRONG (`Canon Extraction Strong` → `Gemini 4 Neon`, Google, effort 100)** — [`wave1b-model-baseline-strong.json`](./wave1b-model-baseline-strong.json): Concept Recall **0.5217** (24/46), Concept Precision **0.0419**, Concept F1 **0.0775**; Edge Recall **0.2917** (7/24), Edge Precision **0.0049**, Edge F1 **0.0097**; 250 calls, **$25.791783 USD** (`CostUnknown: false`).
+  - **DRAFT (`Canon Extraction Draft` → `Gemini 4 Hydrogen`, Google, effort 20)** — [`wave1b-model-baseline-draft.json`](./wave1b-model-baseline-draft.json) & 5-run variance [`wave1b-draft-tier-variance.json`](./wave1b-draft-tier-variance.json) (5 runs × 250 calls = 1,250 calls, **$5.291159 USD**, `AnyCostUnknown: false`):
+    - Concept Recall: min **0.4565**, max **0.5652**, mean **0.5087**, stddev **0.0403**
+    - Concept F1: min **0.1148**, max **0.1477**, mean **0.1298**, stddev **0.0117**
+    - Edge F1: min **0.0279**, max **0.0349**, mean **0.0327**, stddev **0.0025**
+  - **D49 Cross-Vendor Judged Precision (`Canon Extraction Judge` → `GPT-6.2 Sol`, OpenAI)** — [`wave1b-judged-precision.json`](./wave1b-judged-precision.json): **80 / 100 supported = 0.8000 Judged Precision**, **$1.583141 USD**.
+  - **Total Wave 1b.2 Baseline Live Spend:** **$32.666083 USD**.
+  - *(Note: Wave 1b.2 baseline runs `IsTest: true` section-by-section without cross-section semantic deduplication; Slice 6.1 semantic matching runs beside this baseline to measure deduplication and recall/precision delta.)*
+
 ## Wave 0 Real-Pipeline Baseline (`Canon-Wave0-RealDocs-10`) — historical floor
 
 > **History, not the current path.** These numbers were produced by the rule-based synthesizer that wave 1b removed (D56). `GraphStage` now extracts with a model, one section at a time, and skips with no writes when no model is configured (D58). The baseline file stays pinned unchanged as the floor a model extractor must beat.

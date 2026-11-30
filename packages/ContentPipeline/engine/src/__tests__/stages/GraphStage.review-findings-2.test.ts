@@ -11,7 +11,11 @@ import type { StageContext } from '@memberjunction/content-pipeline-base';
 import { GraphStage } from '../../stages/GraphStage.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import { ConceptReadabilityReadError, LoadConceptsReadableByItemReaders } from '../../stages/EntityConceptReadabilityReader.js';
-import { GroundingTargetReadError, LoadGroundingTargetsReadableByEveryContentReader } from '../../stages/EntityGroundingTargetReader.js';
+import {
+    FilterGroundingTargetsReadableByEveryContentReader,
+    GroundingTargetReadError,
+    type GroundingCandidateRef,
+} from '../../stages/EntityGroundingTargetReader.js';
 import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed, summaryOf } from './graph-stage-test-helpers.js';
 
 const SOURCE_KEY = 'source-findings';
@@ -45,13 +49,12 @@ describe('finding 104: a parent name binds only to a concept offered for the sec
     // The store side (no lookup by name of a concept the readers cannot see) is in EntityGraphOverlayStore.test.ts.
 });
 
-describe('finding 105: grounding targets are only the relevant ones, capped', () => {
-    it('sends only the targets the section names, up to the cap, and logs the ones the cap left out', async () => {
+describe('finding 105: grounding targets are capped', () => {
+    it('caps offered grounding targets and logs the ones the cap left out', async () => {
         const store = new FindingsStore();
         store.GroundingTargets = [
             { EntityName: 'MJ: Queries', RecordID: 'q-dues', Name: 'Dues Revenue Query' },
             { EntityName: 'MJ: Queries', RecordID: 'q-renewals', Name: 'Renewal Count Query' },
-            { EntityName: 'MJ: Entities', RecordID: 'e-unrelated', Name: 'MJ: Unrelated Things' },
         ];
         const infos: string[] = [];
         const extractor = extractorReturning(() => ({ Concepts: [concept('Dues')], Edges: [], ModelResolved: true, CostUSD: 0.001 }));
@@ -120,14 +123,29 @@ describe('finding 105: the grounding catalog holds only what every content reade
             'MJ: Action Authorizations': [{ ActionID: 'a-auth' }],
             'MJ: Entity Alternate Base Views': [{ ID: 'abv-1', Name: 'Hidden View', Description: null, ViewName: 'vwHidden' }],
         };
-        const targets = await LoadGroundingTargetsReadableByEveryContentReader('full-canon', user, provider(rows));
+        const candidates: GroundingCandidateRef[] = [
+            { EntityName: 'MJ: Entities', RecordID: 'ent-items' },
+            { EntityName: 'MJ: Entities', RecordID: 'ent-queries' },
+            { EntityName: 'MJ: Entities', RecordID: 'ent-actions' },
+            { EntityName: 'MJ: Entities', RecordID: 'ent-abv' },
+            { EntityName: 'MJ: Queries', RecordID: 'q-open' },
+            { EntityName: 'MJ: Queries', RecordID: 'q-readers' },
+            { EntityName: 'MJ: Queries', RecordID: 'q-other' },
+            { EntityName: 'MJ: Actions', RecordID: 'a-open' },
+            { EntityName: 'MJ: Actions', RecordID: 'a-auth' },
+            { EntityName: 'MJ: Entity Alternate Base Views', RecordID: 'abv-1' },
+        ];
+        const targets = await FilterGroundingTargetsReadableByEveryContentReader(candidates, 'full-canon', user, provider(rows));
         const names = targets.filter((t) => t.EntityName !== 'MJ: Entities').map((t) => t.Name).sort();
         expect(names).toEqual(['Open Action', 'Open Query', 'Readers Query']);
         expect(targets.filter((t) => t.EntityName === 'MJ: Entities')).toHaveLength(4);
     });
 
     it('throws on a failed read instead of returning fewer targets', async () => {
-        await expect(LoadGroundingTargetsReadableByEveryContentReader('schema-and-queries', user, provider({}, 'MJ: Query Permissions'))).rejects.toBeInstanceOf(GroundingTargetReadError);
+        const candidates: GroundingCandidateRef[] = [{ EntityName: 'MJ: Queries', RecordID: 'q-open' }];
+        await expect(
+            FilterGroundingTargetsReadableByEveryContentReader(candidates, 'schema-and-queries', user, provider({}, 'MJ: Query Permissions')),
+        ).rejects.toBeInstanceOf(GroundingTargetReadError);
     });
 
     it('retries the item, with no model call, when the grounding catalog cannot be read', async () => {

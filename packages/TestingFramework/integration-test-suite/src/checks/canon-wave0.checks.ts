@@ -71,6 +71,7 @@ import { GRAPH_APPROVE_EDGES_AUTHORIZATION } from '@memberjunction/core-entities
 import {
     GraphEvidenceRetractor,
     REAL_DOCS_GOLD_CORPUS,
+    REAL_DOCS_GOLD_CORPUS_WAVE0_V1_1,
     RunRealPipelineExtraction,
     ScoreGoldSetExtraction,
     type CandidateExtractionSet,
@@ -1353,7 +1354,8 @@ export const CanonWave0Checks: NamedCheck[] = [
                     Edges: d.PredictedEdges,
                 })),
             };
-            const rescored = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, storedCandidate, {
+            // Re-score the frozen historical Wave 0 baseline predictions against the matching v1.1.0 snapshot.
+            const rescored = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS_WAVE0_V1_1, storedCandidate, {
                 ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
             });
             AssertEqual(

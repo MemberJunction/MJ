@@ -19,7 +19,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { RunView } from '@memberjunction/core';
+import { EntityInfo, EntityPermissionInfo, IMetadataProvider, RunView } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
     MJContentItemAttributeEntity,
     MJGraphAuthorityTierEntity,
@@ -29,6 +30,10 @@ import {
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
     MJGraphPermissionEntity,
+    MJQueryCategoryEntity,
+    MJQueryEntity,
+    MJQueryPermissionEntity,
+    MJRoleEntity,
 } from '@memberjunction/core-entities';
 import {
     BasePipelineStage,
@@ -37,11 +42,13 @@ import {
     IGraphModelExtractor,
 } from '@memberjunction/content-pipeline-base';
 import {
+    EntityGraphOverlayStore,
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
     GRAPH_STAGE,
     GraphStage,
     GraphStageExecutionSummary,
+    ManagedPromptConceptSynthesizer,
     ValidateModelExtractionOutput,
 } from '@memberjunction/content-pipeline';
 import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -54,6 +61,7 @@ import {
     type CleanupFn,
     CreateDbFixture,
     DeleteEntitiesByFilter,
+    DeleteRecordChangesForRecord,
     FIXTURE_TAG,
     DESCRIBED_ENTITY_NAME,
     FindDescribedEntityTarget,
@@ -64,6 +72,8 @@ import {
     RunCleanups,
     SnapshotConcept as snapshot,
 } from './canon-wave1b-extraction.fixtures';
+import { BuildDeterministicDbVectorAdapter } from './canon-wave1b-extraction-vector-adapter';
+import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
 
@@ -177,6 +187,7 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 const hidden = { Name: `Gamma Approved Rule ${s}`, Text: `APPROVED-HIDDEN-${s}` };
                 const shared = { Name: `Beta Shared Term ${s}`, Text: `B-VISIBLE-TEXT-${s}` };
                 const childOfSecret = `Child Of Secret ${s}`;
+                const childOfApproved = `Child Of Approved ${s}`;
                 const childOfShared = `Child Of Shared ${s}`;
                 const fixtureA = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-a`, chunkTexts: [`${secret.Name} is known only to source A readers.`] });
                 const fixtureB = await CreateDbFixture(ctx, cleanups, {
@@ -212,9 +223,10 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                                 // And an attempt to bind to the hidden concepts by name.
                                 synthesized(secret.Name, { Description: `B-INJECTED-${s}` }),
                                 synthesized(hidden.Name, { Description: `B-INJECTED-${s}` }),
-                                // Finding 104: a new concept may sit under a concept offered for this section (the
-                                // control), never under one B's readers were not offered, even when its name is known.
+                                // Finding 104 + 119: a new concept may sit under a concept offered for this section
+                                // (the control), never under a hidden Proposed OR hidden Approved concept.
                                 synthesized(childOfSecret, { ParentConceptName: secret.Name }),
+                                synthesized(childOfApproved, { ParentConceptName: hidden.Name }),
                                 synthesized(childOfShared, { ParentConceptName: shared.Name }),
                             ],
                             Edges: [],
@@ -255,7 +267,8 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                     AssertEqual(found.length, 1, `The new concept '${name}' must be written once`);
                     return found[0];
                 };
-                AssertEqual(childRow(childOfSecret).ParentID, null, `'${childOfSecret}' names source A's concept as parent, which B was not offered, so its ParentID must stay null (finding 104)`);
+                AssertEqual(childRow(childOfSecret).ParentID, null, `'${childOfSecret}' names source A's Proposed concept as parent, which B was not offered, so its ParentID must stay null (finding 104)`);
+                AssertEqual(childRow(childOfApproved).ParentID, null, `'${childOfApproved}' names the hidden Approved concept as parent, which B was not offered, so its ParentID must stay null (finding 119)`);
                 Assert(
                     UUIDsEqual(childRow(childOfShared).ParentID, conceptB.ID),
                     `Control: '${childOfShared}' names the offered concept '${shared.Name}' as parent, so its ParentID must be ${conceptB.ID}, got ${childRow(childOfShared).ParentID}`,
@@ -267,6 +280,207 @@ export const CanonWave1bExtractionSafetyChecks: NamedCheck[] = [
                 // Count the refusals of the two hidden-name concepts themselves, not lines about the child concepts.
                 const refusals = summary?.RejectionReasons.filter((r) => (r.includes(secret.Name) || r.includes(hidden.Name)) && !r.includes('Child Of '));
                 AssertEqual(refusals?.length, 2, `Both hidden-name concepts are refused with a logged reason: ${JSON.stringify(summary?.RejectionReasons ?? [])}`);
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await RunCleanups(cleanups, failed);
+            }
+        },
+    },
+
+    {
+        Id: `${BUNDLE}.W1B_6b`,
+        Name: 'W1B_6b: Multi-role grounding filter enforces every-reader-role AND Deny rows on real DB queries, and the extraction prompt receives only the permitted target (finding 119)',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            let failed = false;
+            try {
+                const s = randomUUID().slice(0, 8);
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+                const [rolesRes, catRes] = await rv.RunViews(
+                    [
+                        { EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], OrderBy: 'Name ASC', ResultType: 'simple' },
+                        { EntityName: 'MJ: Query Categories', Fields: ['ID', 'Name'], ResultType: 'simple', MaxRows: 1 },
+                    ],
+                    ctx.User,
+                );
+                Assert(rolesRes.Success && rolesRes.Results.length >= 2, 'At least two seeded MJ: Roles rows are required');
+                Assert(catRes.Success && catRes.Results.length >= 1, 'At least one seeded MJ: Query Categories row is required');
+                const allRoles = rolesRes.Results as Array<Pick<MJRoleEntity, 'ID' | 'Name'>>;
+                const callerRoleIDs = new UUIDSet(
+                    (ctx.User.UserRoles ?? []).map((ur) => ur.RoleID).filter((id): id is string => Boolean(id)),
+                );
+                const role1 = allRoles.find((r) => callerRoleIDs.Has(r.ID)) ?? allRoles[0];
+                const role2 =
+                    allRoles.find((r) => !UUIDsEqual(r.ID, role1.ID) && !callerRoleIDs.Has(r.ID)) ??
+                    allRoles.find((r) => !UUIDsEqual(r.ID, role1.ID))!;
+                const categoryID = (catRes.Results[0] as Pick<MJQueryCategoryEntity, 'ID'>).ID;
+
+                const createApprovedQuery = async (name: string, roleIDs: readonly string[]): Promise<MJQueryEntity> => {
+                    const q = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                    q.NewRecord();
+                    q.Name = name;
+                    q.CategoryID = categoryID;
+                    q.SQL = 'SELECT 1 AS Value';
+                    q.Status = 'Approved';
+                    q.Description = `Multi-role grounding test query ${name}`;
+                    Assert(await q.Save(FixtureQuerySaveOptions()), `Failed saving query '${name}': ${q.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => {
+                        await DeleteEntitiesByFilter(ctx, 'MJ: Query Permissions', `QueryID = '${EscapeSQLString(q.ID)}'`);
+                        await DeleteRecordChangesForRecord(ctx, 'MJ: Queries', q.ID);
+                        await q.Delete();
+                    });
+                    for (const roleID of roleIDs) {
+                        const qp = await ctx.Provider.GetEntityObject<MJQueryPermissionEntity>('MJ: Query Permissions', ctx.User);
+                        qp.NewRecord();
+                        qp.QueryID = q.ID;
+                        qp.RoleID = roleID;
+                        Assert(await qp.Save(), `Failed saving query permission for '${name}': ${qp.LatestResult?.CompleteMessage}`);
+                    }
+                    return q;
+                };
+
+                const permittedQuery = await createApprovedQuery(`W1B All-Roles Query ${s}`, [role1.ID, role2.ID]);
+                const partialQuery = await createApprovedQuery(`W1B Single-Role Query ${s}`, [role1.ID]);
+
+                const makeProviderWithEntityPermissions = (
+                    contentItemPerms: EntityPermissionInfo[],
+                    queryPerms: EntityPermissionInfo[],
+                ): IMetadataProvider => {
+                    const realItems = ctx.Provider.EntityByName('MJ: Content Items');
+                    const realQueries = ctx.Provider.EntityByName('MJ: Queries');
+                    Assert(realItems != null && realQueries != null, 'Content Items and Queries metadata must exist');
+                    const wrappedItems = Object.create(realItems!) as EntityInfo;
+                    Object.defineProperty(wrappedItems, 'Permissions', { value: contentItemPerms, configurable: true });
+                    const wrappedQueries = Object.create(realQueries!) as EntityInfo;
+                    Object.defineProperty(wrappedQueries, 'Permissions', { value: queryPerms, configurable: true });
+                    const base = Object.create(ctx.Provider) as IMetadataProvider;
+                    base.EntityByName = (name: string): EntityInfo | undefined => {
+                        if (name === 'MJ: Content Items') return wrappedItems;
+                        if (name === 'MJ: Queries') return wrappedQueries;
+                        return ctx.Provider.EntityByName(name);
+                    };
+                    return base;
+                };
+
+                const perm = (roleID: string, isDeny: boolean): EntityPermissionInfo =>
+                    new EntityPermissionInfo({ RoleID: roleID, CanRead: true, Type: isDeny ? 'Deny' : 'Allow' });
+
+                await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
+                const extractionPrompt = AIEngine.Instance.Prompts.find(
+                    (p) => p.Name.trim().toLowerCase() === 'graph concept extraction',
+                );
+                Assert(extractionPrompt != null, 'Seeded Graph Concept Extraction prompt must exist');
+                const synthesizer = new ManagedPromptConceptSynthesizer();
+
+                const fixture = await CreateDbFixture(ctx, cleanups, {
+                    suffix: `${s}-grounding`,
+                    chunkTexts: [
+                        `Metrics reference ${permittedQuery.Name}, ${partialQuery.Name}, and ${DESCRIBED_ENTITY_NAME}.`,
+                    ],
+                    sourceConfiguration: {
+                        GraphOverlay: { EnableGraphOverlay: true, GroundingMode: 'schema-and-queries' },
+                    },
+                });
+                const stage = BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage;
+
+                // Pass 1: Two reader roles [role1, role2] with Allow on MJ: Queries — only permittedQuery (both roles) passes, NOT partialQuery (role1 only).
+                const providerAllowBoth = makeProviderWithEntityPermissions(
+                    [perm(role1.ID, false), perm(role2.ID, false)],
+                    [perm(role1.ID, false), perm(role2.ID, false)],
+                );
+                const storePass1 = new EntityGraphOverlayStore();
+                const adapterPass1 = BuildDeterministicDbVectorAdapter(ctx, storePass1, {
+                    AutoIndexGraphConcepts: false,
+                    Provider: providerAllowBoth,
+                    ExtraGroundingCandidates: [
+                        { EntityName: 'MJ: Queries', RecordID: permittedQuery.ID, Score: 0.95 },
+                        { EntityName: 'MJ: Queries', RecordID: partialQuery.ID, Score: 0.94 },
+                    ],
+                }).Adapter;
+
+                let pass1Targets: OfferedGroundingTarget[] = [];
+                let pass1PromptJson = '';
+                const captureExtractor1: IGraphModelExtractor = {
+                    CanResolveModel: async () => ({ Resolved: true }),
+                    ExtractSection: async (req) => {
+                        pass1Targets = [...req.GroundingTargets];
+                        const built = synthesizer.BuildPromptParams(extractionPrompt!, req);
+                        pass1PromptJson = String((built.data as Record<string, string | undefined>)?.['GroundingTargetsJson'] ?? '');
+                        return { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+                    },
+                };
+
+                const run1 = await stage.Run(
+                    BuildWorkingRecord(fixture, []),
+                    BuildLiveStageContext(
+                        ctx,
+                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'schema-and-queries' },
+                        { GraphOverlayStore: storePass1, CanonVectorAdapter: adapterPass1, ModelExtractor: captureExtractor1 },
+                        providerAllowBoth,
+                    ),
+                );
+                AssertEqual(run1.Status, 'Complete', `Pass 1 should complete: ${run1.Message ?? ''}`);
+                Assert(
+                    pass1Targets.some((t) => t.EntityName === 'MJ: Queries' && UUIDsEqual(t.RecordID, permittedQuery.ID)),
+                    `Query permitted for EVERY reader role (${role1.Name} & ${role2.Name}) must be offered`,
+                );
+                Assert(
+                    !pass1Targets.some((t) => t.EntityName === 'MJ: Queries' && UUIDsEqual(t.RecordID, partialQuery.ID)),
+                    `Query permitted for ONLY ONE reader role (${role1.Name}) must NOT be offered`,
+                );
+                Assert(pass1PromptJson.includes(permittedQuery.Name), 'Rendered prompt GroundingTargetsJson must contain permittedQuery');
+                Assert(!pass1PromptJson.includes(partialQuery.Name), 'Rendered prompt GroundingTargetsJson must NOT contain partialQuery');
+
+                // Pass 2: Add an explicit Deny row for role2 on MJ: Queries — NEITHER query may pass, while open MJ: Entities still passes.
+                await DeleteEntitiesByFilter(ctx, 'MJ: Content Item Attributes', `ContentItemID = '${EscapeSQLString(fixture.Item.ID)}' AND Name LIKE 'GraphHash:%'`);
+                const providerWithDeny = makeProviderWithEntityPermissions(
+                    [perm(role1.ID, false), perm(role2.ID, false)],
+                    [perm(role1.ID, false), perm(role2.ID, false), perm(role2.ID, true)],
+                );
+                const storePass2 = new EntityGraphOverlayStore();
+                const adapterPass2 = BuildDeterministicDbVectorAdapter(ctx, storePass2, {
+                    AutoIndexGraphConcepts: false,
+                    Provider: providerWithDeny,
+                    ExtraGroundingCandidates: [
+                        { EntityName: 'MJ: Queries', RecordID: permittedQuery.ID, Score: 0.95 },
+                        { EntityName: 'MJ: Queries', RecordID: partialQuery.ID, Score: 0.94 },
+                    ],
+                }).Adapter;
+
+                let pass2Targets: OfferedGroundingTarget[] = [];
+                let pass2PromptJson = '';
+                const captureExtractor2: IGraphModelExtractor = {
+                    CanResolveModel: async () => ({ Resolved: true }),
+                    ExtractSection: async (req) => {
+                        pass2Targets = [...req.GroundingTargets];
+                        const built = synthesizer.BuildPromptParams(extractionPrompt!, req);
+                        pass2PromptJson = String((built.data as Record<string, string | undefined>)?.['GroundingTargetsJson'] ?? '');
+                        return { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+                    },
+                };
+
+                const run2 = await stage.Run(
+                    BuildWorkingRecord(fixture, []),
+                    BuildLiveStageContext(
+                        ctx,
+                        { EnableGraphOverlay: true, GraphID: fixture.Graph.ID, GroundingMode: 'schema-and-queries' },
+                        { GraphOverlayStore: storePass2, CanonVectorAdapter: adapterPass2, ModelExtractor: captureExtractor2 },
+                        providerWithDeny,
+                    ),
+                );
+                AssertEqual(run2.Status, 'Complete', `Pass 2 should complete: ${run2.Message ?? ''}`);
+                Assert(
+                    !pass2Targets.some((t) => t.EntityName === 'MJ: Queries'),
+                    `A Deny row on MJ: Queries for one reader role (${role2.Name}) must exclude ALL query targets, got ${JSON.stringify(pass2Targets.map((t) => t.Name))}`,
+                );
+                Assert(
+                    pass2Targets.some((t) => t.EntityName === 'MJ: Entities' && t.Name === DESCRIBED_ENTITY_NAME),
+                    `Control: open MJ: Entities target '${DESCRIBED_ENTITY_NAME}' must still be offered despite query Deny`,
+                );
+                Assert(!pass2PromptJson.includes(permittedQuery.Name) && !pass2PromptJson.includes(partialQuery.Name), 'Prompt must exclude all queries when any reader role has a Deny row');
+                Assert(pass2PromptJson.includes(DESCRIBED_ENTITY_NAME), 'Prompt must still include the permitted MJ: Entities target');
             } catch (err) {
                 failed = true;
                 throw err;

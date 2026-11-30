@@ -697,4 +697,76 @@ describe('GetGraphContextAction', () => {
             expect(warnings.some((w) => w.message.includes('metadata cache corrupt'))).toBe(true);
         });
     });
+
+    describe('D44 CoverageScore & semantic resolution wiring', () => {
+        it('leaves CoverageScore undefined on lexical resolution', async () => {
+            CanonGraphEngine.RegisterSemanticSearchProvider(null);
+            const params: ActionParam[] = [{ Name: 'Question', Value: 'Open AR', Type: 'Input' }];
+            const result = await new TestableGetGraphContextAction().RunForTest({
+                ContextUser: caller,
+                Params: params,
+            } as unknown as RunActionParams);
+
+            expect(result.Success).toBe(true);
+            expect(result.CoverageScore).toBeUndefined();
+            expect(params.find((p) => p.Name === 'CoverageScore')).toBeUndefined();
+        });
+
+        it('exposes CoverageScore on result and output param when semantic provider is registered', async () => {
+            CanonGraphEngine.RegisterSemanticSearchProvider({
+                SearchConcepts: vi.fn().mockResolvedValue({ Ok: true, Hits: [] }),
+            });
+            try {
+                const semanticSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConceptsSemantic').mockResolvedValue({
+                    Status: 'Matched',
+                    Matches: [match(concept, 0.89, 'Semantic')],
+                    Candidates: [],
+                    CoverageScore: 0.89,
+                });
+                const params: ActionParam[] = [{ Name: 'Question', Value: 'unpaid invoices', Type: 'Input' }];
+                const result = await new TestableGetGraphContextAction().RunForTest({
+                    ContextUser: caller,
+                    Params: params,
+                } as unknown as RunActionParams);
+
+                expect(semanticSpy).toHaveBeenCalledTimes(1);
+                expect(resolveSpy).not.toHaveBeenCalled();
+                expect(result.Success).toBe(true);
+                expect(result.ResultCode).toBe('SUCCESS');
+                expect(result.CoverageScore).toBeCloseTo(0.89, 6);
+                const outputParam = params.find((p) => p.Name === 'CoverageScore');
+                expect(outputParam?.Value).toBeCloseTo(0.89, 6);
+            } finally {
+                CanonGraphEngine.RegisterSemanticSearchProvider(null);
+            }
+        });
+
+        it('surfaces CoverageScore = 0 and UnavailableReason when semantic resolution fails closed', async () => {
+            CanonGraphEngine.RegisterSemanticSearchProvider({
+                SearchConcepts: vi.fn().mockResolvedValue({ Ok: false, Hits: [], UnavailableReason: 'Canon embedding unconfigured' }),
+            });
+            try {
+                vi.spyOn(CanonGraphEngine.Instance, 'ResolveConceptsSemantic').mockResolvedValue({
+                    Status: 'NoMatch',
+                    Matches: [],
+                    Candidates: [],
+                    CoverageScore: 0,
+                    UnavailableReason: 'Canon embedding unconfigured',
+                });
+                const params: ActionParam[] = [{ Name: 'Question', Value: 'Open AR', Type: 'Input' }];
+                const result = await new TestableGetGraphContextAction().RunForTest({
+                    ContextUser: caller,
+                    Params: params,
+                } as unknown as RunActionParams);
+
+                expect(result.Success).toBe(true);
+                expect(result.ResultCode).toBe('NO_MATCH');
+                expect(result.CoverageScore).toBe(0);
+                expect(result.Message).toContain('Canon embedding unconfigured');
+                expect(params.find((p) => p.Name === 'CoverageScore')?.Value).toBe(0);
+            } finally {
+                CanonGraphEngine.RegisterSemanticSearchProvider(null);
+            }
+        });
+    });
 });

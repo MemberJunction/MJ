@@ -1,0 +1,49 @@
+[
+  {
+    "_comments": [
+      "Canon Graph Concepts — Entity Document for vectorizing MJ: Graph Concepts into Canon's shared vector space (D65).",
+      "VectorIndexID is intentionally null: without Canon embedding configuration (canon.embedding.vectorIndexId),",
+      "this document is not auto-synced and nothing is spent. At runtime Canon's configured writable vector index",
+      "governs both the target vector database and embedding model."
+    ],
+    "fields": {
+      "Name": "Canon Graph Concepts",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": "@lookup:MJ: Vector Databases.Name=Pinecone",
+      "VectorIndexID": null,
+      "AIModelID": "@lookup:MJ: AI Models.Name=Gemini Embedding 2",
+      "TemplateText": "@file:templates/mj-graph-concepts-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "metadata": {
+          "fieldStrategy": "include",
+          "fields": {
+            "GraphID": {
+              "included": true
+            },
+            "Status": {
+              "included": true
+            },
+            "Name": {
+              "included": true,
+              "isDisplayTitle": true
+            },
+            "ConceptType": {
+              "included": true
+            }
+          }
+        },
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "5BC953B7-DF0F-46E1-AF91-56B374BE569B"
+    }
+  }
+]

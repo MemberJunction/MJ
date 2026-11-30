@@ -26,6 +26,7 @@ import {
     ExistingGraphConceptSeed,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
+    GraphExtractionEdgeTypeRule,
     GraphTypeDescriptor,
     IGraphModelExtractor,
     SchemaGroundingTarget,
@@ -36,6 +37,7 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
+import { KNOWN_GRAPH_EDGE_TYPES } from '../../ManagedPromptConceptSynthesizer.js';
 import {
     GRAPH_STAGE,
     GraphStage,
@@ -53,6 +55,7 @@ import type {
     GoldDocumentFixture,
     GoldSetCorpus,
 } from './GoldSetTypes.js';
+import { type ExtractionModelTier, ResolveExtractionTierConfig } from './ModelTierConfig.js';
 
 /** Registered classifier key for deterministic offline Markdown heading/topic tagging. */
 export const DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER = 'DeterministicMarkdownKeyword';
@@ -126,6 +129,8 @@ export interface RealPipelineRunOptions {
     readonly ModelExtractor?: IGraphModelExtractor;
     /** Optional `MJ: AI Configurations` ID forwarded into `GraphOverlay.AIConfigurationID`. */
     readonly AIConfigurationID?: string | null;
+    /** Optional Canon tier (`'STRONG'` | `'DRAFT'`) resolved dynamically via MJ AI Configuration metadata (D57). */
+    readonly ModelTier?: ExtractionModelTier;
     /** Optional extractor label stamped on the returned {@link CandidateExtractionSet}. */
     readonly ExtractorName?: string;
 }
@@ -187,6 +192,20 @@ class RealPipelineEvalOverlayStore implements IGraphOverlayStore {
         return [...this.ExistingConcepts];
     }
 
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        // Offline single-corpus evaluation store has no restricted readers, so all seeded concepts are visible.
+        return [...concepts];
+    }
+
+    public async LoadEdgeTypeRules(): Promise<GraphExtractionEdgeTypeRule[]> {
+        return [...KNOWN_GRAPH_EDGE_TYPES];
+    }
+
     public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
         return [...REAL_PIPELINE_CONCEPT_TYPES];
     }
@@ -239,10 +258,17 @@ export async function RunRealPipelineExtraction(
 
     const contextUser = options.ContextUser ?? createOfflineEvalUser();
     const provider = options.Provider ?? createOfflineEvalProvider();
+    const resolvedTierConfig =
+        !options.AIConfigurationID && options.ModelTier
+            ? await ResolveExtractionTierConfig(options.ModelTier, contextUser, provider)
+            : null;
+    const effectiveOptions: RealPipelineRunOptions = resolvedTierConfig
+        ? { ...options, AIConfigurationID: resolvedTierConfig.ConfigurationID }
+        : options;
     const documents: CandidateDocumentExtraction[] = [];
 
     for (const doc of corpus.Documents) {
-        const rawMarkdown = loadDocumentMarkdown(doc, options.RepoRoot);
+        const rawMarkdown = loadDocumentMarkdown(doc, effectiveOptions.RepoRoot);
         const extracted = await runThreeStagesForDocument(
             doc,
             rawMarkdown,
@@ -251,19 +277,21 @@ export async function RunRealPipelineExtraction(
             graphStage,
             contextUser,
             provider,
-            options,
+            effectiveOptions,
         );
         documents.push(extracted);
     }
 
     return {
         ExtractorName:
-            options.ExtractorName ??
-            (options.ModelExtractor
+            effectiveOptions.ExtractorName ??
+            (effectiveOptions.ModelExtractor
                 ? 'Wave1b-ModelExtractor'
-                : options.AIConfigurationID
-                  ? 'Wave1b-ManagedPrompt'
-                  : 'Wave1b-UnconfiguredSkip'),
+                : effectiveOptions.ModelTier
+                  ? `Wave1b-${effectiveOptions.ModelTier}`
+                  : effectiveOptions.AIConfigurationID
+                    ? 'Wave1b-ManagedPrompt'
+                    : 'Wave1b-UnconfiguredSkip'),
         Documents: documents,
         GlobalSameAsLinks: [],
     };
@@ -375,11 +403,21 @@ function convertGraphSummaryToCandidate(
     for (const existing of doc.ExistingConcepts ?? []) {
         existingNameByID.set(existing.ConceptID, existing.Name);
     }
+    const synthesizedNameByID = new Map<string, string>();
+    for (const synth of summary.SynthesizedResults) {
+        if (synth.ConceptID) {
+            synthesizedNameByID.set(synth.ConceptID, synth.Concept.Name);
+        }
+    }
 
     const concepts: ExtractedConcept[] = [];
     const edges: ExtractedEdge[] = [];
+    const promptRunIDSet = new Set<string>();
 
     for (const synth of summary.SynthesizedResults) {
+        if (synth.PromptRunID) {
+            promptRunIDSet.add(synth.PromptRunID);
+        }
         concepts.push({
             Name: synth.Concept.Name,
             ConceptType: synth.Concept.ConceptType,
@@ -389,9 +427,9 @@ function convertGraphSummaryToCandidate(
         });
         for (const edge of synth.Edges) {
             edges.push({
-                SourceName: resolveRecordIDToName(edge.SourceRecordID, targetNameByID, existingNameByID),
+                SourceName: resolveRecordIDToName(edge.SourceRecordID, targetNameByID, existingNameByID, synthesizedNameByID),
                 EdgeTypeName: edge.EdgeTypeName,
-                TargetName: resolveRecordIDToName(edge.TargetRecordID, targetNameByID, existingNameByID),
+                TargetName: resolveRecordIDToName(edge.TargetRecordID, targetNameByID, existingNameByID, synthesizedNameByID),
                 Status: synth.EdgeStatus,
                 Origin: edge.Origin ?? 'Inferred',
             });
@@ -405,6 +443,10 @@ function convertGraphSummaryToCandidate(
         SameAsLinks: [],
         GraphStageStatus: graphStageStatus,
         GraphStageMessage: graphStageMessage,
+        ModelCallCount: summary.ModelCallCount,
+        AccumulatedCostUSD: summary.AccumulatedCostUSD,
+        CostUnknown: summary.CostUnknown,
+        PromptRunIDs: [...promptRunIDSet],
     };
 }
 
@@ -412,11 +454,17 @@ function resolveRecordIDToName(
     recordID: string,
     targetNameByID: ReadonlyMap<string, string>,
     existingNameByID: ReadonlyMap<string, string>,
+    synthesizedNameByID: ReadonlyMap<string, string>,
 ): string {
     if (recordID.startsWith('concept:')) {
         return recordID.slice('concept:'.length);
     }
-    return targetNameByID.get(recordID) ?? existingNameByID.get(recordID) ?? recordID;
+    return (
+        synthesizedNameByID.get(recordID) ??
+        targetNameByID.get(recordID) ??
+        existingNameByID.get(recordID) ??
+        recordID
+    );
 }
 
 function createOfflineEvalUser(): UserInfo {

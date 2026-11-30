@@ -9,3 +9,5 @@ export * from './EquivalenceResolver.js';
 export * from './GoldSetScorer.js';
 export * from './RealPipelineExtractionRunner.js';
 export * from './RealDocsGoldCorpus.js';
+export * from './ModelTierConfig.js';
+export * from './JudgedPrecisionEvaluator.js';

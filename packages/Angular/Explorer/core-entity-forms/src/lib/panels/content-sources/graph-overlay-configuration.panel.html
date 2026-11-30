@@ -1,0 +1,229 @@
+<mj-collapsible-panel
+    SectionKey="graphOverlayConfiguration"
+    [Order]="DisplayOrder"
+    SectionName="Semantic Graph Building"
+    Icon="fa-solid fa-diagram-project"
+    [Form]="FormComponent"
+    [FormContext]="FormContext">
+
+    <!-- 1. Master On/Off Switch -->
+    <div class="go-toggle-row">
+        <div class="go-toggle-label">
+            <span class="go-toggle-title">Build semantic graphs from this source</span>
+            <span class="go-toggle-desc">
+                Off by default. When enabled, the Content Pipeline extracts concepts and relationships once per section and writes proposals to each target graph below.
+            </span>
+        </div>
+        <button
+            type="button"
+            class="go-switch"
+            role="switch"
+            aria-label="Build semantic graphs from this source"
+            [attr.aria-checked]="GraphBuildingEnabled"
+            [class.on]="GraphBuildingEnabled"
+            [disabled]="!EditMode"
+            (click)="ToggleGraphBuilding()">
+        </button>
+    </div>
+
+    @if (!GraphBuildingEnabled) {
+        <div class="go-status-banner">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>Graph building is currently off. Running the Content Pipeline on this source will invoke no extraction model and write to zero graphs.</span>
+        </div>
+    }
+
+    @if (LookupError) {
+        <div class="go-error-banner" role="alert">
+            <i class="fa-solid fa-circle-exclamation"></i>
+            <span>{{ LookupError }}</span>
+        </div>
+    }
+
+    <!-- 2. Ordered Target Graphs -->
+    <div class="go-section-header">
+        <span>Target graphs</span>
+        <span class="go-section-note">First graph syncs with Primary Graph (GraphID). Extraction runs once per section and fans out per target.</span>
+    </div>
+
+    @if (EditMode) {
+        <div class="go-add-bar">
+            <select
+                class="go-select"
+                aria-label="Select a target graph to add"
+                [disabled]="LoadingLookups || AvailableGraphsToAdd.length === 0"
+                [value]="SelectedGraphToAddID"
+                (change)="OnSelectedGraphToAddChange($event)">
+                <option value="">
+                    @if (LoadingLookups) {
+                        Loading graphs...
+                    } @else if (AvailableGraphsToAdd.length === 0) {
+                        All active graphs are already added
+                    } @else {
+                        Select a graph to add...
+                    }
+                </option>
+                @for (graph of AvailableGraphsToAdd; track graph.ID) {
+                    <option [value]="graph.ID">{{ graph.Name }}</option>
+                }
+            </select>
+            <button
+                type="button"
+                mjButton
+                variant="secondary"
+                size="sm"
+                [disabled]="!SelectedGraphToAddID"
+                (click)="AddTargetGraph()">
+                <i class="fa-solid fa-plus"></i>
+                Add Graph
+            </button>
+        </div>
+    }
+
+    @if (OrderedTargetGraphs.length === 0) {
+        <div class="go-empty-state">
+            <i class="fa-solid fa-diagram-project"></i>
+            <span>No target graphs configured. Add one or more graphs to route extracted concepts.</span>
+        </div>
+    } @else {
+        <div class="go-target-list">
+            @for (target of OrderedTargetGraphs; track target.GraphID; let i = $index; let isFirst = $first; let isLast = $last) {
+                <div class="go-target-card" [class.primary]="isFirst">
+                    <div class="go-target-header">
+                        <div class="go-target-identity">
+                            <span class="go-order-badge">{{ i + 1 }}</span>
+                            <span class="go-target-name">{{ GetGraphName(target.GraphID) }}</span>
+                            @if (isFirst) {
+                                <span class="go-primary-badge">
+                                    <i class="fa-solid fa-star"></i>
+                                    Primary
+                                </span>
+                            }
+                        </div>
+                        @if (EditMode) {
+                            <div class="go-target-actions">
+                                <button
+                                    type="button"
+                                    mjButton
+                                    variant="icon"
+                                    size="sm"
+                                    title="Move target up"
+                                    aria-label="Move target up"
+                                    [disabled]="isFirst"
+                                    (click)="MoveTargetGraphUp(i)">
+                                    <i class="fa-solid fa-arrow-up"></i>
+                                </button>
+                                <button
+                                    type="button"
+                                    mjButton
+                                    variant="icon"
+                                    size="sm"
+                                    title="Move target down"
+                                    aria-label="Move target down"
+                                    [disabled]="isLast"
+                                    (click)="MoveTargetGraphDown(i)">
+                                    <i class="fa-solid fa-arrow-down"></i>
+                                </button>
+                                <button
+                                    type="button"
+                                    mjButton
+                                    variant="icon"
+                                    size="sm"
+                                    title="Remove target graph"
+                                    aria-label="Remove target graph"
+                                    (click)="RemoveTargetGraph(i)">
+                                    <i class="fa-solid fa-trash"></i>
+                                </button>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="go-target-grid">
+                        <div class="go-field">
+                            <label>Authority tier</label>
+                            <select
+                                class="go-select"
+                                aria-label="Authority tier override"
+                                [disabled]="!EditMode"
+                                [value]="target.AuthorityTierID ?? ''"
+                                (change)="OnTargetAuthorityTierChange(i, $event)">
+                                <option value="">Graph type default</option>
+                                @for (tier of AvailableAuthorityTiers; track tier.ID) {
+                                    <option [value]="tier.ID">{{ tier.Name }} (Rank {{ tier.Rank }})</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="go-field">
+                            <label>Taxonomy mode</label>
+                            <select
+                                class="go-select"
+                                aria-label="Taxonomy mode override"
+                                [disabled]="!EditMode"
+                                [value]="target.ConceptTaxonomyMode ?? ''"
+                                (change)="OnTargetTaxonomyModeChange(i, $event)">
+                                <option value="">Graph type default</option>
+                                @for (opt of TaxonomyModeOptions; track opt.value) {
+                                    <option [value]="opt.value">{{ opt.label }}</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="go-field">
+                            <label>Grounding mode</label>
+                            <select
+                                class="go-select"
+                                aria-label="Grounding mode override"
+                                [disabled]="!EditMode"
+                                [value]="target.GroundingMode ?? ''"
+                                (change)="OnTargetGroundingModeChange(i, $event)">
+                                <option value="">Graph type default</option>
+                                @for (opt of GroundingModeOptions; track opt.value) {
+                                    <option [value]="opt.value">{{ opt.label }}</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="go-field">
+                            <label>Concept match threshold</label>
+                            <input
+                                class="go-input"
+                                type="number"
+                                min="0"
+                                max="1"
+                                step="0.01"
+                                aria-label="Concept match threshold override"
+                                [disabled]="!EditMode"
+                                [ngModel]="target.ConceptMatchThreshold ?? ''"
+                                (ngModelChange)="SetTargetMatchThreshold(i, $event)"
+                                [placeholder]="DefaultMatchThreshold.toFixed(2) + ' (default)'" />
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
+    <!-- 3. Per-Source Run Spend Cap -->
+    <div class="go-section-header">
+        <span>Extraction spend cap</span>
+        <span class="go-section-note">Caps model extraction cost across a single pipeline run for this source.</span>
+    </div>
+
+    <div class="go-spend-row">
+        <div class="go-field go-field-cap">
+            <label for="go-max-cost-usd">Max cost / run (USD)</label>
+            <input
+                id="go-max-cost-usd"
+                class="go-input"
+                type="number"
+                min="0.01"
+                step="0.25"
+                [disabled]="!EditMode"
+                [ngModel]="MaxCostPerRunUSDValue ?? ''"
+                (ngModelChange)="MaxCostPerRunUSDValue = $event"
+                [placeholder]="DefaultMaxCostPerRunUSD.toFixed(2) + ' (default)'" />
+            <span class="go-hint">Leave blank to use the default (${{ DefaultMaxCostPerRunUSD | number: '1.2-2' }}). Extraction stops cleanly once spend reaches this cap.</span>
+        </div>
+    </div>
+</mj-collapsible-panel>

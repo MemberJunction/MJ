@@ -9,6 +9,8 @@
  * @module @memberjunction/content-pipeline-base
  */
 
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+
 /**
  * Seeded `MJ: Graph Types` names (`Canon`, `Knowledge`, `Network`, `Custom`) plus any
  * organization-configured graph type defined in `MJ: Graph Types`.
@@ -167,6 +169,20 @@ export type GraphGroundingMode =
     | 'full-canon';
 
 /**
+ * Per-target graph configuration entry stored under `ContentSource.Configuration.GraphOverlay.TargetGraphs`.
+ * Mirrors `GraphTargetConfig` in the Explorer Content Source configuration panel (D60).
+ */
+export interface GraphOverlayTargetConfig {
+    readonly GraphID: string;
+    readonly AuthorityTier?: GraphAuthorityTier;
+    readonly AuthorityTierID?: string | null;
+    readonly ConceptTaxonomyMode?: ConceptTaxonomyMode;
+    readonly GroundingMode?: GraphGroundingMode;
+    readonly ConceptMatchThreshold?: number;
+    readonly MaxNewConceptsPerRun?: number | null;
+}
+
+/**
  * Per-source or per-run Graph Overlay configuration stored under `ContentSource.Configuration.GraphOverlay`.
  * Every field is optional; what a source leaves unset comes from the target graph's `MJ: Graph Types` row.
  */
@@ -175,6 +191,8 @@ export interface ContentSourceGraphOverlayConfig {
     EnableGraphOverlay?: boolean;
     /** Target `MJ: Graphs` ID. Overrides or supplements `ContentSource.GraphID`. */
     GraphID?: string | null;
+    /** Ordered target graphs with optional per-graph overrides (`ContentSource.GraphID` always comes first). */
+    TargetGraphs?: readonly GraphOverlayTargetConfig[];
     /** Informational graph type name. The real type is read from the target graph's `GraphTypeID`. */
     TargetGraphType?: SemanticGraphType;
     /** Used only when the target graph's type is not known; the graph type's `IsCanon` always wins. */
@@ -205,6 +223,8 @@ export interface ContentSourceGraphOverlayConfig {
 export interface ResolvedGraphOverlayConfig {
     readonly EnableGraphOverlay: boolean;
     readonly GraphID: string | null;
+    /** Ordered, deduplicated per-target resolved configs (`ContentSource.GraphID` first). Empty on leaf target entries. */
+    readonly TargetGraphs: readonly ResolvedGraphOverlayConfig[];
     /** The target graph's type name, or the configured name when the type is not known; `null` when neither is. */
     readonly TargetGraphType: SemanticGraphType | null;
     readonly IsCanon: boolean;
@@ -322,12 +342,132 @@ export function FinalizeGraphOverlayConfig(
     merged: ContentSourceGraphOverlayConfig,
     metadata: GraphOverlayMetadata = {},
 ): ResolvedGraphOverlayConfig {
+    const metadataByGraphID = new UUIDMap<GraphOverlayMetadata>();
+    if (merged.GraphID?.trim()) {
+        metadataByGraphID.Set(merged.GraphID.trim(), metadata);
+    }
+    const targetGraphs = ResolveTargetGraphConfigs(merged.GraphID ?? null, merged, metadataByGraphID, metadata.AuthorityTiers);
+    const primary = targetGraphs[0];
+    if (primary) {
+        return {
+            ...primary,
+            TargetGraphs: targetGraphs,
+        };
+    }
+    return finalizeSingleTarget(merged, metadata, []);
+}
+
+/** Lookup container accepted by {@link ResolveTargetGraphConfigs} for per-graph metadata. */
+export type GraphOverlayMetadataLookup =
+    | UUIDMap<GraphOverlayMetadata>
+    | ReadonlyMap<string, GraphOverlayMetadata>
+    | Readonly<Record<string, GraphOverlayMetadata>>;
+
+/**
+ * Resolves the ordered, deduplicated list of target graph configurations for a Content Source (D60):
+ *   1. `explicitGraphID` (`ContentSource.GraphID`), if set, is ALWAYS placed first, preserving any
+ *      matching per-target overrides from `merged.TargetGraphs`.
+ *   2. Remaining entries from `merged.TargetGraphs` follow in declared order, deduplicated
+ *      case-insensitively via {@link UUIDSet} / {@link UUIDsEqual}.
+ *   3. Each target is finalized against its own `GraphType` metadata and per-target overrides
+ *      (`AuthorityTier`, `AuthorityTierID`, `ConceptTaxonomyMode`, `GroundingMode`,
+ *      `ConceptMatchThreshold`, `MaxNewConceptsPerRun`).
+ *
+ * Explicit `EnableGraphOverlay: false` (or `Enabled: false`) always wins even when `explicitGraphID`
+ * or `TargetGraphs` is set.
+ *
+ * @throws {UnknownAuthorityTierError} when tiers are supplied and any target's configured tier matches none.
+ */
+export function ResolveTargetGraphConfigs(
+    explicitGraphID: string | null | undefined,
+    merged: ContentSourceGraphOverlayConfig,
+    metadataByGraphID?: GraphOverlayMetadataLookup,
+    fallbackAuthorityTiers?: readonly GraphAuthorityTierDescriptor[],
+): ResolvedGraphOverlayConfig[] {
+    const primaryID = explicitGraphID?.trim() || merged.GraphID?.trim() || null;
+    const storedTargets = Array.isArray(merged.TargetGraphs) ? merged.TargetGraphs : [];
+    const seen = new UUIDSet();
+    const orderedEntries: GraphOverlayTargetConfig[] = [];
+
+    if (primaryID) {
+        const matchingStored = storedTargets.find(
+            (t) => typeof t.GraphID === 'string' && UUIDsEqual(t.GraphID, primaryID),
+        );
+        orderedEntries.push(matchingStored ? { ...matchingStored, GraphID: primaryID } : { GraphID: primaryID });
+        seen.Add(primaryID);
+    }
+
+    for (const target of storedTargets) {
+        const id = typeof target?.GraphID === 'string' ? target.GraphID.trim() : '';
+        if (!id || seen.Has(id)) {
+            continue;
+        }
+        orderedEntries.push({ ...target, GraphID: id });
+        seen.Add(id);
+    }
+
+    const enabled = merged.EnableGraphOverlay ?? (primaryID != null);
+    return orderedEntries.map((entry) => {
+        const targetMerged = buildTargetMergedConfig(merged, entry, enabled);
+        const rawMeta = lookupGraphMetadata(metadataByGraphID, entry.GraphID);
+        const effectiveMeta: GraphOverlayMetadata = {
+            GraphType: rawMeta?.GraphType ?? null,
+            AuthorityTiers: rawMeta?.AuthorityTiers ?? fallbackAuthorityTiers,
+        };
+        return finalizeSingleTarget(targetMerged, effectiveMeta, []);
+    });
+}
+
+function buildTargetMergedConfig(
+    base: ContentSourceGraphOverlayConfig,
+    entry: GraphOverlayTargetConfig,
+    enabled: boolean,
+): ContentSourceGraphOverlayConfig {
+    const target: ContentSourceGraphOverlayConfig = {
+        ...base,
+        EnableGraphOverlay: enabled,
+        GraphID: entry.GraphID,
+        TargetGraphs: undefined,
+    };
+
+    if (entry.AuthorityTierID !== undefined || entry.AuthorityTier !== undefined) {
+        target.AuthorityTierID = entry.AuthorityTierID ?? undefined;
+        target.AuthorityTier = entry.AuthorityTier ?? undefined;
+        // Explicit `AuthorityTierID: null` with no name clears any inherited source-level tier so
+        // the target falls back to its own GraphType default.
+        if (entry.AuthorityTierID === null && entry.AuthorityTier === undefined) {
+            target.AuthorityTierID = null;
+            target.AuthorityTier = undefined;
+        }
+    }
+    if (entry.ConceptTaxonomyMode !== undefined) {
+        target.ConceptTaxonomyMode = entry.ConceptTaxonomyMode;
+    }
+    if (entry.GroundingMode !== undefined) {
+        target.GroundingMode = entry.GroundingMode;
+    }
+    if (entry.ConceptMatchThreshold !== undefined) {
+        target.ConceptMatchThreshold = entry.ConceptMatchThreshold;
+    }
+    if (entry.MaxNewConceptsPerRun !== undefined) {
+        target.MaxNewConceptsPerRun = entry.MaxNewConceptsPerRun;
+    }
+
+    return target;
+}
+
+function finalizeSingleTarget(
+    merged: ContentSourceGraphOverlayConfig,
+    metadata: GraphOverlayMetadata,
+    targetGraphs: readonly ResolvedGraphOverlayConfig[],
+): ResolvedGraphOverlayConfig {
     const graphType = metadata.GraphType ?? null;
     const isCanon = graphType ? graphType.IsCanon : (merged.IsCanon ?? false);
     const tier = resolveConfiguredTier(merged, graphType, metadata.AuthorityTiers ?? []);
     return {
         EnableGraphOverlay: merged.EnableGraphOverlay ?? merged.GraphID != null,
         GraphID: merged.GraphID ?? null,
+        TargetGraphs: targetGraphs,
         TargetGraphType: graphType?.Name ?? merged.TargetGraphType ?? null,
         IsCanon: isCanon,
         ConceptTaxonomyMode:
@@ -342,6 +482,40 @@ export function FinalizeGraphOverlayConfig(
         AIConfigurationID: merged.AIConfigurationID ?? null,
         ExtractionPromptName: merged.ExtractionPromptName ?? DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME,
     };
+}
+
+function lookupGraphMetadata(
+    lookup: GraphOverlayMetadataLookup | undefined,
+    graphID: string,
+): GraphOverlayMetadata | undefined {
+    if (!lookup) {
+        return undefined;
+    }
+    if (lookup instanceof UUIDMap) {
+        return lookup.Get(graphID);
+    }
+    if (lookup instanceof Map) {
+        const direct = lookup.get(graphID);
+        if (direct !== undefined) {
+            return direct;
+        }
+        for (const [k, v] of lookup.entries()) {
+            if (UUIDsEqual(k, graphID)) {
+                return v;
+            }
+        }
+        return undefined;
+    }
+    const record = lookup as Readonly<Record<string, GraphOverlayMetadata>>;
+    if (Object.prototype.hasOwnProperty.call(record, graphID)) {
+        return record[graphID];
+    }
+    for (const [k, v] of Object.entries(record)) {
+        if (UUIDsEqual(k, graphID)) {
+            return v;
+        }
+    }
+    return undefined;
 }
 
 /**
@@ -400,6 +574,10 @@ function readOverlayLayer(cfg: Readonly<Record<string, unknown>>): Record<string
 function mergeOverlayLayer(merged: ContentSourceGraphOverlayConfig, overlay: Record<string, unknown>): void {
     if (typeof overlay.EnableGraphOverlay === 'boolean') merged.EnableGraphOverlay = overlay.EnableGraphOverlay;
     if (isNonEmptyString(overlay.GraphID)) merged.GraphID = overlay.GraphID.trim();
+    if (Array.isArray(overlay.TargetGraphs)) {
+        const parsedTargets = parseTargetGraphs(overlay.TargetGraphs);
+        merged.TargetGraphs = parsedTargets;
+    }
     if (isNonEmptyString(overlay.TargetGraphType)) merged.TargetGraphType = overlay.TargetGraphType.trim();
     if (typeof overlay.IsCanon === 'boolean') merged.IsCanon = overlay.IsCanon;
     if (isValidTaxonomyMode(overlay.ConceptTaxonomyMode)) merged.ConceptTaxonomyMode = overlay.ConceptTaxonomyMode;
@@ -414,6 +592,44 @@ function mergeOverlayLayer(merged: ContentSourceGraphOverlayConfig, overlay: Rec
     if (overlay.AIConfigurationID === null) merged.AIConfigurationID = null;
     else if (isNonEmptyString(overlay.AIConfigurationID)) merged.AIConfigurationID = overlay.AIConfigurationID.trim();
     if (isNonEmptyString(overlay.ExtractionPromptName)) merged.ExtractionPromptName = overlay.ExtractionPromptName.trim();
+}
+
+function parseTargetGraphs(rawTargets: readonly unknown[]): GraphOverlayTargetConfig[] {
+    const deduped: GraphOverlayTargetConfig[] = [];
+    const seen = new UUIDSet();
+    for (const item of rawTargets) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const raw = item as Record<string, unknown>;
+        if (!isNonEmptyString(raw.GraphID)) {
+            continue;
+        }
+        const graphID = raw.GraphID.trim();
+        if (seen.Has(graphID)) {
+            continue;
+        }
+        seen.Add(graphID);
+        const target: {
+            GraphID: string;
+            AuthorityTier?: GraphAuthorityTier;
+            AuthorityTierID?: string | null;
+            ConceptTaxonomyMode?: ConceptTaxonomyMode;
+            GroundingMode?: GraphGroundingMode;
+            ConceptMatchThreshold?: number;
+            MaxNewConceptsPerRun?: number | null;
+        } = { GraphID: graphID };
+        if (isNonEmptyString(raw.AuthorityTier)) target.AuthorityTier = raw.AuthorityTier.trim();
+        if (raw.AuthorityTierID === null) target.AuthorityTierID = null;
+        else if (isNonEmptyString(raw.AuthorityTierID)) target.AuthorityTierID = raw.AuthorityTierID.trim();
+        if (isValidTaxonomyMode(raw.ConceptTaxonomyMode)) target.ConceptTaxonomyMode = raw.ConceptTaxonomyMode;
+        if (isValidGroundingMode(raw.GroundingMode)) target.GroundingMode = raw.GroundingMode;
+        if (isUnitInterval(raw.ConceptMatchThreshold)) target.ConceptMatchThreshold = raw.ConceptMatchThreshold;
+        if (raw.MaxNewConceptsPerRun === null) target.MaxNewConceptsPerRun = null;
+        else if (isNonNegativeNumber(raw.MaxNewConceptsPerRun)) target.MaxNewConceptsPerRun = raw.MaxNewConceptsPerRun;
+        deduped.push(target);
+    }
+    return deduped;
 }
 
 function isNonEmptyString(val: unknown): val is string {

@@ -1,10 +1,11 @@
 /**
- * @fileoverview Shared database fixtures for the `canon-wave1b-extraction` (IT201) check files: a Canon
- * graph, content sources with items and chunks, cleanup, and a live `GraphStage` context.
+ * @fileoverview Shared database fixtures for the `canon-wave1b-extraction` (IT201) and
+ * `canon-wave1b-per-source-graphs` (IT204) check files: Canon graphs, content sources/items/chunks,
+ * throwaway users, cleanup, and live `GraphStage` contexts backed by real `EntityGraphOverlayStore`.
  */
 
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RunView } from '@memberjunction/core';
+import { CompositeKey, RunView, UserInfo } from '@memberjunction/core';
 import {
     KnowledgeHubMetadataEngine,
     MJContentFileTypeEntity,
@@ -15,7 +16,11 @@ import {
     MJContentSourceTypeEntity,
     MJContentTypeEntity,
     MJGraphConceptEntity,
+    MJGraphEdgeEntity,
+    MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphPermissionEntity,
+    MJUserEntity,
 } from '@memberjunction/core-entities';
 import {
     ClassifiedTag,
@@ -26,10 +31,20 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
-import { EntityGraphOverlayStore, EXTRACTION_SECTION_ALIAS, TAG_STAGE } from '@memberjunction/content-pipeline';
+import {
+    EntityGraphOverlayStore,
+    EXTRACTION_SECTION_ALIAS,
+    TAG_STAGE,
+} from '@memberjunction/content-pipeline';
 import { EscapeSQLString } from '@memberjunction/global';
 import { Assert } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
+import {
+    BuildDeterministicDbVectorAdapter,
+    DESCRIBED_ENTITY_NAME,
+} from './canon-wave1b-extraction-vector-adapter';
+
+export { DESCRIBED_ENTITY_NAME } from './canon-wave1b-extraction-vector-adapter';
 
 export const CANON_WAVE1B_BUNDLE = 'canon-wave1b-extraction';
 const BUNDLE = CANON_WAVE1B_BUNDLE;
@@ -48,6 +63,26 @@ export interface DbFixture {
     readonly Item: MJContentItemEntity;
     readonly Chunks: MJContentItemChunkEntity[];
 }
+
+export interface DbFixtureNoGraph {
+    readonly Source: MJContentSourceEntity;
+    readonly Item: MJContentItemEntity;
+    readonly Chunks: MJContentItemChunkEntity[];
+}
+
+export interface SeedConceptOptions {
+    Name: string;
+    Status: MJGraphConceptEntity['Status'];
+    Origin: MJGraphConceptEntity['Origin'];
+    Description: string;
+    Specification?: string;
+    Synonyms?: string[];
+    ConceptTypeID: string;
+    AuthorityTierID?: string | null;
+    ParentID?: string | null;
+}
+
+// ─── SQL / Cleanup Utilities ──────────────────────────────────────────────────
 
 function getSqlExecProvider(ctx: IntegrationCheckContext): SqlExecProvider {
     return ctx.Provider as IntegrationCheckContext['Provider'] & SqlExecProvider;
@@ -74,7 +109,7 @@ async function execSql<T = Record<string, SqlColumnValue>>(ctx: IntegrationCheck
     return p.ExecuteSQL!<T>(sql);
 }
 
-async function deleteRecordChangesForRecord(
+export async function DeleteRecordChangesForRecord(
     ctx: IntegrationCheckContext,
     entityName: string,
     recordId: string,
@@ -101,7 +136,7 @@ export async function DeleteEntitiesByFilter(
     );
     if (!res.Success || !Array.isArray(res.Results)) return;
     for (const row of res.Results) {
-        await deleteRecordChangesForRecord(ctx, entityName, row.ID);
+        await DeleteRecordChangesForRecord(ctx, entityName, row.ID);
         const entity = await ctx.Provider.GetEntityObject(entityName, ctx.User);
         if (await entity.InnerLoad(CompositeKey.FromID(row.ID))) {
             await entity.Delete();
@@ -125,23 +160,144 @@ export async function RunCleanups(cleanups: CleanupFn[], primaryFailed: boolean)
     }
 }
 
-/** A Canon test graph whose cleanup deletes its edges and concepts first. */
-async function createFixtureGraph(ctx: IntegrationCheckContext, cleanups: CleanupFn[], suffix: string, graphTypeID: string): Promise<MJGraphEntity> {
+// ─── Graph / Source / User / Concept Fixture Builders ─────────────────────────
+
+/** Creates a Canon test graph whose cleanup clears `ParentID` and deletes permissions, edges, and concepts first. */
+export async function CreateFixtureGraph(
+    ctx: IntegrationCheckContext,
+    cleanups: CleanupFn[],
+    suffix: string,
+    graphTypeName = 'Canon',
+): Promise<MJGraphEntity> {
+    const gtRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+        { EntityName: 'MJ: Graph Types', ExtraFilter: `Name = '${EscapeSQLString(graphTypeName)}'`, Fields: ['ID'], ResultType: 'simple', MaxRows: 1 },
+        ctx.User,
+    );
+    Assert(gtRes.Success && gtRes.Results.length > 0, `Seeded '${graphTypeName}' GraphType must exist`);
     const graph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
     graph.NewRecord();
     graph.Name = `W1B Graph ${suffix} ${FIXTURE_TAG}`;
-    graph.GraphTypeID = graphTypeID;
+    graph.GraphTypeID = gtRes.Results[0].ID;
     graph.LoadMode = 'OnDemand';
     graph.Status = 'Active';
     Assert(await graph.Save(), `Failed saving Graph: ${graph.LatestResult?.CompleteMessage}`);
 
     cleanups.push(async () => {
-        await DeleteEntitiesByFilter(ctx, 'MJ: Graph Edges', `GraphID = '${EscapeSQLString(graph.ID)}'`);
-        await DeleteEntitiesByFilter(ctx, 'MJ: Graph Concepts', `GraphID = '${EscapeSQLString(graph.ID)}'`);
-        await deleteRecordChangesForRecord(ctx, 'MJ: Graphs', graph.ID);
+        const safeGraphId = EscapeSQLString(graph.ID);
+        await DeleteEntitiesByFilter(ctx, 'MJ: Graph Permissions', `GraphID = '${safeGraphId}'`);
+        await DeleteEntitiesByFilter(ctx, 'MJ: Graph Edges', `GraphID = '${safeGraphId}'`);
+        await execSql(
+            ctx,
+            `UPDATE ${qTable(ctx, 'GraphConcept')} SET ${qIdent(ctx, 'ParentID')} = NULL WHERE ${qIdent(ctx, 'GraphID')} = '${safeGraphId}'`,
+        );
+        await DeleteEntitiesByFilter(ctx, 'MJ: Graph Concepts', `GraphID = '${safeGraphId}'`);
+        await DeleteRecordChangesForRecord(ctx, 'MJ: Graphs', graph.ID);
         await graph.Delete();
     });
     return graph;
+}
+
+/** Creates a throwaway non-admin MJ User with zero roles for isolation checks. */
+export async function CreateThrowawayUser(
+    ctx: IntegrationCheckContext,
+    suffix: string,
+    cleanups: CleanupFn[],
+): Promise<UserInfo> {
+    const user = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+    user.NewRecord();
+    user.Name = `w1b-user-${suffix}`;
+    user.FirstName = 'W1B';
+    user.LastName = suffix;
+    user.Email = `w1b-${suffix}@integration.test`;
+    user.Type = 'User';
+    user.IsActive = true;
+    Assert(await user.Save(), `Failed saving throwaway user: ${user.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        await DeleteRecordChangesForRecord(ctx, 'MJ: Users', user.ID);
+        await user.Delete();
+    });
+    return new UserInfo(ctx.Provider, {
+        ID: user.ID,
+        Name: user.Name,
+        Email: user.Email,
+        FirstName: user.FirstName,
+        LastName: user.LastName,
+        IsActive: true,
+        Type: 'User',
+        UserRoles: [],
+    });
+}
+
+/** Grants a `MJ: Graph Permissions` row on `graph` to a user or role. */
+export async function GrantGraphPermission(
+    ctx: IntegrationCheckContext,
+    cleanups: CleanupFn[],
+    graph: MJGraphEntity,
+    principal: { UserID: string } | { RoleID: string },
+    level: MJGraphPermissionEntity['PermissionLevel'] = 'Read',
+): Promise<MJGraphPermissionEntity> {
+    const grant = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
+    grant.NewRecord();
+    grant.GraphID = graph.ID;
+    grant.UserID = 'UserID' in principal ? principal.UserID : null;
+    grant.RoleID = 'RoleID' in principal ? principal.RoleID : null;
+    grant.PermissionLevel = level;
+    Assert(await grant.Save(), `Failed saving graph permission: ${grant.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        await DeleteEntitiesByFilter(ctx, 'MJ: Graph Permissions', `ID = '${EscapeSQLString(grant.ID)}'`);
+    });
+    return grant;
+}
+
+/** Seeds a `MJ: Graph Concepts` row directly in the database. */
+export async function SeedConcept(
+    ctx: IntegrationCheckContext,
+    graph: MJGraphEntity,
+    options: SeedConceptOptions,
+): Promise<MJGraphConceptEntity> {
+    const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    concept.NewRecord();
+    concept.GraphID = graph.ID;
+    concept.Name = options.Name;
+    concept.Status = options.Status;
+    concept.Origin = options.Origin;
+    concept.Description = options.Description;
+    concept.Specification = options.Specification ?? null;
+    concept.Synonyms = options.Synonyms && options.Synonyms.length > 0 ? JSON.stringify(options.Synonyms) : null;
+    concept.ConceptTypeID = options.ConceptTypeID;
+    concept.AuthorityTierID = options.AuthorityTierID ?? null;
+    concept.ParentID = options.ParentID ?? null;
+    Assert(await concept.Save(), `Failed saving seed concept '${options.Name}': ${concept.LatestResult?.CompleteMessage}`);
+    return concept;
+}
+
+/** Seeds a `SourcedFrom` provenance edge from a concept to a content chunk. */
+export async function SeedSourcedFrom(
+    ctx: IntegrationCheckContext,
+    graph: MJGraphEntity,
+    conceptID: string,
+    chunkID: string,
+): Promise<void> {
+    const etRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphEdgeTypeEntity>(
+        { EntityName: 'MJ: Graph Edge Types', ExtraFilter: `Name = 'SourcedFrom'`, ResultType: 'simple', MaxRows: 1 },
+        ctx.User,
+    );
+    Assert(etRes.Success && etRes.Results.length === 1, 'Seeded SourcedFrom GraphEdgeType must exist');
+    const conceptsEntity = ctx.Provider.EntityByName('MJ: Graph Concepts');
+    const chunksEntity = ctx.Provider.EntityByName('MJ: Content Item Chunks');
+    Assert(conceptsEntity != null && chunksEntity != null, 'Graph concept and chunk entities must exist');
+    const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+    edge.NewRecord();
+    edge.GraphID = graph.ID;
+    edge.EdgeTypeID = etRes.Results[0].ID;
+    edge.SourceEntityID = conceptsEntity!.ID;
+    edge.SourceRecordID = conceptID;
+    edge.TargetEntityID = chunksEntity!.ID;
+    edge.TargetRecordID = chunkID;
+    edge.Weight = 1;
+    edge.Origin = 'Inferred';
+    edge.Status = 'Proposed';
+    Assert(await edge.Save(), `Failed saving seed SourcedFrom edge: ${edge.LatestResult?.CompleteMessage}`);
 }
 
 export async function CreateDbFixture(
@@ -151,22 +307,70 @@ export async function CreateDbFixture(
         suffix: string;
         chunkTexts: readonly string[];
         tags?: readonly string[];
-        sourceConfiguration?: StageContext['Configuration'];
-        /** Reuse this graph (and leave its cleanup to whoever created it) instead of creating one. */
+        sourceConfiguration?: StageContext['Configuration'] | null;
         graph?: MJGraphEntity;
+        embeddingStatus?: MJContentItemEntity['EmbeddingStatus'];
+        omitVectorRecordID?: boolean;
     },
 ): Promise<DbFixture> {
+    const graph = options.graph ?? (await CreateFixtureGraph(ctx, cleanups, options.suffix));
+    const base = await createSourceItemAndChunks(ctx, cleanups, {
+        suffix: options.suffix,
+        chunkTexts: options.chunkTexts,
+        tags: options.tags,
+        graphID: graph.ID,
+        sourceConfiguration:
+            options.sourceConfiguration === undefined
+                ? { GraphOverlay: { EnableGraphOverlay: true, GraphID: graph.ID } }
+                : options.sourceConfiguration,
+        embeddingStatus: options.embeddingStatus,
+        omitVectorRecordID: options.omitVectorRecordID,
+    });
+    return { Graph: graph, ...base };
+}
+
+/** Creates a Content Source (with `GraphID = null` and graph overlay disabled), Item, and Chunks. */
+export async function CreateDbFixtureWithoutGraph(
+    ctx: IntegrationCheckContext,
+    cleanups: CleanupFn[],
+    options: {
+        suffix: string;
+        chunkTexts: readonly string[];
+        sourceConfiguration?: StageContext['Configuration'] | null;
+        embeddingStatus?: MJContentItemEntity['EmbeddingStatus'];
+    },
+): Promise<DbFixtureNoGraph> {
+    return createSourceItemAndChunks(ctx, cleanups, {
+        suffix: options.suffix,
+        chunkTexts: options.chunkTexts,
+        graphID: null,
+        sourceConfiguration: options.sourceConfiguration ?? null,
+        embeddingStatus: options.embeddingStatus,
+    });
+}
+
+async function createSourceItemAndChunks(
+    ctx: IntegrationCheckContext,
+    cleanups: CleanupFn[],
+    options: {
+        suffix: string;
+        chunkTexts: readonly string[];
+        tags?: readonly string[];
+        graphID: string | null;
+        sourceConfiguration: StageContext['Configuration'] | null;
+        embeddingStatus?: MJContentItemEntity['EmbeddingStatus'];
+        omitVectorRecordID?: boolean;
+    },
+): Promise<DbFixtureNoGraph> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const [gtRes, ctRes, cstRes, cftRes] = await rv.RunViews(
+    const [ctRes, cstRes, cftRes] = await rv.RunViews(
         [
-            { EntityName: 'MJ: Graph Types', ExtraFilter: `Name = 'Canon'`, ResultType: 'simple' },
             { EntityName: 'MJ: Content Types', ResultType: 'simple', MaxRows: 1 },
             { EntityName: 'MJ: Content Source Types', ResultType: 'simple', MaxRows: 1 },
             { EntityName: 'MJ: Content File Types', ResultType: 'simple', MaxRows: 1 },
         ],
         ctx.User,
     );
-    Assert(gtRes?.Success && gtRes.Results.length > 0, 'Seeded Canon GraphType must exist');
     Assert(ctRes?.Success && ctRes.Results.length > 0, 'Seeded ContentType must exist');
     Assert(cstRes?.Success && cstRes.Results.length > 0, 'Seeded ContentSourceType must exist');
     Assert(cftRes?.Success && cftRes.Results.length > 0, 'Seeded ContentFileType must exist');
@@ -175,8 +379,6 @@ export async function CreateDbFixture(
     const sourceTypeID = (cstRes.Results[0] as MJContentSourceTypeEntity).ID;
     const fileTypeID = (cftRes.Results[0] as MJContentFileTypeEntity).ID;
 
-    const graph = options.graph ?? (await createFixtureGraph(ctx, cleanups, options.suffix, (gtRes.Results[0] as { ID: string }).ID));
-
     const source = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
     source.NewRecord();
     source.Name = `W1B Source ${options.suffix} ${FIXTURE_TAG}`;
@@ -184,15 +386,11 @@ export async function CreateDbFixture(
     source.ContentSourceTypeID = sourceTypeID;
     source.ContentFileTypeID = fileTypeID;
     source.URL = `https://canon.integration.test/${options.suffix}`;
-    source.GraphID = graph.ID;
-    source.Configuration = JSON.stringify(
-        options.sourceConfiguration ?? {
-            GraphOverlay: { EnableGraphOverlay: true, GraphID: graph.ID },
-        },
-    );
+    source.GraphID = options.graphID;
+    source.Configuration = options.sourceConfiguration ? JSON.stringify(options.sourceConfiguration) : null;
     Assert(await source.Save(), `Failed saving ContentSource: ${source.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
-        await deleteRecordChangesForRecord(ctx, 'MJ: Content Sources', source.ID);
+        await DeleteRecordChangesForRecord(ctx, 'MJ: Content Sources', source.ID);
         await source.Delete();
     });
 
@@ -212,13 +410,13 @@ export async function CreateDbFixture(
     item.ExtractionStatus = 'Complete';
     item.TaggingStatus = 'Complete';
     item.SegmentationStatus = 'Complete';
-    item.EmbeddingStatus = 'Complete';
+    item.EmbeddingStatus = options.embeddingStatus ?? 'Complete';
     Assert(await item.Save(), `Failed saving ContentItem: ${item.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
         await DeleteEntitiesByFilter(ctx, 'MJ: Content Item Attributes', `ContentItemID = '${EscapeSQLString(item.ID)}'`);
         await DeleteEntitiesByFilter(ctx, 'MJ: Content Item Tags', `ItemID = '${EscapeSQLString(item.ID)}'`);
         await DeleteEntitiesByFilter(ctx, 'MJ: Content Item Chunks', `ContentItemID = '${EscapeSQLString(item.ID)}'`);
-        await deleteRecordChangesForRecord(ctx, 'MJ: Content Items', item.ID);
+        await DeleteRecordChangesForRecord(ctx, 'MJ: Content Items', item.ID);
         await item.Delete();
     });
 
@@ -233,6 +431,7 @@ export async function CreateDbFixture(
         chunk.Modality = 'text';
         chunk.TaggingStatus = 'Complete';
         chunk.EmbeddingStatus = 'Complete';
+        chunk.VectorRecordID = options.omitVectorRecordID ? null : randomUUID();
         Assert(await chunk.Save(), `Failed saving ContentItemChunk: ${chunk.LatestResult?.CompleteMessage}`);
         chunks.push(chunk);
     }
@@ -245,10 +444,11 @@ export async function CreateDbFixture(
         Assert(await tagRow.Save(), `Failed saving ContentItemTag: ${tagRow.LatestResult?.CompleteMessage}`);
     }
 
-    return { Graph: graph, Source: source, Item: item, Chunks: chunks };
+    return { Source: source, Item: item, Chunks: chunks };
 }
 
-/** The columns of an existing concept that model output must never change (finding 84). */
+// ─── Graph Inspection & Model Helpers ─────────────────────────────────────────
+
 export const GOVERNED_CONCEPT_FIELDS = [
     'Name',
     'ConceptTypeID',
@@ -264,7 +464,6 @@ export const GOVERNED_CONCEPT_FIELDS = [
 
 export type ConceptSnapshot = Pick<MJGraphConceptEntity, (typeof GOVERNED_CONCEPT_FIELDS)[number] | 'ID'>;
 
-/** Every concept row of a graph. */
 export async function ReadGraphConcepts(ctx: IntegrationCheckContext, graphID: string): Promise<MJGraphConceptEntity[]> {
     const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphConceptEntity>(
         { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${EscapeSQLString(graphID)}'`, ResultType: 'simple' },
@@ -274,7 +473,15 @@ export async function ReadGraphConcepts(ctx: IntegrationCheckContext, graphID: s
     return res.Results;
 }
 
-/** A concept's ID and governed columns, each as a string or null, for byte-for-byte comparison. */
+export async function ReadGraphEdges(ctx: IntegrationCheckContext, graphID: string): Promise<MJGraphEdgeEntity[]> {
+    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphEdgeEntity>(
+        { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(graphID)}'`, ResultType: 'simple' },
+        ctx.User,
+    );
+    Assert(res.Success, `RunView MJ: Graph Edges failed: ${res.ErrorMessage}`);
+    return res.Results;
+}
+
 export function SnapshotConcept(row: MJGraphConceptEntity): ConceptSnapshot {
     const snap: Record<string, string | null> = { ID: row.ID };
     for (const field of GOVERNED_CONCEPT_FIELDS) {
@@ -284,20 +491,12 @@ export function SnapshotConcept(row: MJGraphConceptEntity): ConceptSnapshot {
     return snap as ConceptSnapshot;
 }
 
-/**
- * An entity the checks name in a section so it becomes a relevant grounding target (finding 105: only
- * targets the section mentions are offered; the entity catalog is open to every user).
- */
-export const DESCRIBED_ENTITY_NAME = 'MJ: Content Items';
-
 export type OfferedGroundingTarget = ExtractSectionConceptsRequest['GroundingTargets'][number];
 
-/** The {@link DESCRIBED_ENTITY_NAME} grounding target offered for a section, if it was offered. */
 export function FindDescribedEntityTarget(req: ExtractSectionConceptsRequest): OfferedGroundingTarget | undefined {
     return req.GroundingTargets.find((t) => t.Name === DESCRIBED_ENTITY_NAME);
 }
 
-/** A hand-written model `Describes` edge (entity -> concept, the direction its endpoint rows allow). */
 export function ModelDescribesEdge(target: OfferedGroundingTarget, conceptName: string, reversed = false): SynthesizedGraphEdge {
     const entityEnd = { EntityName: target.EntityName, RecordID: target.RecordID };
     const conceptEnd = { EntityName: 'MJ: Graph Concepts', RecordID: `concept:${conceptName}` };
@@ -315,12 +514,10 @@ export function ModelDescribesEdge(target: OfferedGroundingTarget, conceptName: 
     };
 }
 
-/** A hand-written model concept (a stub extractor's output, never a recorded model response). */
 export function ModelConcept(name: string, extra: Partial<SynthesizedGraphConcept> = {}): SynthesizedGraphConcept {
     return { Name: name, ConceptType: 'Policy', Description: `${name}.`, Specification: `${name}.`, Synonyms: [], AuthorityTier: null, Confidence: 0.9, Citations: [], ...extra };
 }
 
-/** A hand-written model `SourcedFrom` edge from a concept to the section being extracted (its provenance). */
 export function ModelSourcedFromSection(conceptName: string): SynthesizedGraphEdge {
     return {
         EdgeTypeName: 'SourcedFrom',
@@ -335,7 +532,7 @@ export function ModelSourcedFromSection(conceptName: string): SynthesizedGraphEd
     };
 }
 
-export function BuildWorkingRecord(fixture: DbFixture, tags: readonly string[]): WorkingRecord {
+export function BuildWorkingRecord(fixture: Pick<DbFixture, 'Source' | 'Item'>, tags: readonly string[]): WorkingRecord {
     const rec = new WorkingRecord(
         new WorkingRecordIdentity('Content Item', fixture.Item.URL, fixture.Item.ID),
     );
@@ -351,17 +548,41 @@ export function BuildWorkingRecord(fixture: DbFixture, tags: readonly string[]):
     return rec;
 }
 
+/**
+ * Builds a live `StageContext` backed by the real `EntityGraphOverlayStore` and, unless
+ * `extraConfig` explicitly provides `CanonVectorAdapter` (including `undefined`), a deterministic
+ * in-memory `CanonVectorAdapter` wired to the real DB store.
+ */
 export function BuildLiveStageContext(
     ctx: IntegrationCheckContext,
     overlayOverrides: StageContext['Configuration'],
     extraConfig: StageContext['Configuration'] = {},
+    providerOverride?: IntegrationCheckContext['Provider'],
 ): StageContext {
+    const store =
+        extraConfig['GraphOverlayStore'] instanceof EntityGraphOverlayStore
+            ? (extraConfig['GraphOverlayStore'] as EntityGraphOverlayStore)
+            : new EntityGraphOverlayStore();
+    const hasExplicitAdapter = Object.prototype.hasOwnProperty.call(extraConfig, 'CanonVectorAdapter');
+    const defaultAdapter = hasExplicitAdapter
+        ? undefined
+        : BuildDeterministicDbVectorAdapter(ctx, store, {
+              AutoIndexGraphConcepts: true,
+              Provider: providerOverride,
+              SettingsOverrides: {
+                  PromptConceptMinScore: 0.0,
+                  PromptGroundingMinScore: 0.0,
+                  ConceptMatchMinScore: 0.95,
+              },
+          }).Adapter;
+
     return {
         ContextUser: ctx.User,
-        Provider: ctx.Provider,
+        Provider: providerOverride ?? ctx.Provider,
         Configuration: {
-            GraphOverlayStore: new EntityGraphOverlayStore(),
+            GraphOverlayStore: store,
             GraphOverlay: overlayOverrides,
+            ...(defaultAdapter ? { CanonVectorAdapter: defaultAdapter } : {}),
             ...extraConfig,
         },
         IsTest: false,

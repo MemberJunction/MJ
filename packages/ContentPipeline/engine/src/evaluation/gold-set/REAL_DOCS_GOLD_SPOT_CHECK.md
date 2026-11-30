@@ -1,9 +1,9 @@
-# Canon Wave 0 Gold-Set 3-Document Spot-Check Sample (Findings #18 / #19)
+# Canon Gold-Set 3-Document Spot-Check Sample (D49)
 
-Committed alongside `RealDocsGoldCorpus.ts` (`Version: 1.1.0`, `CorpusName: Canon-Wave0-RealDocs-10`) as the permanent record for sponsor spot-check review (`SponsorSpotCheckStatus: 'Pending'`).
+Committed alongside `RealDocsGoldCorpus.ts` (`Version: 1.2.0`, `CorpusName: Canon-Wave0-RealDocs-10`) reflecting the sponsor-approved D49 label corrections from PR #7002 comment `7267242773` (`SponsorSpotCheckStatus: 'Completed'`).
 
-- **Drafted by:** `claude-opus-4-6` (distinct from the Wave 0 deterministic `Segment` / `Tag` / `Graph` extractor)
-- **Contract edge direction:** `artifact -> concept` for `Describes`, `Defines`, `Measures`, and `Implements`; `policy/concept -> target` for `Governs`; undirected for `RelatedTo`.
+- **Drafted by:** `claude-opus-4-6` (distinct from Wave 0 & Wave 1b extractors)
+- **Contract edge direction:** `artifact -> concept` for `Describes`, `Defines`, `Measures`, and `Implements`; `policy/concept -> target` for `Governs`; undirected for `RelatedTo`. Every edge obeys `metadata/graph-edge-type-endpoints`.
 - **Synonyms:** genuine concept aliases only (no literal document section headings).
 
 ---
@@ -13,20 +13,23 @@ Committed alongside `RealDocsGoldCorpus.ts` (`Version: 1.1.0`, `CorpusName: Cano
 - **Domain:** Governance & Policy | **Authority Tier:** `BoardPolicy`
 - **Grounding targets:** `MJ: AI Agents`, `MJ: AI Agent Permissions`
 
-### Concepts (4)
+### Concepts (5)
 | Canonical Name | Concept Type | Synonyms |
 |---|---|---|
-| `Multi-Level Prototype Inheritance` | `Policy` | `BaseAgentID Inheritance`, `Prototype Inheritance` |
+| `Multi-Level Prototype Inheritance` | `Term` | `BaseAgentID Inheritance`, `Prototype Inheritance` |
 | `Ancestor CanRun Invariant` | `Policy` | `Fail-Closed CanRun`, `Ancestor CanRun` |
 | `Row-Level Security Filters` | `Policy` | `SQL RLS`, `RLS Filters` |
 | `Server-Side Entity Sandbox Guards` | `Policy` | `Entity Sandbox Guards` |
+| `2×2 RBAC Model` | `Policy` | — |
 
-### Edges (3)
+### Edges (5)
 | Source | Edge Type | Target |
 |---|---|---|
 | `MJ: AI Agents` | `Describes` | `Multi-Level Prototype Inheritance` |
-| `Ancestor CanRun Invariant` | `Governs` | `MJ: AI Agent Permissions` |
-| `Row-Level Security Filters` | `Governs` | `MJ: AI Agent Permissions` |
+| `Ancestor CanRun Invariant` | `Governs` | `MJ: AI Agents` |
+| `Row-Level Security Filters` | `Governs` | `MJ: AI Agents` |
+| `2×2 RBAC Model` | `Governs` | `MJ: AI Agent Permissions` |
+| `Server-Side Entity Sandbox Guards` | `Governs` | `MJ: AI Agents` |
 
 ---
 
@@ -35,18 +38,19 @@ Committed alongside `RealDocsGoldCorpus.ts` (`Version: 1.1.0`, `CorpusName: Cano
 - **Domain:** Finance & Metrics | **Authority Tier:** `ExecutiveSOP`
 - **Grounding targets:** `MJ: Entity Alternate Base Views`, `MJ: Query Entities`
 
-### Concepts (3)
+### Concepts (4)
 | Canonical Name | Concept Type | Synonyms |
 |---|---|---|
-| `Alternate Base Views` | `Term` | `ABV`, `Entity Alternate Base Views` |
+| `Alternate Base Views` | `Term` | `ABV` |
 | `Column Parity Contract` | `Policy` | `100% Column Parity`, `View Column Parity` |
 | `Derivation Hierarchies` | `Process` | `ParentID Derivation`, `View Derivation Hierarchy` |
+| `Fail-Closed View Resolution` | `Policy` | — |
 
 ### Edges (2)
 | Source | Edge Type | Target |
 |---|---|---|
 | `Column Parity Contract` | `Governs` | `MJ: Entity Alternate Base Views` |
-| `MJ: Query Entities` | `Describes` | `Alternate Base Views` |
+| `MJ: Entity Alternate Base Views` | `Describes` | `Alternate Base Views` |
 
 ---
 
@@ -55,17 +59,19 @@ Committed alongside `RealDocsGoldCorpus.ts` (`Version: 1.1.0`, `CorpusName: Cano
 - **Domain:** Products & Architecture | **Authority Tier:** `BoardPolicy`
 - **Grounding targets:** `MJ: Graph Concepts`, `MJ: Graph Edges`
 
-### Concepts (4)
+### Concepts (6)
 | Canonical Name | Concept Type | Synonyms |
 |---|---|---|
-| `Semantic Graph Schema` | `Domain` | `Canon Graph Schema`, `Graph Schema` |
+| `Semantic Graph Schema` | `Domain` | `Graph Schema` |
 | `GraphStage` | `Process` | `Graph Overlay Stage`, `Pipeline Graph Stage` |
-| `Executable Canon` | `Domain` | `Promoted Workflows`, `Actionable Canon` |
-| `Canon-First Methodology` | `Policy` | `MJ Canon`, `Canon-First Approach` |
+| `Executable Canon` | `Domain` | — |
+| `Canon-First Methodology` | `Policy` | `Canon-First Approach` |
+| `Canon` | `Term` | — |
+| `Artifact to Concept Edge Direction Contract` | `Policy` | — |
 
 ### Edges (3)
 | Source | Edge Type | Target |
 |---|---|---|
 | `MJ: Graph Concepts` | `Describes` | `Semantic Graph Schema` |
-| `MJ: Graph Concepts` | `Implements` | `GraphStage` |
 | `MJ: Graph Edges` | `Describes` | `Semantic Graph Schema` |
+| `Artifact to Concept Edge Direction Contract` | `Governs` | `MJ: Graph Edges` |

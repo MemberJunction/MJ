@@ -118,6 +118,8 @@ export interface GraphExtractionSectionInput {
     readonly Hints: GraphExtractionMetadataHints;
     readonly ContentHash: string;
     readonly Sequence: number;
+    /** Vector record ID stored by `EmbedStage` in Canon's shared vector index (`MJ: Content Item Chunks.VectorRecordID`). */
+    readonly VectorRecordID?: string | null;
 }
 
 /** Request payload for {@link IGraphModelExtractor.ExtractSection}. */

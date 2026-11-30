@@ -1,0 +1,883 @@
+/**
+ * @fileoverview Unit tests for Canon Slice 6.1 vector matching inside `GraphStage`:
+ *   - Stored chunk vector reuse (0 chunk re-embeds; missing vector -> Retry, no hash)
+ *   - In-run concept visibility (section 1 concept offered to section 2 via `InRunConceptVectors`)
+ *   - All 5 concept matcher verdicts (`same` active + `proposedSynonym`, `same` rejected -> 0 writes,
+ *     `broader`, `narrower` setting `ParentID`, `conflicts` -> `Contradicts`, `distinct`)
+ *   - Malformed matcher JSON / out-of-set `matchedConceptId` -> section fails (`Retry`, no hash)
+ *   - Hidden concept readability gate (W1B_6) post-search before extraction AND matcher prompts
+ *   - Grounding targets queried by stored chunk vector + post-search readability filter
+ *   - Two consecutive runs over identical content produce identical rows & zero near-duplicates
+ *   - Zero whole-graph loads on `EntityGraphOverlayStore` (`RunView` spy verification)
+ *   - Graph-enabled Content Source vector routing in `ContentVectorInfrastructure`
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import {
+    ApplicationSettingEngine,
+    KnowledgeHubMetadataEngine,
+    type MJContentItemEntity,
+    type MJContentSourceEntity,
+    type MJGraphConceptEntity,
+    type MJVectorDatabaseEntity,
+    type MJVectorIndexEntity,
+} from '@memberjunction/core-entities';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
+import type { VectorDBBase } from '@memberjunction/ai-vectordb';
+import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
+import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import {
+    type ExistingGraphConceptSeed,
+    type GraphConceptTypeDescriptor,
+    type ResolvedGraphOverlayConfig,
+    type SchemaGroundingTarget,
+    type StageContext,
+    type SynthesizedGraphConcept,
+    type SynthesizedGraphEdge,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import {
+    PROPOSED_SYNONYM_ATTRIBUTE_KEY,
+    type ConceptResolutionModelRequest,
+    type ConceptResolutionModelResponse,
+    type IConceptResolutionModel,
+} from '../../graph/CanonConceptMatcher.js';
+import {
+    CANON_VECTOR_SETTING_KEYS,
+    DEFAULT_CANON_VECTOR_SETTINGS,
+    type CanonVectorSettings,
+} from '../../graph/CanonEmbeddingConfig.js';
+import {
+    CosineSimilarity,
+    FetchStoredVectors,
+    RenderConceptEmbeddingText,
+    type InRunConceptVectorEntry,
+    type ScoredConceptCandidate,
+} from '../../graph/CanonVectorStore.js';
+import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js';
+import {
+    FilterGroundingTargetsReadableByEveryContentReader,
+    GroundingTargetReadError,
+    type GroundingCandidateRef,
+} from '../../stages/EntityGroundingTargetReader.js';
+import { GRAPH_STAGE, GraphStage, type GraphStageExecutionSummary, type IGraphOverlayStore } from '../../stages/GraphStage.js';
+import type { ICanonVectorPipelineAdapter } from '../../stages/GraphStageSectionPersister.js';
+import { DeterministicHashEmbedding } from '../graph/DeterministicHashEmbedding.js';
+import { concept, extractorReturning, makeRecord, ok, seed, summaryOf } from './graph-stage-test-helpers.js';
+
+const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
+const USER = new UserInfo(undefined, { ID: '22222222-2222-4222-8222-222222222222', Name: 'Tester', Email: 't@test.mj' });
+
+class VectorBackedTestStore implements IGraphOverlayStore {
+    public ConceptsByID = new UUIDMap<ExistingGraphConceptSeed>();
+    public ReadableIDs: Set<string> | null = null;
+    public RejectedIDs = new UUIDSet();
+    public Hashes = new Map<string, Record<string, string>>();
+    public SavedConcepts: Array<{ ID: string; Concept: SynthesizedGraphConcept; ParentID: string | null }> = [];
+    public SavedEdges: Array<{ ConceptID: string; Edge: SynthesizedGraphEdge }> = [];
+    public ConceptTypes: GraphConceptTypeDescriptor[] = [
+        { ID: 'ct-policy', Name: 'Policy', Rank: 10 },
+        { ID: 'ct-metric', Name: 'Metric', Rank: 20 },
+        { ID: 'ct-term', Name: 'Term', Rank: 60 },
+    ];
+    private seq = 0;
+
+    public SeedConcept(c: ExistingGraphConceptSeed): void {
+        this.ConceptsByID.Set(c.ConceptID, c);
+    }
+
+    public async LoadConceptsByIDs(_graphID: string, ids: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        return ids.map((id) => this.ConceptsByID.Get(id)).filter((c): c is ExistingGraphConceptSeed => c !== undefined);
+    }
+
+    public async LookupConceptsByNames(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
+        return Array.from(this.ConceptsByID.Values()).filter((c) => wanted.has(c.Name.trim().toLowerCase()));
+    }
+
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanon: boolean,
+        _itemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return concepts.filter((c) => this.ReadableIDs === null || this.ReadableIDs.has(c.ConceptID));
+    }
+
+    public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
+        return this.ConceptTypes;
+    }
+
+    public async LoadExtractionSectionHashes(itemID: string, graphID: string): Promise<Record<string, string>> {
+        return { ...(this.Hashes.get(`${itemID}::${graphID}`) ?? {}) };
+    }
+
+    public async SaveExtractionSectionHashes(itemID: string, graphID: string, hashes: Readonly<Record<string, string>>): Promise<void> {
+        this.Hashes.set(`${itemID}::${graphID}`, { ...hashes });
+    }
+
+    public async UpsertConcept(
+        _graphID: string,
+        c: SynthesizedGraphConcept,
+        status: MJGraphConceptEntity['Status'],
+        _user?: UserInfo,
+        _provider?: IMetadataProvider,
+        parentConceptID?: string | null,
+    ): Promise<string> {
+        if (c.ExistingConceptID) {
+            return c.ExistingConceptID;
+        }
+        const id = `33333333-3333-4333-8333-${String(++this.seq).padStart(12, '0')}`;
+        this.SavedConcepts.push({ ID: id, Concept: c, ParentID: parentConceptID ?? null });
+        this.ConceptsByID.Set(id, {
+            ConceptID: id,
+            Name: c.Name,
+            ConceptType: c.ConceptType,
+            Status: status,
+            Synonyms: [...c.Synonyms],
+            Description: c.Description,
+            Specification: c.Specification,
+        });
+        return id;
+    }
+
+    public async UpsertEdges(_graphID: string, conceptID: string, edges: readonly SynthesizedGraphEdge[]): Promise<number> {
+        for (const edge of edges) {
+            this.SavedEdges.push({ ConceptID: conceptID, Edge: edge });
+        }
+        return edges.length;
+    }
+}
+
+interface TestVectorHarness {
+    embedder: DeterministicHashEmbedding;
+    chunkVectors: Map<string, number[]>;
+    conceptIndex: Map<string, { ConceptID: string; Vector: number[] }>;
+    groundingIndex: Array<{ Target: SchemaGroundingTarget; Vector: number[] }>;
+    fetchCalls: string[][];
+    embeddedTexts: string[];
+    syncedConceptIDs: string[];
+    matcherRequests: ConceptResolutionModelRequest[];
+    adapter: ICanonVectorPipelineAdapter;
+}
+
+function buildTestVectorHarness(
+    store: VectorBackedTestStore,
+    resolveVerdict: (req: ConceptResolutionModelRequest) => ConceptResolutionModelResponse,
+    settingOverrides: Partial<CanonVectorSettings> = {},
+): TestVectorHarness {
+    const embedder = new DeterministicHashEmbedding();
+    const chunkVectors = new Map<string, number[]>();
+    const conceptIndex = new Map<string, { ConceptID: string; Vector: number[] }>();
+    const groundingIndex: Array<{ Target: SchemaGroundingTarget; Vector: number[] }> = [];
+    const fetchCalls: string[][] = [];
+    const embeddedTexts: string[] = [];
+    const syncedConceptIDs: string[] = [];
+    const matcherRequests: ConceptResolutionModelRequest[] = [];
+
+    const settings: CanonVectorSettings = {
+        ...DEFAULT_CANON_VECTOR_SETTINGS,
+        ...settingOverrides,
+    };
+
+    const resolutionModel: IConceptResolutionModel = {
+        ResolveConcept: async (req) => {
+            matcherRequests.push(req);
+            return resolveVerdict(req);
+        },
+    };
+
+    const adapter: ICanonVectorPipelineAdapter = {
+        Settings: settings,
+        ResolutionModel: resolutionModel,
+        FetchChunkVectors: async (ids) => {
+            fetchCalls.push([...ids]);
+            const out = new Map<string, number[]>();
+            for (const id of ids) {
+                const v = chunkVectors.get(id);
+                if (v) {
+                    out.set(id, v);
+                    out.set(id.toLowerCase(), v);
+                }
+            }
+            return out;
+        },
+        QueryConceptCandidates: async (graphID, queryVector, topK, overfetchFactor, minScore, inRunConceptVectors) => {
+            const overfetchK = Math.max(topK, topK * Math.max(1, overfetchFactor));
+            const scoreByID = new UUIDMap<{ Score: number; FromInRun: boolean }>();
+            for (const entry of conceptIndex.values()) {
+                const score = CosineSimilarity(queryVector, entry.Vector);
+                if (score >= minScore) {
+                    scoreByID.Set(entry.ConceptID, { Score: score, FromInRun: false });
+                }
+            }
+            for (const entry of inRunConceptVectors.values()) {
+                const score = CosineSimilarity(queryVector, entry.Vector);
+                if (score >= minScore) {
+                    const prev = scoreByID.Get(entry.Seed.ConceptID);
+                    if (!prev || score >= prev.Score) {
+                        scoreByID.Set(entry.Seed.ConceptID, { Score: score, FromInRun: true });
+                    }
+                }
+            }
+            const ranked = Array.from(scoreByID)
+                .sort((a, b) => b[1].Score - a[1].Score || a[0].localeCompare(b[0]))
+                .slice(0, overfetchK);
+            const dbIDs = ranked.filter(([id, m]) => !m.FromInRun && !inRunConceptVectors.has(NormalizeUUID(id))).map(([id]) => id);
+            const hydrated = dbIDs.length > 0 ? await store.LoadConceptsByIDs(graphID, dbIDs) : [];
+            const hydratedMap = new UUIDMap<ExistingGraphConceptSeed>(hydrated.map((c) => [c.ConceptID, c] as const));
+            const results: ScoredConceptCandidate[] = [];
+            for (const [id, meta] of ranked) {
+                const inRun = inRunConceptVectors.get(NormalizeUUID(id));
+                const s = inRun?.Seed ?? hydratedMap.Get(id);
+                if (s) {
+                    results.push({ Seed: s, Score: meta.Score, FromInRun: inRun !== undefined });
+                }
+            }
+            return results;
+        },
+        QueryGroundingCandidates: async (chunkVector, groundingMode, topK, _overfetchFactor, minScore) => {
+            if (groundingMode === 'none') {
+                return { Selected: [], DroppedCount: 0 };
+            }
+            const scored = groundingIndex
+                .map((g) => ({ Target: g.Target, Score: CosineSimilarity(chunkVector, g.Vector) }))
+                .filter((g) => g.Score >= minScore)
+                .sort((a, b) => b.Score - a.Score);
+            const selected = scored.slice(0, topK).map((s) => s.Target);
+            return { Selected: selected, DroppedCount: Math.max(0, scored.length - selected.length) };
+        },
+        EmbedConceptText: async (text) => {
+            embeddedTexts.push(text);
+            return embedder.EmbedTextSync(text);
+        },
+        SyncConceptVector: async (_graphID, c, _status, existingVector, inRunConceptVectors) => {
+            const vector = existingVector && existingVector.length > 0 ? [...existingVector] : embedder.EmbedTextSync(RenderConceptEmbeddingText(c));
+            syncedConceptIDs.push(c.ConceptID);
+            conceptIndex.set(NormalizeUUID(c.ConceptID), { ConceptID: c.ConceptID, Vector: vector });
+            inRunConceptVectors.set(NormalizeUUID(c.ConceptID), { Seed: c, Vector: vector });
+            return vector;
+        },
+        LoadRejectedConceptIDs: async (_graphID, ids) => {
+            const out = new UUIDSet();
+            for (const id of ids) {
+                if (store.RejectedIDs.Has(id)) {
+                    out.Add(id);
+                }
+            }
+            return out;
+        },
+    };
+
+    return {
+        embedder,
+        chunkVectors,
+        conceptIndex,
+        groundingIndex,
+        fetchCalls,
+        embeddedTexts,
+        syncedConceptIDs,
+        matcherRequests,
+        adapter,
+    };
+}
+
+function makeVectorRecord(itemID: string, sections: Array<{ id: string; text: string; vectorRecordID?: string | null }>): WorkingRecord {
+    const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://canon.test/${itemID}`, itemID));
+    rec.Propose('Title', `Doc ${itemID}`);
+    rec.SetExtension('Pipeline', 'contentSourceID', 'source-canon');
+    sections.forEach((sec, idx) => {
+        const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', sec.id, sec.id));
+        chunk.Propose('Text', sec.text);
+        chunk.SetExtension('Pipeline', 'columns', { Sequence: idx, ...(sec.vectorRecordID !== undefined ? { VectorRecordID: sec.vectorRecordID } : {}) });
+        rec.AddChild(chunk);
+    });
+    return rec;
+}
+
+function makeVectorContext(
+    store: IGraphOverlayStore,
+    adapter: ICanonVectorPipelineAdapter,
+    extractor: StageContext['Configuration']['ModelExtractor'],
+    overlayOverrides: Record<string, unknown> = {},
+): StageContext {
+    const provider = {
+        Entities: [],
+        Applications: [],
+        CurrentUser: USER,
+        RunView: async () => ok([]),
+    } as Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> as IMetadataProvider;
+    return {
+        ContextUser: USER,
+        Provider: provider,
+        Configuration: {
+            GraphOverlay: {
+                EnableGraphOverlay: true,
+                GraphID: GRAPH_ID,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                ...overlayOverrides,
+            },
+            GraphOverlayStore: store,
+            CanonVectorAdapter: adapter,
+            ModelExtractor: extractor,
+        },
+        IsTest: false,
+        Signal: new AbortController().signal,
+        ReportProgress: () => {},
+        Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+        ResolveAccess: async () => null,
+    };
+}
+
+describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
+    beforeEach(() => {
+        GraphStage.SetDefaultStore(null);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('reuses stored chunk vectors with ZERO chunk re-embeds, and fails missing-vector sections with Retry and no hash', async () => {
+        const store = new VectorBackedTestStore();
+        const harness = buildTestVectorHarness(store, () => ({
+            RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' },
+            CostUSD: 0.001,
+            PromptRunID: 'pr-1',
+        }));
+
+        const chunkText1 = 'The Dues Grace Period is 60 days after billing.';
+        harness.chunkVectors.set('vec-c1', harness.embedder.EmbedTextSync(chunkText1));
+
+        const embedRunnerSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding');
+        const extractor = extractorReturning(() => ({
+            Concepts: [],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+
+        const rec = makeVectorRecord('item-vec-reuse', [
+            { id: 'c1', text: chunkText1, vectorRecordID: 'vec-c1' },
+            { id: 'c2', text: 'Unembedded chunk text.', vectorRecordID: null },
+        ]);
+        const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+
+        expect(harness.fetchCalls).toEqual([['vec-c1']]);
+        expect(embedRunnerSpy).not.toHaveBeenCalled();
+        expect(harness.embeddedTexts).toEqual([]); // Chunk text was NEVER embedded
+        expect(extractor.Requests.map((r) => r.Section.SectionID)).toEqual(['c1']);
+        expect(outcome.Status).toBe('Retry');
+        expect(summaryOf(rec).FailedSections.map((f) => f.SectionID)).toEqual(['c2']);
+        // Section c1 succeeded and saved its hash; section c2 failed and has no hash.
+        const savedHashes = await store.LoadExtractionSectionHashes('item-vec-reuse', GRAPH_ID);
+        expect(Object.keys(savedHashes)).toEqual(['sec-0:c1']);
+    });
+
+    it('exposes section 1 concept to section 2 immediately via InRunConceptVectors (zero lexical overlap paraphrase)', async () => {
+        const store = new VectorBackedTestStore();
+        const harness = buildTestVectorHarness(store, () => ({
+            RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' },
+            CostUSD: 0.001,
+            PromptRunID: 'pr-inrun',
+        }));
+
+        const text1 = 'Members receive a Dues Grace Period of 60 days.';
+        const text2 = 'During the Late Payment Suspension Window, accounts stay active.';
+        harness.chunkVectors.set('vec-s1', harness.embedder.EmbedTextSync(text1));
+        harness.chunkVectors.set('vec-s2', harness.embedder.EmbedTextSync(text2));
+
+        const extractor = extractorReturning((req) => {
+            if (req.Section.SectionID === 's1') {
+                return {
+                    Concepts: [concept('Dues Grace Period', { Description: '60 days before suspension.' })],
+                    Edges: [],
+                    ModelResolved: true,
+                    CostUSD: 0.001,
+                };
+            }
+            return { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+        });
+
+        const rec = makeVectorRecord('item-inrun', [
+            { id: 's1', text: text1, vectorRecordID: 'vec-s1' },
+            { id: 's2', text: text2, vectorRecordID: 'vec-s2' },
+        ]);
+        const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+
+        expect(outcome.Status).toBe('Complete');
+        expect(harness.syncedConceptIDs).toHaveLength(1);
+        expect(extractor.Requests).toHaveLength(2);
+        // Section 2 received Section 1's concept via vector similarity despite zero shared words!
+        expect(extractor.Requests[1].ExistingConcepts.map((c) => c.Name)).toContain('Dues Grace Period');
+    });
+
+    it('executes all 5 matcher verdicts deterministically: same (active + proposedSynonym), same (rejected -> 0 writes), broader, narrower (ParentID), conflicts, distinct', async () => {
+        const store = new VectorBackedTestStore();
+        const existingActive = seed('44444444-4444-4444-8444-000000000001', 'Dues Grace Period', {
+            Status: 'Approved',
+            Description: '60 day grace window.',
+            Synonyms: ['Grace Window'],
+        });
+        const existingRejected = seed('44444444-4444-4444-8444-000000000002', 'Net Dollar Retention', {
+            Status: 'Proposed',
+            Description: 'Previously rejected concept.',
+        });
+        const existingRefund = seed('44444444-4444-4444-8444-000000000003', 'Refund Window', {
+            Status: 'Approved',
+            Description: '14 day refund eligibility.',
+        });
+        store.SeedConcept(existingActive);
+        store.SeedConcept(existingRejected);
+        store.SeedConcept(existingRefund);
+        store.RejectedIDs.Add(existingRejected.ConceptID);
+
+        const verdictsByCandidate = new Map<string, ConceptResolutionModelResponse>([
+            [
+                'Late Payment Suspension Window',
+                {
+                    RawPayload: {
+                        decision: 'same',
+                        matchedConceptId: existingActive.ConceptID,
+                        confidence: 0.94,
+                        reason: 'Same concept under alternate phrasing.',
+                    },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-same-active',
+                },
+            ],
+            [
+                'Cohort Recurring Revenue Expansion',
+                {
+                    RawPayload: {
+                        decision: 'same',
+                        matchedConceptId: existingRejected.ConceptID,
+                        confidence: 0.91,
+                        reason: 'Matches rejected concept.',
+                    },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-same-rejected',
+                },
+            ],
+            [
+                'Member Billing Policies',
+                {
+                    RawPayload: {
+                        decision: 'broader',
+                        matchedConceptId: existingActive.ConceptID,
+                        confidence: 0.88,
+                        reason: 'Broader umbrella policy.',
+                    },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-broader',
+                },
+            ],
+            [
+                'Annual Dues Grace Period',
+                {
+                    RawPayload: {
+                        decision: 'narrower',
+                        matchedConceptId: existingActive.ConceptID,
+                        confidence: 0.9,
+                        reason: 'Specific subtype of dues grace period.',
+                    },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-narrower',
+                },
+            ],
+            [
+                'Strict 30-Day Refund Window',
+                {
+                    RawPayload: {
+                        decision: 'conflicts',
+                        matchedConceptId: existingRefund.ConceptID,
+                        confidence: 0.89,
+                        reason: '30 days contradicts approved 14 days.',
+                    },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-conflicts',
+                },
+            ],
+            [
+                'Board Quorum Rule',
+                {
+                    RawPayload: {
+                        decision: 'distinct',
+                        matchedConceptId: null,
+                        confidence: 0.95,
+                        reason: 'Distinct governance rule.',
+                    },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-distinct',
+                },
+            ],
+        ]);
+
+        const harness = buildTestVectorHarness(
+            store,
+            (req) => verdictsByCandidate.get(req.Candidate.Name) ?? {
+                RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' },
+                CostUSD: 0.001,
+                PromptRunID: 'pr-default',
+            },
+            { ConceptMatchMinScore: 0.01 },
+        );
+
+        // Index existing concepts in the vector store
+        for (const c of [existingActive, existingRejected, existingRefund]) {
+            harness.conceptIndex.set(NormalizeUUID(c.ConceptID), {
+                ConceptID: c.ConceptID,
+                Vector: harness.embedder.EmbedTextSync(RenderConceptEmbeddingText(c)),
+            });
+        }
+        harness.chunkVectors.set('vec-all', harness.embedder.EmbedTextSync('Dues Grace Period and Refund Window policy text.'));
+
+        const extractor = extractorReturning((req) => ({
+            Concepts: [
+                concept('Late Payment Suspension Window', { Description: 'Dues grace period paraphrase.' }),
+                concept('Cohort Recurring Revenue Expansion', { Description: 'Net dollar retention paraphrase.' }),
+                concept('Member Billing Policies', { Description: 'Broader dues grace period umbrella.' }),
+                concept('Annual Dues Grace Period', { Description: 'Narrower dues grace period rule.' }),
+                concept('Strict 30-Day Refund Window', { Description: 'Refund window is 30 days.' }),
+                concept('Board Quorum Rule', { Description: 'Majority of directors required.' }),
+            ],
+            Edges: [
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Late Payment Suspension Window',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Cohort Recurring Revenue Expansion',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance for rejected match',
+                },
+            ],
+            ModelResolved: true,
+            CostUSD: 0.002,
+        }));
+
+        const rec = makeVectorRecord('item-verdicts', [{ id: 'sec-v', text: 'Policy section.', vectorRecordID: 'vec-all' }]);
+        const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+        expect(outcome.Status).toBe('Complete');
+
+        // 1. same + active -> NO new concept row, existing untouched, provenance edge attached to existing ID with proposedSynonym!
+        expect(store.SavedConcepts.some((c) => c.Concept.Name === 'Late Payment Suspension Window')).toBe(false);
+        const sameEdge = store.SavedEdges.find(
+            (e) => UUIDsEqual(e.Edge.SourceRecordID, existingActive.ConceptID) && e.Edge.EdgeTypeName === 'SourcedFrom',
+        );
+        expect(sameEdge).toBeDefined();
+        expect(sameEdge?.Edge.Attributes?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY]).toBe('Late Payment Suspension Window');
+
+        // 2. same + rejected -> writes NOTHING (neither concept nor edge)!
+        expect(store.SavedConcepts.some((c) => c.Concept.Name === 'Cohort Recurring Revenue Expansion')).toBe(false);
+        expect(store.SavedEdges.some((e) => UUIDsEqual(e.Edge.SourceRecordID, existingRejected.ConceptID))).toBe(false);
+
+        // 3. broader -> new concept + BroaderThan edge (new -> existingActive)
+        const broaderConcept = store.SavedConcepts.find((c) => c.Concept.Name === 'Member Billing Policies');
+        expect(broaderConcept).toBeDefined();
+        expect(
+            store.SavedEdges.some(
+                (e) =>
+                    e.Edge.EdgeTypeName === 'BroaderThan' &&
+                    UUIDsEqual(e.Edge.SourceRecordID, broaderConcept!.ID) &&
+                    UUIDsEqual(e.Edge.TargetRecordID, existingActive.ConceptID),
+            ),
+        ).toBe(true);
+
+        // 4. narrower -> new concept with ParentID = existingActive + NarrowerThan edge
+        const narrowerConcept = store.SavedConcepts.find((c) => c.Concept.Name === 'Annual Dues Grace Period');
+        expect(narrowerConcept).toBeDefined();
+        expect(narrowerConcept?.ParentID).toBe(existingActive.ConceptID);
+        expect(
+            store.SavedEdges.some(
+                (e) =>
+                    e.Edge.EdgeTypeName === 'NarrowerThan' &&
+                    UUIDsEqual(e.Edge.SourceRecordID, narrowerConcept!.ID) &&
+                    UUIDsEqual(e.Edge.TargetRecordID, existingActive.ConceptID),
+            ),
+        ).toBe(true);
+
+        // 5. conflicts -> Contradicts edge without mutating existingRefund
+        expect(
+            store.SavedEdges.some(
+                (e) =>
+                    e.Edge.EdgeTypeName === 'Contradicts' &&
+                    UUIDsEqual(e.Edge.SourceRecordID, existingRefund.ConceptID) &&
+                    e.Edge.TargetRecordID === 'sec-v',
+            ),
+        ).toBe(true);
+
+        // 6. distinct -> new Proposed concept written
+        expect(store.SavedConcepts.some((c) => c.Concept.Name === 'Board Quorum Rule')).toBe(true);
+    });
+
+    it('fails the section (Retry, no hash saved, 0 writes) on malformed matcher JSON or unauthorized matchedConceptId', async () => {
+        const store = new VectorBackedTestStore();
+        const existing = seed('55555555-5555-4555-8555-000000000001', 'Dues Grace Period');
+        store.SeedConcept(existing);
+
+        const harness = buildTestVectorHarness(
+            store,
+            () => ({
+                RawPayload: {
+                    decision: 'same',
+                    matchedConceptId: '99999999-9999-4999-8999-999999999999', // NOT in offered candidates!
+                    confidence: 0.99,
+                    reason: 'hallucinated id',
+                },
+                CostUSD: 0.001,
+                PromptRunID: 'pr-bad',
+            }),
+            { ConceptMatchMinScore: 0.1 },
+        );
+        harness.conceptIndex.set(NormalizeUUID(existing.ConceptID), {
+            ConceptID: existing.ConceptID,
+            Vector: harness.embedder.EmbedTextSync(RenderConceptEmbeddingText(existing)),
+        });
+        harness.chunkVectors.set('vec-bad', harness.embedder.EmbedTextSync('Late Payment Suspension Window'));
+
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Late Payment Suspension Window', { Description: 'Dues grace period paraphrase.' })],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+
+        const rec = makeVectorRecord('item-bad-matcher', [{ id: 'sec-bad', text: 'Late Payment Suspension Window', vectorRecordID: 'vec-bad' }]);
+        const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+
+        expect(outcome.Status).toBe('Retry');
+        expect(store.SavedConcepts).toHaveLength(0);
+        expect(summaryOf(rec).FailedSections).toHaveLength(1);
+        expect(await store.LoadExtractionSectionHashes('item-bad-matcher', GRAPH_ID)).toEqual({});
+    });
+
+    it('filters hidden high-similarity concepts out BEFORE extraction prompt AND BEFORE matcher prompt (W1B_6)', async () => {
+        const store = new VectorBackedTestStore();
+        const hidden = seed('66666666-6666-4666-8666-000000000001', 'Dues Grace Period', { Description: 'SECRET SOURCE A TEXT' });
+        const visible = seed('66666666-6666-4666-8666-000000000002', 'Refund Window', { Description: 'Public refund policy' });
+        store.SeedConcept(hidden);
+        store.SeedConcept(visible);
+        store.ReadableIDs = new Set([visible.ConceptID]);
+
+        const harness = buildTestVectorHarness(store, () => ({
+            RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' },
+            CostUSD: 0.001,
+            PromptRunID: 'pr-vis',
+        }));
+        for (const c of [hidden, visible]) {
+            harness.conceptIndex.set(NormalizeUUID(c.ConceptID), {
+                ConceptID: c.ConceptID,
+                Vector: harness.embedder.EmbedTextSync(RenderConceptEmbeddingText(c)),
+            });
+        }
+        // Chunk vector is 1.0 identical to the HIDDEN concept!
+        harness.chunkVectors.set('vec-leak', harness.embedder.EmbedTextSync('Dues Grace Period'));
+
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Late Payment Suspension Window', { Description: 'Dues grace period paraphrase.' })],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+
+        const rec = makeVectorRecord('item-w1b6', [{ id: 'sec-w1b6', text: 'Late Payment Suspension Window', vectorRecordID: 'vec-leak' }]);
+        await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+
+        // Hidden concept NEVER entered the extraction prompt OR the matcher prompt!
+        expect(JSON.stringify(extractor.Requests[0])).not.toContain('SECRET SOURCE A TEXT');
+        expect(JSON.stringify(harness.matcherRequests)).not.toContain('SECRET SOURCE A TEXT');
+    });
+
+    it('two consecutive runs over identical content produce identical concept rows and zero near-duplicates', async () => {
+        const store = new VectorBackedTestStore();
+        const harness = buildTestVectorHarness(store, (req) => {
+            const top = req.OfferedNeighbors[0];
+            if (top && top.SimilarityScore >= 0.8) {
+                return {
+                    RawPayload: { decision: 'same', matchedConceptId: top.ConceptID, confidence: 0.95, reason: 'Same concept.' },
+                    CostUSD: 0.001,
+                    PromptRunID: 'pr-rerun-same',
+                };
+            }
+            return {
+                RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'New concept.' },
+                CostUSD: 0.001,
+                PromptRunID: 'pr-rerun-distinct',
+            };
+        });
+
+        const text = 'Members have a Dues Grace Period of 60 days.';
+        harness.chunkVectors.set('vec-idem', harness.embedder.EmbedTextSync(text));
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Dues Grace Period', { Description: '60 days grace period.' })],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+
+        // Run 1
+        const rec1 = makeVectorRecord('item-idem-1', [{ id: 'c-idem-1', text, vectorRecordID: 'vec-idem' }]);
+        const out1 = await new GraphStage().Run(rec1, makeVectorContext(store, harness.adapter, extractor));
+        expect(out1.Status).toBe('Complete');
+        expect(store.SavedConcepts).toHaveLength(1);
+
+        // Run 2 on a brand-new item ID (bypassing section hash cache!) with paraphrased name
+        const extractor2 = extractorReturning(() => ({
+            Concepts: [concept('Late Payment Suspension Window', { Description: '60 days dues grace period.' })],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const rec2 = makeVectorRecord('item-idem-2', [{ id: 'c-idem-2', text, vectorRecordID: 'vec-idem' }]);
+        const out2 = await new GraphStage().Run(rec2, makeVectorContext(store, harness.adapter, extractor2));
+        expect(out2.Status).toBe('Complete');
+        // Still ONLY 1 concept row — zero near-duplicates!
+        expect(store.SavedConcepts).toHaveLength(1);
+    });
+
+    it('FetchStoredVectors normalizes SQLServer/PG arrays, Qdrant arrays, and Pinecone { records } responses', async () => {
+        const makeDB = (data: unknown): VectorDBBase =>
+            ({
+                GetRecords: async () => ({ success: true, message: '', data }),
+            }) as unknown as VectorDBBase;
+
+        const arrayRes = await FetchStoredVectors(makeDB([{ id: 'V1', values: [0.5, 0.5] }]), 'idx', ['V1']);
+        expect(arrayRes.get('V1')).toEqual([0.5, 0.5]);
+
+        const pineconeRes = await FetchStoredVectors(
+            makeDB({ records: { V2: { id: 'V2', values: [0.1, 0.9] } } }),
+            'idx',
+            ['V2'],
+            { namespace: 'ns-a' },
+        );
+        expect(pineconeRes.get('V2')).toEqual([0.1, 0.9]);
+    });
+
+    it('EntityGraphOverlayStore performs ZERO unfiltered whole-graph RunView queries (only targeted ID/Name lookups)', async () => {
+        const calls: RunViewParams[] = [];
+        const provider = {
+            Entities: [],
+            Applications: [],
+            CurrentUser: USER,
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                calls.push(params);
+                return ok([] as T[]);
+            },
+        } as Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> as IMetadataProvider;
+
+        const store = new EntityGraphOverlayStore();
+        await store.LoadConceptsByIDs(GRAPH_ID, ['77777777-7777-4777-8777-000000000001'], USER, provider);
+        await store.LookupConceptsByNames(GRAPH_ID, ['Grace Period'], USER, provider);
+
+        const conceptCalls = calls.filter((c) => c.EntityName === 'MJ: Graph Concepts');
+        expect(conceptCalls).toHaveLength(2);
+        for (const call of conceptCalls) {
+            expect(call.IgnoreMaxRows).not.toBe(true);
+            expect(call.ExtraFilter).toContain('AND');
+        }
+    });
+
+    it('FilterGroundingTargetsReadableByEveryContentReader queries ONLY vector-returned IDs and fails closed on read errors', async () => {
+        const readerRole = 'role-reader';
+        const runViewCalls: RunViewParams[] = [];
+        const canRead = [{ RoleID: readerRole, CanRead: true, IsDeny: false }];
+        const entities = [
+            { ID: 'ent-items', Name: 'MJ: Content Items', Description: null, BaseTable: 'ContentItem', BaseView: 'vwContentItems', Permissions: canRead },
+            { ID: 'ent-queries', Name: 'MJ: Queries', Description: null, BaseTable: 'Query', BaseView: 'vwQueries', Permissions: canRead },
+        ];
+        const provider = (failPermissions: boolean): IMetadataProvider =>
+            ({
+                Entities: entities,
+                EntityByName: (name: string) => entities.find((e) => e.Name === name),
+                RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                    runViewCalls.push(params);
+                    if (failPermissions && params.EntityName === 'MJ: Query Permissions') {
+                        return { ...ok([]), Success: false, ErrorMessage: 'permissions read failed' };
+                    }
+                    if (params.EntityName === 'MJ: Queries') {
+                        return ok([{ ID: 'q-1', Name: 'Dues Query', Description: 'desc' }]);
+                    }
+                    return ok([]);
+                },
+            }) as Pick<IMetadataProvider, 'Entities' | 'EntityByName'> as IMetadataProvider;
+
+        const candidates: GroundingCandidateRef[] = [
+            { EntityName: 'MJ: Queries', RecordID: 'q-1', Score: 0.9 },
+            { EntityName: 'MJ: Entities', RecordID: 'ent-items', Score: 0.8 },
+        ];
+        const res = await FilterGroundingTargetsReadableByEveryContentReader(candidates, 'schema-and-queries', USER, provider(false));
+        expect(res.map((t) => t.RecordID)).toEqual(['q-1', 'ent-items']);
+        // Every DB query was scoped to the returned IDs with NO IgnoreMaxRows scan!
+        expect(runViewCalls.every((c) => c.IgnoreMaxRows !== true && (c.ExtraFilter ?? '').includes('q-1'))).toBe(true);
+
+        await expect(
+            FilterGroundingTargetsReadableByEveryContentReader(candidates, 'schema-and-queries', USER, provider(true)),
+        ).rejects.toBeInstanceOf(GroundingTargetReadError);
+    });
+
+    it('ContentVectorInfrastructure routes Graph-enabled Content Sources to Canon vector index and rejects incompatible overrides', async () => {
+        const canonIndexID = '88888888-8888-4888-8888-000000000001';
+        const incompatibleIndexID = '88888888-8888-4888-8888-000000000002';
+        const canonModelID = '88888888-8888-4888-8888-0000000000M1';
+        const otherModelID = '88888888-8888-4888-8888-0000000000M2';
+
+        const graphSource = { ID: 'src-graph', Name: 'Bylaws', GraphID: GRAPH_ID, VectorIndexID: null, Configuration: null } as unknown as MJContentSourceEntity;
+        const incompatibleSource = { ID: 'src-bad', Name: 'Bad Source', GraphID: GRAPH_ID, VectorIndexID: incompatibleIndexID, Configuration: null } as unknown as MJContentSourceEntity;
+
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockImplementation((id: string) =>
+            id === 'src-graph' ? graphSource : id === 'src-bad' ? incompatibleSource : undefined,
+        );
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentTypeByID').mockReturnValue(undefined);
+
+        vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key: string) =>
+            key === CANON_VECTOR_SETTING_KEYS.VectorIndexID ? canonIndexID : undefined,
+        );
+
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'VectorIndexes', 'get').mockReturnValue([
+            { ID: canonIndexID, Name: 'Canon Index', EmbeddingModelID: canonModelID, VectorDatabaseID: 'db-1', Dimensions: 64 } as unknown as MJVectorIndexEntity,
+            { ID: incompatibleIndexID, Name: 'Other Index', EmbeddingModelID: otherModelID, VectorDatabaseID: 'db-1', Dimensions: 16 } as unknown as MJVectorIndexEntity,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'VectorDatabases', 'get').mockReturnValue([
+            { ID: 'db-1', Name: 'DB', ClassKey: 'TestDB' } as unknown as MJVectorDatabaseEntity,
+        ]);
+
+        const provider = {
+            Entities: [],
+            Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+            CurrentUser: USER,
+            RunView: async () => ok([]),
+        } as Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> as IMetadataProvider;
+
+        const infra = new ContentVectorInfrastructure(provider, USER);
+        const groups = await infra.GroupByInfrastructure([
+            { ID: 'item-1', ContentSourceID: 'src-graph', ContentTypeID: 'ct-1' } as unknown as MJContentItemEntity,
+            { ID: 'item-2', ContentSourceID: 'src-bad', ContentTypeID: 'ct-1' } as unknown as MJContentItemEntity,
+        ]);
+
+        expect(groups.has(`default|${NormalizeUUID(canonIndexID)}`)).toBe(true);
+        const badKey = [...groups.keys()].find((k) => k.startsWith('canon-compat|'));
+        expect(badKey).toBeDefined();
+        await expect(infra.Resolve(badKey!)).rejects.toThrow(/incompatible with Canon's shared vector index/);
+    });
+});

@@ -23,7 +23,7 @@ import {
     MJGraphEntity,
     MJGraphTypeEntity,
 } from '@memberjunction/core-entities';
-import { IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     FindAuthorityTier,
@@ -41,12 +41,30 @@ import {
     TaxonomyModeFromGraphTypeValue,
 } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
-import { type ConceptReadabilityMemo, LoadConceptsReadableByItemReaders } from './EntityConceptReadabilityReader.js';
-import { LoadGroundingTargetsReadableByEveryContentReader } from './EntityGroundingTargetReader.js';
+import {
+    type ConceptReadabilityMemo,
+    IsGraphReadableByEveryContentReader as CheckGraphReadableByEveryContentReader,
+    LoadConceptsReadableByItemReaders,
+} from './EntityConceptReadabilityReader.js';
+import {
+    FilterGroundingTargetsReadableByEveryContentReader,
+    type GroundingCandidateRef,
+} from './EntityGroundingTargetReader.js';
 import type { GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js';
+import {
+    type GraphItemState,
+    LoadGraphItemState as LoadGraphItemStateFromAttributes,
+    SaveFatalSectionHashes as SaveFatalSectionHashesToAttributes,
+    SaveGraphItemComplete as SaveGraphItemCompleteToAttributes,
+    SaveGraphItemFatal as SaveGraphItemFatalToAttributes,
+    SaveGraphItemRetry as SaveGraphItemRetryToAttributes,
+} from './GraphStageItemState.js';
 
 /** Candidate edges checked for an existing row per read. */
 const EDGE_EXISTS_BATCH_SIZE = 200; // Two IN lists of this size stay well inside statement limits
+
+/** Concept IDs or names batched per `WhereAnyOf` read. */
+const CONCEPT_LOOKUP_BATCH_SIZE = 200; // Stays well inside SQL Server and PostgreSQL parameter limits
 
 /** The columns of `UQ_GraphEdge`: one edge of the graph. */
 type GraphEdgeKey = Record<'GraphID' | 'EdgeTypeID' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID', string>;
@@ -62,8 +80,11 @@ function edgeSignature(key: GraphEdgeKey): string {
 export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private conceptTypesCache: GraphConceptTypeDescriptor[] | null = null;
     private authorityTiersCache: GraphAuthorityTierDescriptor[] | null = null;
-    private edgeTypesByNameCache = new Map<string, string>();
-    private edgeTypeMetaCache: Array<{ ID: string; Name: string; IsDirected: boolean }> = [];
+    private graphTypeByGraphIDCache = new UUIDMap<GraphTypeDescriptor | null>();
+    private graphReadableByGraphIDCache = new UUIDMap<boolean>();
+    private allEdgeTypeRows: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>> = [];
+    private edgeTypesByNameByGraphCache = new UUIDMap<Map<string, string>>();
+    private edgeTypeRulesByGraphCache = new UUIDMap<GraphExtractionEdgeTypeRule[]>();
     private edgeTypeEndpoints: GraphEdgeEndpointRule[] = [];
     private edgeTypesLoaded = false;
     private conceptIDByNameCache = new Map<string, string>();
@@ -78,58 +99,101 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return this.rejectedEdgeCount;
     }
 
-    public async LoadExistingConcepts(
+    /**
+     * Hydrates ONLY the given concept IDs in `graphID` (batched `WhereAnyOf('ID', ids)`).
+     * Never scans the full graph. Throws on a failed read (finding 109).
+     */
+    public async LoadConceptsByIDs(
         graphID: string,
+        conceptIDs: readonly string[],
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ExistingGraphConceptSeed[]> {
-        const rv = RunView.FromMetadataProvider(provider);
-        const result = await rv.RunView<MJGraphConceptEntity>(
-            {
-                EntityName: 'MJ: Graph Concepts',
-                // Names, synonyms and status only: these pick and bind candidates (finding 83). The
-                // text of the few concepts a section may see is read by FilterConceptsReadableByItemReaders.
-                Fields: ['ID', 'Name', 'ConceptType', 'ConceptTypeID', 'Synonyms', 'AuthorityTier', 'AuthorityTierID', 'Status'],
-                ExtraFilter: WhereEqual({ GraphID: graphID }),
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            contextUser,
-        );
-        if (!result.Success) {
-            // Finding 109: with no list every returned name would look new, so the item is retried instead.
-            const message = `EntityGraphOverlayStore.LoadExistingConcepts failed for GraphID '${graphID}': ${result.ErrorMessage}`;
-            LogError(message);
-            throw new Error(message);
+        const uniqueIDs = [...new UUIDSet(conceptIDs)];
+        if (uniqueIDs.length === 0) {
+            return [];
         }
+        return this.loadConceptSeedsByField(graphID, 'ID', uniqueIDs, contextUser, provider, 'LoadConceptsByIDs');
+    }
 
+    /**
+     * Looks up existing concepts in `graphID` matching ONLY the given exact concept names (used for
+     * the per-section hidden-concept exact-name collision guard on <= 20 returned names).
+     * Never scans the full graph. Throws on a failed read (finding 109).
+     */
+    public async LookupConceptsByNames(
+        graphID: string,
+        names: readonly string[],
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ExistingGraphConceptSeed[]> {
+        const uniqueNames = [...new Set(names.map((n) => n.trim()).filter((n) => n.length > 0))];
+        if (uniqueNames.length === 0) {
+            return [];
+        }
+        return this.loadConceptSeedsByField(graphID, 'Name', uniqueNames, contextUser, provider, 'LookupConceptsByNames');
+    }
+
+    private async loadConceptSeedsByField(
+        graphID: string,
+        field: 'ID' | 'Name',
+        values: readonly string[],
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        callerName: string,
+    ): Promise<ExistingGraphConceptSeed[]> {
+        const rv = RunView.FromMetadataProvider(provider);
         const tiers = await this.LoadAuthorityTiers(contextUser, provider);
         const tierNameByID = new Map<string, GraphAuthorityTier>(tiers.map((t) => [t.ID.toLowerCase(), t.Name]));
-
         const seeds: ExistingGraphConceptSeed[] = [];
-        for (const row of result.Results ?? []) {
-            const parsedSynonyms = row.Synonyms ? (SafeJSONParse<string[]>(row.Synonyms) ?? []) : [];
-            const tierName = (row.AuthorityTierID ? tierNameByID.get(row.AuthorityTierID.toLowerCase()) : undefined) ?? row.AuthorityTier ?? undefined;
-            seeds.push({
-                ConceptID: row.ID,
-                Name: row.Name,
-                ConceptType: (row.ConceptType ?? 'Term') as GraphConceptType,
-                ConceptTypeID: row.ConceptTypeID,
-                Synonyms: Array.isArray(parsedSynonyms) ? parsedSynonyms : [],
-                AuthorityTier: tierName,
-                AuthorityTierID: row.AuthorityTierID,
-                Status: row.Status,
-            });
+        const seen = new UUIDSet();
+
+        for (let i = 0; i < values.length; i += CONCEPT_LOOKUP_BATCH_SIZE) {
+            const batch = values.slice(i, i + CONCEPT_LOOKUP_BATCH_SIZE);
+            const result = await rv.RunView<MJGraphConceptEntity>(
+                {
+                    EntityName: 'MJ: Graph Concepts',
+                    Fields: ['ID', 'Name', 'ConceptType', 'ConceptTypeID', 'Synonyms', 'AuthorityTier', 'AuthorityTierID', 'Status', 'Description', 'Specification'],
+                    ExtraFilter: `${WhereEqual({ GraphID: graphID })} AND (${WhereAnyOf(field, batch)})`,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!result.Success) {
+                const message = `EntityGraphOverlayStore.${callerName} failed for GraphID '${graphID}': ${result.ErrorMessage}`;
+                LogError(message);
+                throw new Error(message);
+            }
+            for (const row of result.Results ?? []) {
+                if (seen.Has(row.ID)) {
+                    continue;
+                }
+                seen.Add(row.ID);
+                const parsedSynonyms = row.Synonyms ? (SafeJSONParse<string[]>(row.Synonyms) ?? []) : [];
+                const tierName = (row.AuthorityTierID ? tierNameByID.get(row.AuthorityTierID.toLowerCase()) : undefined) ?? row.AuthorityTier ?? undefined;
+                seeds.push({
+                    ConceptID: row.ID,
+                    Name: row.Name,
+                    ConceptType: (row.ConceptType ?? 'Term') as GraphConceptType,
+                    ConceptTypeID: row.ConceptTypeID,
+                    Synonyms: Array.isArray(parsedSynonyms) ? parsedSynonyms : [],
+                    Description: row.Description,
+                    Specification: row.Specification,
+                    AuthorityTier: tierName,
+                    AuthorityTierID: row.AuthorityTierID,
+                    Status: row.Status,
+                });
+            }
         }
         return seeds;
     }
 
     /**
      * Of `concepts`, the ones every reader of `contentItemID` may already read (finding 82), with their
-     * `Description` and `Specification`. Throws when a read fails (finding 109). See
-     * {@link LoadConceptsReadableByItemReaders}.
+     * `Description` and `Specification`. Throws when a read fails (finding 109). Caches the graph-level
+     * readability answer per `graphID` across items within a run (finding 120).
      */
-    public FilterConceptsReadableByItemReaders(
+    public async FilterConceptsReadableByItemReaders(
         graphID: string,
         isCanonGraph: boolean,
         contentItemID: string,
@@ -138,39 +202,84 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         provider: IMetadataProvider,
         memo?: ConceptReadabilityMemo,
     ): Promise<ExistingGraphConceptSeed[]> {
-        return LoadConceptsReadableByItemReaders(graphID, isCanonGraph, contentItemID, concepts, contextUser, provider, memo);
+        const effectiveMemo: ConceptReadabilityMemo = memo ?? {};
+        if (effectiveMemo.GraphReadableByEveryContentReader === undefined && this.graphReadableByGraphIDCache.Has(graphID)) {
+            effectiveMemo.GraphReadableByEveryContentReader = this.graphReadableByGraphIDCache.Get(graphID);
+        }
+        const result = await LoadConceptsReadableByItemReaders(
+            graphID,
+            isCanonGraph,
+            contentItemID,
+            concepts,
+            contextUser,
+            provider,
+            effectiveMemo,
+        );
+        if (effectiveMemo.GraphReadableByEveryContentReader !== undefined && !this.graphReadableByGraphIDCache.Has(graphID)) {
+            this.graphReadableByGraphIDCache.Set(graphID, effectiveMemo.GraphReadableByEveryContentReader);
+        }
+        return result;
+    }
+
+    /**
+     * Cached check of whether every reader of `MJ: Content Items` may read `graphID` (findings 82, 120, D60).
+     */
+    public async IsGraphReadableByEveryContentReader(
+        graphID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        if (this.graphReadableByGraphIDCache.Has(graphID)) {
+            return this.graphReadableByGraphIDCache.Get(graphID) ?? false;
+        }
+        const readable = await CheckGraphReadableByEveryContentReader(graphID, contextUser, provider);
+        this.graphReadableByGraphIDCache.Set(graphID, readable);
+        return readable;
     }
 
     /**
      * The `MJ: Graph Types` row of the graph, with its overlay defaults. Returns `null` when the graph
-     * or its type cannot be read. Two plain reads rather than one subquery, so the filter stays
-     * dialect-neutral.
+     * or its type does not exist; throws on a failed database read (finding 117). Cached per `graphID`
+     * for the lifetime of this store instance (finding 120).
      */
     public async LoadGraphType(
         graphID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<GraphTypeDescriptor | null> {
+        if (this.graphTypeByGraphIDCache.Has(graphID)) {
+            return this.graphTypeByGraphIDCache.Get(graphID) ?? null;
+        }
         const rv = RunView.FromMetadataProvider(provider);
         const graphResult = await rv.RunView<MJGraphEntity>(
             { EntityName: 'MJ: Graphs', Fields: ['ID', 'GraphTypeID'], ExtraFilter: WhereEqual({ ID: graphID }), ResultType: 'simple', MaxRows: 1 },
             contextUser,
         );
-        const graphTypeID = graphResult.Success ? graphResult.Results?.[0]?.GraphTypeID : undefined;
+        if (!graphResult.Success) {
+            const message = `EntityGraphOverlayStore.LoadGraphType: reading graph '${graphID}' failed: ${graphResult.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
+        const graphTypeID = graphResult.Results?.[0]?.GraphTypeID;
         if (!graphTypeID) {
-            LogError(`EntityGraphOverlayStore.LoadGraphType: graph '${graphID}' could not be read: ${graphResult.ErrorMessage ?? 'not found'}`);
+            this.graphTypeByGraphIDCache.Set(graphID, null);
             return null;
         }
         const typeResult = await rv.RunView<MJGraphTypeEntity>(
             { EntityName: 'MJ: Graph Types', ExtraFilter: WhereEqual({ ID: graphTypeID }), ResultType: 'simple', MaxRows: 1 },
             contextUser,
         );
-        const row = typeResult.Success ? typeResult.Results?.[0] : undefined;
+        if (!typeResult.Success) {
+            const message = `EntityGraphOverlayStore.LoadGraphType: reading graph type '${graphTypeID}' failed: ${typeResult.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
+        const row = typeResult.Results?.[0];
         if (!row) {
-            LogError(`EntityGraphOverlayStore.LoadGraphType: graph type '${graphTypeID}' could not be read: ${typeResult.ErrorMessage ?? 'not found'}`);
+            this.graphTypeByGraphIDCache.Set(graphID, null);
             return null;
         }
-        return {
+        const descriptor: GraphTypeDescriptor = {
             ID: row.ID,
             Name: row.Name,
             Description: row.Description,
@@ -181,6 +290,8 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             DefaultConceptTaxonomyMode: TaxonomyModeFromGraphTypeValue(row.DefaultConceptTaxonomyMode),
             DefaultGroundingMode: GroundingModeFromGraphTypeValue(row.DefaultGroundingMode),
         };
+        this.graphTypeByGraphIDCache.Set(graphID, descriptor);
+        return descriptor;
     }
 
     public async LoadConceptTypes(
@@ -201,8 +312,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             contextUser,
         );
         if (!result.Success) {
-            LogError(`EntityGraphOverlayStore.LoadConceptTypes failed: ${result.ErrorMessage}`);
-            return [];
+            const message = `EntityGraphOverlayStore.LoadConceptTypes failed: ${result.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
         }
         this.conceptTypesCache = (result.Results ?? []).map((row) => ({
             ID: row.ID,
@@ -232,8 +344,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             contextUser,
         );
         if (!result.Success) {
-            LogError(`EntityGraphOverlayStore.LoadAuthorityTiers failed: ${result.ErrorMessage}`);
-            return [];
+            const message = `EntityGraphOverlayStore.LoadAuthorityTiers failed: ${result.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
         }
         this.authorityTiersCache = (result.Results ?? []).map((row) => ({
             ID: row.ID,
@@ -246,15 +359,17 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     }
 
     /**
-     * The grounding targets every reader of content may see (finding 105); see
-     * {@link LoadGroundingTargetsReadableByEveryContentReader}. Throws when a read fails.
+     * Filters ONLY vector-returned grounding candidate IDs to those every reader of content may see
+     * (finding 105, Slice 6.1). Never loads the full catalog. Throws {@link GroundingTargetReadError}
+     * on a failed read.
      */
-    public LoadGroundingTargets(
+    public FilterGroundingTargetsReadableByEveryContentReader(
+        candidates: readonly GroundingCandidateRef[],
         groundingMode: ResolvedGraphOverlayConfig['GroundingMode'],
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<SchemaGroundingTarget[]> {
-        return LoadGroundingTargetsReadableByEveryContentReader(groundingMode, contextUser, provider);
+        return FilterGroundingTargetsReadableByEveryContentReader(candidates, groundingMode, contextUser, provider);
     }
 
     /**
@@ -339,7 +454,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         await this.ensureEdgeTypesLoaded(graphID, contextUser, provider);
         const candidates: Array<{ Edge: SynthesizedGraphEdge; Key: GraphEdgeKey }> = [];
         for (const edge of edges) {
-            const contract = this.checkEdgeContract(edge, provider);
+            const contract = this.checkEdgeContract(graphID, edge, provider);
             if (typeof contract === 'string') {
                 this.rejectEdge(edge, contract);
                 continue;
@@ -354,12 +469,13 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 Key: { GraphID: graphID, EdgeTypeID: contract.EdgeTypeID, SourceEntityID: contract.SourceEntityID, SourceRecordID: sourceRecordID, TargetEntityID: contract.TargetEntityID, TargetRecordID: targetRecordID },
             });
         }
-        // Finding 114: one read for every candidate edge, instead of one per edge.
+        // Finding 114 & 118: one read for every candidate edge; a failed read or save throws so
+        // the caller never saves the section hash on partial/unwritten edges.
         const existing = await this.loadExistingEdgeSignatures(graphID, candidates.map((c) => c.Key), contextUser, provider);
         let savedCount = 0;
         for (const { Edge: edge, Key: edgeKey } of candidates) {
             const signature = edgeSignature(edgeKey);
-            if (existing === null || existing.has(signature)) {
+            if (existing.has(signature)) {
                 continue; // finding 92: a re-extracted section never duplicates an edge already in the graph
             }
             existing.add(signature);
@@ -382,9 +498,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             if (await this.saveEntityUnderPipelinePolicy(edgeEntity, 'MJ: Graph Edges', contextUser)) {
                 savedCount++;
             } else {
-                LogError(
-                    `EntityGraphOverlayStore.UpsertEdges failed to save '${edge.EdgeTypeName}' edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
+                const message = `EntityGraphOverlayStore.UpsertEdges failed to save '${edge.EdgeTypeName}' edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+                LogError(message);
+                throw new Error(message);
             }
         }
 
@@ -393,15 +509,15 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
 
     /**
      * Signatures of the edges among `keys` the graph already has (the columns of `UQ_GraphEdge`), read in
-     * one query per batch of endpoints. `null` when a read fails: nothing is then written on a guess, and
-     * the failure is logged.
+     * one query per batch of endpoints. Throws on a failed read (finding 118) so the section is retried
+     * rather than marked done without writing its edges.
      */
     private async loadExistingEdgeSignatures(
         graphID: string,
         keys: readonly GraphEdgeKey[],
         contextUser: UserInfo,
         provider: IMetadataProvider,
-    ): Promise<Set<string> | null> {
+    ): Promise<Set<string>> {
         const signatures = new Set<string>();
         const rv = RunView.FromMetadataProvider(provider);
         for (let i = 0; i < keys.length; i += EDGE_EXISTS_BATCH_SIZE) {
@@ -417,8 +533,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 contextUser,
             );
             if (!res.Success) {
-                LogError(`EntityGraphOverlayStore: could not check for existing edges, not writing them: ${res.ErrorMessage}`);
-                return null;
+                const message = `EntityGraphOverlayStore: could not check for existing edges, not writing them: ${res.ErrorMessage}`;
+                LogError(message);
+                throw new Error(message);
             }
             for (const row of res.Results ?? []) {
                 signatures.add(edgeSignature(row));
@@ -436,10 +553,11 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
      * of failed saves.
      */
     private checkEdgeContract(
+        graphID: string,
         edge: SynthesizedGraphEdge,
         provider: IMetadataProvider,
     ): { EdgeTypeID: string; SourceEntityID: string; TargetEntityID: string } | string {
-        const edgeTypeID = this.resolveEdgeTypeID(edge.EdgeTypeName);
+        const edgeTypeID = this.resolveEdgeTypeID(graphID, edge.EdgeTypeName);
         if (!edgeTypeID) {
             return `edge type '${edge.EdgeTypeName}' has no MJ: Graph Edge Types row`;
         }
@@ -521,25 +639,80 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return FindAuthorityTier(concept.AuthorityTier, tiers)?.ID ?? null;
     }
 
-    /** Load `MJ: Graph Edge Types` and `MJ: Graph Edge Type Endpoints` rules for validation and prompt hints. */
+    /** Load `MJ: Graph Edge Types` and `MJ: Graph Edge Type Endpoints` rules for validation and prompt hints. Cached per `graphID` (finding 120). */
     public async LoadEdgeTypeRules(
         graphID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<GraphExtractionEdgeTypeRule[]> {
         await this.ensureEdgeTypesLoaded(graphID, contextUser, provider);
+        const cached = this.edgeTypeRulesByGraphCache.Get(graphID);
+        if (cached) {
+            return cached;
+        }
         const rules: GraphExtractionEdgeTypeRule[] = [];
-        for (const meta of this.edgeTypeMetaCache) {
-            const allowedSources = this.collectAllowedEndpointNames(meta.ID, 'Source', provider);
-            const allowedTargets = this.collectAllowedEndpointNames(meta.ID, 'Target', provider);
+        for (const row of this.allEdgeTypeRows) {
+            if (row.GraphID && !UUIDsEqual(row.GraphID, graphID)) {
+                continue;
+            }
+            const allowedSources = this.collectAllowedEndpointNames(row.ID, 'Source', provider);
+            const allowedTargets = this.collectAllowedEndpointNames(row.ID, 'Target', provider);
             rules.push({
-                EdgeTypeName: meta.Name,
-                IsDirected: meta.IsDirected,
+                EdgeTypeName: row.Name,
+                IsDirected: row.IsDirected !== false,
                 AllowedSources: allowedSources,
                 AllowedTargets: allowedTargets,
             });
         }
+        this.edgeTypeRulesByGraphCache.Set(graphID, rules);
         return rules;
+    }
+
+    /** Loads `GraphStage`'s isolated per-item state from `MJ: Content Item Attributes` (finding 116). */
+    public LoadGraphItemState(
+        contentItemID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<GraphItemState> {
+        return LoadGraphItemStateFromAttributes(contentItemID, provider, contextUser);
+    }
+
+    /** Marks `GraphOverlay:State = 'Complete'` and clears Graph retry attributes (finding 116). */
+    public SaveGraphItemComplete(
+        contentItemID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        return SaveGraphItemCompleteToAttributes(contentItemID, provider, contextUser);
+    }
+
+    /** Marks `GraphOverlay:State = 'Retry'` with exponential backoff in `MJ: Content Item Attributes` (finding 116). */
+    public SaveGraphItemRetry(
+        contentItemID: string,
+        nextRetryCount: number,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<number> {
+        return SaveGraphItemRetryToAttributes(contentItemID, nextRetryCount, provider, contextUser);
+    }
+
+    /** Marks `GraphOverlay:State = 'Fatal'` and clears Graph retry attributes (finding 116). */
+    public SaveGraphItemFatal(
+        contentItemID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        return SaveGraphItemFatalToAttributes(contentItemID, provider, contextUser);
+    }
+
+    /** Persists `GraphFatal:<sectionKey> = <hash>` attributes so fatal sections are skipped on future runs (finding 116). */
+    public SaveFatalSectionHashes(
+        contentItemID: string,
+        fatalHashes: ReadonlyMap<string, string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        return SaveFatalSectionHashesToAttributes(contentItemID, fatalHashes, provider, contextUser);
     }
 
     /**
@@ -613,9 +786,14 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             },
             contextUser,
         );
+        if (!existingRes.Success) {
+            const message = `EntityGraphOverlayStore.SaveExtractionSectionHashes lookup failed for ContentItem '${contentItemID}': ${existingRes.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
 
         let entity: MJContentItemAttributeEntity;
-        if (existingRes.Success && Array.isArray(existingRes.Results) && existingRes.Results.length > 0) {
+        if (Array.isArray(existingRes.Results) && existingRes.Results.length > 0) {
             entity = existingRes.Results[0];
         } else {
             entity = await provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', contextUser);
@@ -626,9 +804,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         entity.Value = JSON.stringify(hashes);
         const saved = await entity.Save();
         if (!saved) {
-            LogError(
-                `EntityGraphOverlayStore.SaveExtractionSectionHashes failed for ContentItem '${contentItemID}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
+            const message = `EntityGraphOverlayStore.SaveExtractionSectionHashes failed for ContentItem '${contentItemID}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            LogError(message);
+            throw new Error(message);
         }
     }
 
@@ -637,41 +815,39 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<void> {
-        if (this.edgeTypesLoaded) {
-            return;
-        }
-        const rv = RunView.FromMetadataProvider(provider);
-        const [types, endpoints] = await rv.RunViews(
-            [
-                { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name', 'GraphID', 'IsDirected'], ResultType: 'simple' },
-                { EntityName: 'MJ: Graph Edge Type Endpoints', Fields: ['EdgeTypeID', 'Side', 'EntityID'], ResultType: 'simple' },
-            ],
-            contextUser,
-        );
-        if (!types?.Success) {
-            // With no edge types every edge is refused as unknown; log it and try again on the next call.
-            LogError(`EntityGraphOverlayStore.ensureEdgeTypesLoaded failed: ${types?.ErrorMessage || 'no result'}`);
-            return;
-        }
-        this.edgeTypeMetaCache = [];
-        for (const row of (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>>) {
-            if (!row.GraphID || UUIDsEqual(row.GraphID, graphID)) {
-                this.edgeTypesByNameCache.set(NormalizeGraphEdgeTypeName(row.Name), row.ID);
-                this.edgeTypeMetaCache.push({
-                    ID: row.ID,
-                    Name: row.Name,
-                    IsDirected: row.IsDirected !== false,
-                });
+        if (!this.edgeTypesLoaded) {
+            const rv = RunView.FromMetadataProvider(provider);
+            const [types, endpoints] = await rv.RunViews(
+                [
+                    { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name', 'GraphID', 'IsDirected'], ResultType: 'simple' },
+                    { EntityName: 'MJ: Graph Edge Type Endpoints', Fields: ['EdgeTypeID', 'Side', 'EntityID'], ResultType: 'simple' },
+                ],
+                contextUser,
+            );
+            if (!types?.Success) {
+                const message = `EntityGraphOverlayStore.ensureEdgeTypesLoaded failed: ${types?.ErrorMessage || 'no result'}`;
+                LogError(message);
+                throw new Error(message);
             }
+            if (!endpoints?.Success) {
+                const message = `EntityGraphOverlayStore.ensureEdgeTypesLoaded could not read MJ: Graph Edge Type Endpoints: ${endpoints?.ErrorMessage || 'no result'}`;
+                LogError(message);
+                throw new Error(message);
+            }
+            this.allEdgeTypeRows = (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>>;
+            this.edgeTypeEndpoints = (endpoints.Results ?? []) as GraphEdgeEndpointRule[];
+            this.edgeTypesLoaded = true;
         }
-        if (!endpoints?.Success) {
-            // Edges are then checked by type only here; MJGraphEdgeEntityServer still refuses one that
-            // breaks its endpoint rows when it is saved. Try the endpoint rows again on the next call.
-            LogError(`EntityGraphOverlayStore.ensureEdgeTypesLoaded could not read MJ: Graph Edge Type Endpoints: ${endpoints?.ErrorMessage || 'no result'}`);
-            return;
+
+        if (!this.edgeTypesByNameByGraphCache.Has(graphID)) {
+            const byName = new Map<string, string>();
+            for (const row of this.allEdgeTypeRows) {
+                if (!row.GraphID || UUIDsEqual(row.GraphID, graphID)) {
+                    byName.set(NormalizeGraphEdgeTypeName(row.Name), row.ID);
+                }
+            }
+            this.edgeTypesByNameByGraphCache.Set(graphID, byName);
         }
-        this.edgeTypeEndpoints = (endpoints.Results ?? []) as GraphEdgeEndpointRule[];
-        this.edgeTypesLoaded = true;
     }
 
     private collectAllowedEndpointNames(
@@ -695,8 +871,8 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return names;
     }
 
-    private resolveEdgeTypeID(edgeTypeName: string): string | null {
-        return this.edgeTypesByNameCache.get(NormalizeGraphEdgeTypeName(edgeTypeName)) ?? null;
+    private resolveEdgeTypeID(graphID: string, edgeTypeName: string): string | null {
+        return this.edgeTypesByNameByGraphCache.Get(graphID)?.get(NormalizeGraphEdgeTypeName(edgeTypeName)) ?? null;
     }
 
     private resolveEndpointRecordID(graphID: string, rawID: string): string | null {

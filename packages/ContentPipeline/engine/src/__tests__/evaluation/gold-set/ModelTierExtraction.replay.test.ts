@@ -1,0 +1,378 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import {
+    BasePipelineStage,
+    type ClassifiedTag,
+    type ContentChunkSeedInput,
+    type ExistingGraphConceptSeed,
+    type ExtractSectionConceptsRequest,
+    type ExtractSectionConceptsResult,
+    type GraphExtractionEdgeTypeRule,
+    type IGraphModelExtractor,
+    type SchemaGroundingTarget,
+    type StageContext,
+    type SynthesizedGraphConcept,
+    type SynthesizedGraphEdge,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
+    ValidateModelExtractionOutput,
+} from '../../../graph/ModelExtractionOutputValidator.js';
+import { KNOWN_GRAPH_EDGE_TYPES } from '../../../ManagedPromptConceptSynthesizer.js';
+import {
+    GRAPH_STAGE,
+    GraphStage,
+    type GraphStageExecutionSummary,
+    type GraphStageUpsertStatus,
+    type IGraphOverlayStore,
+} from '../../../stages/GraphStage.js';
+import { TAG_STAGE } from '../../../stages/TagStage.js';
+import {
+    BuildDraftTierVarianceReport,
+    BuildModelTierBaselineSnapshot,
+    CANON_DRAFT_AI_CONFIGURATION_NAME,
+    CANON_STRONG_AI_CONFIGURATION_NAME,
+    GRAPH_EXTRACTION_PROMPT_NAME,
+    REAL_DOCS_GOLD_CORPUS,
+    VerifyDraftTierVarianceReport,
+    VerifyModelTierBaselineSnapshot,
+    type CandidateExtractionSet,
+    type DraftTierVarianceReport,
+    type ModelTierBaselineSnapshot,
+    type ResolvedExtractionTierConfig,
+} from '../../../evaluation/gold-set/index.js';
+
+const REPO_ROOT = resolve(__dirname, '..', '..', '..', '..', '..', '..', '..');
+const GOLD_SET_DIR = resolve(__dirname, '../../../evaluation/gold-set');
+const SG5_REPLAY_FIXTURE_PATH = resolve(
+    REPO_ROOT,
+    'packages/TestingFramework/integration-test-suite/src/checks/fixtures/sg5-gemini4-hydrogen-replay.json',
+);
+
+interface RecordedSg5Fixture {
+    readonly model: string;
+    readonly effortLevel: string;
+    readonly sections: Readonly<Record<string, { readonly rawText: string; readonly costUSD?: number }>>;
+}
+
+class InMemoryReplayOverlayStore implements IGraphOverlayStore {
+    public ExistingConcepts: ExistingGraphConceptSeed[] = [];
+    public GroundingTargets: SchemaGroundingTarget[] = [];
+    public Chunks: ContentChunkSeedInput[] = [];
+    public PersistedConcepts: Array<{ ID: string; Status: GraphStageUpsertStatus; Concept: SynthesizedGraphConcept }> = [];
+    public PersistedEdges: Array<{ ConceptID: string; Status: GraphStageUpsertStatus; Edge: SynthesizedGraphEdge }> = [];
+
+    public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
+        return this.ExistingConcepts;
+    }
+
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return [...concepts];
+    }
+
+    public async LoadGroundingTargets(): Promise<SchemaGroundingTarget[]> {
+        return this.GroundingTargets;
+    }
+
+    public async LoadEdgeTypeRules(): Promise<GraphExtractionEdgeTypeRule[]> {
+        return [...KNOWN_GRAPH_EDGE_TYPES];
+    }
+
+    public async LoadItemChunks(): Promise<ContentChunkSeedInput[]> {
+        return this.Chunks;
+    }
+
+    public async UpsertConcept(
+        _graphID: string,
+        concept: SynthesizedGraphConcept,
+        status: GraphStageUpsertStatus,
+    ): Promise<string> {
+        const id = concept.ExistingConceptID ?? `replay-concept-${this.PersistedConcepts.length + 1}`;
+        this.PersistedConcepts.push({ ID: id, Status: status, Concept: concept });
+        return id;
+    }
+
+    public async UpsertEdges(
+        _graphID: string,
+        conceptID: string,
+        edges: readonly SynthesizedGraphEdge[],
+        status: GraphStageUpsertStatus,
+    ): Promise<number> {
+        for (const e of edges) {
+            this.PersistedEdges.push({ ConceptID: conceptID, Status: status, Edge: e });
+        }
+        return edges.length;
+    }
+}
+
+function makeTierConfig(tier: 'STRONG' | 'DRAFT'): ResolvedExtractionTierConfig {
+    return {
+        Tier: tier,
+        ConfigurationID: tier === 'STRONG' ? 'A8CF6699-BDE9-4F9C-85F6-EA1F6F9EA68D' : 'AA044309-9DEA-434B-BE38-D261B100BF33',
+        ConfigurationName: tier === 'STRONG' ? CANON_STRONG_AI_CONFIGURATION_NAME : CANON_DRAFT_AI_CONFIGURATION_NAME,
+        PromptID: '6512D99A-3A12-4CA8-A9C5-C27154B03F1D',
+        PromptName: GRAPH_EXTRACTION_PROMPT_NAME,
+        PrimaryBinding: {
+            PromptModelID: `pm-${tier.toLowerCase()}`,
+            ModelID: `model-${tier.toLowerCase()}`,
+            ModelName: `Synthetic-${tier}-Model`,
+            APIName: `synthetic-${tier.toLowerCase()}`,
+            VendorID: 'vendor-google',
+            VendorName: 'Google',
+            ConfigurationID: tier === 'STRONG' ? 'A8CF6699-BDE9-4F9C-85F6-EA1F6F9EA68D' : 'AA044309-9DEA-434B-BE38-D261B100BF33',
+            Priority: 10,
+            EffortLevel: tier === 'STRONG' ? 100 : 20,
+            ModelIsActive: true,
+        },
+        AllBindings: [],
+    };
+}
+
+function makeDeterministicCandidate(conceptSliceCount: number, costPerDoc: number): CandidateExtractionSet {
+    return {
+        ExtractorName: `ReplayUnitTest-${conceptSliceCount}`,
+        Documents: REAL_DOCS_GOLD_CORPUS.Documents.map((doc, idx) => ({
+            DocumentID: doc.DocumentID,
+            Concepts: doc.Concepts.slice(0, conceptSliceCount).map((c) => ({
+                Name: c.CanonicalName,
+                ConceptType: c.ConceptType,
+                Synonyms: [...c.Synonyms],
+            })),
+            Edges: doc.Edges.slice(0, 1).map((e) => ({
+                SourceName: e.SourceName,
+                EdgeTypeName: e.EdgeTypeName,
+                TargetName: e.TargetName,
+            })),
+            ModelCallCount: 2,
+            AccumulatedCostUSD: costPerDoc,
+            CostUnknown: false,
+            PromptRunIDs: [`run-${idx}-${conceptSliceCount}`],
+        })),
+    };
+}
+
+describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D59 / Finding 20)', () => {
+    it('re-scores a stored model baseline snapshot identically and catches any metric or spend drift (Finding 20)', () => {
+        const strongSnap = BuildModelTierBaselineSnapshot(
+            makeTierConfig('STRONG'),
+            REAL_DOCS_GOLD_CORPUS,
+            makeDeterministicCandidate(3, 0.012),
+        );
+        const rescored = VerifyModelTierBaselineSnapshot(strongSnap, REAL_DOCS_GOLD_CORPUS, 'STRONG');
+        expect(rescored.MicroConceptMetrics).toEqual(strongSnap.ScoreReport.MicroConceptMetrics);
+        expect(rescored.MicroEdgeMetrics).toEqual(strongSnap.ScoreReport.MicroEdgeMetrics);
+
+        // Mutating a stored metric must fail deterministic replay immediately
+        const tamperedMetricSnap: ModelTierBaselineSnapshot = {
+            ...strongSnap,
+            ScoreReport: {
+                ...strongSnap.ScoreReport,
+                MicroConceptMetrics: {
+                    ...strongSnap.ScoreReport.MicroConceptMetrics,
+                    F1: strongSnap.ScoreReport.MicroConceptMetrics.F1 + 0.01,
+                },
+            },
+        };
+        expect(() => VerifyModelTierBaselineSnapshot(tamperedMetricSnap, REAL_DOCS_GOLD_CORPUS, 'STRONG')).toThrow(
+            'MicroConceptMetrics drifted',
+        );
+
+        // Mutating recorded spend must fail deterministic replay immediately
+        const tamperedSpendSnap: ModelTierBaselineSnapshot = {
+            ...strongSnap,
+            SpendTelemetry: {
+                ...strongSnap.SpendTelemetry,
+                TotalCostUSD: strongSnap.SpendTelemetry.TotalCostUSD + 0.5,
+            },
+        };
+        expect(() => VerifyModelTierBaselineSnapshot(tamperedSpendSnap, REAL_DOCS_GOLD_CORPUS, 'STRONG')).toThrow(
+            'TotalCostUSD drifted',
+        );
+    });
+
+    it('builds and validates >= 5 DRAFT-tier variance runs with exact min/max/mean/stddev and spend parity', () => {
+        const draftConfig = makeTierConfig('DRAFT');
+        const snapshots = [1, 2, 2, 3, 2].map((sliceCount, i) =>
+            BuildModelTierBaselineSnapshot(
+                draftConfig,
+                REAL_DOCS_GOLD_CORPUS,
+                makeDeterministicCandidate(sliceCount, 0.002 + i * 0.0001),
+            ),
+        );
+        const variance = BuildDraftTierVarianceReport(snapshots);
+        expect(() => VerifyDraftTierVarianceReport(variance, REAL_DOCS_GOLD_CORPUS.Version)).not.toThrow();
+        expect(variance.RunCount).toBe(5);
+        expect(variance.ConceptF1Stats.Min).toBeLessThanOrEqual(variance.ConceptF1Stats.Mean);
+        expect(variance.ConceptF1Stats.Mean).toBeLessThanOrEqual(variance.ConceptF1Stats.Max);
+        expect(variance.ConceptF1Stats.StdDev).toBeGreaterThan(0);
+
+        // Fewer than 5 runs must be rejected
+        expect(() => BuildDraftTierVarianceReport(snapshots.slice(0, 4))).toThrow('at least 5');
+
+        // Tampering with distribution stats must fail verification
+        const tamperedVariance: DraftTierVarianceReport = {
+            ...variance,
+            ConceptF1Stats: { ...variance.ConceptF1Stats, Mean: variance.ConceptF1Stats.Mean + 0.05 },
+        };
+        expect(() => VerifyDraftTierVarianceReport(tamperedVariance, REAL_DOCS_GOLD_CORPUS.Version)).toThrow(
+            'ConceptF1Stats drifted',
+        );
+    });
+
+    it('replays the committed recorded SG5 model JSON through GraphStage and ValidateModelExtractionOutput (labeled replay)', async () => {
+        expect(existsSync(SG5_REPLAY_FIXTURE_PATH)).toBe(true);
+        const fixture = JSON.parse(readFileSync(SG5_REPLAY_FIXTURE_PATH, 'utf8')) as RecordedSg5Fixture;
+
+        const stage = BasePipelineStage.Resolve(GRAPH_STAGE);
+        expect(stage).toBeInstanceOf(GraphStage);
+
+        const store = new InMemoryReplayOverlayStore();
+        store.ExistingConcepts = [
+            {
+                ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
+                Name: 'Membership Governance',
+                ConceptType: 'Domain',
+                Status: 'Approved',
+                AuthorityTier: 'Bylaws',
+            },
+        ];
+        store.GroundingTargets = [
+            {
+                EntityName: 'MJ: Entities',
+                RecordID: 'b420ff22-0e66-ef11-a752-c0a5e8accb22',
+                Name: 'Content Source Retention Policy',
+                SynonymsOrKeywords: ['Dues Grace Period Policy'],
+            },
+        ];
+        store.Chunks = [
+            {
+                ChunkID: 'CHK-BYLAWS-101',
+                ContentItemID: 'ITEM-MANUAL-101',
+                ContentSourceID: 'SRC-BYLAWS',
+                ContentItemTitle: 'Association Bylaws',
+                HeadingPath: 'Membership Governance > Section 4.2 Dues Grace Period Policy',
+                Text: 'Per Association Bylaws, the Dues Grace Period Policy grants 60 days past due date before suspension.',
+                Tags: ['Dues Grace Period Policy'],
+                AuthorityTier: 'Bylaws',
+            },
+            {
+                ChunkID: 'CHK-SOP-202',
+                ContentItemID: 'ITEM-MANUAL-101',
+                ContentSourceID: 'SRC-DEPT-SOP',
+                ContentItemTitle: 'Staff Billing Handbook',
+                HeadingPath: 'Membership Governance > Section 2.1 Dues Grace Period Policy',
+                Text: 'In daily practice, the Dues Grace Period Policy grants 90 days past due date before suspension.',
+                Tags: ['Dues Grace Period Policy'],
+                AuthorityTier: 'DepartmentPractice',
+            },
+        ];
+
+        const record = new WorkingRecord(
+            new WorkingRecordIdentity('Content Item', 'https://canon.test/bylaws.pdf', 'ITEM-MANUAL-101'),
+        );
+        record.Propose('Title', 'Association Bylaws & Billing Handbook', 0.95, 'Extract');
+        const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
+        record.SetExtension(TAG_STAGE, 'tags', tags);
+
+        const replayExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
+                const recorded = fixture.sections[req.Section.SectionID];
+                expect(recorded, `Recorded SG5 replay missing section '${req.Section.SectionID}'`).toBeDefined();
+                const validated = ValidateModelExtractionOutput(recorded.rawText, {
+                    GraphID: req.GraphID,
+                    ContentItemID: req.Section.ContentItemID,
+                    ContentSourceID: req.Section.ContentSourceID,
+                    SectionID: req.Section.SectionID,
+                    SectionAlias: EXTRACTION_SECTION_ALIAS,
+                    ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+                    HeadingPath: req.Section.Hints.HeadingPath,
+                    AuthorityTier: req.Section.Hints.AuthorityTier ?? req.OverlayConfig.AuthorityTier,
+                    AuthorityTierID: req.OverlayConfig.AuthorityTierID,
+                    DocumentTags: req.Section.Hints.Tags,
+                    ExistingConcepts: req.ExistingConcepts,
+                    ConceptTypes: req.ConceptTypes,
+                    GroundingTargets: req.GroundingTargets,
+                    EdgeTypeRules: req.EdgeTypeRules.length > 0 ? req.EdgeTypeRules : KNOWN_GRAPH_EDGE_TYPES,
+                });
+                return {
+                    Concepts: validated.Concepts,
+                    Edges: validated.Edges,
+                    ModelResolved: true,
+                    CostUSD: recorded.costUSD ?? null,
+                    RejectedEntryCount: validated.Rejected.length,
+                };
+            },
+        };
+
+        const user = new UserInfo();
+        user.ID = '00000000-0000-0000-0000-000000000001';
+        const minimalProvider: Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> = {
+            Entities: [],
+            Applications: [],
+            CurrentUser: user,
+        };
+        const stageCtx: StageContext = {
+            ContextUser: user,
+            Provider: minimalProvider as IMetadataProvider,
+            Configuration: {
+                GraphOverlay: {
+                    EnableGraphOverlay: true,
+                    GraphID: 'GRAPH-CANON-REPLAY-UNIT',
+                    TargetGraphType: 'Canon',
+                    IsCanon: true,
+                    AuthorityTier: 'Bylaws',
+                    GroundingMode: 'full-canon',
+                },
+                GraphOverlayStore: store,
+                ModelExtractor: replayExtractor,
+            },
+            IsTest: false,
+            Signal: new AbortController().signal,
+            ReportProgress: () => {},
+            Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+            ResolveAccess: async () => null,
+        };
+
+        const outcome = await stage!.Run(record, stageCtx);
+        expect(outcome.Status).toBe('Complete');
+        const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
+        expect(summary?.ModelCallCount).toBe(2);
+        expect(summary?.PersistedConceptCount).toBe(1);
+        expect(store.PersistedConcepts[0].Status).toBe('Proposed');
+
+        const edgeTypes = new Set(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
+        for (const required of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Describes', 'Contradicts']) {
+            expect(edgeTypes.has(required), `SG5 replay must persist '${required}' edge`).toBe(true);
+        }
+    });
+
+    const strongPath = resolve(GOLD_SET_DIR, 'wave1b-model-baseline-strong.json');
+    const draftPath = resolve(GOLD_SET_DIR, 'wave1b-model-baseline-draft.json');
+    const variancePath = resolve(GOLD_SET_DIR, 'wave1b-draft-tier-variance.json');
+    const hasCommittedLiveBaselines =
+        existsSync(strongPath) && existsSync(draftPath) && existsSync(variancePath);
+
+    it.runIf(hasCommittedLiveBaselines)(
+        're-scores committed STRONG and DRAFT live baseline snapshots and >=5-run variance artifact identically',
+        () => {
+            const strongBaseline = JSON.parse(readFileSync(strongPath, 'utf8')) as ModelTierBaselineSnapshot;
+            const draftBaseline = JSON.parse(readFileSync(draftPath, 'utf8')) as ModelTierBaselineSnapshot;
+            const varianceReport = JSON.parse(readFileSync(variancePath, 'utf8')) as DraftTierVarianceReport;
+
+            VerifyModelTierBaselineSnapshot(strongBaseline, REAL_DOCS_GOLD_CORPUS, 'STRONG');
+            VerifyModelTierBaselineSnapshot(draftBaseline, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
+            VerifyDraftTierVarianceReport(varianceReport, REAL_DOCS_GOLD_CORPUS.Version);
+        },
+    );
+});

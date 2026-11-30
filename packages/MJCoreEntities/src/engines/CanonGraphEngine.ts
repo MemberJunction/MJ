@@ -14,6 +14,13 @@ import {
 } from '../graph/BaseGraphEdgeProvider';
 import { CanUserReadEntity, ClampGraphDepth, ClampGraphMaxNodes, GraphEngine, IsCanonGraph, IsFieldReadableByAll, IsGraphConceptStatusVisible } from '../graph/GraphEngine';
 import { RenderCanonDocumentMarkdown, type CanonDocumentOptions } from '../graph/CanonDocumentRenderer';
+import {
+    ExecuteSemanticConceptResolution,
+    GetCanonSemanticSearchProvider,
+    RegisterCanonSemanticSearchProvider,
+    type ISemanticConceptSearchProvider,
+    type ResolveConceptsSemanticOptions,
+} from '../graph/CanonSemanticSearch';
 import { ProposeEntityDomains, type DomainProposal, type ProposeEntityDomainsOptions } from '../graph/DomainClustering';
 import type {
     GraphExpandedEdge,
@@ -41,8 +48,9 @@ const MAX_AMBIGUOUS_CANDIDATES = 5;
  * - `Mention`: the text contains the name or a synonym (a question that names the concept).
  * - `Partial`: the text is a fragment of the name or a synonym ("AR" for "Open AR").
  * - `Token`: only some words overlap.
+ * - `Semantic`: matched by vector similarity in Canon's configured embedding space (D64/D65).
  */
-export type ConceptMatchKind = 'Exact' | 'Mention' | 'Partial' | 'Token';
+export type ConceptMatchKind = 'Exact' | 'Mention' | 'Partial' | 'Token' | 'Semantic';
 
 /** One concept that matched the text, with how, how well, and which graph owns it (D52). */
 export interface ConceptMatch {
@@ -70,15 +78,19 @@ export interface ConceptResolution {
     Matches: ConceptMatch[];
     /** The tied best matches when `Status` is `Ambiguous`; empty otherwise. */
     Candidates: ConceptMatch[];
+    /** Semantic coverage score in `[0, 1]` (D44) when resolved semantically; `undefined` on lexical resolution. */
+    CoverageScore?: number;
+    /** Non-empty explanation when semantic search failed closed (e.g., Canon embedding unconfigured). */
+    UnavailableReason?: string;
 }
 
 /**
  * Classify visible concept matches (best first) into a {@link ConceptResolution}. Pure.
  *
  * Ambiguous when two or more concepts match the whole text exactly (a name or synonym shared by
- * several concepts — returning every exact match per D52), or when the best match is only `Partial`
- * or `Token` and another concept scores within {@link CONCEPT_AMBIGUITY_MARGIN} of it. A `Mention`
- * is never ambiguous: a question that names two concepts is asking about both.
+ * several concepts — returning every exact match per D52), or when the best match is only `Partial`,
+ * `Token`, or `Semantic` and another concept scores within {@link CONCEPT_AMBIGUITY_MARGIN} of it.
+ * A `Mention` is never ambiguous: a question that names two concepts is asking about both.
  */
 export function ClassifyConceptMatches(matches: readonly ConceptMatch[]): ConceptResolution {
     if (matches.length === 0) {
@@ -88,7 +100,7 @@ export function ClassifyConceptMatches(matches: readonly ConceptMatch[]): Concep
     let tied: ConceptMatch[] = [];
     if (top.Kind === 'Exact') {
         tied = matches.filter((m) => m.Kind === 'Exact' && m.Score === top.Score);
-    } else if (top.Kind === 'Partial' || top.Kind === 'Token') {
+    } else if (top.Kind === 'Partial' || top.Kind === 'Token' || top.Kind === 'Semantic') {
         tied = matches.filter((m) => m.Score >= top.Score - CONCEPT_AMBIGUITY_MARGIN);
     }
     if (tied.length >= 2) {
@@ -259,6 +271,26 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         return super.getInstance<CanonGraphEngine>();
     }
 
+    /** Register (or clear with `null`) the semantic concept search provider for this process. */
+    public static RegisterSemanticSearchProvider(provider: ISemanticConceptSearchProvider | null): void {
+        RegisterCanonSemanticSearchProvider(provider);
+    }
+
+    /** Retrieve the registered semantic concept search provider, or `null` if unconfigured. */
+    public static GetSemanticSearchProvider(): ISemanticConceptSearchProvider | null {
+        return GetCanonSemanticSearchProvider();
+    }
+
+    /** Register (or clear with `null`) the semantic concept search provider for this process. */
+    public RegisterSemanticSearchProvider(provider: ISemanticConceptSearchProvider | null): void {
+        RegisterCanonSemanticSearchProvider(provider);
+    }
+
+    /** Retrieve the registered semantic concept search provider, or `null` if unconfigured. */
+    public GetSemanticSearchProvider(): ISemanticConceptSearchProvider | null {
+        return GetCanonSemanticSearchProvider();
+    }
+
     /** Make sure the lazily configured {@link GraphEngine} is loaded. */
     public async EnsureConfigured(user: UserInfo, provider?: IMetadataProvider): Promise<void> {
         await GraphEngine.Instance.Config(false, user, provider);
@@ -284,6 +316,41 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     public async ResolveConcepts(text: string, user: UserInfo, options: FindConceptsOptions = {}): Promise<ConceptResolution> {
         const scored = await this.scoreVisibleConcepts(text, user, options);
         return ClassifyConceptMatches(scored);
+    }
+
+    /**
+     * Resolve concepts semantically using the registered {@link ISemanticConceptSearchProvider} (D44 / D64).
+     * Never falls back to lexical word matching: when no provider is registered or the provider returns
+     * `Ok: false`, returns `NoMatch` with `CoverageScore: 0` and propagates `UnavailableReason`.
+     * All hits pass through `GraphEngine.Instance.FilterNodesForUser` (caller + `AudienceReaders`)
+     * BEFORE classification and BEFORE computing `CoverageScore` (D44 / D52 zero-leak).
+     */
+    public async ResolveConceptsSemantic(
+        text: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider,
+        options: ResolveConceptsSemanticOptions = {},
+    ): Promise<ConceptResolution> {
+        const searchProvider = this.GetSemanticSearchProvider();
+        const effectiveProvider = provider ?? GraphEngine.Instance.ProviderToUse;
+        const scope = resolveRequestedGraphScope(options.GraphName, options.GraphNames);
+        const readableGraphs =
+            !contextUser || !text?.trim() || !searchProvider || (scope.Explicit && scope.Names.length === 0)
+                ? []
+                : await this.ResolveReadableActiveGraphs(
+                      scope.Explicit ? scope.Names : undefined,
+                      contextUser,
+                      { AudienceReaders: options.AudienceReaders, Provider: effectiveProvider },
+                  );
+        return ExecuteSemanticConceptResolution({
+            Text: text,
+            ContextUser: contextUser,
+            Provider: effectiveProvider,
+            ReadableGraphs: readableGraphs,
+            SearchProvider: searchProvider,
+            Options: options,
+            ClassifyMatches: ClassifyConceptMatches,
+        });
     }
 
     private async scoreVisibleConcepts(text: string, user: UserInfo, options: FindConceptsOptions): Promise<ConceptMatch[]> {

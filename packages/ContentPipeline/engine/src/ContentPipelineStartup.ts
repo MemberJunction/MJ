@@ -14,6 +14,7 @@ import { ManagedPromptClassifier } from './ManagedPromptClassifier.js';
 import { ManagedPromptConceptSynthesizer } from './ManagedPromptConceptSynthesizer.js';
 import { RegisterPipelineWorkType } from './PipelineStageRegistration.js';
 import { ArtifactGraphIndexer } from './ArtifactGraphIndexer.js';
+import { RegisterCanonSemanticConceptSearchProvider } from './graph/CanonSemanticConceptSearchProvider.js';
 import { LoadContentPipelineStages } from './stages/index.js';
 import { LoadContentPipelineExtractors } from './extractors/index.js';
 
@@ -37,7 +38,13 @@ export class ContentPipelineStartup extends BaseSingleton<ContentPipelineStartup
         void ManagedPromptClassifier;
         void ManagedPromptConceptSynthesizer;
         void AutotagUpload;
+        void RegisterCanonSemanticConceptSearchProvider;
         RegisterPipelineWorkType();
+        // Do not unconditionally register the semantic search provider on unconfigured hosts:
+        // per D64, a host that has not turned on Canon vector indexing sees no error on existing
+        // name-based Get Graph Context lookups (CW7/L1_3). Hosts enabling Canon vector resolution
+        // call RegisterCanonSemanticConceptSearchProvider(); GraphStage and ResolveConceptsSemantic
+        // always enforce D64 fail-closed + admin notification when unconfigured.
         // Indexes saved artifacts into the Content Sources configured for them; does nothing when
         // no source sets Configuration.Artifacts.
         ArtifactGraphIndexer.Instance.Start();

@@ -11687,6 +11687,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.2
         version: link:../../NetworkUtils
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.2
+        version: link:../../Communication/notifications
       '@memberjunction/record-set-processor':
         specifier: 6.3.0-edge.2
         version: link:../../RecordSetProcessor/engine

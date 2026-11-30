@@ -3,9 +3,11 @@ import { BaseAction } from '@memberjunction/actions';
 import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    ComputeTermCoverageScore,
     GraphEngine,
     IsGraphConceptStatusVisible,
     type ConceptMatch,
+    type ConceptResolution,
     type FindConceptsOptions,
     type GraphNodeRef,
     type GraphSubgraph,
@@ -46,12 +48,16 @@ export interface GetGraphContextActionResult extends ActionResultSimple {
     Resolution?: 'Matched' | 'Ambiguous' | 'NoMatch' | 'NoAccess';
     /** The concepts the question (or a concept seed) fits about equally well, when ambiguous. */
     Candidates?: ConceptMatch[];
+    /** Semantic coverage score in `[0, 1]` (D44) when concepts were resolved semantically. */
+    CoverageScore?: number;
 }
 
 /** Seeds resolved from the inputs, and any concepts a piece of text fitted equally well. */
 interface ResolvedSeeds {
     Seeds: GraphNodeRef[];
     Ambiguous: ConceptMatch[];
+    Resolutions: ConceptResolution[];
+    UnavailableReasons: string[];
 }
 
 type GapAlertResolution = 'NO_MATCH' | 'AMBIGUOUS_CONCEPT';
@@ -144,7 +150,11 @@ export class GetGraphContextAction extends BaseAction {
                 SetGraphActionOutput(params, 'EdgeCount', 0);
                 SetGraphActionOutput(params, 'Candidates', []);
                 if (!scope.Explicit) {
+                    const hasSemanticProvider = CanonGraphEngine.Instance.GetSemanticSearchProvider() !== null;
                     SetGraphActionOutput(params, 'Resolution', 'NoMatch');
+                    if (hasSemanticProvider) {
+                        SetGraphActionOutput(params, 'CoverageScore', 0);
+                    }
                     return {
                         Success: true,
                         ResultCode: 'NO_MATCH',
@@ -154,6 +164,7 @@ export class GetGraphContextAction extends BaseAction {
                         NodeCount: 0,
                         EdgeCount: 0,
                         Candidates: [],
+                        ...(hasSemanticProvider ? { CoverageScore: 0 } : {}),
                         Message: 'No matching graph nodes found for the supplied inputs.',
                     };
                 }
@@ -238,14 +249,33 @@ export class GetGraphContextAction extends BaseAction {
         const resolution: GetGraphContextActionResult['Resolution'] =
             resolved.Ambiguous.length > 0 ? 'Ambiguous' : nodeCount > 0 ? 'Matched' : 'NoMatch';
 
+        const semanticResolutions = resolved.Resolutions.filter((r) => r.CoverageScore !== undefined);
+        const coverageScore: number | undefined =
+            semanticResolutions.length === 0
+                ? undefined
+                : semanticResolutions.length === 1
+                    ? semanticResolutions[0].CoverageScore
+                    : ComputeTermCoverageScore(semanticResolutions);
+
         SetGraphActionOutput(params, 'Subgraph', subgraph);
         SetGraphActionOutput(params, 'PromptText', promptText);
         SetGraphActionOutput(params, 'NodeCount', nodeCount);
         SetGraphActionOutput(params, 'EdgeCount', edgeCount);
         SetGraphActionOutput(params, 'Resolution', resolution);
         SetGraphActionOutput(params, 'Candidates', DescribeConceptCandidates(resolved.Ambiguous));
+        if (coverageScore !== undefined) {
+            SetGraphActionOutput(params, 'CoverageScore', coverageScore);
+        }
 
-        const base = { Subgraph: subgraph, PromptText: promptText, NodeCount: nodeCount, EdgeCount: edgeCount, Resolution: resolution, Candidates: resolved.Ambiguous };
+        const base = {
+            Subgraph: subgraph,
+            PromptText: promptText,
+            NodeCount: nodeCount,
+            EdgeCount: edgeCount,
+            Resolution: resolution,
+            Candidates: resolved.Ambiguous,
+            ...(coverageScore !== undefined ? { CoverageScore: coverageScore } : {}),
+        };
         if (resolution === 'Ambiguous') {
             const names = resolved.Ambiguous.map((c) => `"${c.Node.Label}"`).join(', ');
             const subject = question ? `"${question}"` : 'A concept seed';
@@ -260,11 +290,12 @@ export class GetGraphContextAction extends BaseAction {
         }
         if (resolution === 'NoMatch') {
             const scopeSuffix = explicitGraphLabel ? ` in '${explicitGraphLabel}'` : '';
+            const unavailableSuffix = resolved.UnavailableReasons.length > 0 ? ` ${resolved.UnavailableReasons[0]}` : '';
             return {
                 ...base,
                 Success: true,
                 ResultCode: 'NO_MATCH',
-                Message: `No matching graph nodes found${scopeSuffix} for the supplied inputs.${subgraph.Message ? ` ${subgraph.Message}` : ''}`,
+                Message: `No matching graph nodes found${scopeSuffix} for the supplied inputs.${subgraph.Message ? ` ${subgraph.Message}` : ''}${unavailableSuffix}`,
             };
         }
         return { ...base, Success: true, ResultCode: 'SUCCESS', Message: promptText };
@@ -326,7 +357,7 @@ export class GetGraphContextAction extends BaseAction {
         conceptSearch: FindConceptsOptions,
         params: RunActionParams,
     ): Promise<ResolvedSeeds> {
-        const result: ResolvedSeeds = { Seeds: [], Ambiguous: [] };
+        const result: ResolvedSeeds = { Seeds: [], Ambiguous: [], Resolutions: [], UnavailableReasons: [] };
         const seenKeys = new Set<string>();
         const pushSeed = (ref: GraphNodeRef): void => {
             const key = `${ref.EntityName.trim().toLowerCase()}:${ref.RecordID.trim().toLowerCase()}`;
@@ -374,7 +405,24 @@ export class GetGraphContextAction extends BaseAction {
         result: ResolvedSeeds,
         pushSeed: (ref: GraphNodeRef) => void,
     ): Promise<void> {
-        const resolution = await CanonGraphEngine.Instance.ResolveConcepts(text, params.ContextUser, conceptSearch);
+        const useSemantic = CanonGraphEngine.Instance.GetSemanticSearchProvider() !== null;
+        const resolution = useSemantic
+            ? await CanonGraphEngine.Instance.ResolveConceptsSemantic(
+                  text,
+                  params.ContextUser,
+                  conceptSearch.Provider ?? conceptSearch.provider,
+                  {
+                      GraphName: conceptSearch.GraphName,
+                      GraphNames: conceptSearch.GraphNames,
+                      AudienceReaders: conceptSearch.AudienceReaders,
+                      IncludeProposed: conceptSearch.IncludeProposed,
+                  },
+              )
+            : await CanonGraphEngine.Instance.ResolveConcepts(text, params.ContextUser, conceptSearch);
+        result.Resolutions.push(resolution);
+        if (resolution.UnavailableReason) {
+            result.UnavailableReasons.push(resolution.UnavailableReason);
+        }
         const chosen = resolution.Status === 'Ambiguous' ? resolution.Candidates : resolution.Matches.slice(0, limit);
         if (resolution.Status === 'Ambiguous') {
             result.Ambiguous.push(...resolution.Candidates);

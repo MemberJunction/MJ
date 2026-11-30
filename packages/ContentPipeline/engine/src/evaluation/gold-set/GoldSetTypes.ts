@@ -127,6 +127,14 @@ export interface CandidateDocumentExtraction {
     readonly GraphStageStatus?: StageOutcomeStatus;
     /** GraphStage's outcome message, e.g. why it skipped (finding 95: checks assert the reason, not just the status). */
     readonly GraphStageMessage?: string | null;
+    /** Total model calls executed by GraphStage for this document (non-zero when live/replay model extraction ran). */
+    readonly ModelCallCount?: number;
+    /** Accumulated USD spend reported by prompt runs for this document. */
+    readonly AccumulatedCostUSD?: number;
+    /** True when at least one model call did not record finite USD cost. */
+    readonly CostUnknown?: boolean;
+    /** Distinct `MJ: AI Prompt Runs` record IDs generated for this document. */
+    readonly PromptRunIDs?: readonly string[];
 }
 
 /** Candidate extraction run over a full corpus. */

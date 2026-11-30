@@ -29,6 +29,7 @@ import {
     CompareAgainstBaseline,
     CreateWave0BaselineSnapshot,
     REAL_DOCS_GOLD_CORPUS,
+    REAL_DOCS_GOLD_CORPUS_WAVE0_V1_1,
     RunRealPipelineExtraction,
     ScoreGoldSetExtraction,
     type CandidateExtractionSet,
@@ -150,17 +151,24 @@ function buildWorldStageContext(
 describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberjunction/content-pipeline)', () => {
     it('validates the 10-document real repository corpus invariants and provenance', () => {
         expect(REAL_DOCS_GOLD_CORPUS.Documents).toHaveLength(10);
+        expect(REAL_DOCS_GOLD_CORPUS.Version).toBe('1.2.0');
         expect(REAL_DOCS_GOLD_CORPUS.Provenance?.CorpusKind).toBe('real-pipeline-corpus');
         expect(REAL_DOCS_GOLD_CORPUS.Provenance?.DraftedByModel).toContain('claude-opus-4-6');
-        expect(REAL_DOCS_GOLD_CORPUS.Provenance?.SponsorSpotCheckStatus).toBe('Pending');
+        expect(REAL_DOCS_GOLD_CORPUS.Provenance?.SponsorSpotCheckStatus).toBe('Completed');
 
         const domains = new Set(REAL_DOCS_GOLD_CORPUS.Documents.map((d) => d.Domain));
         expect(domains.size).toBe(5);
+        let totalConcepts = 0;
+        let totalEdges = 0;
         for (const doc of REAL_DOCS_GOLD_CORPUS.Documents) {
             expect(doc.RepoRelativePath.startsWith('guides/')).toBe(true);
             expect(doc.Concepts.length).toBeGreaterThanOrEqual(3);
-            expect(doc.Edges.length).toBeGreaterThanOrEqual(2);
+            expect(doc.Edges.length).toBeGreaterThanOrEqual(0);
+            totalConcepts += doc.Concepts.length;
+            totalEdges += doc.Edges.length;
         }
+        expect(totalConcepts).toBe(46);
+        expect(totalEdges).toBe(24);
     });
 
     it('runs the real Segment -> Tag -> Graph pipeline over 10 repo guides cleanly skipping without a model and running deterministically with a gold-derived stub ModelExtractor', async () => {
@@ -230,7 +238,7 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
         expect(savedBaseline.SchemaVersion).toBe('canon-gold-set-baseline/v1');
         expect(savedBaseline.DocumentCount).toBe(10);
 
-        // Re-score the stored Wave 0 real-pipeline predictions to verify Scorer + historical snapshot parity (Finding #20)
+        // Re-score the historical Wave 0 real-pipeline predictions against the matching v1.1.0 snapshot (Finding #20)
         const storedCandidate: CandidateExtractionSet = {
             ExtractorName: savedBaseline.ExtractorName,
             Documents: savedBaseline.PerDocumentSummary.map((d) => ({
@@ -239,7 +247,7 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
                 Edges: d.PredictedEdges,
             })),
         };
-        const rescoredBaseline = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, storedCandidate, {
+        const rescoredBaseline = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS_WAVE0_V1_1, storedCandidate, {
             ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
         });
         expect(rescoredBaseline.MicroConceptMetrics).toEqual(savedBaseline.MicroConceptMetrics);

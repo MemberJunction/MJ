@@ -6,13 +6,14 @@ import { PEOPLE_ROLES_FIXTURES } from './people-roles.fixtures.js';
 import { PRODUCTS_ARCHITECTURE_FIXTURES } from './products-architecture.fixtures.js';
 
 /**
- * Synthetic 15-document multi-domain unit-test fixture set for deterministic scorer and
- * rule-based synthesizer regression tests (MJ 6997 / Slice 0.5).
+ * Synthetic 15-document multi-domain unit-test fixture set (`Canon-Wave0-GoldSet-15`) for
+ * deterministic {@link ScoreGoldSetExtraction} regression tests (MJ 6997 / Slice 0.5).
  *
- * NOTE: These 3-chunk synthetic fixtures test the scorer and rule-based synthesizer directly
- * (skipping Segment and Tag); they are NOT an end-to-end extraction baseline. End-to-end
- * Wave 0 extraction baselines live in `RealDocsGoldCorpus.ts` and run real repo documents
- * through `SegmentStage`, `TagStage`, and `GraphStage`.
+ * RETIREMENT NOTE (Wave 1b.2 / D57): `Canon-Wave0-GoldSet-15` is retired as an extraction baseline
+ * (the deterministic rule-based synthesizer was removed in Wave 1b.1 per D56). It remains exported
+ * strictly for synthetic scorer/equivalence unit tests and historical `wave0-baseline.json` parity.
+ * Model-path evaluation runs `REAL_DOCS_GOLD_CORPUS` (`RealDocsGoldCorpus.ts` v1.2.0+) through
+ * `SegmentStage` -> `TagStage` -> `GraphStage` using MJ AI Configurations (`STRONG` / `DRAFT`).
  */
 export const CANON_GOLD_SET_CORPUS: GoldSetCorpus = {
     CorpusName: 'Canon-Wave0-GoldSet-15',
@@ -21,7 +22,8 @@ export const CANON_GOLD_SET_CORPUS: GoldSetCorpus = {
         DraftedByModel: 'claude-opus-4-6 (synthetic fixture authoring)',
         SponsorSpotCheckStatus: 'Pending',
         CorpusKind: 'synthetic-fixture-unit-test',
-        Notes: 'Synthetic 3-chunk fixtures measuring the rule-based synthesizer on synthetic fixtures (unit test only, not an end-to-end extraction baseline).',
+        Notes:
+            'Retired as an extraction baseline in Wave 1b.2 (D57); retained solely for synthetic scorer unit tests and historical wave0-baseline.json parity. Model-path evaluation uses REAL_DOCS_GOLD_CORPUS (v1.2.0).',
     },
     Documents: [
         ...GOVERNANCE_POLICY_FIXTURES,

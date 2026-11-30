@@ -1,11 +1,14 @@
 /**
- * @fileoverview Validates one section's model output for {@link GraphStage}, logs every rejection, and
- * writes what passed through {@link PersistSectionResults}.
+ * @fileoverview Validates one section's model output for {@link GraphStage}, checks hidden exact-name
+ * collisions via targeted name lookup (never whole-graph load), runs post-extraction semantic
+ * concept matching ({@link MatchSectionConcepts}), persists what passed through
+ * {@link PersistSectionResults}, and syncs newly written concept vectors into Canon's vector index
+ * and `run.InRunConceptVectors`.
  *
  * @module @memberjunction/content-pipeline
  */
 
-import { UUIDMap, UUIDSet } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type {
     ExistingGraphConceptSeed,
     ExtractSectionConceptsResult,
@@ -17,18 +20,65 @@ import type {
     SchemaGroundingTarget,
     StageContext,
 } from '@memberjunction/content-pipeline-base';
+import { MatchSectionConcepts, type IConceptResolutionModel } from '../graph/CanonConceptMatcher.js';
+import type { InRunConceptVectorEntry, ScoredConceptCandidate } from '../graph/CanonVectorStore.js';
+import type { CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
 import { EXTRACTION_CONTENT_ITEM_ALIAS, EXTRACTION_SECTION_ALIAS, ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
+import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
 import { PersistSectionResults } from './GraphStageConceptWriter.js';
 import { type ExtractionRunState, FailSection } from './GraphStageRunState.js';
+import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
 
-/** Lookups loaded once per item and passed to every section. */
+/**
+ * Vector-space adapter used by {@link GraphStage} and {@link ValidateAndPersistSection} to fetch
+ * stored chunk vectors, query concept and grounding candidates by vector similarity, run
+ * post-extraction semantic concept matching, and sync newly persisted concept vectors.
+ */
+export interface ICanonVectorPipelineAdapter {
+    readonly Settings: CanonVectorSettings;
+    FetchChunkVectors(vectorRecordIDs: readonly string[]): Promise<Map<string, number[]>>;
+    QueryConceptCandidates(
+        graphID: string,
+        vector: readonly number[],
+        topK: number,
+        overfetchFactor: number,
+        minScore: number,
+        inRunConceptVectors: ReadonlyMap<string, InRunConceptVectorEntry>,
+    ): Promise<ScoredConceptCandidate[]>;
+    QueryGroundingCandidates(
+        chunkVector: readonly number[],
+        groundingMode: ResolvedGraphOverlayConfig['GroundingMode'],
+        topK: number,
+        overfetchFactor: number,
+        minScore: number,
+    ): Promise<{ Selected: SchemaGroundingTarget[]; DroppedCount: number }>;
+    EmbedConceptText(text: string): Promise<number[]>;
+    SyncConceptVector(
+        graphID: string,
+        concept: ExistingGraphConceptSeed,
+        status: MJGraphConceptEntity['Status'],
+        existingVector: readonly number[] | null | undefined,
+        inRunConceptVectors: Map<string, InRunConceptVectorEntry>,
+    ): Promise<number[]>;
+    readonly ResolutionModel: IConceptResolutionModel;
+    LoadRejectedConceptIDs?(
+        graphID: string,
+        conceptIDs: readonly string[],
+        concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
+    ): Promise<UUIDSet>;
+}
+
+/** Lookups loaded once per item and passed to every section (small metadata tables only — zero whole-graph loads). */
 export interface SectionRunInputs {
     readonly ConceptTypes: readonly GraphConceptTypeDescriptor[];
-    /** Every grounding target the item's readers may see; each section is offered only the relevant ones. */
-    readonly GroundingTargets: readonly SchemaGroundingTarget[];
     readonly EdgeTypeRules: readonly GraphExtractionEdgeTypeRule[];
     readonly AuthorityTiers: readonly GraphAuthorityTierDescriptor[];
+    /**
+     * Populated ONLY when a non-DB in-memory test store is injected without a vector adapter
+     * (never populated on `EntityGraphOverlayStore`).
+     */
+    readonly LegacyInMemoryGroundingTargets?: readonly SchemaGroundingTarget[];
 }
 
 /** One section's model answer and what the model was offered for it. */
@@ -39,6 +89,17 @@ export interface SectionAnswer {
     readonly Candidates: readonly ExistingGraphConceptSeed[];
     /** Grounding targets offered for the section. */
     readonly GroundingTargets: readonly SchemaGroundingTarget[];
+}
+
+/** Optional semantic matching & spend context passed to {@link ValidateAndPersistSection}. */
+export interface SectionPersistenceContext {
+    readonly VectorAdapter: ICanonVectorPipelineAdapter | null;
+    readonly CostTracker: GraphExtractionCostTracker;
+    readonly SpendKey: string;
+    /** Optional per-target minimum similarity threshold override from `GraphOverlayTargetConfig.ConceptMatchThreshold`. */
+    readonly ConceptMatchMinScoreOverride?: number;
+    /** Populated ONLY for non-DB legacy in-memory test stores without `LookupConceptsByNames`. */
+    readonly LegacyInMemoryConcepts?: ExistingGraphConceptSeed[];
 }
 
 /**
@@ -77,27 +138,26 @@ export async function FilterReadableConcepts(
 }
 
 /**
- * Validates one section's model output, logs every rejection, and writes what passed. Returns `false`
- * (the section's hash is then not saved) when the payload could not be parsed or every entry was
- * rejected (finding 85). A new concept that would take the name of an existing concept the section's
- * readers may not read is not written (finding 82); the reason says only that it was not written, so it
- * does not reveal that a hidden concept exists (finding 115).
+ * Validates one section's model output, runs targeted name-collision checks (zero whole-graph load),
+ * runs post-extraction semantic concept matching when a vector adapter is active, persists what
+ * passed, and syncs newly written concepts into Canon's vector space and `run.InRunConceptVectors`.
  */
 export async function ValidateAndPersistSection(
     answer: SectionAnswer,
-    graphConcepts: ExistingGraphConceptSeed[],
     shared: SectionRunInputs,
     overlayConfig: ResolvedGraphOverlayConfig,
     run: ExtractionRunState,
     store: IGraphOverlayStore | null,
     context: StageContext,
+    persistence: SectionPersistenceContext,
 ): Promise<boolean> {
     const { Section: section, Result: rawResult, Candidates: candidates } = answer;
+    const graphID = overlayConfig.GraphID!;
     const validate = (bindable: readonly ExistingGraphConceptSeed[]) =>
         ValidateModelExtractionOutput(
             { concepts: rawResult.Concepts, edges: rawResult.Edges },
             {
-                GraphID: overlayConfig.GraphID!,
+                GraphID: graphID,
                 ContentItemID: section.ContentItemID,
                 ContentSourceID: section.ContentSourceID,
                 SectionID: section.SectionID,
@@ -114,24 +174,37 @@ export async function ValidateAndPersistSection(
             },
         );
     const nameKey = (name: string): string => name.trim().toLowerCase();
-    const graphByName = new Map(graphConcepts.map((c) => [nameKey(c.Name), c]));
 
     // Re-validate unconditionally so custom extractors are held to the same tag and endpoint rules.
     let bindable: readonly ExistingGraphConceptSeed[] = candidates;
     let validated = validate(bindable);
+
+    // Targeted exact-name lookup for ONLY the <= 20 new concept names returned in this section (zero whole-graph load).
+    const newNames = validated.Concepts.filter((c) => !c.ExistingConceptID).map((c) => c.Name);
+    const matchedByName = await lookupExactNameMatches(graphID, newNames, run, store, context, persistence.LegacyInMemoryConcepts);
+    const matchedByNameMap = new Map(matchedByName.map((c) => [nameKey(c.Name), c]));
+
     const candidateIDs = new UUIDSet(candidates.map((c) => c.ConceptID));
     const collided = validated.Concepts.filter((c) => !c.ExistingConceptID)
-        .map((c) => graphByName.get(nameKey(c.Name)))
+        .map((c) => matchedByNameMap.get(nameKey(c.Name)))
         .filter((c): c is ExistingGraphConceptSeed => c !== undefined && !candidateIDs.Has(c.ConceptID));
     if (collided.length > 0) {
-        const readableExtra = await FilterReadableConcepts(section, collided, overlayConfig, run, store, context);
-        if (readableExtra.length > 0) {
-            bindable = [...candidates, ...readableExtra];
+        const inRunCollided = collided.filter((c) => run.CreatedConceptIDs.Has(c.ConceptID));
+        const dbCollided = collided.filter((c) => !run.CreatedConceptIDs.Has(c.ConceptID));
+        const readableExtra = dbCollided.length > 0
+            ? await FilterReadableConcepts(section, dbCollided, overlayConfig, run, store, context)
+            : [];
+        const allReadableExtra = [...inRunCollided, ...readableExtra];
+        if (allReadableExtra.length > 0) {
+            bindable = [...candidates, ...allReadableExtra];
             validated = validate(bindable);
         }
     }
-    const blocked = validated.Concepts.filter((c) => !c.ExistingConceptID && graphByName.has(nameKey(c.Name)));
-    const conceptsToWrite = validated.Concepts.filter((c) => !blocked.includes(c));
+    const blocked = validated.Concepts.filter((c) => !c.ExistingConceptID && matchedByNameMap.has(nameKey(c.Name)));
+    let conceptsToWrite = validated.Concepts.filter((c) => !blocked.includes(c));
+    let edgesToWrite = [...validated.Edges];
+    const boundConceptsByID = new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c]));
+    let conceptVectorsByName = new Map<string, number[]>();
 
     const reasons = [
         ...(rawResult.RejectionReasons ?? []),
@@ -150,22 +223,64 @@ export async function ValidateAndPersistSection(
         return false;
     }
 
+    // Post-extraction semantic concept matching & deterministic verdict execution (Slice 6.1 §5).
+    const vectorAdapter = persistence.VectorAdapter;
+    if (vectorAdapter && conceptsToWrite.length > 0) {
+        const matchResult = await MatchSectionConcepts({
+            Section: section,
+            Concepts: conceptsToWrite,
+            Edges: edgesToWrite,
+            OfferedExistingConcepts: bindable,
+            OverlayConfig: overlayConfig,
+            Run: run,
+            Store: store,
+            Context: context,
+            CostTracker: persistence.CostTracker,
+            SpendKey: persistence.SpendKey,
+            ConceptMatchTopK: vectorAdapter.Settings.ConceptMatchTopK,
+            ConceptMatchMinScore: persistence.ConceptMatchMinScoreOverride ?? vectorAdapter.Settings.ConceptMatchMinScore,
+            ConceptMatchOverfetchFactor: vectorAdapter.Settings.PromptConceptOverfetchFactor,
+            EmbedConceptText: (text) => vectorAdapter.EmbedConceptText(text),
+            QueryNearestConcepts: (vector, topK, overfetchFactor, minScore) =>
+                vectorAdapter.QueryConceptCandidates(graphID, vector, topK, overfetchFactor, minScore, run.InRunConceptVectors),
+            ResolutionModel: vectorAdapter.ResolutionModel,
+            LoadRejectedIDs: vectorAdapter.LoadRejectedConceptIDs
+                ? (gid, ids, seeds) => vectorAdapter.LoadRejectedConceptIDs!(gid, ids, seeds)
+                : undefined,
+        });
+        if (matchResult.Notices.length > 0) {
+            for (const notice of matchResult.Notices) {
+                context.Log.Info(`GraphStage: section '${section.SectionID}': ${notice}`);
+            }
+        }
+        if (matchResult.Failed) {
+            FailSection(run, section.SectionID, matchResult.FailureReasons, context);
+            return false;
+        }
+        conceptsToWrite = matchResult.Concepts;
+        edgesToWrite = matchResult.Edges;
+        conceptVectorsByName = matchResult.ConceptVectorsByName;
+        for (const extra of matchResult.ExtraBoundConcepts) {
+            boundConceptsByID.set(extra.ConceptID.toLowerCase(), extra);
+        }
+    }
+
     const startIdx = run.SynthesizedResults.length;
     const written = await PersistSectionResults(
         {
-            GraphID: overlayConfig.GraphID!,
+            GraphID: graphID,
             Section: section,
             PromptRunID: rawResult.PromptRunID ?? null,
             TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
             MaxNewConceptsPerRun: overlayConfig.MaxNewConceptsPerRun,
-            BoundConceptsByID: new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c])),
+            BoundConceptsByID: boundConceptsByID,
             SynthesizedResults: run.SynthesizedResults,
             PersistedConceptIDsThisRun: run.PersistedConceptIDs,
             Store: store,
             Context: context,
         },
         conceptsToWrite,
-        validated.Edges,
+        edgesToWrite,
     );
     run.PersistedConceptCount += written.ConceptCount;
     run.PersistedEdgeCount += written.EdgeCount;
@@ -176,18 +291,80 @@ export async function ValidateAndPersistSection(
             continue;
         }
         run.CreatedConceptIDs.Add(created.ConceptID);
-        if (!graphByName.has(nameKey(created.Concept.Name))) {
-            graphConcepts.push({
-                ConceptID: created.ConceptID,
-                Name: created.Concept.Name,
-                ConceptType: created.Concept.ConceptType,
-                Status: created.Status,
-                Synonyms: [...created.Concept.Synonyms],
-                AuthorityTier: created.Concept.AuthorityTier ?? undefined,
-                Description: created.Concept.Description,
-                Specification: created.Concept.Specification,
-            });
+        const createdSeed: ExistingGraphConceptSeed = {
+            ConceptID: created.ConceptID,
+            Name: created.Concept.Name,
+            ConceptType: created.Concept.ConceptType,
+            ConceptTypeID: created.Concept.ConceptTypeID,
+            Status: created.Status,
+            Synonyms: [...created.Concept.Synonyms],
+            AuthorityTier: created.Concept.AuthorityTier ?? undefined,
+            AuthorityTierID: created.Concept.AuthorityTierID,
+            Description: created.Concept.Description,
+            Specification: created.Concept.Specification,
+        };
+        if (vectorAdapter && !context.IsTest) {
+            const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name)) ?? null;
+            await vectorAdapter.SyncConceptVector(
+                graphID,
+                createdSeed,
+                created.Status,
+                precomputed,
+                run.InRunConceptVectors,
+            );
+        } else if (vectorAdapter) {
+            const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name));
+            if (precomputed && precomputed.length > 0) {
+                run.InRunConceptVectors.set(NormalizeUUID(created.ConceptID), { Seed: createdSeed, Vector: precomputed });
+            }
+        }
+        if (persistence.LegacyInMemoryConcepts && !persistence.LegacyInMemoryConcepts.some((c) => nameKey(c.Name) === nameKey(createdSeed.Name))) {
+            persistence.LegacyInMemoryConcepts.push(createdSeed);
         }
     }
     return true;
+}
+
+async function lookupExactNameMatches(
+    graphID: string,
+    newNames: readonly string[],
+    run: ExtractionRunState,
+    store: IGraphOverlayStore | null,
+    context: StageContext,
+    legacyInMemoryConcepts?: readonly ExistingGraphConceptSeed[],
+): Promise<ExistingGraphConceptSeed[]> {
+    if (newNames.length === 0) {
+        return [];
+    }
+    const wanted = new Set(newNames.map((n) => n.trim().toLowerCase()));
+    const matches: ExistingGraphConceptSeed[] = [];
+    const seen = new UUIDSet();
+
+    for (const entry of run.InRunConceptVectors.values()) {
+        if (wanted.has(entry.Seed.Name.trim().toLowerCase()) && !seen.Has(entry.Seed.ConceptID)) {
+            matches.push(entry.Seed);
+            seen.Add(entry.Seed.ConceptID);
+        }
+    }
+
+    if (store?.LookupConceptsByNames) {
+        const dbMatches = await store.LookupConceptsByNames(graphID, newNames, context.ContextUser, context.Provider);
+        for (const seed of dbMatches) {
+            if (!seen.Has(seed.ConceptID)) {
+                matches.push(seed);
+                seen.Add(seed.ConceptID);
+            }
+        }
+        return matches;
+    }
+
+    if (legacyInMemoryConcepts) {
+        for (const seed of legacyInMemoryConcepts) {
+            if (wanted.has(seed.Name.trim().toLowerCase()) && !seen.Has(seed.ConceptID)) {
+                matches.push(seed);
+                seen.Add(seed.ConceptID);
+            }
+        }
+    }
+    return matches;
 }

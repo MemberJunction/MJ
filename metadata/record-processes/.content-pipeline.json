@@ -230,7 +230,7 @@
       "Status": "Active",
       "WorkType": "Pipeline Stage",
       "ScopeType": "Filter",
-      "ScopeFilter": "(SegmentationStatus = 'Complete') AND (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())",
+      "ScopeFilter": "(SegmentationStatus = 'Complete') AND (EmbeddingStatus = 'Complete') AND (DeleteStatus IS NULL) AND ContentSourceID IN (SELECT [ID] FROM [__mj].[ContentSource] WHERE ([Configuration] LIKE '%\"Enabled\":true%' OR [Configuration] LIKE '%\"Enabled\": true%' OR [Configuration] LIKE '%\"EnableGraphOverlay\":true%' OR [Configuration] LIKE '%\"EnableGraphOverlay\": true%' OR ([GraphID] IS NOT NULL AND ([Configuration] IS NULL OR ([Configuration] NOT LIKE '%\"Enabled\":false%' AND [Configuration] NOT LIKE '%\"Enabled\": false%' AND [Configuration] NOT LIKE '%\"EnableGraphOverlay\":false%' AND [Configuration] NOT LIKE '%\"EnableGraphOverlay\": false%'))))) AND ID NOT IN (SELECT [ContentItemID] FROM [__mj].[ContentItemAttribute] WHERE [Name] = 'GraphOverlay:State' AND [Value] IN ('Complete', 'Fatal')) AND ID NOT IN (SELECT [ContentItemID] FROM [__mj].[ContentItemAttribute] WHERE [Name] = 'GraphOverlay:RetryDelaySeconds' AND DATEADD(second, CAST([Value] AS INT), [__mj_UpdatedAt]) > SYSDATETIMEOFFSET())",
       "OnChangeEnabled": false,
       "ScheduleEnabled": false,
       "OnDemandEnabled": true,

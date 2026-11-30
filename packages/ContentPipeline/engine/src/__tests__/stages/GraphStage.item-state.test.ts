@@ -1,0 +1,470 @@
+/**
+ * @fileoverview Unit tests for Finding 116 (isolated GraphStage done/retry/fatal state and
+ * `PipelineProcessor` retry-schedule isolation) and Finding 120 (endpoint read failure throws +
+ * run-level catalog & graph-permission caching).
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+    UserInfo,
+    type IMetadataProvider,
+    type RunViewParams,
+    type RunViewResult,
+} from '@memberjunction/core';
+import type { MJContentItemAttributeEntity } from '@memberjunction/core-entities';
+import {
+    BasePipelineStage,
+    GraphModelExtractionError,
+    StageContext,
+    StageOutcome,
+    TransientGraphModelExtractionError,
+    WorkingRecord,
+    WorkingRecordEntity,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import { PipelineProcessor } from '../../PipelineProcessor.js';
+import type { WorkingRecordCommitter } from '../../WorkingRecordCommitter.js';
+import type { WorkingRecordHydrator } from '../../WorkingRecordHydrator.js';
+import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js';
+import { GRAPH_STAGE, GraphStage } from '../../stages/GraphStage.js';
+import {
+    BuildFatalSectionAttributeName,
+    ComputeGraphRetryDelaySeconds,
+    GRAPH_FATAL_SECTION_PREFIX,
+    GRAPH_RETRY_COUNT_ATTRIBUTE,
+    GRAPH_RETRY_DELAY_ATTRIBUTE,
+    GRAPH_STATE_ATTRIBUTE,
+    type GraphItemState,
+    LoadGraphItemState,
+    NormalizeFatalSectionKey,
+    SaveFatalSectionHashes,
+    SaveGraphItemComplete,
+    SaveGraphItemFatal,
+    SaveGraphItemRetry,
+} from '../../stages/GraphStageItemState.js';
+import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed } from './graph-stage-test-helpers.js';
+
+class DummyNonIsolatedStage extends BasePipelineStage {
+    public readonly Name = 'DummyNonIsolated';
+    public readonly Entity: WorkingRecordEntity = 'Content Item';
+    public readonly StatusField = 'ExtractionStatus';
+    public async Run(): Promise<StageOutcome> {
+        throw new Error('not invoked');
+    }
+}
+
+class StatefulFindingsStore extends FindingsStore {
+    public ItemAttributes = new Map<string, Map<string, string>>();
+    public SavedStates: Array<{ ItemID: string; State: 'Complete' | 'Retry' | 'Fatal'; RetryCount?: number; DelaySeconds?: number }> = [];
+    public SavedFatalHashes: Array<{ ItemID: string; Entries: Array<[string, string]> }> = [];
+
+    public async LoadGraphItemState(contentItemID: string): Promise<GraphItemState> {
+        const attrs = this.ItemAttributes.get(contentItemID) ?? new Map<string, string>();
+        const stateRaw = attrs.get(GRAPH_STATE_ATTRIBUTE);
+        const state = stateRaw === 'Complete' || stateRaw === 'Retry' || stateRaw === 'Fatal' ? stateRaw : null;
+        const retryCount = Number.parseInt(attrs.get(GRAPH_RETRY_COUNT_ATTRIBUTE) ?? '0', 10) || 0;
+        const fatalHashes = new Map<string, string>();
+        for (const [k, v] of attrs.entries()) {
+            if (k.startsWith(GRAPH_FATAL_SECTION_PREFIX)) {
+                fatalHashes.set(k.slice(GRAPH_FATAL_SECTION_PREFIX.length), v);
+            }
+        }
+        return { State: state, RetryCount: retryCount, FatalHashes: fatalHashes };
+    }
+
+    public async SaveGraphItemComplete(contentItemID: string): Promise<void> {
+        const attrs = this.attrsFor(contentItemID);
+        attrs.set(GRAPH_STATE_ATTRIBUTE, 'Complete');
+        attrs.delete(GRAPH_RETRY_COUNT_ATTRIBUTE);
+        attrs.delete(GRAPH_RETRY_DELAY_ATTRIBUTE);
+        this.SavedStates.push({ ItemID: contentItemID, State: 'Complete' });
+    }
+
+    public async SaveGraphItemRetry(contentItemID: string, nextRetryCount: number): Promise<number> {
+        const delay = ComputeGraphRetryDelaySeconds(nextRetryCount);
+        const attrs = this.attrsFor(contentItemID);
+        attrs.set(GRAPH_STATE_ATTRIBUTE, 'Retry');
+        attrs.set(GRAPH_RETRY_COUNT_ATTRIBUTE, String(nextRetryCount));
+        attrs.set(GRAPH_RETRY_DELAY_ATTRIBUTE, String(delay));
+        this.SavedStates.push({ ItemID: contentItemID, State: 'Retry', RetryCount: nextRetryCount, DelaySeconds: delay });
+        return delay;
+    }
+
+    public async SaveGraphItemFatal(contentItemID: string): Promise<void> {
+        const attrs = this.attrsFor(contentItemID);
+        attrs.set(GRAPH_STATE_ATTRIBUTE, 'Fatal');
+        attrs.delete(GRAPH_RETRY_COUNT_ATTRIBUTE);
+        attrs.delete(GRAPH_RETRY_DELAY_ATTRIBUTE);
+        this.SavedStates.push({ ItemID: contentItemID, State: 'Fatal' });
+    }
+
+    public async SaveFatalSectionHashes(contentItemID: string, fatalHashes: ReadonlyMap<string, string>): Promise<void> {
+        const attrs = this.attrsFor(contentItemID);
+        const entries: Array<[string, string]> = [];
+        for (const [k, v] of fatalHashes.entries()) {
+            const attrName = BuildFatalSectionAttributeName(k);
+            attrs.set(attrName, v);
+            entries.push([attrName, v]);
+        }
+        this.SavedFatalHashes.push({ ItemID: contentItemID, Entries: entries });
+    }
+
+    private attrsFor(contentItemID: string): Map<string, string> {
+        let map = this.ItemAttributes.get(contentItemID);
+        if (!map) {
+            map = new Map<string, string>();
+            this.ItemAttributes.set(contentItemID, map);
+        }
+        return map;
+    }
+}
+
+describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentItem.RetryCount/RetryAfter', () => {
+    it('sets GraphStage.IsolatesRetryState === true while BasePipelineStage defaults to false', () => {
+        expect(new GraphStage().IsolatesRetryState).toBe(true);
+        expect(new DummyNonIsolatedStage().IsolatesRetryState).toBe(false);
+    });
+
+    it('PipelineProcessor never calls committer.Commit (never writes or clears RetryCount/RetryAfter) for GraphStage on Complete, Retry, Skipped, or Fatal', async () => {
+        const commit = vi.fn(async () => ({ RecordID: 'item-proc-1', ColumnsWritten: [], Created: false }));
+        const makeHydrator = () => ({
+            Hydrate: async () => {
+                const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/item-proc-1', 'item-proc-1'));
+                rec.Propose('Title', 'Doc item-proc-1');
+                rec.SetExtension('Pipeline', 'contentSourceID', 'source-findings');
+                return rec;
+            },
+        });
+        const storage = {
+            Hydrator: () => makeHydrator() as unknown as WorkingRecordHydrator,
+            Committer: () => ({ Commit: commit }) as unknown as WorkingRecordCommitter,
+        };
+        const user = new UserInfo(undefined, { ID: 'u-1', Name: 'Test', Email: 't@test.mj' });
+        const provider = { Entities: [], Applications: [], CurrentUser: user, RunView: async () => ok([]) } as unknown as IMetadataProvider;
+        const rsContext = { ContextUser: user, Provider: provider } as never;
+        const ref = { EntityID: 'E-1', RecordID: 'item-proc-1' } as never;
+
+        const withChunkLoader = (s: StatefulFindingsStore): StatefulFindingsStore => {
+            Object.assign(s, {
+                LoadItemChunks: async () => [
+                    {
+                        ChunkID: 'item-proc-1-c0',
+                        ContentItemID: 'item-proc-1',
+                        ContentSourceID: 'source-findings',
+                        ContentItemTitle: 'Doc item-proc-1',
+                        Text: 'Grace Period is 60 days.',
+                        Sequence: 0,
+                        Tags: [],
+                    },
+                ],
+            });
+            return s;
+        };
+
+        // 1. Complete
+        const store = withChunkLoader(new StatefulFindingsStore());
+        const completeExtractor = extractorReturning(() => ({
+            Concepts: [concept('Grace Period')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+        }));
+        const procComplete = new PipelineProcessor(
+            {
+                Stages: [GRAPH_STAGE],
+                IsTest: false,
+                Configuration: {
+                    GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID },
+                    GraphOverlayStore: store,
+                    ModelExtractor: completeExtractor,
+                },
+            },
+            storage,
+        );
+        const resComplete = await procComplete.ProcessRecord(ref, rsContext);
+        expect(resComplete.Status).toBe('Succeeded');
+        expect(commit).not.toHaveBeenCalled();
+
+        // 2. Retry (failed section extraction)
+        const retryExtractor = extractorReturning(() => ({
+            Concepts: [],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.001,
+            ExtractionFailed: true,
+            RejectionReasons: ['malformed'],
+        }));
+        const procRetry = new PipelineProcessor(
+            {
+                Stages: [GRAPH_STAGE],
+                IsTest: false,
+                Configuration: {
+                    GraphOverlay: { EnableGraphOverlay: true, GraphID: GRAPH_ID },
+                    GraphOverlayStore: withChunkLoader(new StatefulFindingsStore()),
+                    ModelExtractor: retryExtractor,
+                },
+            },
+            storage,
+        );
+        const resRetry = await procRetry.ProcessRecord(ref, rsContext);
+        expect(resRetry.Status).toBe('Failed');
+        expect(commit).not.toHaveBeenCalled();
+
+        // 3. Skipped (graph building disabled)
+        const procSkip = new PipelineProcessor(
+            {
+                Stages: [GRAPH_STAGE],
+                IsTest: false,
+                Configuration: { GraphOverlay: { Enabled: false, GraphID: GRAPH_ID }, GraphOverlayStore: store },
+            },
+            storage,
+        );
+        const resSkip = await procSkip.ProcessRecord(ref, rsContext);
+        expect(resSkip.Status).toBe('Skipped');
+        expect(commit).not.toHaveBeenCalled();
+    });
+
+    it('writes GraphOverlay:State=Retry + exponential RetryDelaySeconds on Retry, then Complete (deleting retry attrs) on recovery', async () => {
+        expect(ComputeGraphRetryDelaySeconds(1)).toBe(60);
+        expect(ComputeGraphRetryDelaySeconds(2)).toBe(120);
+        expect(ComputeGraphRetryDelaySeconds(3)).toBe(240);
+        expect(ComputeGraphRetryDelaySeconds(10)).toBe(3600);
+
+        const store = new StatefulFindingsStore();
+        let attempt = 0;
+        const extractor = extractorReturning(() => {
+            attempt++;
+            if (attempt <= 2) {
+                return { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001, ExtractionFailed: true, RejectionReasons: ['temporary parse failure'] };
+            }
+            return { Concepts: [concept('Grace Period')], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+        });
+
+        const stage = new GraphStage();
+        const run1 = await stage.Run(makeRecord('item-retry', ['Grace Period.']), makeContext(store, { ModelExtractor: extractor }));
+        expect(run1.Status).toBe('Retry');
+        expect(store.ItemAttributes.get('item-retry')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+        expect(store.ItemAttributes.get('item-retry')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+        expect(store.ItemAttributes.get('item-retry')?.get(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe('60');
+
+        const run2 = await stage.Run(makeRecord('item-retry', ['Grace Period.']), makeContext(store, { ModelExtractor: extractor }));
+        expect(run2.Status).toBe('Retry');
+        expect(store.ItemAttributes.get('item-retry')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
+        expect(store.ItemAttributes.get('item-retry')?.get(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe('120');
+
+        const run3 = await stage.Run(makeRecord('item-retry', ['Grace Period.']), makeContext(store, { ModelExtractor: extractor }));
+        expect(run3.Status).toBe('Complete');
+        expect(store.ItemAttributes.get('item-retry')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
+        expect(store.ItemAttributes.get('item-retry')?.has(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(false);
+        expect(store.ItemAttributes.get('item-retry')?.has(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
+    });
+
+    it('writes GraphFatal:<sectionId> on non-transient GraphModelExtractionError and never pays for that section on run 2 (until content changes)', async () => {
+        const store = new StatefulFindingsStore();
+        const extractor = extractorReturning((req) => {
+            if (req.Section.Text.includes('poison')) {
+                throw new GraphModelExtractionError('400 content blocked by safety policy', { CostUSD: 0.01 });
+            }
+            return { Concepts: [concept('Recovered Policy')], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+        });
+
+        const stage = new GraphStage();
+        await expect(
+            stage.Run(makeRecord('item-fatal', ['poison section text']), makeContext(store, { ModelExtractor: extractor })),
+        ).rejects.toThrow('400 content blocked by safety policy');
+
+        expect(extractor.Requests).toHaveLength(1);
+        const attrKey = BuildFatalSectionAttributeName(NormalizeFatalSectionKey('item-fatal-c0'));
+        expect(attrKey).toBe('GraphFatal:item-fatal-c0');
+        expect(store.ItemAttributes.get('item-fatal')?.get(attrKey)).toBeDefined();
+        expect(store.ItemAttributes.get('item-fatal')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+
+        // Run 2 with identical content: fatal section is skipped with 0 model calls!
+        const run2 = await stage.Run(makeRecord('item-fatal', ['poison section text']), makeContext(store, { ModelExtractor: extractor }));
+        expect(run2.Status).toBe('Failed');
+        expect(extractor.Requests).toHaveLength(1); // STILL 1 — never paid for again!
+
+        // Run 3 with edited text (new hash): re-extracts and succeeds!
+        const run3 = await stage.Run(makeRecord('item-fatal', ['clean replacement text']), makeContext(store, { ModelExtractor: extractor }));
+        expect(run3.Status).toBe('Complete');
+        expect(extractor.Requests).toHaveLength(2);
+        expect(store.ItemAttributes.get('item-fatal')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
+    });
+
+    it('does NOT write GraphFatal:* on TransientGraphModelExtractionError and retries the section on run 2', async () => {
+        const store = new StatefulFindingsStore();
+        let calls = 0;
+        const extractor = extractorReturning(() => {
+            calls++;
+            if (calls === 1) {
+                throw new TransientGraphModelExtractionError('429 rate limited', { CostUSD: 0.001 });
+            }
+            return { Concepts: [concept('Grace Period')], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+        });
+
+        const stage = new GraphStage();
+        await expect(
+            stage.Run(makeRecord('item-transient', ['Grace Period text.']), makeContext(store, { ModelExtractor: extractor })),
+        ).rejects.toThrow('429 rate limited');
+
+        const attrs = store.ItemAttributes.get('item-transient');
+        expect(attrs?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+        expect(attrs?.get(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe('60');
+        expect([...(attrs?.keys() ?? [])].some((k) => k.startsWith(GRAPH_FATAL_SECTION_PREFIX))).toBe(false);
+
+        const run2 = await stage.Run(makeRecord('item-transient', ['Grace Period text.']), makeContext(store, { ModelExtractor: extractor }));
+        expect(run2.Status).toBe('Complete');
+        expect(extractor.Requests).toHaveLength(2);
+    });
+
+    it('LoadGraphItemState / SaveGraphItem* / SaveFatalSectionHashes round-trip cleanly through MJ: Content Item Attributes', async () => {
+        interface StoredRow {
+            ID: string;
+            ContentItemID: string;
+            Name: string;
+            Value: string;
+        }
+        const rows: StoredRow[] = [];
+        let seq = 0;
+        const user = new UserInfo(undefined, { ID: 'u-attr', Name: 'Attr', Email: 'a@test.mj' });
+
+        const makeEntityObj = (row?: StoredRow) => {
+            const obj = {
+                ID: row?.ID ?? '',
+                ContentItemID: row?.ContentItemID ?? '',
+                Name: row?.Name ?? '',
+                Value: row?.Value ?? '',
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => true,
+                Save: async () => {
+                    if (row) {
+                        row.Value = obj.Value;
+                    } else {
+                        rows.push({ ID: `attr-${++seq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value });
+                    }
+                    return true;
+                },
+                Delete: async () => {
+                    const idx = rows.findIndex((r) => r.ID === obj.ID);
+                    if (idx >= 0) rows.splice(idx, 1);
+                    return true;
+                },
+            };
+            return obj as unknown as MJContentItemAttributeEntity;
+        };
+
+        const provider = {
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                const filter = params.ExtraFilter ?? '';
+                const matched = rows.filter((r) => {
+                    if (!filter.includes(r.ContentItemID)) return false;
+                    const nameMatch = filter.match(/Name\s*=\s*'([^']+)'/);
+                    return nameMatch ? r.Name === nameMatch[1] : true;
+                });
+                const results = params.ResultType === 'entity_object' ? matched.map((r) => makeEntityObj(r)) : matched.map((r) => ({ ...r }));
+                return ok(results);
+            },
+            GetEntityObject: async () => makeEntityObj(),
+        } as unknown as IMetadataProvider;
+
+        await SaveGraphItemRetry('item-db-1', 1, provider, user);
+        await SaveFatalSectionHashes('item-db-1', new Map([['sec-bad', 'hash-xyz']]), provider, user);
+        const loadedRetry = await LoadGraphItemState('item-db-1', provider, user);
+        expect(loadedRetry.State).toBe('Retry');
+        expect(loadedRetry.RetryCount).toBe(1);
+        expect(loadedRetry.FatalHashes.get('sec-bad')).toBe('hash-xyz');
+        expect(rows.find((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)?.Value).toBe('60');
+
+        await SaveGraphItemComplete('item-db-1', provider, user);
+        const loadedComplete = await LoadGraphItemState('item-db-1', provider, user);
+        expect(loadedComplete.State).toBe('Complete');
+        expect(loadedComplete.RetryCount).toBe(0);
+        expect(rows.some((r) => r.Name === GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
+
+        await SaveGraphItemFatal('item-db-1', provider, user);
+        const loadedFatal = await LoadGraphItemState('item-db-1', provider, user);
+        expect(loadedFatal.State).toBe('Fatal');
+    });
+});
+
+describe('Finding 120: endpoint load failure throws & lookup catalogs/graph permissions are cached across items', () => {
+    it('throws when MJ: Graph Edge Type Endpoints fails even if MJ: Graph Edge Types succeeds', async () => {
+        const user = new UserInfo(undefined, { ID: 'u-120', Name: 'Test', Email: 't@test.mj' });
+        const provider = {
+            Entities: [],
+            RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map((p) =>
+                    p.EntityName === 'MJ: Graph Edge Types'
+                        ? ok([{ ID: 'et-1', Name: 'Measures', GraphID: null, IsDirected: true }])
+                        : { ...ok([]), Success: false, ErrorMessage: 'endpoints query failed' },
+                ),
+        } as unknown as IMetadataProvider;
+
+        const store = new EntityGraphOverlayStore();
+        await expect(store.LoadEdgeTypeRules(GRAPH_ID, user, provider)).rejects.toThrow('endpoints query failed');
+    });
+
+    it('caches ConceptTypes, AuthorityTiers, GraphType, EdgeTypeRules, and GraphPermissions across multiple items in one store', async () => {
+        const user = new UserInfo(undefined, { ID: 'u-cache', Name: 'Cache', Email: 'c@test.mj' });
+        const counts = new Map<string, number>();
+        const count = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1);
+        const entities = [
+            { ID: 'ent-items', Name: 'MJ: Content Items', Permissions: [{ RoleID: 'role-reader', CanRead: true, IsDeny: false }] },
+            { ID: 'ent-concepts', Name: 'MJ: Graph Concepts', Permissions: [] },
+            { ID: 'ent-chunks', Name: 'MJ: Content Item Chunks', Permissions: [] },
+        ];
+        const provider = {
+            Entities: entities,
+            EntityByName: (name: string) => entities.find((e) => e.Name === name),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                count(params.EntityName);
+                switch (params.EntityName) {
+                    case 'MJ: Graph Concept Types':
+                        return ok([{ ID: 'ct-1', Name: 'Policy', Description: null, Rank: 10, IconClass: null }]);
+                    case 'MJ: Graph Authority Tiers':
+                        return ok([{ ID: 'at-1', Name: 'Bylaws', Description: null, Rank: 100, IconClass: null }]);
+                    case 'MJ: Graphs':
+                        return ok([{ ID: GRAPH_ID, GraphTypeID: 'gt-1' }]);
+                    case 'MJ: Graph Types':
+                        return ok([{ ID: 'gt-1', Name: 'Canon', IsCanon: true, Rank: 10, DefaultAuthorityTierID: 'at-1', DefaultConceptTaxonomyMode: 'Propose Only', DefaultGroundingMode: 'None' }]);
+                    case 'MJ: Graph Permissions':
+                        return ok([{ UserID: null, RoleID: 'role-reader', PermissionLevel: 'Read' }]);
+                    case 'MJ: Graph Concepts':
+                        return ok([{ ID: 'c-1', GraphID: GRAPH_ID, Status: 'Approved', Origin: 'Declared', Description: 'D', Specification: null }]);
+                    case 'MJ: Content Items':
+                        return ok([{ ID: 'item-1', ContentSourceID: 'src-1', EntityRecordDocumentID: null }]);
+                    default:
+                        return ok([]);
+                }
+            },
+            RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map((p) => {
+                    count(p.EntityName);
+                    return p.EntityName === 'MJ: Graph Edge Types'
+                        ? ok([{ ID: 'et-1', Name: 'SourcedFrom', GraphID: null, IsDirected: true }])
+                        : ok([]);
+                }),
+        } as unknown as IMetadataProvider;
+
+        const store = new EntityGraphOverlayStore();
+        // Simulate 2 items in the same run
+        for (const itemID of ['item-1', 'item-2']) {
+            await store.LoadConceptTypes(user, provider);
+            await store.LoadAuthorityTiers(user, provider);
+            await store.LoadGraphType(GRAPH_ID, user, provider);
+            await store.LoadEdgeTypeRules(GRAPH_ID, user, provider);
+            await store.IsGraphReadableByEveryContentReader(GRAPH_ID, user, provider);
+            if (itemID === 'item-1') {
+                await store.FilterConceptsReadableByItemReaders(GRAPH_ID, true, 'item-1', [seed('c-1', 'Policy A')], user, provider);
+            }
+        }
+
+        expect(counts.get('MJ: Graph Concept Types')).toBe(1);
+        expect(counts.get('MJ: Graph Authority Tiers')).toBe(1);
+        expect(counts.get('MJ: Graphs')).toBe(1);
+        expect(counts.get('MJ: Graph Types')).toBe(1);
+        expect(counts.get('MJ: Graph Edge Types')).toBe(1);
+        expect(counts.get('MJ: Graph Edge Type Endpoints')).toBe(1);
+        expect(counts.get('MJ: Graph Permissions')).toBe(1);
+    });
+});

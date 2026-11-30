@@ -81,6 +81,11 @@ export async function LoadChunksForGraphRecord(
                 const segmentTitle =
                     segTitleFromCols ??
                     (typeof segTitleFromExt === 'string' && segTitleFromExt.trim().length > 0 ? segTitleFromExt.trim() : null);
+                const vectorIDFromExt = child.GetExtension<string>('Pipeline', 'vectorRecordID');
+                const vectorIDFromCols = typeof cols?.VectorRecordID === 'string' ? cols.VectorRecordID : null;
+                const vectorRecordID =
+                    (typeof vectorIDFromExt === 'string' && vectorIDFromExt.trim().length > 0 ? vectorIDFromExt.trim() : null) ??
+                    (vectorIDFromCols && vectorIDFromCols.trim().length > 0 ? vectorIDFromCols.trim() : null);
                 return {
                     ChunkID: child.Identity.RecordID ?? child.Identity.EphemeralID,
                     ContentItemID: itemID,
@@ -90,6 +95,7 @@ export async function LoadChunksForGraphRecord(
                     HeadingPath: segmentTitle ?? decorator,
                     Sequence: seq,
                     Tags: tags,
+                    VectorRecordID: vectorRecordID,
                     ...tierFields,
                 };
             })
@@ -135,6 +141,7 @@ export async function LoadChunksForGraphRecord(
                 HeadingPath: (row.SegmentTitle && row.SegmentTitle.trim().length > 0 ? row.SegmentTitle.trim() : null) ?? itemDecorator,
                 Sequence: typeof row.Sequence === 'number' ? row.Sequence : idx,
                 Tags: tags,
+                VectorRecordID: row.VectorRecordID ?? null,
                 ...tierFields,
             }));
         }
@@ -237,6 +244,7 @@ export function BuildGraphSectionInputs(
                 hints,
             ),
             Sequence: chunk.Sequence ?? idx,
+            VectorRecordID: chunk.VectorRecordID ?? null,
         };
     });
 }
