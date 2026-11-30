@@ -90,6 +90,16 @@ services:
       MJ_INSTALL_USER_EMAIL: "${MJ_INSTALL_USER_EMAIL:-}"
       MJ_INSTALL_TEMPLATE_FOR_NEW_USERS: "no"
       MORECHEESE_SHARED_KEY: "${MORECHEESE_SHARED_KEY:-}"
+      # The shared test user. Its lists are the source of the list copies in test-user-fixtures.json.
+      TEST_UID: "${TEST_UID:-}"
+    # The test users are made here, before MJAPI starts (scripts/setup-per-test-users.cjs).
+    # Mounted, like in the test-runner, so that a change to them needs no image build.
+    volumes:
+      - ./db-setup-entrypoint.sh:/app/db-setup-entrypoint.sh:ro
+      - ./scripts:/app/docker/regression/scripts:ro
+      - ./test-metadata:/app/test-metadata:ro
+      - ./test-user-fixtures.json:/app/docker/regression/test-user-fixtures.json:ro
+      - ../../metadata-optional:/app/metadata-optional:ro
 
   # Form generator — opt-in service (profile: gen-forms) that runs codegen
   # against a temporary DB and writes Angular entity-form components to a
@@ -153,6 +163,9 @@ services:
       AUTH0_CLIENT_SECRET: "${AUTH0_CLIENT_SECRET:-}"
       GRAPHQL_PORT: "4000"
       NODE_ENV: test
+      # Local dev login: each test logs in as its own user through dev-auth-proxy, with no
+      # Auth0 round trip. MJAPI refuses to start with this on when NODE_ENV is production.
+      MJ_DEV_AUTH_ENABLED: "${MJ_DEV_AUTH_ENABLED:-true}"
       # Decrypts MoreCheese's shipped credentials (Skip dashboards, Dropbox source). Optional.
       MORECHEESE_SHARED_KEY: "${MORECHEESE_SHARED_KEY:-}"
     ports:
@@ -167,6 +180,23 @@ services:
       retries: 30
       start_period: 30s
 
+  # Dev login proxy (scripts/dev-auth-proxy.cjs). It shares the network of the MJAPI
+  # container, because MJAPI accepts a dev login only from loopback. The test-runner sends
+  # localhost:4200 to it (mjapi:4200); it passes all but the login request to mjexplorer.
+  dev-auth-proxy:
+    profiles: ["full"]
+    image: node:24-slim
+    network_mode: "service:mjapi"
+    depends_on:
+      mjapi:
+        condition: service_healthy
+    environment:
+      GRAPHQL_PORT: "4000"
+    command: ["node", "/proxy/dev-auth-proxy.cjs"]
+    volumes:
+      - ./scripts/dev-auth-proxy.cjs:/proxy/dev-auth-proxy.cjs:ro
+    restart: on-failure:5
+
   mjexplorer:
     profiles: ["full"]
     build:
@@ -176,6 +206,8 @@ services:
       args:
         AUTH0_DOMAIN: "${AUTH0_DOMAIN:-}"
         AUTH0_CLIENTID: "${AUTH0_CLIENTID:-${AUTH0_CLIENT_ID:-}}"
+        # 'local' = dev login (the regression tests need it); 'auth0' = Auth0 login.
+        EXPLORER_AUTH_TYPE: "${EXPLORER_AUTH_TYPE:-local}"
     depends_on:
       mjapi:
         condition: service_healthy
@@ -202,6 +234,9 @@ services:
       mjexplorer:
         condition: service_started
         required: false
+      dev-auth-proxy:
+        condition: service_started
+        required: false
     # Make the host machine reachable from inside the container as
     # `host.docker.internal` on every platform. Auto-set on Docker Desktop
     # (Mac/Windows) but missing on Linux — declaring it here makes the
@@ -218,6 +253,8 @@ services:
       AI_VENDOR_API_KEY__GeminiLLM: "${AI_VENDOR_API_KEY__GeminiLLM:-}"
       AI_VENDOR_API_KEY__AnthropicLLM: "${AI_VENDOR_API_KEY__AnthropicLLM:-}"
       BASE_URL: "http://mjexplorer:4200"
+      # Same value as the mjexplorer build arg. With 'local', localhost:4200 goes to dev-auth-proxy.
+      EXPLORER_AUTH_TYPE: "${EXPLORER_AUTH_TYPE:-local}"
       API_URL: "http://mjapi:4000"
       MAX_PARALLEL_WORKERS: "${MAX_PARALLEL_WORKERS:-4}"
       # Optional archive flow — when ARCHIVE_DB_DATABASE is set, the entrypoint
@@ -245,6 +282,13 @@ services:
       # Comma-separated exact test names. When set, only those suite tests run
       # (`mj test regression up --test`).
       TEST_NAMES: "${TEST_NAMES:-}"
+      # Replay script run switches (all optional). SCRIPTED_LOGIN=true logs in
+      # one time with a script. The CU_* switches are read by the Computer Use
+      # test driver: model fallback on/off, selector heal mode, script recording.
+      SCRIPTED_LOGIN: "${SCRIPTED_LOGIN:-}"
+      CU_REPLAY_ALLOW_LLM_FALLBACK: "${CU_REPLAY_ALLOW_LLM_FALLBACK:-}"
+      CU_REPLAY_HEAL: "${CU_REPLAY_HEAL:-}"
+      CU_RECORD_REPLAY_SCRIPT: "${CU_RECORD_REPLAY_SCRIPT:-}"
       EXTRA_METADATA_DIRS: "${EXTRA_METADATA_DIRS:-}"
       # Variable-substitution payload for `{{baseUrl}}`, `{{authUsername}}`,
       # etc. inside test JSONs. Mode A leaves these empty; the entrypoint

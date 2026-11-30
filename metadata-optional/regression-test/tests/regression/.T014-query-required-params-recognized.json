@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T014 - Query Required Parameters",
     "Description": "Verifies the Queries UI surfaces required input parameters before a query can return data.",
-    "InputDefinition": "{\n  \"goal\": \"In Data Explorer > Queries, use the LEFT sidebar 'Search queries...' box (NOT the global Ctrl+K box) to find a query that requires input parameters: type 'Recent Entity Changes' (or 'Tag Distribution For Entity') and select it. Verify its Query Parameters panel appears with one or more fields marked with a red asterisk (*), indicating input is required before results are returned (the grid shows no results until a parameter is supplied). If neither named query is present, pick any query whose selection reveals a Query Parameters panel with asterisked required field(s). Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"In Data Explorer > Queries, use the LEFT sidebar 'Search queries...' box (NOT the global Ctrl+K box) to find a query that requires input parameters: type 'Recent Entity Changes' (or 'Tag Distribution For Entity') and select it. Verify its Query Parameters panel appears with one or more fields marked with a red asterisk (*), indicating input is required before results are returned (the grid shows no results until a parameter is supplied). If neither named query is present, pick any query whose selection reveals a Query Parameters panel with asterisked required field(s). Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t014@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"A query requiring parameters was selected\",\n    \"A Query Parameters panel with a required field (red asterisk) is shown\",\n    \"No results are returned until the required parameter is provided\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t014-query-required-parameters.json"
     },
     "Status": "Active",
     "Tags": "P3,regression,query",
@@ -51,7 +52,7 @@
     "ID": "BDF012ED-0688-4522-BA2D-90D0B89ECFC0"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.777Z",
-    "checksum": "ed49d299ceca529a56ff84121654344d5c87eaf364ab4c21b4f10797c1365121"
+    "lastModified": "2026-11-22T21:33:25.700Z",
+    "checksum": "99d6d85cb63f97bdc451f06d0544daa0678c9e5521cb1db08d19acd1a8bba0db"
   }
 }

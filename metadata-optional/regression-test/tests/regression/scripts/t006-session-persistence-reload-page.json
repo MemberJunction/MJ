@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "cfd47861",
-  "RecordedAt": "2026-11-13T08:37:35.709Z",
+  "RecordedAt": "2026-11-21T12:43:45.356Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to navigate to Data Explorer, open an entity (like People), reload the page, and verify the user remains logged in. Let's click on Data Explorer [15] first.",
+      "Instruction": "Goal: Navigate to Data Explorer, open any entity (e.g., People), reload the browser page (F5 or Refresh), verify user is still logged in and app is functional. First step: open Data Explorer.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -42,10 +42,11 @@
       }
     },
     {
-      "Instruction": "The application is currently on Data Explorer -> Data -> People entity (it says 'People 3,058 records' and the grid is loading/rendered). Now I need to refresh/reload the browser page to verify user r",
+      "Instruction": "We are now in Data Explorer. We can search for 'People' using the search input or direct URL navigation. Let's use direct URL navigation to reach People quickly and reliably as described in the contex",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
-        "Method": "refresh"
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People"
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -53,6 +54,18 @@
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       },
       "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People"
+      }
+    },
+    {
+      "Instruction": "We are currently in Data Explorer with the 'People' entity loaded. The next required action is to reload the browser page (using Refresh), wait for it to reload, and verify that the user is still logg",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People"
       }
     }

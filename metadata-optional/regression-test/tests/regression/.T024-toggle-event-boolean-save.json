@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T024 - Toggle Event Boolean and Save",
     "Description": "Toggles a boolean/checkbox field (Is Taxable) on a Product record and saves, verifying boolean field editing.",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Products' entity grid — type 'Products' in the LEFT sidebar 'Search record types...' box and click the entry named exactly 'Products' (not 'Product Categories', 'Product Prices', 'Product Types' or 'Event Products') (or, if the search is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Orders:%20Products). Click the 'Federation apron' row, then click 'Open Full Record'. Find the 'Is Taxable' checkbox/toggle field and click it to flip its value (checked↔unchecked). An unsaved-changes banner with a 'Save Changes' button appears at the TOP — click 'Save Changes'. Verify the save succeeds with no error. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Products' entity grid \\u2014 type 'Products' in the LEFT sidebar 'Search record types...' box and click the entry named exactly 'Products' (not 'Product Categories', 'Product Prices', 'Product Types' or 'Event Products') (or, if the search is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Orders:%20Products). Click the 'Federation apron' row, then click 'Open Full Record'. Find the 'Is Taxable' checkbox/toggle field and click it to flip its value (checked\\u2194unchecked). An unsaved-changes banner with a 'Save Changes' button appears at the TOP \\u2014 click 'Save Changes'. Verify the save succeeds with no error. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t024@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The 'Is Taxable' boolean field was toggled on the Federation apron Product record\",\n    \"Save Changes was clicked and the save succeeded with no error\",\n    \"No error messages or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "A89F9281-F137-4151-8B5D-4CB9F6732AC2"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.933Z",
-    "checksum": "4017c46c823312b2dc58bd24c29ca830ec26e4ce7729ba4f19b350930d4f22b4"
+    "lastModified": "2026-11-21T09:57:14.094Z",
+    "checksum": "e64c445e2d8f6080d772ded6f602577491ae0309b4c7f2e66d9a01e9f39e33c0"
   }
 }

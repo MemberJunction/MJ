@@ -1,0 +1,229 @@
+{
+  "TestId": "8DC79B18-C150-4ED0-A267-71846744DC59",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "bb1e9d78",
+  "RecordedAt": "2026-11-22T20:55:39.728Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am already in the Admin app -> Identity & Access section. I need to click 'App Roles' in the left menu (Index 13).",
+      "UrlBefore": "http://localhost:4200/app/admin",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "App Roles\nRole assignments per application",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 313,
+            "XMax": 231,
+            "YMax": 380
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      }
+    },
+    {
+      "Instruction": "We are now on the Application Roles matrix view (checkpoint: app-roles-list). Next, we need to expand an application group (e.g., '__mj_BizAppsAccounting'), toggle one of its 'Can Access' or 'Can Admi",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "__mj_BizAppsAccounting\n3 roles assigned",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 273,
+            "YMin": 305,
+            "XMax": 1211,
+            "YMax": 340
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      },
+      "CheckpointsSeen": [
+        "app-roles-list"
+      ]
+    },
+    {
+      "Instruction": "We are currently on the 'app-roles-list' checkpoint view, and '__mj_BizAppsAccounting' is expanded. I need to set checkpointReached to 'app-roles-list' now (or proceed to checkpoint 2 'toggle-discard'",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/table[1]/tbody[1]/tr[1]/td[3]/input[1]",
+          "Scope": "region:__mj_BizAppsAccounting 3 roles assigned",
+          "BoundingBox": {
+            "XMin": 938,
+            "YMin": 414,
+            "XMax": 951,
+            "YMax": 427
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      }
+    },
+    {
+      "Instruction": "I toggled a checkbox and confirmed that the 'Unsaved changes' badge, 'Discard', and 'Save Changes' buttons appeared. Now I need to set checkpointReached to 'toggle-discard' and click the 'Discard' but",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Discard",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-application-roles-resource[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "toolbar:Application roles actions",
+          "BoundingBox": {
+            "XMin": 1004,
+            "YMin": 195,
+            "XMax": 1099,
+            "YMax": 228
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      }
+    },
+    {
+      "Instruction": "We clicked Discard, and now the unsaved changes badge and buttons are gone (confirming toggle-discard checkpoint). Now we need to fulfill checkpoint 3 (add-role-assignment): expand an application grou",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "__mj_BizAppsAccounting\n3 roles assigned",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 273,
+            "YMin": 305,
+            "XMax": 1211,
+            "YMax": 340
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      }
+    },
+    {
+      "Instruction": "I need to add a role assignment to fullfill checkpoint 'add-role-assignment'. First I will click the combobox 'Select a role to add...' to choose an unassigned role.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select a role to add...\nAccount Director\nAgent Administrator\nCEO Approver\nCFO\nCheckout Operator\nEngagement Lead\nFinance\n",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/select[1]",
+          "Scope": "region:__mj_BizAppsAccounting 3 roles assigned",
+          "BoundingBox": {
+            "XMin": 301,
+            "YMin": 545,
+            "XMax": 601,
+            "YMax": 583
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      },
+      "CheckpointsSeen": [
+        "toggle-discard"
+      ]
+    },
+    {
+      "Instruction": "The combobox is open. I will select the first role 'Account Director' (or press ArrowDown then Enter) and then click the '+ Add Role' button.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ArrowDown"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      }
+    },
+    {
+      "Instruction": "The combobox is open. I will select the first role 'Account Director' (or press ArrowDown then Enter) and then click the '+ Add Role' button.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Enter"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The combobox is open. I will select the first role 'Account Director' (or press ArrowDown then Enter) and then click the '+ Add Role' button.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Selector": "button:has-text(\"Add Role\")"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "add-role-assignment"
+  ]
+}

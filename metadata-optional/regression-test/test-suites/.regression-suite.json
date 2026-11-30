@@ -9,6 +9,9 @@
         "elementGrounding": true,
         "generation": {
           "temperature": 0
+        },
+        "judgeGeneration": {
+          "temperature": 0
         }
       }
     }
@@ -2399,6 +2402,21 @@
           "lastModified": "2026-11-13T09:24:08.062Z",
           "checksum": "6f9764127baaed4c9cfa28ec5426616fd5f09b12d3dddd50838db2340c9fc33a"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T160 - Routines Editor Advanced Options",
+          "Sequence": 160,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8F8E1C5A-D253-4FB0-A287-5FCD4F10A12B"
+        },
+        "sync": {
+          "lastModified": "2026-11-22T04:59:34.922Z",
+          "checksum": "ebb65ad4ab6d336a87608f95563db9344f0b247dcd8b3245898ef9806ad3eb33"
+        }
       }
     ]
   },
@@ -2406,7 +2424,7 @@
     "ID": "71428DF0-78F4-4775-95E5-A52D2B4602D1"
   },
   "sync": {
-    "lastModified": "2026-11-13T08:36:02.164Z",
-    "checksum": "a8718851e3dcb24f360247282a80587e4a2f58eae44b8a20dc8d278a49575d93"
+    "lastModified": "2026-11-22T19:28:52.214Z",
+    "checksum": "657d220e332222cd865e4e701f0b94a276b542fa04dab6ce384b6d1729c88808"
   }
 }

@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T077 - Roles System-Role Edit Protection",
     "Description": "Exercises the isSystemRole() gating that disables Edit/Delete on protected roles plus the role-card expand \u2014 governance logic unique to RoleManagement.",
-    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in at http://localhost:4200. Switch to the Admin application via the application switcher dropdown next to the logo, open 'Identity & Access', and select the 'Roles' sub-section. The list shows role cards, each with a type badge (System vs Custom) and Edit / Delete action buttons. Verify that for system roles the Edit and Delete buttons are disabled (not actionable), while custom roles have them enabled. Also expand a role card to confirm it reveals a stats section and a 'Permissions Preview' note. Success is observing the system-role action buttons being disabled and a card expanding. Pages can take 10-30s to load in this resource-constrained environment \u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in at http://localhost:4200. Switch to the Admin application via the application switcher dropdown next to the logo, open 'Identity & Access', and select the 'Roles' sub-section. The list shows role cards, each with a type badge (System vs Custom) and Edit / Delete action buttons. Open the 'Filters' control and choose the System role type, so that system roles are on screen. Verify that for system roles the Edit and Delete buttons are disabled (not actionable), while custom roles have them enabled. Also expand a role card to confirm it reveals a stats section and a 'Permissions Preview' note. Success is observing the system-role action buttons being disabled and a card expanding. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t077@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The Roles list renders role cards with System/Custom type badges and Edit / Delete buttons\",\n    \"Edit and Delete are disabled for system roles (and enabled for custom roles when present)\",\n    \"Expanding a role card reveals a stats section and a 'Permissions Preview' note\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "6051D3BD-95CA-4A29-AD2B-576A0ABCDD73"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.934Z",
-    "checksum": "99c292ba6e1264e2e09435bc7d9f429c7605d389145a61e7248594276caba28f"
+    "lastModified": "2026-11-21T13:38:30.156Z",
+    "checksum": "9f247df2fc4548cb34807f0d15d7e58555873d3ab202c83a498ba267e223837f"
   }
 }

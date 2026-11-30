@@ -30,7 +30,9 @@ fi
 if [ -z "${MJ_TEST_VAR_authPassword:-}" ] && [ -n "${TEST_PWD:-}" ]; then
     export MJ_TEST_VAR_authPassword="$TEST_PWD"
 fi
-if [ -z "${MJ_TEST_VAR_authUsername:-}" ] || [ -z "${MJ_TEST_VAR_authPassword:-}" ]; then
+if [ "${EXPLORER_AUTH_TYPE:-local}" = "local" ]; then
+    : # Dev login: each test names its user in its auth binding; no credentials needed.
+elif [ -z "${MJ_TEST_VAR_authUsername:-}" ] || [ -z "${MJ_TEST_VAR_authPassword:-}" ]; then
     echo "WARNING: no test credentials. Set TEST_UID/TEST_PWD (or MJ_TEST_VAR_authUsername/"
     echo "         MJ_TEST_VAR_authPassword) in .env.test, or every test will fail at login."
 fi
@@ -46,9 +48,17 @@ echo ""
 # ─── 1. localhost proxy ──────────────────────────────────────────────────────
 # auth0-spa-js only works on secure origins; browsers treat localhost as
 # secure but not arbitrary hostnames like "mjexplorer". Forward
-# localhost:4200 → mjexplorer:4200 inside the test-runner container.
-echo "Starting localhost proxy (localhost:4200 → mjexplorer:4200)..."
-socat TCP-LISTEN:4200,fork,reuseaddr TCP:mjexplorer:4200 &
+# localhost:4200 inside the test-runner container to Explorer. With dev login
+# (EXPLORER_AUTH_TYPE=local, the default) the target is dev-auth-proxy in the
+# MJAPI network, which logs each test in as its own user and passes all other
+# requests to mjexplorer.
+if [ "${EXPLORER_AUTH_TYPE:-local}" = "local" ]; then
+    EXPLORER_UPSTREAM="mjapi:4200"
+else
+    EXPLORER_UPSTREAM="mjexplorer:4200"
+fi
+echo "Starting localhost proxy (localhost:4200 → ${EXPLORER_UPSTREAM})..."
+socat TCP-LISTEN:4200,fork,reuseaddr "TCP:${EXPLORER_UPSTREAM}" &
 SOCAT_PID=$!
 sleep 1
 curl -sf http://localhost:4200/ -o /dev/null \
@@ -71,28 +81,11 @@ node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applicat
 }
 echo ""
 
-# Test-scoped metadata (from docker/regression/test-metadata/):
-#   tags  — 3 global tags (vip, follow-up, regression-test)
-#   users — test user + roles + List Categories + Lists + User View Categories
-#           + User Views + User Notifications + User Applications (nested as
-#           relatedEntities). The User Applications rows make Credentials,
-#           Archiving, Realtime Recordings and Theme Studio visible in the
-#           header's app switcher — nothing backfills them, so without these
-#           the tests that switch into those apps never find the entry.
-#   conversations — seeded separately further below (needs the test user first).
-# Tags must process first so any future UserTag references resolve.
-#
-# Pushed from a writable copy: /app/test-metadata is a read-only bind mount, and
-# a push writes each new record's primaryKey/sync block back into its file. An
-# atomic push treats that failed write as a push failure and rolls back every
-# row — tags, lists, views and all.
+# Test-scoped metadata (docker/regression/test-metadata/: tags, the shared test user with its
+# lists, views and notifications) is pushed by db-setup, with the test users, before MJAPI
+# starts. This copy is the source of the conversation fixture below.
 TEST_METADATA_DIR="$(mktemp -d)/test-metadata"
 cp -R /app/test-metadata "$TEST_METADATA_DIR"
-echo "Syncing test user metadata..."
-node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADATA_DIR" --include="tags,users" 2>&1 || {
-    echo "  WARNING: Test user metadata sync failed — falling back to SQL"
-}
-echo ""
 
 # ─── 3. SQL safety-net for test user + roles + apps + favorites ──────────────
 # Guarantees the user + both roles exist before the browser authenticates,
@@ -180,6 +173,13 @@ if [ -n "${EXTRA_METADATA_DIRS:-}" ]; then
     done
 fi
 
+# ─── 3b. Database snapshot ───────────────────────────────────────────────────
+# Made one time, after all seeds and before the first test. rerun-from-snapshot.sh
+# restores it, so that a repeat run on this stack starts from the same data.
+echo "Database snapshot..."
+node "$SCRIPTS/db-snapshot.cjs" create 2>&1 || echo "  WARNING: no snapshot — rerun-from-snapshot.sh cannot restore"
+echo ""
+
 # ─── 4. Pre-flight diagnostics ───────────────────────────────────────────────
 # Probes MJAPI/nginx/socat/Auth0 + records a memory snapshot. Writes to
 # /tmp/preflight.json (we move it into $RUN_DIR after creating it below).
@@ -246,6 +246,18 @@ if [ -n "${ORACLES_MODULE:-}" ]; then
         echo "  Custom oracle module: $ORACLES_MODULE"
     else
         echo "  WARNING: ORACLES_MODULE=$ORACLES_MODULE not found — skipping"
+    fi
+fi
+
+# SCRIPTED_LOGIN=true logs in one time with a script and starts each browser context
+# from that session. Replay scripts need this: with no model in the run, nothing
+# else logs in. When the login fails, each worker logs in for itself as before.
+if [ "${SCRIPTED_LOGIN:-false}" = "true" ] && [ -z "${MJ_TEST_AUTH_STATE_FILE:-}" ]; then
+    echo "Logging in one time for all browser contexts..."
+    if NODE_OPTIONS= node "$SCRIPTS/login-once.cjs" /tmp/mj-auth-state.json; then
+        export MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json
+    else
+        echo "  WARNING: scripted login failed — each worker logs in for itself"
     fi
 fi
 

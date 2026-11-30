@@ -133,6 +133,15 @@ function checkTestRecord(rel, numberText, record, problems) {
     } else {
         if (!isNonEmptyString(input.goal)) problems.push(`${rel}: InputDefinition.goal is empty`);
         if (!isNonEmptyString(input.startUrl)) problems.push(`${rel}: InputDefinition.startUrl is empty`);
+        const devUser = `cu-t${numberText}@regression.test`;
+        const bindings = Array.isArray(input.auth?.bindings) ? input.auth.bindings : [];
+        const hasOwnUser = bindings.length === 1
+            && bindings[0]?.method?.Type === 'APIKey'
+            && bindings[0].method.HeaderName === 'X-MJ-Dev-User'
+            && bindings[0].method.Key === devUser;
+        if (!hasOwnUser) {
+            problems.push(`${rel}: InputDefinition.auth.bindings must hold one APIKey method with HeaderName "X-MJ-Dev-User" and Key "${devUser}" (each test logs in as its own user)`);
+        }
     }
 
     const expected = asObject(fields.ExpectedOutcomes);

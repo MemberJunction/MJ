@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "7143ccc9",
-  "RecordedAt": "2026-11-13T15:36:47.461Z",
+  "RecordedAt": "2026-11-21T13:37:23.093Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to navigate to the People entity grid. The instructions mention navigating directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People or searching in the left s",
+      "Instruction": "I need to navigate directly to the People grid via URL as per instructions: http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "navigate",
@@ -30,7 +30,7 @@
       }
     },
     {
-      "Instruction": "The People entity grid is loaded. Next, I need to type 'Rodriguez' into the grid's filter box ('Filter records...'). Element index 18 is the 'Filter records...' input box.",
+      "Instruction": "We are now on the People grid. Next step is to type 'Rodriguez' into the 'Filter records...' search box [13].",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "type",
@@ -41,9 +41,9 @@
           "Name": "Filter records... (press / to focus)",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 582,
+            "XMin": 466,
             "YMin": 121,
-            "XMax": 1182,
+            "XMax": 1066,
             "YMax": 159
           }
         }
@@ -55,7 +55,7 @@
       }
     },
     {
-      "Instruction": "I typed 'Rodriguez' into the filter box, but need to press Enter for the filter to execute, or click the search/filter action.",
+      "Instruction": "I typed 'Rodriguez' into the filter box, but need to press Enter to apply the grid search/filter.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "keypress",
@@ -68,7 +68,7 @@
       }
     },
     {
-      "Instruction": "The grid is filtered and shows Elena Rodriguez. I will click on her row to open the preview or full record panel.",
+      "Instruction": "The grid is filtered and shows Elena Rodriguez's row. I will click on her row (or double click / click to open preview) to open her record.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "click",
@@ -76,12 +76,12 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n—\nelena.rodriguez.000101",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 282,
+            "XMin": 50,
             "YMin": 406,
-            "XMax": 1982,
+            "XMax": 1750,
             "YMax": 446
           }
         }
@@ -93,7 +93,57 @@
       }
     },
     {
-      "Instruction": "The preview side panel for Elena Rodriguez is open. I need to click 'Open Full Record' (button index 56) to open her full People form.",
+      "Instruction": "The row for Elena Rodriguez is visible. Clicking row [27] (or double-clicking) will open the preview panel or direct form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 406,
+            "XMax": 1750,
+            "YMax": 446
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People"
+      }
+    },
+    {
+      "Instruction": "Clicking the row selected it, but did not open the record. Double-clicking the row or clicking the row text 'Elena' should open the preview or full record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 2,
+        "Target": {
+          "Role": "row",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 406,
+            "XMax": 1750,
+            "YMax": 446
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People"
+      }
+    },
+    {
+      "Instruction": "The full record form for Elena Rodriguez is open. I need to find the 'Membership' section (which is listed in the form's section navigation on the left sidebar as element [23]) and click it to navigat",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "click",
@@ -101,13 +151,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Membership",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommonperson-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[2]",
+          "Scope": "navigation:Form sections",
           "BoundingBox": {
-            "XMin": 906,
-            "YMin": 664,
-            "XMax": 1265,
-            "YMax": 704
+            "XMin": 85,
+            "YMin": 314,
+            "XMax": 275,
+            "YMax": 352
           }
         }
       },

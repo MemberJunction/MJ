@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "ddbc1014",
-  "RecordedAt": "2026-11-13T08:53:01.669Z",
+  "RecordedAt": "2026-11-22T18:47:28.864Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking on the application switcher dropdown next to the Home logo to open the list of applications, so we can find Predictive Studio.",
+      "Instruction": "I need to open the Predictive Studio application using the application switcher dropdown next to the logo.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,22 +42,22 @@
       }
     },
     {
-      "Instruction": "The application switcher dialog is open and 'Predictive Studio' is visible as the first entry under RECENT (interactive element [4]). I will click it to open the Predictive Studio app.",
+      "Instruction": "The application launcher dialog is open with a 'Find an app...' search input field. I will type 'Predictive Studio' into the search input or click the Predictive Studio link.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "type",
+        "Text": "Predictive Studio",
+        "PressEnter": true,
         "Target": {
-          "Role": "link",
-          "Name": "Predictive Studio",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Role": "textbox",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 264
+            "XMin": 256,
+            "YMin": 113,
+            "XMax": 1000,
+            "YMax": 135
           }
         }
       },
@@ -71,7 +71,7 @@
       }
     },
     {
-      "Instruction": "We are now in Predictive Studio on the 'Predictions' door. Step 1 requirement: on the 'Predictions' door, click the '+ New prediction' button (or 'Build your first prediction' in the empty state) to o",
+      "Instruction": "I have arrived at Predictive Studio on the 'Predictions' door. I will click '+ New prediction' (or 'Build your first prediction') to open the docked copilot chat panel, fulfilling checkpoint 1: 'new-p",
       "UrlBefore": "http://localhost:4200/app/predictive-studio/Predictions",
       "Action": {
         "Method": "click",
@@ -96,7 +96,7 @@
       }
     },
     {
-      "Instruction": "We are currently on the 'Predictions' door with the 'New prediction' co-pilot chat panel open on the right, titled 'New prediction'. This verifies the first checkpoint 'new-prediction-copilot'. Now, w",
+      "Instruction": "The docked co-pilot chat panel titled 'New prediction' is now open on the right, fulfilling the first checkpoint 'new-prediction-copilot'. Now I need to navigate to the 'Studio' section and open its M",
       "UrlBefore": "http://localhost:4200/app/predictive-studio/Predictions",
       "Action": {
         "Method": "click",
@@ -121,10 +121,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio"
-      }
+      },
+      "CheckpointsSeen": [
+        "new-prediction-copilot"
+      ]
     },
     {
-      "Instruction": "We are now on the 'Studio' door in the 'Overview' section. I will click the 'Ask the Model Dev Agent' button (index 19) to open the docked co-pilot chat panel titled 'Model Dev Agent'.",
+      "Instruction": "I have navigated to the Studio tab on the Overview section. Now I will click the 'Ask the Model Dev Agent' button (or 'Open agent') to open the docked copilot titled 'Model Dev Agent', fulfilling the ",
       "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio",
       "Action": {
         "Method": "click",
@@ -155,5 +158,8 @@
       "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "studio-ask-agent-copilot"
   ]
 }

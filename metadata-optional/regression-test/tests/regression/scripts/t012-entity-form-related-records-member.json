@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "7f6bdf64",
-  "RecordedAt": "2026-11-13T08:38:23.732Z",
+  "RecordedAt": "2026-11-21T13:33:10.932Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I will navigate directly to the People entity grid URL as suggested in the instructions to ensure fast and accurate navigation.",
+      "Instruction": "I need to navigate directly to the People grid via URL as per instructions: http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "navigate",
@@ -30,7 +30,7 @@
       }
     },
     {
-      "Instruction": "I am on the People grid. I will now filter for 'Rodriguez' using element 13 ('Filter records...').",
+      "Instruction": "The People grid is loaded. Now I will type 'Rodriguez' into the 'Filter records...' input field (Index 13).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "type",
@@ -55,7 +55,7 @@
       }
     },
     {
-      "Instruction": "The text 'Rodriguez' was typed into the filter box, but pressing Enter or letting the filter trigger hasn't updated the grid yet (it still shows 3058 rows starting with Abara). I will press Enter to t",
+      "Instruction": "The text 'Rodriguez' is typed into the filter box. I need to press Enter to submit the search filter.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "keypress",
@@ -68,7 +68,7 @@
       }
     },
     {
-      "Instruction": "The grid is filtered and shows Elena Rodriguez. I will click on her row to open the preview/side panel or select her, then open the full record.",
+      "Instruction": "The grid now shows 1 record for Elena Rodriguez. I will click the row (Index 27) to select/preview it, or double click it to open/see the preview/open full record button.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "click",
@@ -76,7 +76,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n—\nelena.rodriguez.000101",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 50,
@@ -93,7 +93,7 @@
       }
     },
     {
-      "Instruction": "The row for Elena Rodriguez is visible. I will double-click on the row (element index 27 or by clicking on 'Elena') to open her record or preview/panel.",
+      "Instruction": "Clicking the row selected it, but did not open the record preview panel or full record directly. Let's double-click the row for Elena Rodriguez (Index 27) to open her record/preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "click",
@@ -101,7 +101,7 @@
         "ClickCount": 2,
         "Target": {
           "Role": "row",
-          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n—\nelena.rodriguez.000101",
+          "Name": "Elena\nRodriguez\nHead Cheesemaker\nelena.rodriguez.000101@lakemail.example\nActive\nElena Rodriguez\n\u2014\nelena.rodriguez.000101",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 50,
@@ -118,7 +118,7 @@
       }
     },
     {
-      "Instruction": "The record for Elena Rodriguez is open in full view. I need to open/expand ANY ONE related section (e.g. Membership, Contact Methods, Relationships, Job Functions, etc.). In the left section pane of t",
+      "Instruction": "We are now on Elena Rodriguez's full record form. The goal requires opening/expanding any one related section (e.g., Membership, Contact Methods, Relationships, Orders, Job Functions, etc.). In the le",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common: People",
       "Action": {
         "Method": "click",

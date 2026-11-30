@@ -1,0 +1,574 @@
+{
+  "TestId": "ACAD5230-AD93-4343-9751-E31CC3991E35",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "b8a58118",
+  "RecordedAt": "2026-11-23T00:47:55.513Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "First, switch to Data Explorer by clicking on the Data Explorer application card or switcher.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 579,
+            "XMax": 634,
+            "YMax": 665
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "We are now in Data Explorer (Data tab). We need to switch to the 'Queries' tab in the top bar to work on the query checkpoints.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 384,
+            "YMin": 13,
+            "XMax": 490,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "We are now on the Queries tab in Data Explorer. The first checkpoint is 'query-info-sql': select any Approved query (green status dot) from the folder tree so it opens in the right-hand viewer, then c",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "MJ\n(29)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[5]/div[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 353,
+            "XMax": 315,
+            "YMax": 385
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "The MJ folder expanded and shows several Approved queries (green status dot). I will click the first Approved query 'ExternalChangeDetection_DetectCreations' [index 26] to open it in the right-hand vi",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "ExternalChangeDetection_DetectCreations\nDetects new records created in an external system by comparing base view rows to",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[5]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 391,
+            "XMax": 315,
+            "YMax": 439
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The query is open in the viewer. Now I need to click the 'Info' button (Query information icon) in the viewer header to open the Query Information slide-in panel.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Query information",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 993,
+            "YMin": 126,
+            "XMax": 1064,
+            "YMax": 155
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Query Information panel is open on the right. Now I need to expand the 'SQL Query' accordion section so the read-only SQL renders in a code editor, completing the query-info-sql checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[4]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1005,
+            "YMin": 786,
+            "XMax": 1377,
+            "YMax": 827
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion section is visible near the bottom right (element [31]). Clicking it will expand the section so the read-only SQL renders in the code editor, satisfying checkpoint (1) query-in",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[4]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 583,
+            "XMax": 1219,
+            "YMax": 624
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion section header was clicked, but it appears slightly scrolled or needs another explicit click to fully open/render the code editor text inside the panel. Wait, looking at the pr",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[4]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 583,
+            "XMax": 1219,
+            "YMax": 624
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion header (element [31]) shows a downward chevron indicating expanded or expandable state, but the body is slightly cut off/scrolled at the bottom of the right slide-in. I will sc",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[4]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 583,
+            "XMax": 1219,
+            "YMax": 624
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion section is expanded at the bottom of the right slide-in panel, but it is cut off vertically below the visible fold. I will scroll down inside the right slide-in panel (X: 800, ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216,
+        "PointX": 1024,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion section header [31] shows a right/down chevron but the section body containing the code editor is collapsed or hidden. I will click element [31] ('SQL Query') to expand it so t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SQL Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[3]/mj-accordion-panel[4]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 583,
+            "XMax": 1219,
+            "YMax": 624
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The SQL Query accordion header is expanded (the chevron points up/left and a text area starting with '-- T-SQL variant...' is visible right above the bottom buttons), but the bottom buttons ('Open Ful",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216,
+        "PointX": 1050,
+        "PointY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "Checkpoint 'query-info-sql' was requested to be set on the previous frame evaluation, but since checkpointReached wasn't set yet in the payload, I will emit it now. Meanwhile, for step 2 (query-export",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-info-panel[1]/div[2]/div[4]/button[2]",
+          "BoundingBox": {
+            "XMin": 1026,
+            "YMin": 666,
+            "XMax": 1096,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      },
+      "CheckpointsSeen": [
+        "query-info-sql"
+      ]
+    },
+    {
+      "Instruction": "The Info panel is now closed. Next, I need to select an Approved query WITHOUT parameters (no sliders/parameter icon next to its tree row) so that it auto-runs and populates results, then click the Ex",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Accounting\n(3)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 217,
+            "XMax": 315,
+            "YMax": 249
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "Accounting folder is expanded and shows three queries: 'Finance Exceptions Cleared', 'Finance Exceptions Ready...', 'Journal Entries Held Back B...'. None of them have the sliders/parameter icon next ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Finance Exceptions Cleared\nEvery cleared (Reviewed or Corrected) finance exception, newest first, with the month it was ",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 255,
+            "XMax": 315,
+            "YMax": 303
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "'Finance Exceptions Cleared' returned 0 rows (Export button is disabled). As instructed, if a query returns zero rows, pick another Approved query that returns rows. Let's try expanding other folders ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Common\n(6)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[3]/div[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 435,
+            "XMax": 315,
+            "YMax": 467
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "Under the expanded Common folder, 'Common: Directory Dashboard Summary' [32] and 'Common: Directory People Per Day' [33] are Approved queries without parameter icons (sliders). Let's click 'Common: Di",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Common: Directory Dashboard Summary\nDirectory dashboard KPI tiles as a single row of scalars. Replaces in-browser counts",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[3]/div[2]/div[2]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 523,
+            "XMax": 315,
+            "YMax": 571
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The query 'Common: Directory Dashboard Summary' is selected, has no parameters, is Approved, auto-ran, and returned 1 row (populated grid). Now I will click the 'Export' button [23] to open the export",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Export data",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/mj-query-data-grid[1]/div[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 1187,
+            "YMin": 182,
+            "XMax": 1268,
+            "YMax": 211
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Export dialog is now open showing format and options controls, reaching checkpoint (2) 'query-export-dialog'. Next, I will close this dialog and proceed to step (3) 'query-param-roundtrip'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/mj-query-data-grid[1]/mj-export-dialog[1]/div[2]/div[3]/button[2]",
+          "Scope": "dialog:Export Common: Directory Dashboard Summary",
+          "BoundingBox": {
+            "XMin": 538,
+            "YMin": 630,
+            "XMax": 624,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      },
+      "CheckpointsSeen": [
+        "query-export-dialog"
+      ]
+    },
+    {
+      "Instruction": "We are now on step (3): query-param-roundtrip. The export dialog has closed. In the Common folder, there are parameterized queries visible: 'Common: Activity With Contact History' [31], 'Common: Party",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Common: Party Lookup People\nUp to 20 people whose last name, display name or email starts with the typed term, or whose ",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[3]/div[2]/div[5]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 669,
+            "XMax": 315,
+            "YMax": 717
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "We selected 'Common: Party Lookup People' which has parameters, and the Query Parameters slide-in opened on the right. Now I need to type a value into the required 'Term *(string)' field [27] (e.g. 'S",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "Smith",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Term *(string)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-parameter-form[1]/div[2]/div[2]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 1012,
+            "YMin": 244,
+            "XMax": 1372,
+            "YMax": 278
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}"
+      }
+    },
+    {
+      "Instruction": "We selected 'Common: Party Lookup People' which has parameters, and the Query Parameters slide-in opened on the right. Now I need to type a value into the required 'Term *(string)' field [27] (e.g. 'S",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/mj-query-parameter-form[1]/div[2]/div[3]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1249,
+            "YMin": 670,
+            "XMax": 1372,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "query-param-roundtrip"
+  ]
+}

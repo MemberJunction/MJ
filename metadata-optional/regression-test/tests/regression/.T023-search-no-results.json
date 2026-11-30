@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T023 - Search No Results Handling",
     "Description": "Verifies that searching a nonsense term in a grid quick-filter (or global search) produces a clean 'no results' / 'No Matching Rows' state without any error.",
-    "InputDefinition": "{\n  \"goal\": \"After logging in, open the 'Meetings' entity (the Committees app's meetings) via the left sidebar 'Search record types...' box: click the search box, type 'Meetings', then click the exact 'Meetings' node (do NOT expand the entity group/chevron). Once the grid loads, type the nonsense term 'zzqxnomatch' into the grid quick-filter box ('Filter records...'). Verify the grid responds with a clean empty/'no results'/'No Matching Rows' state - no rows match and no error is shown. Pages can take 10-30s to load in this resource-constrained environment - wait patiently, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"After logging in, open the 'Meetings' entity (the Committees app's meetings) via the left sidebar 'Search record types...' box: click the search box, type 'Meetings', then click the exact 'Meetings' node (do NOT expand the entity group/chevron). Once the grid loads, type the nonsense term 'zzqxnomatch' into the grid quick-filter box ('Filter records...'). Verify the grid responds with a clean empty/'no results'/'No Matching Rows' state - no rows match and no error is shown. Pages can take 10-30s to load in this resource-constrained environment - wait patiently, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t023@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"A grid (or global search) was searched with the nonsense term 'zzqxnomatch'\",\n    \"A clean 'no results' / 'No Matching Rows' empty-state is displayed with no matching rows\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "93048B31-221E-416A-85A4-AABE8430D2A0"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.948Z",
-    "checksum": "c1473079291795f5d4c1c2e2e42210edc4f40e393316b09b24115aaf4afeba29"
+    "lastModified": "2026-11-21T13:02:21.197Z",
+    "checksum": "a9210b86b736b57c2b5428e3500159ea121589fe8078ffa188f4172f64a37351"
   }
 }

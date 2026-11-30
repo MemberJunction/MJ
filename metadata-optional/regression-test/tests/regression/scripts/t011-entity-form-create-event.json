@@ -1,0 +1,352 @@
+{
+  "TestId": "A3A60CA3-7246-4280-B307-B833835FE378",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "abd05648",
+  "RecordedAt": "2026-11-23T19:17:45.366Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Directly navigate to the 'Committees: Meetings' entity grid via URL as suggested by context instructions to reliably load the Meetings entity.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
+      }
+    },
+    {
+      "Instruction": "I am on the Committees: Meetings grid view. Next step is to click the '+ New' button to open the form to create a new meeting.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 244,
+            "YMin": 264,
+            "XMax": 276,
+            "YMax": 296
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "I need to fill out the new Meetings record form:",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Standards",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 406,
+            "XMax": 1163,
+            "YMax": 432
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "The search dropdown for Committee returned 'Standards Committee' [index 53]. I will click it to select it, then type 'Regression Test Meeting' into the Name field [index 27] or the next empty textbox.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Standards Committee",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 534,
+            "YMin": 471,
+            "XMax": 707,
+            "YMax": 504
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "Committee is selected as 'Standards Committee'. Now typing Name='Regression Test Meeting', Start Date Time='11/23/2026 10:00 AM', and checking where Location Type is.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 449,
+            "XMax": 1163,
+            "YMax": 475
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "Committee is selected as 'Standards Committee'. Now typing Name='Regression Test Meeting', Start Date Time='11/23/2026 10:00 AM', and checking where Location Type is.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Test Meeting"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Committee is selected as 'Standards Committee'. Now typing Name='Regression Test Meeting', Start Date Time='11/23/2026 10:00 AM', and checking where Location Type is.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[4]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 567,
+            "XMax": 749,
+            "YMax": 595
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Committee is selected as 'Standards Committee'. Now typing Name='Regression Test Meeting', Start Date Time='11/23/2026 10:00 AM', and checking where Location Type is.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "type",
+        "Text": "11/23/2026 10:00 AM"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Name (Regression Test Meeting), Committee (Standards Committee), and Start Date Time (11/23/2026) are filled. Now scrolling down to locate Location Type and Location Text fields to set Location Type =",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "Location Type is currently 'Virtual'. I will click Location Type dropdown to select 'In Person' (or type/select it), and fill Location Text with 'Regression Room'. Then click Save Changes.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Virtual",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[7]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 409,
+            "XMax": 1163,
+            "YMax": 435
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "Location Type is currently 'Virtual'. I will click Location Type dropdown to select 'In Person' (or type/select it), and fill Location Text with 'Regression Room'. Then click Save Changes.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Room",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[8]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 451,
+            "XMax": 1163,
+            "YMax": 477
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Location Text is set to 'Regression Room'. Now I need to select 'InPerson' for Location Type and click Save Changes.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Virtual",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[7]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 409,
+            "XMax": 1163,
+            "YMax": 435
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "Location Type dropdown is currently open showing options Virtual, Hybrid, InPerson. I will click on 'InPerson' (index 51), then click 'Save Changes' (index 14).",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "InPerson",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[7]/div[1]/div[2]/div[2]/div[3]",
+          "BoundingBox": {
+            "XMin": 534,
+            "YMin": 518,
+            "XMax": 1158,
+            "YMax": 555
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    },
+    {
+      "Instruction": "Location Type dropdown is currently open showing options Virtual, Hybrid, InPerson. I will click on 'InPerson' (index 51), then click 'Save Changes' (index 14).",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1008,
+            "YMin": 150,
+            "XMax": 1152,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "I will click the blue 'Save Changes' button (Index 14) to execute the save operation as requested.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjbizappscommitteesmeeting-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1008,
+            "YMin": 150,
+            "XMax": 1152,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/Committees:%20Meetings/new",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

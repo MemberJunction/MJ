@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e98c66b4",
-  "RecordedAt": "2026-11-13T08:41:53.223Z",
+  "RecordedAt": "2026-11-21T12:43:47.440Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the 'Meetings' entity (Committees app) via the Data Explorer or direct URL, or search in Data Explorer sidebar. First, let's navigate to Data Explorer, or click on Data Explorer in 'My ",
+      "Instruction": "I need to open the 'Meetings' entity (Committees app's meetings). The system prompt suggests opening entity grids via Data Explorer or sidebar search. Let's switch to Data Explorer or use direct URL n",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -42,8 +42,24 @@
       }
     },
     {
-      "Instruction": "The 'Meetings' grid is open (showing 'Meetings 294 records'). Now I need to type 'zzqxnomatch' into the 'Filter records... (press / to focus)' input box (element [18]).",
+      "Instruction": "I am in Data Explorer -> Data. I will navigate directly to the Meetings entity grid via URL `http://localhost:4200/app/data-explorer/Data?entity=Committees:%20Meetings` or search using the record type",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
+      }
+    },
+    {
+      "Instruction": "I am on the Meetings entity grid page. I will click the 'Filter records...' input box (index 13) and type 'zzqxnomatch' to test the quick-filter grid response.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings",
       "Action": {
         "Method": "type",
         "Text": "zzqxnomatch",
@@ -53,31 +69,15 @@
           "Name": "Filter records... (press / to focus)",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 586,
+            "XMin": 470,
             "YMin": 121,
-            "XMax": 1186,
+            "XMax": 1070,
             "YMax": 159
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
-      }
-    },
-    {
-      "Instruction": "I typed 'zzqxnomatch' into the filter box, but the grid hasn't updated yet (it still shows 294 rows). Let me press Enter to trigger/apply the filter.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings",
-      "Action": {
-        "Method": "keypress",
-        "Key": "Enter"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=Committees: Meetings"
       }

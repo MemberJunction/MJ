@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T160 - Routines Editor Advanced Options",
+    "Description": "Opens the Routines New Routine editor, expands its Advanced options, then checks the Details group, the routine-type control and the notification recipient rows via checkpoints. T130 covers the schedule builder and validation of the same editor.",
+    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in. In the Routines app (http://localhost:4200/app/routines), click 'New Routine' to open the editor and wait for it to render (10-30s possible). Then walk these sections IN ORDER, and as you arrive at each set \\\"checkpointReached\\\" to the exact checkpoint name shown: (1) advanced-options-details - scroll down to the 'Advanced options' section (a collapsible toggle with a chevron) and click it one time to expand it; confirm that a 'Details' group appears with a Description box, a 'Routine type' segmented control ('Scheduled' / 'Monitoring'), a Timezone control and 'Active from' / 'Active until' fields. Do NOT collapse the section again; (2) routine-type-toggle - click 'Monitoring' in the 'Routine type' control and confirm that 'Monitoring' is now the selected option and the help text below the control describes monitoring behavior. Leave 'Monitoring' selected; (3) recipients-add-remove - scroll down to the 'Notifications' group ('Notify me' dropdown, In-app / Email switches, 'Additional recipients'), click 'Add recipient' to add a row (mode dropdown, target field, channel dropdown, move up/down arrows, remove trash button), click 'Add recipient' again for a second row, then remove ONE row with its trash button so that exactly one recipient row stays on screen below the 'Notify me' dropdown. Do NOT click 'Create Routine' and do NOT save. Pages can take 10-30s to load in this resource-constrained environment - wait for content rather than navigating away.\",\n  \"startUrl\": \"http://localhost:4200/app/routines\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t160@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"checkpoints\": [\n    {\n      \"name\": \"advanced-options-details\",\n      \"instruction\": \"expand the Advanced options section and see the Details group\",\n      \"visualCriteria\": [\n        \"The Advanced options section is expanded and shows a Details group with a Description box, a 'Routine type' control with 'Scheduled' and 'Monitoring' options, and a Timezone control\"\n      ]\n    },\n    {\n      \"name\": \"routine-type-toggle\",\n      \"instruction\": \"select Monitoring in the Routine type control\",\n      \"visualCriteria\": [\n        \"In the 'Routine type' control the 'Monitoring' option is the selected option, and the help text below the control describes monitoring behavior\"\n      ]\n    },\n    {\n      \"name\": \"recipients-add-remove\",\n      \"instruction\": \"add two notification recipient rows and remove one\",\n      \"visualCriteria\": [\n        \"The Notifications group shows a 'Notify me' dropdown, In-app and Email switches, and under 'Additional recipients' at least one recipient row with a mode selector, a target field, a channel selector, reorder arrows and a remove button\"\n      ]\n    }\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 30,
+      "maxExecutionTime": 480000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.7,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.3,
+          "config": {
+            "pattern": "^http://localhost:4200"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.7,
+        "url-match": 0.3
+      },
+      "ReplayScript": "@file:regression/scripts/t160-routines-editor-advanced-options.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,routines",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "81885EAB-8488-438A-8BA9-5619BDF40104"
+  },
+  "sync": {
+    "lastModified": "2026-11-22T18:59:55.969Z",
+    "checksum": "ef5917b8629ee4e3d2c167386d1c1b818805fe1562bc638b6ae694701030a409"
+  }
+}

@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T058 - Actions Overview KPI Cards and Card Navigation",
-    "Description": "Exercises the bespoke ActionsOverview dashboard — computed KPI cards + clickable-card navigation (onTotalActionsClick/onExecutionsClick/onCategoriesClick) — not a generic entity grid.",
-    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo (NOT the Ctrl+K search box) and switch to the 'Actions' application. It lands on the 'Actions Overview' page (default nav item). Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away. Verify the overview renders its KPI metric cards (Total Actions with an Active/Pending/Disabled breakdown, Total Executions, Categories, AI Generated). Then click the 'Total Actions' metric card and confirm the app navigates to another Actions view (e.g. the Explorer/list of actions). Seeing the metric cards render and the card click drive navigation is success.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Exercises the bespoke ActionsOverview dashboard \u2014 computed KPI cards + clickable-card navigation (onTotalActionsClick/onExecutionsClick/onCategoriesClick) \u2014 not a generic entity grid.",
+    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo (NOT the Ctrl+K search box) and switch to the 'Actions' application. It lands on the 'Actions Overview' page (default nav item). Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away. Verify the overview renders its KPI metric cards (Total Actions with an Active/Pending/Disabled breakdown, Total Executions, Categories, AI Generated). Then click the 'Total Actions' metric card and confirm the app navigates to another Actions view (e.g. the Explorer/list of actions). Seeing the metric cards render and the card click drive navigation is success.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t058@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The Actions Overview page renders a row of KPI metric cards showing numeric counts (Total Actions, Executions, Categories, AI Generated)\",\n    \"At least one metric card shows a breakdown sub-line (e.g. Active / Pending / Disabled counts) rather than a bare number\",\n    \"Clicking a clickable metric card navigates to a different Actions view (URL or main content changes)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t058-actions-overview-kpi-cards-and-card-navigation.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,actions",
@@ -51,7 +52,7 @@
     "ID": "B6F581A1-69C5-4B13-9EF5-FBC571D0C729"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.802Z",
-    "checksum": "430314bae9742c83e6bf5445d24047b1a083d613a120df2fd7bc22204c3e33a0"
+    "lastModified": "2026-11-22T21:33:25.988Z",
+    "checksum": "53ff35f4f5b946e30250ffc98de0109e3ba3d64065da32d6f556076b4bd953ad"
   }
 }

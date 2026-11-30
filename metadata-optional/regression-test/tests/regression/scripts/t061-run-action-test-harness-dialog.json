@@ -1,0 +1,208 @@
+{
+  "TestId": "C96643E0-3F3D-4622-B70E-93B3C4D180C4",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "811f87de",
+  "RecordedAt": "2026-11-22T20:51:43.422Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The goal requires switching to the 'Actions' application via the application switcher dropdown next to the logo, or clicking 'Actions' in the applications list. Element [37] is 'Actions' under My appl",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[24]",
+          "BoundingBox": {
+            "XMin": 928,
+            "YMin": 1069,
+            "XMax": 1198,
+            "YMax": 1155
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "We are now in the 'Actions' app on the 'Overview' page. Step 2 of the goal is to open the 'Explorer' nav item. Element [4] corresponds to the 'Explorer' link in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 375,
+            "YMin": 13,
+            "XMax": 488,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      }
+    },
+    {
+      "Instruction": "We are now on the Action Explorer page. There are several active actions visible, e.g., 'Activate Form Contribution Version', 'Activate Interactive Form Version', 'Add Document Content', 'Add View Res",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Activate Form Contribution Version\nActive\n\nPromotes one of the caller's Pending form contributions to Active and demotes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]/mj-action-card[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 300,
+            "YMin": 301,
+            "XMax": 770,
+            "YMax": 447
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We clicked on the action card 'Activate Form Contribution Version', which opened its detail view showing a prominent blue 'Run' button (with a play icon) on the right side of the action card header. W",
+      "UrlBefore": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Run Harness",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-action-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/form[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1106,
+            "YMin": 304,
+            "XMax": 1216,
+            "YMax": 358
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The test-harness dialog has opened and successfully rendered showing the title 'Test Harness for Activate Form Contribution Version', the 'Input Parameters' section with parameter inputs, and the 'Exe",
+      "UrlBefore": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-action-form[1]/mj-action-test-harness-dialog[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 895,
+            "YMin": 618,
+            "XMax": 970,
+            "YMax": 655
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Feedback asked to open the blue 'Run' button on the action card again so the Test Harness dialog (title, Input Parameters, Execute Action button) is visible on screen, then close it. I will click the ",
+      "UrlBefore": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Run Harness",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-action-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/form[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1106,
+            "YMin": 304,
+            "XMax": 1216,
+            "YMax": 358
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Test Harness dialog for 'Activate Form Contribution Version' is now open and fully rendered, showing the 'Test Harness for ...' title, 'Input Parameters' section, and 'Execute Action' button. Per ",
+      "UrlBefore": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-action-form[1]/mj-action-test-harness-dialog[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 895,
+            "YMin": 618,
+            "XMax": 970,
+            "YMax": 655
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

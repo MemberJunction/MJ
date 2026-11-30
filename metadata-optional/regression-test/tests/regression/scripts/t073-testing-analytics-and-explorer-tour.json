@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "66b89914",
-  "RecordedAt": "2026-11-13T08:54:07.851Z",
+  "RecordedAt": "2026-11-22T18:49:44.166Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking the Analytics tab to start the first checkpoint 'testing-analytics'.",
+      "Instruction": "Click on the Analytics tab to start the first checkpoint 'testing-analytics'.",
       "UrlBefore": "http://localhost:4200/app/testing",
       "Action": {
         "Method": "click",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "We arrived at testing-analytics page. We see Trend Overview (Pass Rate, Run Volume, Score, Cost), Insights grid, Score Distribution chart. Now we click a different time-range chip ('7 Days' or '90 Day",
+      "Instruction": "We arrived at the Analytics page. We need to set checkpoint 'testing-analytics' and click a different time-range chip (e.g. '7 Days') to confirm it becomes active.",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics",
       "Action": {
         "Method": "click",
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "The 7 Days chip is now active and charts re-rendered. Checkpoint testing-analytics complete. Now moving to explorer-rail-filter by clicking the 'Explorer' tab.",
+      "Instruction": "The 7 Days time-range chip is active now. The 'testing-analytics' surface checklist items (charts, insights grid, time-range change) are verified. Now I will emit checkpoint 'testing-analytics' and na",
       "UrlBefore": "http://localhost:4200/app/testing/Analytics",
       "Action": {
         "Method": "click",
@@ -95,7 +95,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Test Explorer view for surface (2) explorer-rail-filter. I need to click a Test Suite node (e.g. 'Core agent rubrics') to filter the card grid, verify it narrows, then click 'All Ite",
+      "Instruction": "Now on Test Explorer surface. I need to reach section (2) 'explorer-rail-filter'. I will set `checkpointReached` to 'explorer-rail-filter' and click a Test Suite node in the rail, e.g., 'MJ Explorer R",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -103,13 +103,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Core agent rubrics\n9",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[6]",
+          "Name": "MJ Explorer Regression Suite\n160",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[4]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 536,
+            "YMin": 429,
             "XMax": 231,
-            "YMax": 574
+            "YMax": 481
           }
         }
       },
@@ -120,7 +120,7 @@
       }
     },
     {
-      "Instruction": "The grid narrowed to show '10 of 169 results' and only the 'Core agent rubrics' suite. Now I need to click 'All Items' on the left rail to restore the full set and complete checkpoint explorer-rail-fi",
+      "Instruction": "The grid narrowed to show only 'MJ Explorer Regression Suite' (161 results / 1 suite). Now I need to click 'All Items' to restore the full list and complete section (2).",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -128,7 +128,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "All Items\n169",
+          "Name": "All Items\n174",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-explorer-resource[1]/app-testing-explorer[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[2]",
           "BoundingBox": {
             "XMin": 8,
@@ -145,12 +145,12 @@
       }
     },
     {
-      "Instruction": "'All Items' has been clicked and restored full results (169 of 169 results). Marking checkpoint 'explorer-rail-filter'. Now moving to surface (3) explorer-filter-search: typing a search term in 'Searc",
+      "Instruction": "We clicked 'All Items' and restored 174 of 174 results. Section (2) 'explorer-rail-filter' is complete! Now we proceed to section (3) 'explorer-filter-search': set `checkpointReached` to 'explorer-fil",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "type",
-        "Text": "Login",
-        "PressEnter": false,
+        "Text": "Core",
+        "PressEnter": true,
         "Target": {
           "Role": "textbox",
           "Name": "Search tests and suites...",
@@ -170,7 +170,7 @@
       }
     },
     {
-      "Instruction": "The search term 'Login' typed into 'Search tests and suites...' narrowed the grid to 2 matching results ('2 of 169 results') with highlights ('login' highlighted). Now I need to click 'Filters' popove",
+      "Instruction": "The search term 'Core' narrowed the grid to 12 results and highlighted matches. Now I need to click the 'Filters' button to open the filter popover.",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -195,7 +195,7 @@
       }
     },
     {
-      "Instruction": "The Filters popover is now open. I will click on 'Suites' (or 'Tests') view button to change the view and confirm the grid responds. Then I will set checkpointReached to 'explorer-filter-search'.",
+      "Instruction": "The Filters popover is now open. I will click the 'Suites' filter chip (index 56) to confirm the grid responds (e.g. shows only Suites), completing section (3) 'explorer-filter-search'.",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -221,7 +221,64 @@
       }
     },
     {
-      "Instruction": "Checkpoint 'explorer-filter-search' was completed. Now proceeding to (4) 'create-test-validation': click '+ New Test' button to open the create slideout.",
+      "Instruction": "Click the 'Suites' view filter chip (index 39) inside the open Filters popover to complete section 3.",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Suites",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 922,
+            "YMin": 296,
+            "XMax": 983,
+            "YMax": 325
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer"
+      },
+      "CheckpointsSeen": [
+        "testing-analytics",
+        "explorer-rail-filter",
+        "explorer-filter-search"
+      ]
+    },
+    {
+      "Instruction": "Clicking the 'Suites' button (index 39) inside the open filter popover to change the View filter and confirm grid response.",
+      "UrlBefore": "http://localhost:4200/app/testing/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Suites",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 922,
+            "YMin": 296,
+            "XMax": 983,
+            "YMax": 325
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Explorer"
+      }
+    },
+    {
+      "Instruction": "I will click the '+ New Test' button to open the create slideout for checkpoint 'create-test-validation'. Since we need to visit checkpoint (4) 'create-test-validation', I will set `checkpointReached`",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -246,11 +303,11 @@
       }
     },
     {
-      "Instruction": "We are now on surface (4) create-test-validation. The Create Test slideout is open. The Create Test button is currently disabled. Notice that Test Type already has a selected value 'Decision Eval', bu",
+      "Instruction": "We are now on surface (4) 'create-test-validation'. The Create Test slideout is open. The Create Test button is currently disabled. I will type a Name into the Name input (index 40), verify the Create",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "type",
-        "Text": "Sample Validation Test",
+        "Text": "Validation Test Name",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -271,7 +328,7 @@
       }
     },
     {
-      "Instruction": "The Name field now contains 'Sample Validation Test' and Test Type is 'Decision Eval', which has enabled the 'Create Test' button (visible as blue with checkmark icon). Now I close the slideout using ",
+      "Instruction": "The Name input has been filled with 'Validation Test Name' and Test Type is selected ('Decision Eval'), enabling the 'Create Test' button (blue checkmark). Now I need to close the slideout by clicking",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -296,7 +353,7 @@
       }
     },
     {
-      "Instruction": "I have set checkpointReached to 'create-test-validation' in the previous action frame. Now proceeding to surface (5) run-test-dialog by clicking the 'Runs' tab at top navigation [5].",
+      "Instruction": "The slideout is closed. Now I need to navigate to the 'Runs' tab (index 5) to reach checkpoint (5) 'run-test-dialog'.",
       "UrlBefore": "http://localhost:4200/app/testing/Explorer",
       "Action": {
         "Method": "click",
@@ -324,7 +381,7 @@
       }
     },
     {
-      "Instruction": "Now on the Runs page. I need to click the 'Run Test' button [13] to open the run configuration slide panel and set checkpointReached to 'run-test-dialog'.",
+      "Instruction": "Now on the Runs tab for surface (5) 'run-test-dialog'. Setting checkpointReached to 'run-test-dialog' and clicking the 'Run Test' button (index 13) to open the run-configuration panel.",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -349,7 +406,7 @@
       }
     },
     {
-      "Instruction": "The 'Run Test' configuration slide panel is open, showing options like Verbose logging, Run Tags, test selection, and tabs for Single Test / Test Suite. I will set checkpointReached to 'run-test-dialo",
+      "Instruction": "The Run Test slideout is open, displaying options such as Single Test / Test Suite toggle, test selection search, Verbose logging checkbox, Run Tags, and Cancel/Run buttons. This satisfies checkpoint ",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -371,7 +428,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/testing/Runs"
-      }
+      },
+      "CheckpointsSeen": [
+        "run-test-dialog"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -380,5 +440,8 @@
       "UrlPattern": "http://localhost:4200/app/testing/Runs",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "create-test-validation"
   ]
 }

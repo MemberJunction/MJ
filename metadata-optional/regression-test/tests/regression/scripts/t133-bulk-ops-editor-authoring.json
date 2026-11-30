@@ -2,8 +2,8 @@
   "TestId": "1CD1A261-55D1-432B-8A29-CEBAD2E08E41",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "fa2cd150",
-  "RecordedAt": "2026-11-13T09:09:33.168Z",
+  "GoalHash": "f40f4dc5",
+  "RecordedAt": "2026-11-22T21:34:47.250Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on 'New operation' button to open the bulk operation editor.",
+      "Instruction": "Clicking 'New operation' button to enter the authoring editor.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -39,7 +39,7 @@
       }
     },
     {
-      "Instruction": "First, signal checkpoint 'create-new-op-editor' as we are on the new operation editor screen. Then, to test 'save-preview-gating', type a Name into the Name input field (index 11) and select an Entity",
+      "Instruction": "We are currently on the authoring editor ('New operation'). Checkpoint 1 (create-new-op-editor) was verified. Now we move to Checkpoint 2 (save-preview-gating): verify Save and Preview changes are dis",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "type",
@@ -64,7 +64,7 @@
       }
     },
     {
-      "Instruction": "I have already reached the authoring editor view for creating a new bulk operation, which completes checkpoint (1) 'create-new-op-editor'. Now I will signal 'create-new-op-editor' and select an Entity",
+      "Instruction": "The Name input is now filled with 'Test Operation'. Now select an Entity from the Entity dropdown [index 14]. I'll click the dropdown, then press ArrowDown and Enter to select an option.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -72,7 +72,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "combobox",
-          "Name": "— choose an entity —\nAccess Control Rules\nAccounting Company Profiles\nAccounting Engine Extensions\nAction Authorizations",
+          "Name": "\u2014 choose an entity \u2014\nAccess Control Rules\nAccounting Company Profiles\nAccounting Engine Extensions\nAction Authorizations",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[2]/div[2]/div[1]/select[1]",
           "BoundingBox": {
             "XMin": 281,
@@ -89,7 +89,7 @@
       }
     },
     {
-      "Instruction": "I need to set the checkpointReached to 'create-new-op-editor' while taking an action, or select an entity from the open dropdown to proceed to 'save-preview-gating'. Let's select 'Access Control Rules",
+      "Instruction": "The Name input is now filled with 'Test Operation'. Now select an Entity from the Entity dropdown [index 14]. I'll click the dropdown, then press ArrowDown and Enter to select an option.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -97,12 +97,11 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/bulk-operations"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "I need to set the checkpointReached to 'create-new-op-editor' while taking an action, or select an entity from the open dropdown to proceed to 'save-preview-gating'. Let's select 'Access Control Rules",
+      "Instruction": "The Name input is now filled with 'Test Operation'. Now select an Entity from the Entity dropdown [index 14]. I'll click the dropdown, then press ArrowDown and Enter to select an option.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -114,7 +113,7 @@
       }
     },
     {
-      "Instruction": "We have selected the Entity 'Access Control Rules' and typed a Name 'Test Operation'. Now we see 'Save' enabled in the toolbar at the top right, while 'Preview changes' stays disabled (or not visible ",
+      "Instruction": "We need to test checkpoint (3) scope-conditional-filter: in section '2 What it acts on', switch 'Default scope' dropdown [index 15] to 'A view'/'A list' and confirm the Filter input disappears, then s",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -139,7 +138,7 @@
       }
     },
     {
-      "Instruction": "We need to test behavior (3) scope-conditional-filter: confirm Filter input is visible when Default scope is 'Filter', then switch to 'A view' and confirm Filter input disappears, then switch back to ",
+      "Instruction": "We need to test checkpoint (3) scope-conditional-filter: in section '2 What it acts on', switch 'Default scope' dropdown [index 15] to 'A view'/'A list' and confirm the Filter input disappears, then s",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -147,12 +146,11 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/bulk-operations"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "We need to test behavior (3) scope-conditional-filter: confirm Filter input is visible when Default scope is 'Filter', then switch to 'A view' and confirm Filter input disappears, then switch back to ",
+      "Instruction": "We need to test checkpoint (3) scope-conditional-filter: in section '2 What it acts on', switch 'Default scope' dropdown [index 15] to 'A view'/'A list' and confirm the Filter input disappears, then s",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -164,7 +162,7 @@
       }
     },
     {
-      "Instruction": "We just selected 'A view' for Default scope, and the Filter input field disappeared, which partially tests scope-conditional-filter. Now let's switch Default scope back to 'Filter' to verify it reappe",
+      "Instruction": "We changed Default scope to 'A view' and confirmed the Filter input disappeared. Now we change Default scope back to 'Filter' to confirm the Filter input reappears. After that, we reach checkpoint 'sc",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -189,7 +187,7 @@
       }
     },
     {
-      "Instruction": "We just selected 'A view' for Default scope, and the Filter input field disappeared, which partially tests scope-conditional-filter. Now let's switch Default scope back to 'Filter' to verify it reappe",
+      "Instruction": "We changed Default scope to 'A view' and confirmed the Filter input disappeared. Now we change Default scope back to 'Filter' to confirm the Filter input reappears. After that, we reach checkpoint 'sc",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -201,7 +199,7 @@
       }
     },
     {
-      "Instruction": "We just selected 'A view' for Default scope, and the Filter input field disappeared, which partially tests scope-conditional-filter. Now let's switch Default scope back to 'Filter' to verify it reappe",
+      "Instruction": "We changed Default scope to 'A view' and confirmed the Filter input disappeared. Now we change Default scope back to 'Filter' to confirm the Filter input reappears. After that, we reach checkpoint 'sc",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -213,7 +211,7 @@
       }
     },
     {
-      "Instruction": "Confirm scope-conditional-filter checkpoint as the Filter input is currently visible after toggling scope back to 'Filter'. Next, proceed to rules-gated-on-entity or fieldrules-add-rule by clicking th",
+      "Instruction": "We switched 'Default scope' back to 'Filter', and the Filter input field (index 17) has reappeared. This completes checkpoint (3) scope-conditional-filter. Also, we can observe that since an entity ('",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -235,10 +233,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/bulk-operations"
-      }
+      },
+      "CheckpointsSeen": [
+        "scope-conditional-filter"
+      ]
     },
     {
-      "Instruction": "First, signal checkpoint 'rules-gated-on-entity' since section 3 'Rules' shows the field rules builder ('Field rules' heading with '+ Add rule' button) because an entity is selected. Then, switch the ",
+      "Instruction": "We clicked 'Add rule' and a rule row appeared reading 'Set [field] from [source]'. Now we change the source dropdown ('a fixed value', index 20) to 'a formula' and verify the source input re-renders.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -263,7 +264,7 @@
       }
     },
     {
-      "Instruction": "First, signal checkpoint 'rules-gated-on-entity' since section 3 'Rules' shows the field rules builder ('Field rules' heading with '+ Add rule' button) because an entity is selected. Then, switch the ",
+      "Instruction": "We clicked 'Add rule' and a rule row appeared reading 'Set [field] from [source]'. Now we change the source dropdown ('a fixed value', index 20) to 'a formula' and verify the source input re-renders.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -275,7 +276,7 @@
       }
     },
     {
-      "Instruction": "First, signal checkpoint 'rules-gated-on-entity' since section 3 'Rules' shows the field rules builder ('Field rules' heading with '+ Add rule' button) because an entity is selected. Then, switch the ",
+      "Instruction": "We clicked 'Add rule' and a rule row appeared reading 'Set [field] from [source]'. Now we change the source dropdown ('a fixed value', index 20) to 'a formula' and verify the source input re-renders.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -287,7 +288,7 @@
       }
     },
     {
-      "Instruction": "First, signal checkpoint 'rules-gated-on-entity' since section 3 'Rules' shows the field rules builder ('Field rules' heading with '+ Add rule' button) because an entity is selected. Then, switch the ",
+      "Instruction": "We clicked 'Add rule' and a rule row appeared reading 'Set [field] from [source]'. Now we change the source dropdown ('a fixed value', index 20) to 'a formula' and verify the source input re-renders.",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "keypress",
@@ -299,7 +300,21 @@
       }
     },
     {
-      "Instruction": "The source dropdown was successfully changed to 'a formula' and the source input below re-rendered showing a formula expression input box (placeholder 'e.g. fields.FirstName + ...'). This satisfies st",
+      "Instruction": "We changed 'from' to 'a formula' and verified that the input area re-rendered to show a formula input box (e.g. fields.FirstName + ' ' + fields.LastName). Checkpoint 5 'fieldrules-add-rule' is now com",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations"
+      }
+    },
+    {
+      "Instruction": "We scrolled back up to the top of the editor. Now we click the 'Cancel' button [index 25] or 'Back' button [index 10] to return to the Operations list view and verify checkpoint 6 (editor-cancel-to-li",
       "UrlBefore": "http://localhost:4200/app/bulk-operations",
       "Action": {
         "Method": "click",
@@ -311,9 +326,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/div[1]/button[3]",
           "BoundingBox": {
             "XMin": 571,
-            "YMin": 838,
+            "YMin": 1138,
             "XMax": 644,
-            "YMax": 882
+            "YMax": 1182
           }
         }
       },
@@ -330,5 +345,12 @@
       "UrlPattern": "http://localhost:4200/app/bulk-operations",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "editor-cancel-to-list",
+    "create-new-op-editor",
+    "save-preview-gating",
+    "rules-gated-on-entity",
+    "fieldrules-add-rule"
   ]
 }

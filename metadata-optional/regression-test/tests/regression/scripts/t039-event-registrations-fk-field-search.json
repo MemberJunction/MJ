@@ -1,0 +1,199 @@
+{
+  "TestId": "30F58FFB-5F1C-4964-9165-F338C42B66F0",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "63795cb4",
+  "RecordedAt": "2026-11-23T00:44:03.171Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to navigate directly to the Course Enrollments entity grid URL: http://localhost:4200/app/data-explorer/Data?entity=MoreCheese:%20Course%20Enrollments",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Course Enrollments"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Course Enrollments"
+      }
+    },
+    {
+      "Instruction": "We are on the Course Enrollments grid page. To proceed with the setup, click the first row to open its preview panel, then open full record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Course Enrollments",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "Oct 20, 2024\nCompleted\nDec 31, 2024\nTyler Colombo\nFresh & Lactic Cheeses (Clover cohort)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 406,
+            "XMax": 850,
+            "YMax": 446
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Course Enrollments"
+      }
+    },
+    {
+      "Instruction": "The preview panel for the selected row is open on the right. I will click 'Open Full Record' (Index 104) to open the full record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Course Enrollments",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 993,
+            "YMin": 664,
+            "XMax": 1352,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Course Enrollments"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "I have opened the full record form. Now I need to click the Edit (pencil) button (Index 14) to enter edit mode so FK fields render as editable boxes.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit this Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcourseenrollment-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 16,
+            "YMin": 156,
+            "XMax": 65,
+            "YMax": 189
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are now in Edit mode on the Course Enrollments record. Under Relationships, we have FK fields like Person Name (Tyler Colombo) and Course Title (Fresh & Lactic Cheeses). Let's start Checkpoint 1 (f",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Clear",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcourseenrollment-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1005,
+            "YMin": 612,
+            "XMax": 1025,
+            "YMax": 631
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are now in Edit mode on the Course Enrollments record. Under Relationships, we have FK fields like Person Name (Tyler Colombo) and Course Title (Fresh & Lactic Cheeses). Let's start Checkpoint 1 (f",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "Rodr",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcourseenrollment-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 445,
+            "YMin": 608,
+            "XMax": 1027,
+            "YMax": 635
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The FK search dropdown is currently open showing 'No matches' and a sticky footer '+ Create \"Rodr\"'. We have reached the first checkpoint (fk-typeahead-search) and are currently at the second checkpoi",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Searching Display Name \u2014 click to change",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcourseenrollment-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[2]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 883,
+            "YMin": 612,
+            "XMax": 997,
+            "YMax": 631
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}"
+      },
+      "CheckpointsSeen": [
+        "fk-typeahead-search"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Course%20Enrollments/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "fk-scope-column-picker",
+    "fk-create-new-footer"
+  ]
+}

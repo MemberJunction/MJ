@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "8a197d33",
-  "RecordedAt": "2026-11-13T08:57:25.529Z",
+  "RecordedAt": "2026-11-22T18:52:07.140Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the Admin application card to switch to Admin application.",
+      "Instruction": "Open the application switcher dropdown to switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[27]",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 646,
-            "YMin": 1074,
-            "XMax": 916,
-            "YMax": 1160
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
           }
         }
       },
@@ -38,12 +38,41 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "I am in the Admin app. Now I need to open the 'Monitoring' section. Looking at the top bar, I see 'Identity & Access', 'Data & Schema', and '... More 2'. I will click on '... More 2' or check the navi",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access",
+      "Instruction": "The application switcher dialog is open. I can click 'Admin' directly using element index 28 (or type 'Admin' in the 'Find an app...' field index 2). Let's click link 'Admin' directly.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[24]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 788,
+            "YMin": 793,
+            "XMax": 1063,
+            "YMax": 871
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+      }
+    },
+    {
+      "Instruction": "We are now in the Admin app. We need to go to the 'Monitoring' section, which is under 'More' navigation items in the top bar (element [5]). Let's click 'More' to reveal Monitoring.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -63,14 +92,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
       }
     },
     {
-      "Instruction": "Click on 'Monitoring' in the top navigation dropdown.",
+      "Instruction": "Click on Monitoring in the dropdown menu to open the Monitoring section.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -98,8 +124,8 @@
       }
     },
     {
-      "Instruction": "We are now on Monitoring -> System Diagnostics page. The four section tabs (Engine Registry / Redundant Loading / Performance / Local Cache) are visible. I will test clicking through these section tab",
-      "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=diagnostics",
+      "Instruction": "We are now on Monitoring > System Diagnostics page. We need to exercise checkpoint 1: section-tabs (click through the four section tabs: Engine Registry, Redundant Loading, Performance, Local Cache).",
+      "UrlBefore": "http://localhost:4200/app/admin/Monitoring",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -120,14 +146,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=diagnostics"
+        "UrlPattern": "http://localhost:4200/app/admin/Monitoring"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=redundant"
       }
     },
     {
-      "Instruction": "I clicked on 'Redundant Loading' in the previous step and the panel updated to show Redundant Entity Loading content. Now I will click through Performance, Local Cache, and back to Engine Registry to ",
+      "Instruction": "Now clicking through the remaining section tabs: Performance and Local Cache (we already visited Engine Registry and Redundant Loading).",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=redundant",
       "Action": {
         "Method": "click",
@@ -156,7 +182,7 @@
       }
     },
     {
-      "Instruction": "I have clicked on Engine Registry, Redundant Loading, and Performance tabs. Now clicking Local Cache tab (Index 17) to complete all 4 section tabs, and then clicking back to Engine Registry (Index 14)",
+      "Instruction": "Clicking the 'Local Cache' tab (element 17) will complete visiting all 4 section tabs, so I can set checkpointReached to 'section-tabs'.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance",
       "Action": {
         "Method": "click",
@@ -185,7 +211,7 @@
       }
     },
     {
-      "Instruction": "We are on the Local Cache section tab, so we have clicked through all 4 tabs (Engine Registry, Redundant Loading, Performance, Local Cache). Now we need to go back to Engine Registry tab to complete c",
+      "Instruction": "We are now on Local Cache tab, having visited all 4 section tabs (Engine Registry, Redundant Loading, Performance, Local Cache). So section-tabs checkpoint is reached! Now we need to move to checkpoin",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=cache",
       "Action": {
         "Method": "click",
@@ -197,9 +223,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[1]",
           "Scope": "region:System diagnostics",
           "BoundingBox": {
-            "XMin": 529,
+            "XMin": 528,
             "YMin": 283,
-            "XMax": 711,
+            "XMax": 710,
             "YMax": 315
           }
         }
@@ -211,10 +237,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring"
-      }
+      },
+      "CheckpointsSeen": [
+        "section-tabs"
+      ]
     },
     {
-      "Instruction": "I have navigated through all four section tabs (Engine Registry, Redundant Loading, Performance, Local Cache) and returned to Engine Registry. Now I will click 'Refresh All Engines' (index 18) to test",
+      "Instruction": "We are now on Engine Registry tab. I will click 'Refresh All Engines' [18] to exercise checkpoint 2 (engine-registry-refresh), and set checkpointReached to 'engine-registry-refresh'.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring",
       "Action": {
         "Method": "click",
@@ -239,7 +268,7 @@
       }
     },
     {
-      "Instruction": "I clicked 'Refresh All Engines' in step 8. The button responded and the registered engine cards remain cleanly rendered. I will report checkpoint 'engine-registry-refresh'. Next, I need to test checkp",
+      "Instruction": "We clicked 'Refresh All Engines' in the previous step and the cards refreshed (Loaded timestamp updated to 6:50:28/29 PM). Now we set checkpointReached to 'engine-registry-refresh' and proceed to chec",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring",
       "Action": {
         "Method": "click",
@@ -261,10 +290,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring"
-      }
+      },
+      "CheckpointsSeen": [
+        "engine-registry-refresh"
+      ]
     },
     {
-      "Instruction": "The engine detail panel is now slide-in visible, showing Status, Memory, Items, Last Loaded, and Data Configs (2). This confirms checkpoint (3) engine-detail-panel. Next, I need to close this panel (u",
+      "Instruction": "The slide-in detail panel for ResourcePermissionEngine2 is open, showing Status (Loaded), Memory (36.9 KB), Items (24), and a 'Data Configs' section. Now I need to close the slide-in detail panel (cli",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring",
       "Action": {
         "Method": "click",
@@ -285,10 +317,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring"
-      }
+      },
+      "CheckpointsSeen": [
+        "engine-detail-panel"
+      ]
     },
     {
-      "Instruction": "The slide-in detail panel was verified in step 10, but the checkpoint string 'engine-detail-panel' was not set in that step's JSON response (it was set in memory/reasoning, but the actual key 'checkpo",
+      "Instruction": "The engine detail panel has been closed. I am now marking checkpoint 'engine-detail-panel' as reached and moving to step 4: performance-subtabs by clicking on the Performance section tab.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring",
       "Action": {
         "Method": "click",
@@ -300,9 +335,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[3]",
           "Scope": "region:System diagnostics",
           "BoundingBox": {
-            "XMin": 915,
+            "XMin": 914,
             "YMin": 283,
-            "XMax": 1076,
+            "XMax": 1075,
             "YMax": 315
           }
         }
@@ -317,7 +352,7 @@
       }
     },
     {
-      "Instruction": "Now on Performance tab. I will click through the performance sub-tabs (Monitor, Overview, Events, Patterns, Insights) to fulfill checkpoint (4) performance-subtabs.",
+      "Instruction": "I need to exercise checkpoint 4 (performance-subtabs) by clicking through all sub-tabs of Performance (Monitor, Overview, Events, Patterns, Insights). Currently Monitor is active. I will click Overvie",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance",
       "Action": {
         "Method": "click",
@@ -345,7 +380,7 @@
       }
     },
     {
-      "Instruction": "In the previous step, batch execution stopped after clicking 'Overview' because the URL updated to `tab=overview`. Now I will click through the remaining Performance sub-tabs: Events (24), Patterns (2",
+      "Instruction": "Clicking through the remaining sub-tabs of Performance (Events, Patterns, Insights) to complete the 'performance-subtabs' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=overview",
       "Action": {
         "Method": "click",
@@ -370,10 +405,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=events"
-      }
+      },
+      "CheckpointsSeen": [
+        "performance-subtabs"
+      ]
     },
     {
-      "Instruction": "I need to complete step (4) by clicking through the remaining sub-tabs: Patterns and Insights, then setting checkpoint 'performance-subtabs'.",
+      "Instruction": "I need to complete clicking through the remaining sub-tabs of Performance (Patterns and Insights) to finish checkpoint 4 (performance-subtabs). Then I'll set checkpointReached to 'performance-subtabs'",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=events",
       "Action": {
         "Method": "click",
@@ -401,7 +439,7 @@
       }
     },
     {
-      "Instruction": "Clicking the last sub-tab 'Insights' (index 26) will finish exercising all sub-tabs of Performance section, completing checkpoint 'performance-subtabs'.",
+      "Instruction": "I need to click the 'Insights' sub-tab [26] to finish exercising all 5 performance sub-tabs (Monitor, Overview, Events, Patterns, Insights) and reach the 'performance-subtabs' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=patterns",
       "Action": {
         "Method": "click",
@@ -429,7 +467,7 @@
       }
     },
     {
-      "Instruction": "I have clicked through all sub-tabs of Performance (Monitor, Overview, Events, Patterns, Insights). Now set checkpoint 'performance-subtabs', then exercise (5) telemetry-enable-toggle by clicking the ",
+      "Instruction": "We have clicked through all 5 Performance sub-tabs (Monitor, Overview, Events, Patterns, Insights) finishing performance-subtabs. Now setting checkpointReached to 'performance-subtabs'. Next checkpoin",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=insights",
       "Action": {
         "Method": "click",
@@ -454,7 +492,7 @@
       }
     },
     {
-      "Instruction": "The telemetry enable toggle was clicked and its label flipped to 'Enabled' and the warning banner disappeared. Setting checkpoint 'telemetry-enable-toggle' now. Next, I will test checkpoint (6) teleme",
+      "Instruction": "We clicked the telemetry toggle button [20]. It changed from 'Disabled' to 'Enabled', and the 'Telemetry is disabled' warning banner disappeared! This confirms checkpoint 5: telemetry-enable-toggle. N",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=insights",
       "Action": {
         "Method": "click",
@@ -482,7 +520,7 @@
       }
     },
     {
-      "Instruction": "Clicking 'Server' switched the source toggle and updated the header controls to show Server mode (with Disabled config status and access error note). This satisfies checkpoint (6) telemetry-source-tog",
+      "Instruction": "We clicked 'Server' [19] and observed the header header switch to Server mode (showing Server status 'Disabled (config)' and config note). Now we click 'Client' [18] to restore client controls and set",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&source=server&tab=insights",
       "Action": {
         "Method": "click",
@@ -510,7 +548,7 @@
       }
     },
     {
-      "Instruction": "We clicked Client (restoring client controls) and setting checkpoint 'telemetry-source-toggle' in previous step. Now we need to set checkpoint 'telemetry-source-toggle' on this frame as we are back on",
+      "Instruction": "We clicked 'Client' to restore client controls, completing checkpoint 6 (telemetry-source-toggle). Now we set checkpointReached to 'telemetry-source-toggle' and proceed to checkpoint 7: cache-stats-fi",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=insights",
       "Action": {
         "Method": "click",
@@ -518,11 +556,11 @@
         "ClickCount": 1,
         "Target": {
           "Role": "tab",
-          "Name": "Local Cache\n107",
+          "Name": "Local Cache\n102",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[4]",
           "Scope": "region:System diagnostics",
           "BoundingBox": {
-            "XMin": 1080,
+            "XMin": 1079,
             "YMin": 283,
             "XMax": 1242,
             "YMax": 315
@@ -536,10 +574,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights"
-      }
+      },
+      "CheckpointsSeen": [
+        "telemetry-source-toggle"
+      ]
     },
     {
-      "Instruction": "We are now on the Local Cache tab. The summary cards are rendered (Total Entries: 107, Total Size: 11.63 MB, Cache Hits: 107, Cache Misses: 109, Hit Rate: 49.5%). Now I'll click the 'RunViews' type fi",
+      "Instruction": "We are on Local Cache tab. Summary cards (Total Entries 105, Total Size 11.27 MB, Cache Hits 102, Cache Misses 110, Hit Rate 48.1%) are visible. We should click through the type filter buttons (RunVie",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights",
       "Action": {
         "Method": "click",
@@ -564,7 +605,83 @@
       }
     },
     {
-      "Instruction": "I clicked 'RunViews' filter button to test cache filter controls. Now setting checkpoint 'cache-stats-filter' and moving to step (8) perfmon-chart-zoom: returning to Performance tab -> Monitor sub-tab",
+      "Instruction": "I am on the Local Cache tab, which displays the summary cards (Total Entries, Total Size, Cache Hits, Cache Misses, Hit Rate). The filter button 'RunViews' is currently active under Cache Entries. I w",
+      "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Datasets",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[3]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 961,
+            "YMin": 692,
+            "XMax": 1038,
+            "YMax": 720
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights"
+      },
+      "CheckpointsSeen": [
+        "cache-stats-filter"
+      ]
+    },
+    {
+      "Instruction": "I am on the Local Cache tab, which displays the summary cards (Total Entries, Total Size, Cache Hits, Cache Misses, Hit Rate). The filter button 'RunViews' is currently active under Cache Entries. I w",
+      "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "RunQueries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[3]/div[1]/div[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 1138,
+            "YMin": 692,
+            "XMax": 1232,
+            "YMax": 720
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "I am on the Local Cache tab, which displays the summary cards (Total Entries, Total Size, Cache Hits, Cache Misses, Hit Rate). The filter button 'RunViews' is currently active under Cache Entries. I w",
+      "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "All",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[3]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 909,
+            "YMin": 692,
+            "XMax": 953,
+            "YMax": 720
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We clicked through the cache filter buttons, confirming summary cards and type filter response. Marking checkpoint 'cache-stats-filter'. Now clicking on the 'Performance' section tab to prepare for ch",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=cache&tab=insights",
       "Action": {
         "Method": "click",
@@ -576,9 +693,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[3]",
           "Scope": "region:System diagnostics",
           "BoundingBox": {
-            "XMin": 915,
+            "XMin": 923,
             "YMin": 283,
-            "XMax": 1076,
+            "XMax": 1084,
             "YMax": 315
           }
         }
@@ -593,7 +710,7 @@
       }
     },
     {
-      "Instruction": "I need to switch to the Monitor sub-tab inside the Performance section tab. Looking at the Interactive Elements list, index 22 is the 'Monitor' button.",
+      "Instruction": "Checkpoint 'cache-stats-filter' was already exercised. Now proceeding to final checkpoint (8): 'perfmon-chart-zoom'. I need to switch to the 'Monitor' sub-tab under Performance section.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance&tab=insights",
       "Action": {
         "Method": "click",
@@ -605,9 +722,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
             "XMin": 288,
-            "YMin": 448,
+            "YMin": 453,
             "XMax": 385,
-            "YMax": 483
+            "YMax": 488
           }
         }
       },
@@ -618,10 +735,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=performance"
-      }
+      },
+      "CheckpointsSeen": [
+        "telemetry-enable-toggle"
+      ]
     },
     {
-      "Instruction": "Now on Monitor sub-tab of Performance section. To complete checkpoint 'perfmon-chart-zoom', click Zoom In button [30] then Reset Zoom button [32].",
+      "Instruction": "Now on Monitor sub-tab of Performance section. The chart controls row is visible (Pointer/Select/Pan mode, Zoom In, Zoom Out, Reset Zoom, Compress Gaps toggle). I will click 'Zoom In' [30] and then 'R",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance",
       "Action": {
         "Method": "click",
@@ -633,9 +753,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
             "XMin": 949,
-            "YMin": 541,
+            "YMin": 546,
             "XMax": 981,
-            "YMax": 573
+            "YMax": 578
           }
         }
       },
@@ -646,7 +766,7 @@
       }
     },
     {
-      "Instruction": "Now on Monitor sub-tab of Performance section. To complete checkpoint 'perfmon-chart-zoom', click Zoom In button [30] then Reset Zoom button [32].",
+      "Instruction": "Now on Monitor sub-tab of Performance section. The chart controls row is visible (Pointer/Select/Pan mode, Zoom In, Zoom Out, Reset Zoom, Compress Gaps toggle). I will click 'Zoom In' [30] and then 'R",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance",
       "Action": {
         "Method": "click",
@@ -658,9 +778,61 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[2]/button[3]",
           "BoundingBox": {
             "XMin": 1029,
-            "YMin": 541,
+            "YMin": 546,
             "XMax": 1061,
-            "YMax": 573
+            "YMax": 578
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We need to click the Zoom In button [30] (magnifying glass with plus) and then Reset Zoom [32] (box frame) to complete checkpoint 8 (perfmon-chart-zoom) and complete the overall goal.",
+      "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Zoom In",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 949,
+            "YMin": 546,
+            "XMax": 981,
+            "YMax": 578
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=performance"
+      },
+      "CheckpointsSeen": [
+        "perfmon-chart-zoom"
+      ]
+    },
+    {
+      "Instruction": "We need to click the Zoom In button [30] (magnifying glass with plus) and then Reset Zoom [32] (box frame) to complete checkpoint 8 (perfmon-chart-zoom) and complete the overall goal.",
+      "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=performance",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset Zoom",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-monitoring[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/app-system-diagnostics[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 1029,
+            "YMin": 546,
+            "XMax": 1061,
+            "YMax": 578
           }
         }
       },

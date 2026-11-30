@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T093 - Rename Conversation Persists",
-    "Description": "Exercises the conversation context-menu rename flow (input dialog + list update via renamedConversationId) — a distinct mutation path from message send or entity form edit.",
-    "InputDefinition": "{\n  \"goal\": \"Open the Chat application and wait for the workspace. In the left sidebar conversation list, hover a conversation and click its '...' (more options) menu, then choose 'Rename'. Enter a new distinctive name and confirm. Verify the conversation's label in the sidebar updates to the new name. If no conversations exist, first send a message to create one, then rename it. The renamed label appearing in the list is success. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Exercises the conversation context-menu rename flow (input dialog + list update via renamedConversationId) \u2014 a distinct mutation path from message send or entity form edit.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Chat application and wait for the workspace. In the left sidebar conversation list, hover a conversation and click its '...' (more options) menu, then choose 'Rename'. Enter a new distinctive name and confirm. Verify the conversation's label in the sidebar updates to the new name. If no conversations exist, first send a message to create one, then rename it. The renamed label appearing in the list is success. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t093@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The conversation '...' menu opens and offers a 'Rename' option\",\n    \"Entering a new name and confirming updates the conversation's label in the sidebar to the new value\",\n    \"The rename is reflected without a crash (the item stays in the list under its new name)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t093-rename-conversation-persists.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,chat",
@@ -51,7 +52,7 @@
     "ID": "DE946CBE-3F66-49B7-AB27-30F44527C604"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.759Z",
-    "checksum": "90ee6724c4f98849be983d91c74b4c7ac84f5233601f090fffeb63f94d8b3079"
+    "lastModified": "2026-11-23T06:19:49.541Z",
+    "checksum": "14c77369dba2226ed8c5d5ddf22cce4769696bb66f9389766cdb0f373616dfcf"
   }
 }

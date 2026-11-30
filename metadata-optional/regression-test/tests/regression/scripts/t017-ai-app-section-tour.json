@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "92a3bae7",
-  "RecordedAt": "2026-11-13T08:41:18.692Z",
+  "RecordedAt": "2026-11-22T18:45:28.108Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking the application switcher dropdown next to the logo to open the AI application.",
+      "Instruction": "Opening the application switcher dropdown next to the logo to switch to the AI application.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to click on 'AI' app. Looking at interactive elements, index 36 is link 'AI' (or button 87 'AI'). Let's click index 36 or type 'AI' in the search box / ",
+      "Instruction": "The application switcher dialog is open. I need to click on 'AI' app link. Looking at interactive elements, [30] link 'AI' or [87] button 'AI' exist. Let's click index 30.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "AI",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[30]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[26]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 1090,
-            "XMax": 1063,
-            "YMax": 1168
+            "XMin": 502,
+            "YMin": 881,
+            "XMax": 778,
+            "YMax": 959
           }
         }
       },
@@ -71,7 +71,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at AI Overview. This satisfies checkpoint (1) ai-overview. Next section in order is (2) ai-agents, so we will click on 'Agents'.",
+      "Instruction": "We have arrived at the AI Overview page, which is checkpoint (1) `ai-overview`. We need to report this checkpoint and then proceed to (2) `ai-agents` by clicking the 'Agents' link/card.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -96,10 +96,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/ai/Agents"
-      }
+      },
+      "CheckpointsSeen": [
+        "ai-overview"
+      ]
     },
     {
-      "Instruction": "I am currently on the Agents list page. Setting checkpointReached to 'ai-agents'. Next, I need to click into an individual agent to reach 'ai-agent-detail'. I will click the 'Details' button on the fi",
+      "Instruction": "We have navigated to the Agents section, which corresponds to checkpoint (2) 'ai-agents'. Now we need to click into an individual agent to view its detail form to reach checkpoint (3) 'ai-agent-detail",
       "UrlBefore": "http://localhost:4200/app/ai/Agents",
       "Action": {
         "Method": "click",
@@ -121,10 +124,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/Agents"
-      }
+      },
+      "CheckpointsSeen": [
+        "ai-agents"
+      ]
     },
     {
-      "Instruction": "Clicking 'Open Full Record' to enter the agent's full detail view, satisfying checkpoint (3) ai-agent-detail.",
+      "Instruction": "We clicked 'View Details' which opened the side panel preview for ActionSmith. The instruction specifies: 'click into an individual agent (use 'Open Full Record' if a preview appears) to view its conf",
       "UrlBefore": "http://localhost:4200/app/ai/Agents",
       "Action": {
         "Method": "click",
@@ -152,7 +158,7 @@
       }
     },
     {
-      "Instruction": "The agent detail view for 'ActionSmith' has finished loading (Details, Execution History, Actions, Sub-Agents, Prompts, etc. are visible). This satisfies checkpoint (3) ai-agent-detail. Next in order ",
+      "Instruction": "We are now on the Agent Detail record page for 'ActionSmith'. This fulfills checkpoint 3 ('ai-agent-detail'). Next, we need to visit checkpoint 4 ('ai-prompts') by clicking on 'Prompts' in the navigat",
       "UrlBefore": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -174,10 +180,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}"
-      }
+      },
+      "CheckpointsSeen": [
+        "ai-agent-detail"
+      ]
     },
     {
-      "Instruction": "Clicking on 'Prompts' link from the opened 'More' navigation dropdown menu.",
+      "Instruction": "We are currently on the Agent Detail record page, confirming checkpoint (3) 'ai-agent-detail' was reached. The 'More' menu is open, showing 'Prompts'. I will click on 'Prompts' (element index 8) to na",
       "UrlBefore": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -205,7 +214,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at the Prompts page, which satisfies checkpoint (4) ai-prompts. Next in order is (5) ai-models. I will open the 'More' dropdown menu to navigate to Models.",
+      "Instruction": "We are now on the Prompts page, which corresponds to checkpoint (4) 'ai-prompts'. After setting the checkpoint, we need to navigate to section (5) 'ai-models'. We can open the 'More' navigation menu t",
       "UrlBefore": "http://localhost:4200/app/ai/Prompts",
       "Action": {
         "Method": "click",
@@ -227,10 +236,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/Prompts"
-      }
+      },
+      "CheckpointsSeen": [
+        "ai-prompts"
+      ]
     },
     {
-      "Instruction": "I am currently on the Prompts section, satisfying checkpoint (4) ai-prompts. I set checkpointReached to 'ai-prompts'. Next in order is (5) ai-models, so I will click the 'Models' item in the open 'Mor",
+      "Instruction": "We are currently on the Prompts page, which satisfies checkpoint (4) 'ai-prompts'. I will set 'checkpointReached' to 'ai-prompts' and click on 'Models' (index 9) in the open More navigation menu to pr",
       "UrlBefore": "http://localhost:4200/app/ai/Prompts",
       "Action": {
         "Method": "click",
@@ -258,7 +270,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at the Models page, which satisfies checkpoint (5) ai-models. Setting checkpointReached to 'ai-models'. Next in order is (6) ai-analytics. I will open the 'More' dropdown menu to navig",
+      "Instruction": "We have loaded the Models page, which corresponds to checkpoint (5) 'ai-models'. I will set 'checkpointReached' to 'ai-models' and open the 'More' navigation menu (element index 5) to proceed to secti",
       "UrlBefore": "http://localhost:4200/app/ai/Models",
       "Action": {
         "Method": "click",
@@ -280,10 +292,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/Models"
-      }
+      },
+      "CheckpointsSeen": [
+        "ai-models"
+      ]
     },
     {
-      "Instruction": "I am currently on the Models page and have set checkpointReached to 'ai-models'. The 'More' dropdown menu is currently open. Next in order is (6) ai-analytics (Analytics). I will click the 'Analytics'",
+      "Instruction": "I am currently on the Models section. I need to report checkpoint 'ai-models' as instructed by feedback, and then click on 'Analytics' (element index 11) to navigate to checkpoint (6) 'ai-analytics'.",
       "UrlBefore": "http://localhost:4200/app/ai/Models",
       "Action": {
         "Method": "click",
@@ -311,7 +326,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at the AI Analytics section ('/app/ai/Analytics' showing Executive Summary, KPIs, etc.). This satisfies checkpoint (6) ai-analytics. Setting checkpointReached to 'ai-analytics'. Next a",
+      "Instruction": "We have arrived at the AI Analytics view, which corresponds to checkpoint (6) 'ai-analytics'. Now I need to set 'checkpointReached' to 'ai-analytics' and navigate to section (7) 'ai-configuration' via",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -333,10 +348,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/Analytics"
-      }
+      },
+      "CheckpointsSeen": [
+        "ai-analytics"
+      ]
     },
     {
-      "Instruction": "The 'More' dropdown menu is open. I will click on 'Configuration' (index 12) to navigate to the final required section (7) ai-configuration.",
+      "Instruction": "We are currently on the Analytics view. As instructed by feedback, setting checkpointReached to 'ai-analytics' for this frame and clicking on 'Configuration' (element index 12) in the open More naviga",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -370,5 +388,8 @@
       "UrlPattern": "http://localhost:4200/app/ai/Configuration",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "ai-configuration"
   ]
 }

@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T001 - Login Smoke",
     "Description": "Navigates to MJ Explorer, authenticates via Auth0 FormLogin, and verifies the application loads after login. This is the most fundamental regression test \u2014 if login fails, nothing else can run.",
-    "InputDefinition": "{\n  \"goal\": \"Verify the MJ Explorer dashboard or home screen has loaded successfully with navigation elements visible.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Verify the MJ Explorer dashboard or home screen has loaded successfully with navigation elements visible.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t001@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"User is logged in and past the Auth0 login screen\",\n    \"MJ Explorer application is visible with navigation elements\",\n    \"No error messages or blank screens\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -60,7 +60,7 @@
     "ID": "C9FE51A9-8750-47FD-A6B6-347ED5E53A65"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.931Z",
-    "checksum": "21370b8cd28874ffe82fc7a81358c37468dbcb9e3da241a605116b2a57fa5307"
+    "lastModified": "2026-11-21T13:02:21.132Z",
+    "checksum": "af632d2726e384721d9e4e692f0637da10815427486bb95d114826dca85df617"
   }
 }

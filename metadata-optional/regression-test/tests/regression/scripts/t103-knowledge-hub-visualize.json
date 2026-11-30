@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "afc0f360",
-  "RecordedAt": "2026-11-13T08:59:45.399Z",
+  "RecordedAt": "2026-11-22T18:51:16.806Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "The Knowledge Hub app has loaded. Now I need to click 'Visualize' in the top/nav bar to go to the Visualize section.",
+      "Instruction": "We are already in the Knowledge Hub app. We need to click 'Visualize' (link [5]) to navigate to the Visualize section and verify checkpoint 'visualize-mode-toggle'.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub",
       "Action": {
         "Method": "click",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "We are on Visualize page. Default mode 'Clusters' is active. We need to complete section 1 'visualize-mode-toggle': confirm default mode renders its visualization (or empty/loading visualization), the",
+      "Instruction": "We arrived at Visualize screen. Checkpoint (1) visualize-mode-toggle requires confirming default mode renders (Clusters rendering 'No data to display' counts), then toggling to Tag Cloud tab and back/",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
       "Action": {
         "Method": "click",
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "We clicked 'Tag Cloud' mode and confirmed it rendered the tag cloud visualization (Food Safety, Cheese Industry, Milk Prices). This completes section 1 'visualize-mode-toggle'. Now we switch back to '",
+      "Instruction": "We clicked 'Tag Cloud' tab, which loaded the Tag Cloud visualization (rendering 'Food Safety', 'Cheese Industry', etc.). This completes checkpoint (1) 'visualize-mode-toggle'. Now we set checkpointRea",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
       "Action": {
         "Method": "click",
@@ -92,7 +92,7 @@
       }
     },
     {
-      "Instruction": "We are now back in Clusters mode. I will report the `cluster-analysis` checkpoint, pick an entity or source if needed, and click 'Run Clustering' (Index 26).",
+      "Instruction": "We are now on the Clusters tab. We reached section (2) cluster-analysis. Let's set checkpointReached to 'cluster-analysis' and click 'Run Clustering' (button index 26) to generate the cluster analysis",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
       "Action": {
         "Method": "click",
@@ -123,5 +123,9 @@
       "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "visualize-mode-toggle",
+    "cluster-analysis"
   ]
 }

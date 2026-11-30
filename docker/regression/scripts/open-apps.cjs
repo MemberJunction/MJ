@@ -11,7 +11,12 @@
  *   node open-apps.cjs database          db-setup (database up). Runs `--database-only` for each app.
  *   node open-apps.cjs check-duplicates  Only the duplicate check.
  *
- * Every install runs with `--non-interactive`. An empty list does nothing.
+ * An entry holds its version against the same app as a dependency of a later entry: the database
+ * step installs in list order (an installed app is not resolved again) and the package step in
+ * reverse order (the last package install sets the version).
+ *
+ * Every install runs with `--non-interactive`. An empty list does nothing. An entry can name
+ * `disableClientPackages`: app packages that the Explorer build must not import.
  *
  * GITHUB_TOKEN comes from the environment or, in an image build, from the BuildKit secret
  * `github_token` (/run/secrets/github_token). An empty token is removed, so public repos install
@@ -29,6 +34,7 @@ const SECRET_PATH = '/run/secrets/github_token';
 const MJ_CLI = 'packages/MJCLI/bin/run.js';
 const ROOT_MANIFEST = 'package.json';
 const PNPM_STORE = 'node_modules/.pnpm';
+const MJ_CONFIG = 'mj.config.cjs';
 
 /** Reads and checks the pinned list: an array of { repo, version }. */
 function readAppList() {
@@ -40,6 +46,10 @@ function readAppList() {
         }
         if (typeof app.version !== 'string' || app.version.length === 0) {
             throw new Error(`Each entry in ${LIST_PATH} needs a "version": ${JSON.stringify(app)}`);
+        }
+        const disabled = app.disableClientPackages ?? [];
+        if (!Array.isArray(disabled) || disabled.some((name) => typeof name !== 'string')) {
+            throw new Error(`"disableClientPackages" in ${LIST_PATH} must be an array of package names: ${JSON.stringify(app)}`);
         }
     }
     return apps;
@@ -65,7 +75,7 @@ function run(command, args, env) {
     }
 }
 
-/** Runs `mj app install` with the given step flag for every pinned app. */
+/** Runs `mj app install` with the given step flag for every app in `apps`, in order. */
 function installAll(apps, stepFlag, env) {
     for (const app of apps) {
         run('node', [MJ_CLI, 'app', 'install', app.repo, '--version', app.version, stepFlag, '--non-interactive'], env);
@@ -157,6 +167,25 @@ function checkDuplicates() {
     console.log(`No registry copies of the ${workspace.size} workspace @memberjunction packages.`);
 }
 
+/**
+ * Sets `Enabled: false` on the named packages in `dynamicPackages.client` of mj.config.cjs, so
+ * the Explorer build does not import them. Fails when a named package is not in the list.
+ */
+function disableClientPackages(names) {
+    if (names.length === 0) return;
+    const config = fs.readFileSync(MJ_CONFIG, 'utf8');
+    const clientStart = config.indexOf('client: [', config.indexOf('dynamicPackages'));
+    if (clientStart === -1) throw new Error(`${MJ_CONFIG} has no dynamicPackages.client list`);
+    let clientPart = config.slice(clientStart);
+    for (const name of names) {
+        const entry = new RegExp(`(PackageName: "${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}",\\s*AppName: "[^"]*",\\s*Enabled: )true`);
+        if (!entry.test(clientPart)) throw new Error(`"${name}" is not an enabled package in dynamicPackages.client`);
+        clientPart = clientPart.replace(entry, '$1false');
+        console.log(`Disabled the client package ${name}.`);
+    }
+    fs.writeFileSync(MJ_CONFIG, config.slice(0, clientStart) + clientPart);
+}
+
 function main() {
     const step = process.argv[2];
     if (step === 'check-duplicates') return checkDuplicates();
@@ -173,7 +202,8 @@ function main() {
     if (step === 'packages') {
         run('pnpm', ['exec', 'turbo', 'build', '--concurrency=2', '--filter=@memberjunction/cli'], env);
         linkWorkspacePackages();
-        installAll(apps, '--packages-only', env);
+        installAll([...apps].reverse(), '--packages-only', env);
+        disableClientPackages(apps.flatMap((app) => app.disableClientPackages ?? []));
         buildWorkspacePackagesUsedByApps(env);
         checkDuplicates();
     } else {

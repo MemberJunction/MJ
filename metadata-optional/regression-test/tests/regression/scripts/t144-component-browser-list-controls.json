@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f8ff9df7",
-  "RecordedAt": "2026-11-13T09:17:10.991Z",
+  "RecordedAt": "2026-11-22T18:54:45.087Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the application switcher dropdown (index 1) to find and select Component Studio.",
+      "Instruction": "Open Component Studio via application switcher or app card.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "Name": "Component Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[26]",
           "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 168,
-            "YMax": 48
+            "XMin": 364,
+            "YMin": 1167,
+            "XMax": 634,
+            "YMax": 1253
           }
         }
       },
@@ -38,40 +38,11 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "The application launcher dialog is open. I need to select 'Component Studio'. In the interactive elements, index 38 (or index 87) is 'Component Studio'. I will click index 38 to open Component Studio.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Component Studio",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[31]",
-          "Scope": "group:All applications",
-          "BoundingBox": {
-            "XMin": 217,
-            "YMin": 1178,
-            "XMax": 492,
-            "YMax": 1256
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/component-studio/Components"
       }
     },
     {
-      "Instruction": "We are now in Component Studio -> Components section. We need to exercise checkpoint 1 (search-narrows): type a few characters into 'Search components...' box (index 16) and confirm the component list",
+      "Instruction": "We are in Component Studio > Components. We need to complete checkpoint (1) search-narrows: type a query into 'Search components...' box and confirm count/list narrows.",
       "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "type",
@@ -96,7 +67,7 @@
       }
     },
     {
-      "Instruction": "The search box has 'Account' typed in it, and the component list count updated to '5 of 45' (5 components shown). Checkpoint 1 (search-narrows) is satisfied. Next, I need to reach checkpoint 2 (filter",
+      "Instruction": "The search input 'Account' narrowed the component list from 33 to 5 matching components ('5 of 45' shown). This completes the 'search-narrows' checkpoint. Next, click the filter toggle button (sliders",
       "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
@@ -118,10 +89,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/component-studio/Components"
-      }
+      },
+      "CheckpointsSeen": [
+        "search-narrows"
+      ]
     },
     {
-      "Instruction": "The filter panel is now expanded showing Quick Filters ('Favorites only', 'Show deprecated') and Categories pills ('CRM 34', 'AI 4', etc.). I will click the 'Favorites only' checkbox (index 17) to tog",
+      "Instruction": "The filter panel is expanded, showing 'Favorites only', 'Show deprecated', and CATEGORIES pills (CRM 34, AI 4, Admin 3, etc.). I will click the 'Favorites only' checkbox (element index 17) or a catego",
       "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
@@ -151,5 +125,8 @@
       "UrlPattern": "http://localhost:4200/app/component-studio/Components",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "filter-panel"
   ]
 }

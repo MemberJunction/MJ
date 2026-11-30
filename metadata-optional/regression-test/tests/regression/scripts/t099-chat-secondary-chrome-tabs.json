@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5e801f0f",
-  "RecordedAt": "2026-11-13T09:03:23.739Z",
+  "RecordedAt": "2026-11-22T18:52:25.729Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the Chat app card to open the Chat application workspace.",
+      "Instruction": "We need to open the Chat application first (shared setup). In the 'My applications' grid on screen, there is a Chat button (index 14). Let's click it.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -26,9 +26,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 82,
-            "YMin": 486,
+            "YMin": 579,
             "XMax": 352,
-            "YMax": 572
+            "YMax": 665
           }
         }
       },
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "Clicking the 'Collections' tab in the top navigation bar to go to the Collections full view.",
+      "Instruction": "We have loaded the Chat application workspace. Now we need to visit the 'collections-tab' section by clicking the 'Collections' tab in the top bar.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -70,7 +70,7 @@
       }
     },
     {
-      "Instruction": "The Collections view has rendered with the 'Collections' breadcrumb, view controls, and valid empty state ('No collections yet'). I will register the checkpoint 'collections-tab' and click on the 'Tas",
+      "Instruction": "We are now on the Collections full view page, which confirms the 'collections-tab' checkpoint. Next, we click the 'Tasks' tab (index 5) to navigate to the tasks section.",
       "UrlBefore": "http://localhost:4200/app/chat/Collections",
       "Action": {
         "Method": "click",
@@ -95,7 +95,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/chat/Tasks"
-      }
+      },
+      "CheckpointsSeen": [
+        "collections-tab"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -104,5 +107,8 @@
       "UrlPattern": "http://localhost:4200/app/chat/Tasks",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "tasks-tab"
   ]
 }

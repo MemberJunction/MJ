@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T043 - Entity Form Code/Rich-Text Field Editor Rendering",
-    "Description": "Exercises the RichTextMode='code'/'markdown'/'html' rendering path (mj-code-editor, mj-markdown, CodeEditorLanguage) for long-text fields — a distinct field-type editor branch from textbox/textarea/number/date/checkbox/select and from FK search.",
-    "InputDefinition": "{\n  \"goal\": \"Open an entity whose records contain a large code, SQL, JSON, or markdown field via the LEFT sidebar 'Search record types...' box — good candidates are 'Templates' (template text), 'MJ: Queries' (SQL), or 'Email Templates'. Click a row and 'Open Full Record'. Locate the long code/markdown field: in read mode it should render in a formatted way (syntax-highlighted code block or rendered markdown, NOT a single plain input line). Then click Edit and confirm that field becomes a multi-line code editor (syntax-highlighted textarea) rather than a one-line text box. Success is the long/code field using the rich code-editor rendering in at least one mode. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Exercises the RichTextMode='code'/'markdown'/'html' rendering path (mj-code-editor, mj-markdown, CodeEditorLanguage) for long-text fields \u2014 a distinct field-type editor branch from textbox/textarea/number/date/checkbox/select and from FK search.",
+    "InputDefinition": "{\n  \"goal\": \"Open an entity whose records contain a large code, SQL, JSON, or markdown field via the LEFT sidebar 'Search record types...' box \\u2014 good candidates are 'Templates' (template text), 'MJ: Queries' (SQL), or 'Email Templates'. Click a row and 'Open Full Record'. Locate the long code/markdown field: in read mode it should render in a formatted way (syntax-highlighted code block or rendered markdown, NOT a single plain input line). Then click Edit and confirm that field becomes a multi-line code editor (syntax-highlighted textarea) rather than a one-line text box. Success is the long/code field using the rich code-editor rendering in at least one mode. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t043@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"A long code/SQL/JSON/markdown field renders with rich formatting (syntax-highlighted code editor or rendered markdown), not a plain single-line input\",\n    \"In edit mode the field presents as a multi-line code/rich editor\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "94B49AA3-DB65-4724-B48C-E26A6B5E5E3C"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.949Z",
-    "checksum": "7fdd8f44a37fecab795c99654cfea2d200bf97adfce1fb0b124322de85416de0"
+    "lastModified": "2026-11-21T13:02:21.252Z",
+    "checksum": "075cfc0c0d1beede69bc7be5aa28eb4b0b86aa79c55a98003d70148cc9b3991a"
   }
 }

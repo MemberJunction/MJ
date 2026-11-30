@@ -1,0 +1,495 @@
+{
+  "TestId": "F7DBD3CB-6F89-4B12-A594-EB6DE8AD1092",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "9e30f756",
+  "RecordedAt": "2026-11-23T00:55:35.397Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are already in the 'Scheduling' app (as seen in the app switcher). Now we need to click on the 'Jobs' tab/link in the top bar to open the Jobs section.",
+      "UrlBefore": "http://localhost:4200/app/scheduling",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Jobs",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 411,
+            "YMin": 13,
+            "XMax": 498,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "We are now on Scheduled Jobs view. The first checkpoint is 'jobs-search': type a query into 'Search jobs...' box, confirm grid narrows/shows no jobs, then clear search and confirm fuller list returns.",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "type",
+        "Text": "Accounting",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search jobs...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 909,
+            "YMin": 194,
+            "XMax": 1132,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The search box currently has 'Accounting' typed into it, and the grid has narrowed to 2 matching cards ('2 of 24 jobs'). Now I need to clear the search to confirm the full list returns, completing che",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "type",
+        "Text": "",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search jobs...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 909,
+            "YMin": 194,
+            "XMax": 1132,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The search box has been cleared and the list has returned to '24 of 24 jobs'. This completes checkpoint (1) 'jobs-search'. Now I will open the filter popover by clicking 'Filters' (Index 13) to reach ",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1157,
+            "YMin": 188,
+            "XMax": 1256,
+            "YMax": 222
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The previous SelectOption action failed because element [41] is a custom dropdown (div/combobox), not a native `<select>` element. I will click on the 'All Statuses' dropdown (Index 41) to expand the ",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "All Statuses",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 953,
+            "YMin": 289,
+            "XMax": 1239,
+            "YMax": 327
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The status dropdown is now expanded showing options (All Statuses, Active, Paused, Disabled, Pending, Expired). I will click on 'Disabled' (Index 47) to filter by Disabled status.",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "Disabled",
+          "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 954,
+            "YMin": 440,
+            "XMax": 1238,
+            "YMax": 476
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The status filter 'Disabled' has been applied, narrowing the grid to 15 of 24 jobs with an active filter badge 'Filters 1'. This confirms checkpoint (2) jobs-status-filter. Next, I will click '+ New J",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Job",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1153,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      },
+      "CheckpointsSeen": [
+        "jobs-status-filter"
+      ]
+    },
+    {
+      "Instruction": "We clicked '+ New Job' in the previous step and the 'Create Schedule' slide-in panel opened. It has General section (Name, Job Type, Status) and Schedule section (Cron Expression, Timezone, Concurrenc",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "type",
+        "Text": "Test Scheduled Job",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Name *",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-scheduled-job-slide-panel[1]/div[2]/div[2]/mj-scheduled-job-editor[1]/div[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 793,
+            "YMin": 142,
+            "XMax": 1247,
+            "YMax": 175
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      },
+      "CheckpointsSeen": [
+        "create-job-slideout"
+      ]
+    },
+    {
+      "Instruction": "We clicked '+ New Job' in the previous step and the 'Create Schedule' slide-in panel opened. It has General section (Name, Job Type, Status) and Schedule section (Cron Expression, Timezone, Concurrenc",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "select",
+        "Text": "Action",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Job Type *",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-scheduled-job-slide-panel[1]/div[2]/div[2]/mj-scheduled-job-editor[1]/div[1]/div[1]/div[4]/select[1]",
+          "BoundingBox": {
+            "XMin": 793,
+            "YMin": 295,
+            "XMax": 1247,
+            "YMax": 330
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We clicked '+ New Job' in the previous step and the 'Create Schedule' slide-in panel opened. It has General section (Name, Job Type, Status) and Schedule section (Cron Expression, Timezone, Concurrenc",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "type",
+        "Text": "0 0 * * * *",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Cron Expression *",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-scheduled-job-slide-panel[1]/div[2]/div[2]/mj-scheduled-job-editor[1]/div[1]/div[2]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 793,
+            "YMin": 494,
+            "XMax": 1247,
+            "YMax": 527
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We filled all 3 required fields (Name='Test Scheduled Job', Job Type='Action', Cron Expression='0 0 * * * *'). I will scroll down inside the slideout panel to inspect the Create button state, confirm ",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216,
+        "PointX": 1024,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "I need to scroll further down inside the slideout panel to confirm the 'Create' button is enabled after filling all required fields, completing checkpoint (4) create-job-validation. Then I will cancel",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 1024,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The bottom of the slideout panel is now visible. The 'Create' button (Index 53) is active/enabled because all required fields are filled. This completes checkpoint (4) 'create-job-validation'. I will ",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-scheduled-job-slide-panel[1]/div[2]/div[2]/mj-scheduled-job-editor[1]/div[1]/div[5]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1192,
+            "YMin": 673,
+            "XMax": 1264,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "We canceled out of the create slideout and are now back on the Jobs grid. Next checkpoint is (5) edit-job-slideout. Clicking on an existing job card body (e.g., 'Agent Memory Cleanup - Daily at 3 AM U",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Agent Memory Cleanup - Daily at 3 AM UTC\nDisabled\n[Deprecated] Archival of stale notes and examples is now handled by th",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 262,
+            "XMax": 424,
+            "YMax": 624
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "We clicked on the job card body, and the 'Edit Schedule' slide-in editor opened in EDIT mode, pre-populated with Name, Job Type, Status, Cron Expression, Timezone, and Concurrency. I will scroll down ",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-scheduled-job-slide-panel[1]/div[2]/div[2]/mj-scheduled-job-editor[1]/div[1]/div[5]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1192,
+            "YMin": 1160,
+            "XMax": 1264,
+            "YMax": 1191
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "We are currently on the jobs page after closing the edit slideout. The user feedback instructed us to set checkpointReached to 'edit-job-slideout' (which we reached when the slideout was visible). Now",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Resume",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 45,
+            "YMin": 577,
+            "XMax": 140,
+            "YMax": 611
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "We need to test checkpoint (6) pause-resume-toggle. Let's click the 'Resume' button (Index 14) on the first job card ('Daily External Change Detection').",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Resume",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 45,
+            "YMin": 575,
+            "XMax": 140,
+            "YMax": 609
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "We clicked 'Resume' on 'Daily External Change Detection'. Now let's set checkpointReached to 'pause-resume-toggle' and test checkpoint (7) delete-confirmation by clicking 'Delete' (Index 16) on the fi",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[3]/button[3]",
+          "BoundingBox": {
+            "XMin": 271,
+            "YMin": 575,
+            "XMax": 358,
+            "YMax": 609
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    },
+    {
+      "Instruction": "The delete inline confirmation overlay ('Delete this scheduled job?') with 'Delete' and 'Cancel' buttons is currently open on the card. I will now click 'Cancel' (Index 15) to dismiss the confirmation",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Jobs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-jobs-resource[1]/app-scheduling-jobs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[3]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 226,
+            "YMin": 460,
+            "XMax": 300,
+            "YMax": 489
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Jobs"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/scheduling/Jobs",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "delete-confirmation",
+    "jobs-search",
+    "create-job-validation",
+    "edit-job-slideout",
+    "pause-resume-toggle"
+  ]
+}

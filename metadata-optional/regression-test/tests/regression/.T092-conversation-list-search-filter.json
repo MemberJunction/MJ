@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T092 - Conversation List Search Filter",
     "Description": "Exercises ConversationListComponent's in-sidebar searchQuery filter over the conversation tree \u2014 distinct code from the entity-grid quick-search and from the global Chat search panel.",
-    "InputDefinition": "{\n  \"goal\": \"Open the Chat application via the app switcher and wait for the workspace. In the left sidebar there is a 'Search conversations...' input at the top of the conversation list. Type a few characters into it. Confirm the conversation list RESPONDS: the visible conversations narrow to those matching your text, OR a clear empty/no-match state is shown if nothing matches. Then clear the box and confirm the full list returns. The list reacting to your input is success regardless of how many conversations exist. Pages can take 10-30s to load in this resource-constrained environment \u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open the Chat application via the app switcher and wait for the workspace. In the left sidebar there is a 'Search conversations...' input at the top of the conversation list. Type a few characters into it. Confirm the conversation list RESPONDS: the visible conversations narrow to those matching your text, OR a clear empty/no-match state is shown if nothing matches. Then clear the box and confirm the full list returns. The list reacting to your input is success regardless of how many conversations exist. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t092@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Typing in the 'Search conversations...' box filters the sidebar list (fewer items) or shows a valid no-match/empty state\",\n    \"Clearing the search text restores the previously shown conversations\",\n    \"The search is client-side and responsive (no full page reload)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "D7F6860E-32C6-4428-9B79-8441F50E8514"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.940Z",
-    "checksum": "ae45963f85a077b148c07df07afcb8da81815af759f699877cf5c615ee58c29d"
+    "lastModified": "2026-11-21T13:02:21.371Z",
+    "checksum": "5c26637f8b5fa5a577d71f1aa741051d738356f423653953b1fab12ae47a20b9"
   }
 }

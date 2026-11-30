@@ -1,0 +1,130 @@
+{
+  "TestId": "B6F581A1-69C5-4B13-9EF5-FBC571D0C729",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "275b21e0",
+  "RecordedAt": "2026-11-22T20:51:10.366Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to open the application switcher dropdown next to the logo (or click 'Actions' if visible/accessible) and switch to 'Actions'. In the interactive elements list, [1] is 'Switch application \u2014 cur",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[24]",
+          "BoundingBox": {
+            "XMin": 928,
+            "YMin": 1069,
+            "XMax": 1198,
+            "YMax": 1155
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "We are currently on the Actions Overview page, which displays all required KPI metric cards: Total Actions (625 Total, 624 Active, 0 Pending, 1 Disabled), Total Executions (18), Categories (55), and A",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "625\nTotal Actions\n624 Active\n0 Pending\n1 Disabled",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-actions-overview[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 227,
+            "XMax": 314,
+            "YMax": 383
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "In the previous step, clicking element [12] ('Total Actions' metric card) did not drive navigation yet or the click was sent to the container div. Let's try clicking element [12] again or directly cli",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "625\nTotal Actions\n624 Active\n0 Pending\n1 Disabled",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-actions-overview[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 225,
+            "XMax": 314,
+            "YMax": 381
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "Feedback suggests: 'Try clicking the Total Actions card again or wait if it's loading, or click the 'Explorer' tab in the top navigation bar to confirm navigation to another Actions view.' Let's click",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 375,
+            "YMin": 13,
+            "XMax": 488,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/Explorer",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

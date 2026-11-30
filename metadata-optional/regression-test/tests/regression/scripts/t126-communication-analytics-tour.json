@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "44fc7286",
-  "RecordedAt": "2026-11-13T09:13:07.476Z",
+  "RecordedAt": "2026-11-22T18:55:21.927Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Communication app via the application switcher dropdown next to the logo.",
+      "Instruction": "I need to open the Communication app using the application switcher dropdown next to the logo.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application launcher overlay is open. I need to select the 'Communication' app. In the interactive elements list, index 40 is link 'Communication' and index 89 is button 'Communication'. I can typ",
+      "Instruction": "The application switcher dialog is open. Communication app is listed in interactive elements as index [33]. I will click it to switch to Communication.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Communication",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[33]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 1178,
-            "XMax": 1063,
-            "YMax": 1256
+            "XMin": 502,
+            "YMin": 969,
+            "XMax": 778,
+            "YMax": 1047
           }
         }
       },
@@ -71,7 +71,7 @@
       }
     },
     {
-      "Instruction": "We have switched to the Communication app. The prompt requires walking 3 sections in order:",
+      "Instruction": "We are currently in Communication app on the 'Monitor' section. However, the tour order requires us to start with (1) comm-providers, then (2) comm-monitor, then (3) comm-runs. So let's open the Provi",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -93,10 +93,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/communication/Monitor"
-      }
+      },
+      "CheckpointsSeen": [
+        "comm-monitor"
+      ]
     },
     {
-      "Instruction": "Click on the 'Providers' link in the dropdown menu to navigate to the Providers section for checkpoint (1) comm-providers.",
+      "Instruction": "The 'More' dropdown menu is open and 'Providers' is visible as element index 7. I will click on 'Providers' to navigate to the Providers section, completing step 1 of the task order.",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -124,7 +127,7 @@
       }
     },
     {
-      "Instruction": "We have reached the Providers section, showing provider cards with capability chips, stats, badges, and action footers. Setting checkpointReached to 'comm-providers' and navigating to the Monitor sect",
+      "Instruction": "We are now on the Providers page ('Providers & Enterprise Mailbox Governance'). The provider cards are fully rendered showing capabilities, stats, status badges (Active), and footer actions. This fulf",
       "UrlBefore": "http://localhost:4200/app/communication/Providers",
       "Action": {
         "Method": "click",
@@ -149,10 +152,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/communication/Monitor"
-      }
+      },
+      "CheckpointsSeen": [
+        "comm-providers"
+      ]
     },
     {
-      "Instruction": "We are now on the Monitor section, which shows the KPI strip (Total Sent, Delivery Rate %, Pending, Failed) and Delivery Volume chart / activity. I will set checkpointReached to 'comm-monitor' and the",
+      "Instruction": "We are on the Monitor page (/app/communication/Monitor). The monitor analytics rendered showing: KPI strip with four cards (Total Sent, Delivery Rate %, Pending, Failed), Delivery Volume chart, etc. S",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -177,7 +183,7 @@
       }
     },
     {
-      "Instruction": "I am currently on the Monitor section (checkpoint 'comm-monitor' was verified). Now I need to navigate to the Bulk Runs (Runs) section by clicking 'Runs' in the dropdown menu (index 9) to verify check",
+      "Instruction": "I need to navigate to the Bulk Runs (Runs) section. The More dropdown menu is open and 'Runs' is visible as index [9]. Clicking it will open the Runs section, reaching the 'comm-runs' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -205,7 +211,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at the Runs section. I will set checkpointReached to 'comm-runs', click the Refresh button as required by the checkpoint definition, and set requestJudgement to true since all 3 checkp",
+      "Instruction": "We are now on the Bulk Runs (Runs) page. It displays the summary row (Active Runs: 0, Completed 24h: 0, Success Rate: 100%) and a run timeline listing a run (#E48B473E) with a status badge 'COMPLETE'.",
       "UrlBefore": "http://localhost:4200/app/communication/Runs",
       "Action": {
         "Method": "click",
@@ -230,7 +236,7 @@
       }
     },
     {
-      "Instruction": "I need to click the 'Refresh' button on the upper right of the Runs section and set checkpointReached to 'comm-runs'.",
+      "Instruction": "I will click the 'Refresh' button [11] to satisfy the prompt requirement of confirming the view reloads and stays functional in the comm-runs section.",
       "UrlBefore": "http://localhost:4200/app/communication/Runs",
       "Action": {
         "Method": "click",
@@ -261,5 +267,8 @@
       "UrlPattern": "http://localhost:4200/app/communication/Runs",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "comm-runs"
   ]
 }

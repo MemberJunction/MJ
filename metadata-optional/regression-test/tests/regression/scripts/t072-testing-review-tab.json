@@ -2,8 +2,8 @@
   "TestId": "927BDE37-0813-4EE9-A7C4-B24117F0A6CD",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "e178dcbd",
-  "RecordedAt": "2026-11-13T15:30:43.052Z",
+  "GoalHash": "6e1d12cb",
+  "RecordedAt": "2026-11-23T18:40:29.749Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "The 'Testing' app is already active. I will click the 'Review' tab (element index 7).",
+      "Instruction": "Click on the 'Review' tab in the top navigation bar.",
       "UrlBefore": "http://localhost:4200/app/testing",
       "Action": {
         "Method": "click",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "I have reached the Review tab in the Testing app. I see the KPI summary row and the Review Queue containing accordion items. I will expand the first item to submit a review.",
+      "Instruction": "We are now on the Review tab under Testing application. The KPI summary row and Review Queue are visible. Item 'T072 - Testing Review Tab' exists. I need to expand it and set checkpoint 'review-queue-",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "I have expanded the item 'T072 - Testing Review Tab'. Now I need to select a Rating (e.g. 10), click a correctness button ('Correct'), optionally type a note, and click 'Submit' to complete checkpoint",
+      "Instruction": "Item 'T072 - Testing Review Tab' is now expanded and shows rating scale, correctness buttons, notes field, and Submit button. Setting checkpoint 'review-queue-submission' on this frame. Next, I will p",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -93,7 +93,7 @@
       }
     },
     {
-      "Instruction": "I have expanded the item 'T072 - Testing Review Tab'. Now I need to select a Rating (e.g. 10), click a correctness button ('Correct'), optionally type a note, and click 'Submit' to complete checkpoint",
+      "Instruction": "Item 'T072 - Testing Review Tab' is now expanded and shows rating scale, correctness buttons, notes field, and Submit button. Setting checkpoint 'review-queue-submission' on this frame. Next, I will p",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -118,32 +118,21 @@
       }
     },
     {
-      "Instruction": "I have expanded the item 'T072 - Testing Review Tab'. Now I need to select a Rating (e.g. 10), click a correctness button ('Correct'), optionally type a note, and click 'Submit' to complete checkpoint",
+      "Instruction": "I need to scroll down to reveal the Submit button for this review item, then click Submit.",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Submit",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[4]/button[1]",
-          "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
-          "BoundingBox": {
-            "XMin": 93,
-            "YMin": 768,
-            "XMax": 206,
-            "YMax": 808
-          }
-        }
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216
       },
       "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Review"
       }
     },
     {
-      "Instruction": "In the previous step, Rating 10 and Correct were selected. Now I need to click Submit to complete the review submission, confirming the checkpoint review-queue-submission. Then I'll toggle to History ",
+      "Instruction": "The Submit button is now visible after scrolling down. I will click Submit using element index 30.",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -156,9 +145,9 @@
           "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
           "BoundingBox": {
             "XMin": 93,
-            "YMin": 426,
+            "YMin": 552,
             "XMax": 206,
-            "YMax": 466
+            "YMax": 592
           }
         }
       },
@@ -169,7 +158,7 @@
       }
     },
     {
-      "Instruction": "Click the Submit button (index 30) to submit the review item. Setting checkpoint 'review-queue-submission'. Then I will toggle to History and back to Review Queue.",
+      "Instruction": "Clicking the Submit button (index 30) now to submit the review for T072.",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -182,9 +171,9 @@
           "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
           "BoundingBox": {
             "XMin": 93,
-            "YMin": 426,
+            "YMin": 552,
             "XMax": 206,
-            "YMax": 466
+            "YMax": 592
           }
         }
       },
@@ -192,36 +181,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/testing/Review"
-      }
-    },
-    {
-      "Instruction": "Clicking Submit (Index 30) to submit the review. Setting checkpoint 'review-queue-submission'.",
-      "UrlBefore": "http://localhost:4200/app/testing/Review",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Submit",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[4]/button[1]",
-          "Scope": "region:T072 - Testing Review Tab just now 0.0000Running",
-          "BoundingBox": {
-            "XMin": 93,
-            "YMin": 426,
-            "XMax": 206,
-            "YMax": 466
-          }
-        }
       },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/testing/Review"
-      }
+      "CheckpointsSeen": [
+        "review-queue-submission"
+      ]
     },
     {
-      "Instruction": "The Submit button was clicked, but the form for T072 is still showing (or it moved to T098/the item leaves). Wait, looking closely at the top item: T072 is gone! The new top item in the accordion list",
+      "Instruction": "The previous Submit action seems not to have registered or is processing. Let's click History toggle (index 14) now to start sub-action (2) review-history-toggle, as instructed by feedback. Afterwards",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -233,9 +199,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/button[2]",
           "BoundingBox": {
             "XMin": 202,
-            "YMin": -14,
+            "YMin": 327,
             "XMax": 316,
-            "YMax": 25
+            "YMax": 366
           }
         }
       },
@@ -246,7 +212,7 @@
       }
     },
     {
-      "Instruction": "I clicked 'History' and confirmed the history view rendered ('No reviewed items' empty state / history controls). Now I need to click 'Review Queue' (Index 13) to switch back, completing sub-action 2 ",
+      "Instruction": "We clicked History and now see the History view ('No reviewed items'). We set checkpoint 'review-history-toggle' on this frame, then click 'Review Queue' to switch back as required.",
       "UrlBefore": "http://localhost:4200/app/testing/Review",
       "Action": {
         "Method": "click",
@@ -277,5 +243,8 @@
       "UrlPattern": "http://localhost:4200/app/testing/Review",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "review-history-toggle"
   ]
 }

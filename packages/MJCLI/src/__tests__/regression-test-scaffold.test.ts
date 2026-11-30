@@ -33,7 +33,15 @@ const T001 = {
     TypeID: '@lookup:MJ: Test Types.Name=Computer Use',
     Name: 'T001 - Login Smoke',
     Description: 'Logs in.',
-    InputDefinition: JSON.stringify({ goal: 'Log in.', startUrl: 'http://localhost:4200' }, null, 2),
+    InputDefinition: JSON.stringify(
+      {
+        goal: 'Log in.',
+        startUrl: 'http://localhost:4200',
+        auth: { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', Key: 'cu-t001@regression.test', HeaderName: 'X-MJ-Dev-User' } }] },
+      },
+      null,
+      2,
+    ),
     ExpectedOutcomes: JSON.stringify({ judgeValidationCriteria: ['Logged in'] }, null, 2),
     Configuration: {
       maxSteps: 35,
@@ -153,6 +161,15 @@ describe('BuildScaffold', () => {
     for (const key of Object.keys(committed.fields).filter((k) => !authored.includes(k))) {
       expect(record.fields[key], key).toEqual(committed.fields[key]);
     }
+  });
+
+  it('logs the new test in as its own dev login user', () => {
+    const input = JSON.parse(JSON.parse(BuildScaffold(makeRepo(), OPTIONS).TestFileContent).fields.InputDefinition);
+
+    expect(input.allowedDomains).toEqual(['localhost']);
+    expect(input.auth.bindings).toEqual([
+      { domains: ['localhost'], method: { Type: 'APIKey', Key: 'cu-t002@regression.test', HeaderName: 'X-MJ-Dev-User' } },
+    ]);
   });
 
   it('keeps the login exclusion when the test starts at the app root', () => {

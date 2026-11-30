@@ -22,12 +22,26 @@ Automated end-to-end regression testing of MJ Explorer using LLM-driven browser 
 
 The browser (headless Chromium in the test-runner container) interacts with the stack as follows:
 
-1. **Static assets**: Browser → `socat` (localhost:4200 → mjexplorer:4200) → nginx → serves files from `/usr/share/nginx/html`
-2. **Auth0 login**: Browser → Auth0 (external) → redirects back to `http://localhost:4200/?code=...&state=...`
-3. **GraphQL API**: Browser → socat → nginx `/api/` → `proxy_pass http://mjapi:4000/` → Apollo Server
+1. **Static assets**: Browser → `socat` (localhost:4200 → `dev-auth-proxy` at mjapi:4200) → mjexplorer:4200 → nginx → serves files from `/usr/share/nginx/html`
+2. **Dev login**: Browser → socat → `dev-auth-proxy` → `POST /auth/dev-login` on MJAPI loopback, as the user that the test names (see [Test users and login](#test-users-and-login))
+3. **GraphQL API**: Browser → socat → `dev-auth-proxy` → nginx `/api/` → `proxy_pass http://mjapi:4000/` → Apollo Server
 4. **WebSocket subscriptions**: Same path as GraphQL, nginx upgrades connection when `Upgrade: websocket` header is present
 
-The `socat` proxy is required because Auth0's SDK (`auth0-spa-js`) only works on secure origins, and browsers treat `localhost` as secure but not arbitrary Docker hostnames like `mjexplorer`.
+The tests use `localhost:4200`, so `socat` in the test-runner forwards that port. With `EXPLORER_AUTH_TYPE=auth0` it forwards directly to `mjexplorer:4200`: Auth0's SDK (`auth0-spa-js`) only works on secure origins, and browsers treat `localhost` as secure but not arbitrary Docker hostnames like `mjexplorer`.
+
+### Test users and login
+
+Each regression test logs in as its own MJ user, `cu-t###@regression.test`, with MJ's local dev login. No test shares saved state (open tabs, settings, favorites, owned records) with another test, and no run needs Auth0.
+
+- **The test names its user.** `InputDefinition.auth.bindings` holds one `APIKey` method with `HeaderName: "X-MJ-Dev-User"` and the email as `Key`. The browser sends that header on each request. `mj test regression new` writes it, and `check:regression-suite` fails when a test names another test's user.
+- **`db-setup` creates the users** ([`scripts/setup-per-test-users.cjs`](scripts/setup-per-test-users.cjs)), before MJAPI starts: MJAPI reads the users one time at start, and dev login finds a user only in that cache. Each user gets what `setup-test-user.cjs` gives the shared test user: roles, all applications, favorites.
+- **Extra records for one test** go in [`test-user-fixtures.json`](test-user-fixtures.json): the conversation fixture (`conversations`), copies of the shared user's lists (`lists`), or a copy of an installed dashboard that the user owns (`dashboards`). A test that changes or deletes a record must own that record.
+- **`dev-auth-proxy`** ([`scripts/dev-auth-proxy.cjs`](scripts/dev-auth-proxy.cjs)) is a small container in the network namespace of MJAPI. MJAPI accepts `/auth/dev-login` only from loopback, and the Explorer container is not loopback. The proxy sends the login request to MJAPI with the email from the header, and accepts only emails that end in `@regression.test`. All other requests go to `mjexplorer`.
+- **Switches.** MJAPI runs with `MJ_DEV_AUTH_ENABLED=true` and Explorer is built with `EXPLORER_AUTH_TYPE=local`. Set `EXPLORER_AUTH_TYPE=auth0` (and rebuild Explorer) for a stack that a person logs in to with Auth0; the committed tests do not log in on such a stack. On the dev login stack a browser on the host cannot log in at `localhost:4200`, because the host port goes to `mjexplorer` and not through the proxy.
+
+### Repeat runs from the same data
+
+`mj test regression up` builds a new database, so each `up` starts clean. To run the test-runner again on a stack that is up, use [`rerun-from-snapshot.sh`](rerun-from-snapshot.sh): the first test-runner start makes a database snapshot (`MemberJunction_Test_Clean`, [`scripts/db-snapshot.cjs`](scripts/db-snapshot.cjs)) after all seeds and before the first test; the script stops MJAPI, restores the snapshot (about 20 seconds), starts MJAPI and runs the test-runner with `--no-deps`. Do not use `docker compose start mjapi` or `docker compose run test-runner` without `--no-deps` on a stack that is up: both run `db-setup` again, which fails on a database that already has the Open Apps.
 
 ### Startup Sequence
 
@@ -454,18 +468,24 @@ All variables go in `docker/regression/.env.test` (gitignored). Copy [`.env.test
 |----------|----------|---------|
 | `TEST_SA_PASSWORD` | Yes | SQL Server SA password (min 8 chars, requires complexity) |
 | `MJ_BASE_ENCRYPTION_KEY` | Yes | Base64 encryption key (`openssl rand -base64 32`) |
-| `AUTH0_DOMAIN` | Yes | Auth0 tenant domain (e.g., `dev-xxxxx.us.auth0.com`) |
-| `AUTH0_CLIENTID` | Yes | Auth0 SPA application client ID |
+| `AUTH0_DOMAIN` | Only with `EXPLORER_AUTH_TYPE=auth0` | Auth0 tenant domain (e.g., `dev-xxxxx.us.auth0.com`) |
+| `AUTH0_CLIENTID` | Only with `EXPLORER_AUTH_TYPE=auth0` | Auth0 SPA application client ID |
 | `AUTH0_CLIENT_SECRET` | No | Auth0 application client secret. An SPA login does not use it: MJAPI checks tokens with the tenant's public keys |
-| `TEST_UID` | Yes | Test user email (must exist in Auth0, email verified, no MFA). The entrypoint maps this onto `MJ_TEST_VAR_authUsername`, which is what the tests bind as `{{authUsername}}` |
-| `TEST_PWD` | Yes | Test user password in Auth0. Mapped onto `MJ_TEST_VAR_authPassword` the same way |
+| `TEST_UID` | No | Email of the shared test user (default `computeruse@bluecypress.io`); its lists are the source of the per-test list copies. With `EXPLORER_AUTH_TYPE=auth0`: the Auth0 login email (must exist in Auth0, email verified, no MFA). The entrypoint maps this onto `MJ_TEST_VAR_authUsername`, which is what the tests bind as `{{authUsername}}` |
+| `TEST_PWD` | Only with `EXPLORER_AUTH_TYPE=auth0` | Test user password in Auth0. Mapped onto `MJ_TEST_VAR_authPassword` the same way |
 | `AI_VENDOR_API_KEY__GeminiLLM` | Yes* | Google Gemini API key — the **primary** Computer Use model |
 | `AI_VENDOR_API_KEY__AnthropicLLM` | Yes* | Anthropic API key — failover / alternate model |
 | `GITHUB_TOKEN` | No | GitHub token for the Open Apps in `open-apps.json`. All pinned repos are public, so it only raises the GitHub rate limit, or reaches a private repo. The image builds get it as a BuildKit secret, so it is in no image layer. Keep the empty `GITHUB_TOKEN=` line in `.env.test` when you do not set it: the build secret reads the variable |
+| `EXPLORER_AUTH_TYPE` | No | `local` (default): dev login, one user per test. `auth0`: Auth0 login. Read by the Explorer image build and by the test-runner, so a change needs `mj test regression build` |
+| `MJ_DEV_AUTH_ENABLED` | No | `true` (default) turns on MJAPI's local dev login. MJAPI refuses to start with it when `NODE_ENV` is `production` |
+| `SCRIPTED_LOGIN` | No | `true` makes the test runner log in one time with a script (`scripts/login-once.cjs`) and start each browser context from that session. Use it for runs that replay scripts with no model |
+| `CU_REPLAY_ALLOW_LLM_FALLBACK` | No | `false` makes a replay fail when a script step does not match the page; the model does not take over. Empty keeps the value of each test |
+| `CU_REPLAY_HEAL` | No | Selector heal mode for replays (`llm`, `deterministic`, `off`). Empty keeps the value of each test |
+| `CU_RECORD_REPLAY_SCRIPT` | No | `false` stops a run from writing new replay scripts. Empty keeps the value of each test |
 | `MORECHEESE_SHARED_KEY` | No | The MoreCheese shared key (from the MoreCheese team). MJAPI uses it to decrypt MoreCheese's shipped credentials. Without it MoreCheese installs and runs, but the Skip dashboards and the Knowledge Hub Dropbox source do not load |
 | `MJ_INSTALL_USER_EMAIL` | No | When set, the Open Apps' database step copies each app's template user (MoreCheese's demo user, with its dashboards and conversations) to a new user with this email. Empty by default. The test-user record in `test-metadata/users` finds `computeruse@bluecypress.io` by email (a `primaryKey` `@lookup` with `?create`), so a user that the install made first is updated, not inserted again. But its User Applications children have no key, and `UQ_UserApplication_UserID_ApplicationID` rejects a row the copied user already has, which rolls back the whole push. Check that on a live stack before you turn this on |
 
-> **Credentials reach the tests as variables.** Every test binds `{{authUsername}}` /
+> **Auth0 stacks only: credentials reach the tests as variables.** A test for such a stack binds `{{authUsername}}` /
 > `{{authPassword}}` rather than literal credentials, and those resolve from
 > `MJ_TEST_VAR_authUsername` / `MJ_TEST_VAR_authPassword`. `test-runner-entrypoint.sh`
 > derives them from `TEST_UID` / `TEST_PWD` when you have not set them directly, so
@@ -482,7 +502,7 @@ All variables go in `docker/regression/.env.test` (gitignored). Copy [`.env.test
 
 The install runs in two steps ([`scripts/open-apps.cjs`](scripts/open-apps.cjs)):
 
-1. **Package step, at image build** (all four Dockerfiles, after `pnpm install --frozen-lockfile` and before the build): `mj app install <repo> --version <v> --packages-only --non-interactive`. Before it, the root `package.json` gets a `pnpm.overrides` entry `workspace:*` for every workspace `@memberjunction` package, because app packages declare ranges such as `^6.1.2` that a prerelease workspace version does not match. It adds the app packages to MJAPI and MJExplorer, runs `pnpm install`, and writes `dynamicPackages`, `entityPackageName` and `excludeSchemas` into the image's `mj.config.cjs`. Then the step builds the workspace packages that the installed app packages use (for example `@memberjunction/ng-gantt` for Tasks), because the image build otherwise builds only what MJAPI and MJExplorer depend on. Then the build fails if a workspace `@memberjunction` package also has a registry copy in `node_modules/.pnpm` (for example a second `@memberjunction/core`).
+1. **Package step, at image build** (all four Dockerfiles, after `pnpm install --frozen-lockfile` and before the build): `mj app install <repo> --version <v> --packages-only --non-interactive`. Before it, the root `package.json` gets a `pnpm.overrides` entry `workspace:*` for every workspace `@memberjunction` package, because app packages declare ranges such as `^6.1.2` that a prerelease workspace version does not match. It adds the app packages to MJAPI and MJExplorer, runs `pnpm install`, and writes `dynamicPackages`, `entityPackageName` and `excludeSchemas` into the image's `mj.config.cjs`. Then the step builds the workspace packages that the installed app packages use (for example `@memberjunction/ng-gantt` for Tasks), because the image build otherwise builds only what MJAPI and MJExplorer depend on. Then the build fails if a workspace `@memberjunction` package also has a registry copy in `node_modules/.pnpm` (for example a second `@memberjunction/core`). An entry in `open-apps.json` can name `disableClientPackages`: after the install, the step sets `Enabled: false` on those packages in `dynamicPackages.client`, so the Explorer build does not import them. Secure Messaging 2.1.0 needs this for its `-core`, `-actions` and `-element` packages, which are not browser packages (MemberJunction/bizapps-secure-messaging#42). The package step installs the list in reverse order and the database step in list order, so an entry holds its version against the same app as a dependency of a later entry. The list holds Tasks at 1.13.0 this way: Tasks 1.14.0 and Committees 1.5.0 seed the same Credential Type record, and the database step fails.
 2. **Database step, in `db-setup`** (after MJ's migrations and CodeGen, before the metadata push): `mj app install <repo> --version <v> --database-only --non-interactive`. It creates the app schemas and runs their migrations, which carry the demo data.
 
 A change to `open-apps.json` needs `mj test regression build`. The build already runs the duplicate check; to repeat it by hand (the MJAPI runtime image has no pnpm, so `pnpm why` runs in the db-setup image):
@@ -493,6 +513,8 @@ docker run --rm mj-regression-db-setup pnpm why @memberjunction/core
 ```
 
 ### Auth0 Setup Requirements
+
+Only for a stack with `EXPLORER_AUTH_TYPE=auth0`.
 
 The Auth0 SPA application must have:
 - **Allowed Callback URLs**: `http://localhost:4200`
@@ -630,6 +652,7 @@ See [`metadata-optional/regression-test/README.md`](../../metadata-optional/regr
 2. Check the files with `pnpm run check:regression-suite` (CI runs the same check).
 3. The test runner syncs metadata on each run, so no rebuild is needed. Metadata files are bind-mounted from the host, so edits are picked up immediately.
 4. Do not run the suite for a PR. To run the new test and record its first replay script, invoke `/author-regression-test`.
+5. Write the goal so that a passing run can record a replay script. A drag, a Shift/Ctrl+click, a click on a control with no role, and two actions in one step when the first changes the page all stop a script from being recorded or replayed. The full list, with what to do for each, is in [What makes a test hard to script](../../metadata-optional/regression-test/README.md#what-makes-a-test-hard-to-script).
 
 ### Validating a Test Before Running
 
@@ -835,9 +858,10 @@ Based on `mcr.microsoft.com/playwright:v1.58.1-noble` which includes Chromium. I
 A thin bash orchestrator. Each non-trivial step is a standalone script under
 [`scripts/`](scripts/):
 
-1. **socat proxy** (`localhost:4200 → mjexplorer:4200`): Required for Auth0 secure context
+1. **socat proxy** (`localhost:4200 → mjapi:4200`, the dev login proxy; `mjexplorer:4200` with `EXPLORER_AUTH_TYPE=auth0`)
 2. **Application + test metadata**: `mj sync push` pushes `metadata/applications`, `metadata/tests`, and `metadata/test-suites`, then `metadata-optional/regression-test` for the regression tests + suite (and `test-metadata/{tags,users,conversations}` for Docker-only test data)
 3. **Test user safety-net** ([`scripts/setup-test-user.cjs`](scripts/setup-test-user.cjs)): direct SQL upsert for the user, UI + Integration roles, all active applications, every entity within those applications, and example data (5 MoreCheese hero people in the "VIP Members" list, 6 in "Recent Sign-ups" with 3 shared, 3 scheduled Committees meetings in "Upcoming Meetings", 5+3 favorites). Required because `mj sync push` may fail on a fresh DB (System user bootstrap chicken-and-egg) and `autoCreateNewUsers` only assigns the UI role on first login.
+3b. **Database snapshot** ([`scripts/db-snapshot.cjs`](scripts/db-snapshot.cjs)): made one time, for `rerun-from-snapshot.sh`.
 4. **Pre-flight diagnostics** ([`scripts/preflight-checks.cjs`](scripts/preflight-checks.cjs)): probes MJAPI healthcheck, GraphQL via nginx, the socat TCP proxy, the static index.html, Auth0 OIDC discovery, WebSocket upgrade, and a memory snapshot. Writes `preflight.json` into the run folder.
 5. **Per-run folder**: Creates `test-results/run-{TIMESTAMP}/` so this run's artifacts don't overwrite previous runs.
 6. **Background health monitor** ([`scripts/health-monitor.cjs`](scripts/health-monitor.cjs)): probes MJAPI/nginx/socat every 10s, writes `diagnostics.json`. Killed after the suite completes.

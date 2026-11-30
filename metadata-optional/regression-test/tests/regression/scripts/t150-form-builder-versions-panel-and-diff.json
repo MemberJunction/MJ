@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "cff68070",
-  "RecordedAt": "2026-11-13T09:17:58.368Z",
+  "RecordedAt": "2026-11-21T12:47:10.456Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open Component Studio to access Form Studio. First I will click the Application Switcher dropdown at the top left.",
+      "Instruction": "Clicking Component Studio from 'My applications' on the Home screen to enter Component Studio.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "Name": "Component Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[26]",
           "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 168,
-            "YMax": 48
+            "XMin": 364,
+            "YMin": 1167,
+            "XMax": 634,
+            "YMax": 1253
           }
         }
       },
@@ -38,40 +38,11 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "The application launcher dialog is open and shows 'Component Studio' in the RECENT section (or ALL APPS). I will click on 'Component Studio' (index 4 or 38).",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Component Studio",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
-          "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 264
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/component-studio/Components"
       }
     },
     {
-      "Instruction": "Now in Component Studio. The top nav has 'Form Studio' (index 4). Clicking 'Form Studio' to switch to Form Studio.",
+      "Instruction": "I am in Component Studio. I need to navigate to Form Studio using the top navigation link.",
       "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
@@ -99,7 +70,7 @@
       }
     },
     {
-      "Instruction": "Now in Form Studio. I need to select an existing form from the left rail (e.g., 'MJFormField') to load it and inspect its Versions panel.",
+      "Instruction": "I am in Form Studio. I need to open an existing form in the left rail (e.g., 'MJFormField') to check the 'Versions' panel rendering below the forms list or inside the details panel.",
       "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
       "Action": {
         "Method": "click",
@@ -107,7 +78,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "MJFormField\n· 11/13/26, 8:17 AM",
+          "Name": "MJFormField\n\u00b7 11/20/26, 11:34\u202fPM",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/as-split[1]/as-split-area[1]/div[1]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 8,
@@ -124,7 +95,7 @@
       }
     },
     {
-      "Instruction": "Let's check if the other forms have multiple versions. Let's click 'SingleRecordView' (index 19) to see its versions panel.",
+      "Instruction": "Feedback suggests checking other forms like 'SingleRecordView' or 'MJFormFields' to see if any form has 2 or more versions to test the compare dialog, or verify the versions panel. Let's click on 'Sin",
       "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
       "Action": {
         "Method": "click",
@@ -132,7 +103,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "SingleRecordView\n· 11/13/26, 8:17 AM",
+          "Name": "SingleRecordView\n\u00b7 11/20/26, 11:34\u202fPM",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/as-split[1]/as-split-area[1]/div[1]/div[4]/button[2]",
           "BoundingBox": {
             "XMin": 8,
@@ -149,7 +120,7 @@
       }
     },
     {
-      "Instruction": "I clicked 'SingleRecordView', and its VERSIONS panel shows 1 version (v1.0.0 INACTIVE). Now let's click 'MJFormFields' (index 21) to check its versions.",
+      "Instruction": "We clicked on SingleRecordView and checked the VERSIONS panel. It shows 1 version (v1.0.0 INACTIVE). Let's check the third form, MJFormFields [21], to see if it has 2+ versions or also 1 version.",
       "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
       "Action": {
         "Method": "click",
@@ -157,7 +128,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "MJFormFields\n· 7/9/26, 6:24 PM",
+          "Name": "MJFormFields\n\u00b7 7/9/26, 6:24\u202fPM",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/as-split[1]/as-split-area[1]/div[1]/div[4]/button[3]",
           "BoundingBox": {
             "XMin": 8,

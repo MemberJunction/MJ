@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T010 - Data Explorer Paginate Members",
     "Description": "Verifies that the People grid pagination control advances to the next page and shows a different page of records.",
-    "InputDefinition": "{\n  \"goal\": \"IMPORTANT: To open the 'People' entity, use the LEFT sidebar 'Search record types...' box \u2014 type 'People' and click the node named EXACTLY 'People' (individual people, ~3,000 records; NOT 'Person Job Functions', 'Member Profiles', 'Memberships' or 'Membership Types'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People. Do NOT fight a group expand-chevron. Open the 'People' entity grid (~3,000 records across many pages). Use the grid's pagination control at the bottom to advance to the next page (page 2); verify a different page of people rows is shown. Do not repeatedly toggle the same control. Pages can take 10-30s to load \u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"IMPORTANT: To open the 'People' entity, use the LEFT sidebar 'Search record types...' box \\u2014 type 'People' and click the node named EXACTLY 'People' (individual people, ~3,000 records; NOT 'Person Job Functions', 'Member Profiles', 'Memberships' or 'Membership Types'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People. Do NOT fight a group expand-chevron. Open the 'People' entity grid (~3,000 records across many pages). Use the grid's pagination control at the bottom to advance to the next page (page 2); verify a different page of people rows is shown. Do not repeatedly toggle the same control. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t010@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"The People entity grid is open in the Data Explorer Data section\",\n    \"The pagination control has advanced past the first page (page indicator shows page 2 or higher)\",\n    \"A different set of people rows is displayed than the initial page\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "DE34FE96-7F54-4CE4-B0C3-C677EA5A6F26"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.949Z",
-    "checksum": "2bd38e3fa936f9b7a4afd00f217a074833c30fc6128bd59d9b33795042deb411"
+    "lastModified": "2026-11-21T09:57:13.952Z",
+    "checksum": "8a74c5bd1f395e06fd5ec4a9bd0fb7cd6ea612776993d24762674a73a7084247"
   }
 }

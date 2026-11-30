@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T004 - Run a Saved Query",
     "Description": "Runs a saved query that has no required parameters and verifies tabular results.",
-    "InputDefinition": "{\n  \"goal\": \"Run a saved query and view its results. In the LEFT sidebar 'Search queries...' box (NOT the global Ctrl+K box), type 'Entities with Field Counts' and select that query. If it is not present, pick any other query that shows NO required-parameter asterisks (e.g. 'Server Installed Version History'). AVOID queries marked 'Pending' or showing required-parameter asterisks. Click Run and verify results display in a table with data rows. Pages can take 10-30s to load \u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Run a saved query and view its results. In the LEFT sidebar 'Search queries...' box (NOT the global Ctrl+K box), type 'Entities with Field Counts' and select that query. If it is not present, pick any other query that shows NO required-parameter asterisks (e.g. 'Server Installed Version History'). AVOID queries marked 'Pending' or showing required-parameter asterisks. Click Run and verify results display in a table with data rows. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t004@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"A no-parameter Approved query was located (via the 'Search queries...' box or a visible folder) and run\",\n    \"Query results are displayed in a table with data rows\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t004-run-a-saved-query.json"
     },
     "Status": "Active",
     "Tags": "P1,regression",
@@ -51,7 +52,7 @@
     "ID": "4BD5FB9B-FC4D-4FEA-9427-0132FF42D1A2"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.736Z",
-    "checksum": "d4c4563cfb678ba3800e10d1b8fc0bb45b44e6e7592422c820c346f0cf684fa0"
+    "lastModified": "2026-11-22T21:33:25.648Z",
+    "checksum": "56a6439e7b790103df07aeb336238290bba56f943134f2ca0914604b040cb79f"
   }
 }

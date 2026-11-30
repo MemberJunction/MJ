@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "735f8da9",
-  "RecordedAt": "2026-11-13T08:53:15.722Z",
+  "RecordedAt": "2026-11-22T18:46:55.873Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the 'Explorer' nav item to open the Actions Explorer view.",
+      "Instruction": "We are already in the Actions app. Now clicking on the 'Explorer' nav item to switch to the Explorer view.",
       "UrlBefore": "http://localhost:4200/app/actions",
       "Action": {
         "Method": "click",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The Actions Explorer page has finished loading. I will click the 'New Action' button to open the New Action panel and record reaching the 'new-action-panel' checkpoint.",
+      "Instruction": "We are now on the Action Explorer page. The first checkpoint is 'new-action-panel'. I will click the 'New Action' button (index 11) to open the New Action panel.",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "click",
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "We have reached the 'New Action' panel slide-in. I will record the checkpoint 'new-action-panel'. To complete the validation test: select an action type (Custom Action is selected by default), then cl",
+      "Instruction": "The 'New Action' panel is open, so checkpoint 'new-action-panel' is reached. Next, I need to test validation by clicking 'Create Action' without filling Name, then type a name and verify validation, t",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "click",
@@ -92,7 +92,7 @@
       }
     },
     {
-      "Instruction": "The validation messages 'Action name is required' and 'Please select a category' are currently visible after clicking Create Action. Now, I will type a name into the 'Action Name' input field to confi",
+      "Instruction": "The validation error 'Action name is required' is now visible. I need to type a name into 'Action Name' to clear the validation error, then click 'Cancel' to close the panel. Afterwards, I will open t",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "type",
@@ -117,7 +117,7 @@
       }
     },
     {
-      "Instruction": "The Action Name field now has 'Test Action Name' filled. To verify validation clearing (or just close out the panel per instructions), I will click 'Cancel' (or close 'X'), then click '+ New Category'",
+      "Instruction": "The validation error 'Action name is required' is now visible. I need to type a name into 'Action Name' to clear the validation error, then click 'Cancel' to close the panel. Afterwards, I will open t",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "click",
@@ -137,12 +137,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The Action Name field now has 'Test Action Name' filled. To verify validation clearing (or just close out the panel per instructions), I will click 'Cancel' (or close 'X'), then click '+ New Category'",
+      "Instruction": "The New Action panel was tested and closed in the previous step (or closed automatically upon cancel). Now I need to click the '+ New Category' button in the left category tree panel to open the 'New ",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "click",
@@ -162,7 +161,8 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
       }
     }
   ],
@@ -172,5 +172,9 @@
       "UrlPattern": "http://localhost:4200/app/actions/Explorer",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "new-category-panel",
+    "new-action-panel"
   ]
 }

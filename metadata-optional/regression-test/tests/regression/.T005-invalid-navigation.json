@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T005 - Handle Invalid Navigation Gracefully",
     "Description": "Attempts to navigate to a non-existent entity or URL path and verifies the application handles it gracefully without crashing.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate the browser to an invalid URL path like http://localhost:4200/app/nonexistent/invalid-path. The app handles invalid routes gracefully by REDIRECTING to the Home page (you will end up at /app/home/Home) \u2014 this may take a brief loading moment, so WAIT for the redirect to settle (do not conclude failure while it is still loading). Success = the app ends on a valid page (Home), or shows an error/'not found' message; it must NOT show a blank white screen or crash. Reaching the Home page after the invalid URL counts as graceful handling.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Navigate the browser to an invalid URL path like http://localhost:4200/app/nonexistent/invalid-path. The app handles invalid routes gracefully by REDIRECTING to the Home page (you will end up at /app/home/Home) \\u2014 this may take a brief loading moment, so WAIT for the redirect to settle (do not conclude failure while it is still loading). Success = the app ends on a valid page (Home), or shows an error/'not found' message; it must NOT show a blank white screen or crash. Reaching the Home page after the invalid URL counts as graceful handling.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t005@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.6,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"User navigated to an invalid/nonexistent path\",\n    \"Application displayed an error page or redirected gracefully\",\n    \"Application did NOT show a blank white screen or crash\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -52,7 +52,7 @@
     "ID": "F41D1D9B-73B1-499A-841C-E4A6E2C08FB3"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:22:10.950Z",
-    "checksum": "541ffcf842e95da6fd948b20f20e2925a8c44d6fac301c00b1ffc4b9c695625f"
+    "lastModified": "2026-11-21T09:57:13.869Z",
+    "checksum": "0170013ff7823ec00a6d9c25580445d09df30b7385424ba0ec002d1ba6eb88d4"
   }
 }

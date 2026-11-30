@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T159 - Issues App Open Issue",
-    "Description": "In the Issues app, find issue MC-0031: search or filter the issue list for 'MC-0031' (or 'Gorsemere'), then open the issue. Pages can take 10-30s to load — wait, don't navigate away.",
-    "InputDefinition": "{\n  \"goal\": \"In the Issues app, find issue MC-0031: search or filter the issue list for 'MC-0031' (or 'Gorsemere'), then open the issue. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/issues\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/issues\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"judgeValidationCriteria\": [\n    \"The Issues app shows a list of issues\",\n    \"Issue MC-0031 'Please update my employer — Gorsemere Cheesemaking Supply no longer current' is open and shows Status Closed and type Data Correction\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "In the Issues app, find issue MC-0031: search or filter the issue list for 'MC-0031' (or 'Gorsemere'), then open the issue. Pages can take 10-30s to load \u2014 wait, don't navigate away.",
+    "InputDefinition": "{\n  \"goal\": \"In the Issues app, find issue MC-0031: search or filter the issue list for 'MC-0031' (or 'Gorsemere'), then open the issue. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/issues\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t159@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/issues\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"judgeValidationCriteria\": [\n    \"The Issues app shows a list of issues\",\n    \"Issue MC-0031 'Please update my employer \u2014 Gorsemere Cheesemaking Supply no longer current' is open and shows Status Closed and type Data Correction\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 30,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t159-issues-app-open-issue.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,open-apps",
@@ -51,7 +52,7 @@
     "ID": "60091CB8-4C3A-4E21-8967-6B18FE06A5B9"
   },
   "sync": {
-    "lastModified": "2026-11-13T09:23:58.767Z",
-    "checksum": "676d87820e584a0004481c520f849c1402a2809a8df5ed1ffc75557a215013a2"
+    "lastModified": "2026-11-23T01:13:16.490Z",
+    "checksum": "ad6c9533f48814ae1c5928ab6adc5934f78c83471a94f3b42dc363bd1e7e6fd3"
   }
 }

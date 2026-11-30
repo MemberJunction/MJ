@@ -1,0 +1,15 @@
+{
+  "conversations": [
+    "cu-t092@regression.test",
+    "cu-t097@regression.test",
+    "cu-t098@regression.test"
+  ],
+  "lists": [
+    "cu-t112@regression.test"
+  ],
+  "dashboards": [
+    { "user": "cu-t048@regression.test", "name": "CU List Test A", "copyOf": "Membership Analytics" },
+    { "user": "cu-t048@regression.test", "name": "CU List Test B", "copyOf": "Events and Learning" },
+    { "user": "cu-t051@regression.test", "name": "CU Toolbar Test", "copyOf": "Membership Analytics" }
+  ]
+}

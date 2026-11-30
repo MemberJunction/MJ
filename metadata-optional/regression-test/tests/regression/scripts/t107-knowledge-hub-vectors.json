@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e75c204f",
-  "RecordedAt": "2026-11-13T09:04:15.450Z",
+  "RecordedAt": "2026-11-22T18:53:21.468Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to switch to the Knowledge Hub application. I'll click the application switcher dropdown next to the Home logo.",
+      "Instruction": "Switch to the Knowledge Hub app using the application switcher dropdown.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application launcher dialog is open and Knowledge Hub is visible under RECENT (and available in the app list). I will click on 'Knowledge Hub' (Index 4).",
+      "Instruction": "The application switcher dialog is open with 'Knowledge Hub' listed as index 41. I will click element 41 to switch to Knowledge Hub.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Knowledge Hub",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[37]",
+          "Scope": "group:All applications",
           "BoundingBox": {
             "XMin": 217,
-            "YMin": 186,
+            "YMin": 1233,
             "XMax": 492,
-            "YMax": 264
+            "YMax": 1311
           }
         }
       },
@@ -71,7 +71,7 @@
       }
     },
     {
-      "Instruction": "We have switched to Knowledge Hub. Now we need to click 'Vectors' in navigation. Looking at the top nav bar, there is 'More 5' (Index 6) which likely contains 'Vectors', or let's check 'More 5' menu.",
+      "Instruction": "We are now in the Knowledge Hub app. We need to click 'Vectors' in the left nav or navigation header/items. Let's look at the navigation options: there's 'More 5' (index 6) or let's check if 'Vectors'",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
@@ -96,7 +96,7 @@
       }
     },
     {
-      "Instruction": "The 'More' menu is open and 'Vectors' (Index 10) is visible. I will click on 'Vectors' to navigate to the Vector Management page.",
+      "Instruction": "Clicking 'Vectors' from the opened 'More' dropdown menu (element [10]).",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
@@ -124,7 +124,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at Vector Management (vectors-management section). We see KPI cards, Entity Sync Status table, Vector DB Health sidebar, view toggle icons top right (Index View / Operations View). We ",
+      "Instruction": "We have arrived at Vector Management screen. Checkpoint 1 (vectors-management): KPI cards, Entity Sync Status table, Vector DB Health + Embedding Model info sidebar are visible. I need to: 1) switch v",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -149,7 +149,7 @@
       }
     },
     {
-      "Instruction": "I am on the Vector Management page. I will first register the checkpoint 'vectors-management', toggle the view mode using the Operations View button (index 12), and click a 'Sync' button (index 15) to",
+      "Instruction": "I need to complete step (1) vectors-management requirements: use the view-toggle in the header to switch view modes and confirm the view responds, and click 'Sync' (play) button on a row to confirm it",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -174,7 +174,7 @@
       }
     },
     {
-      "Instruction": "I am on the Vector Management page. I will first register the checkpoint 'vectors-management', toggle the view mode using the Operations View button (index 12), and click a 'Sync' button (index 15) to",
+      "Instruction": "I need to complete step (1) vectors-management requirements: use the view-toggle in the header to switch view modes and confirm the view responds, and click 'Sync' (play) button on a row to confirm it",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -198,7 +198,7 @@
       }
     },
     {
-      "Instruction": "We have completed all requirements for section (1) vectors-management: confirmed KPI cards, Entity Sync Status table, sidebar info, view mode toggle response, and clicked Sync button (now shows 10%/sy",
+      "Instruction": "The Sync button was clicked, entering the syncing state ('10%'), and the notification 'Starting vectorization...' appeared. View toggle was also exercised earlier. This confirms checkpoint 1 'vectors-",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -220,10 +220,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Vectors"
-      }
+      },
+      "CheckpointsSeen": [
+        "vectors-management"
+      ]
     },
     {
-      "Instruction": "We are now on section (2) suggest-document-dialog. The AI Document Suggestion slide-in panel is open. I need to set checkpointReached to 'suggest-document-dialog', select an entity from the dropdown, ",
+      "Instruction": "We are now at section 2: suggest-document-dialog. The AI Document Suggestion slide-in panel is open. I will signal checkpoint 'suggest-document-dialog'. Next, I'll select an entity, select a use case,",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -248,7 +251,7 @@
       }
     },
     {
-      "Instruction": "I need to pick an entity from the entity dropdown list, pick a use case, click 'Generate Template' (or verify it can be clicked), then close the panel by clicking the 'x' button in the top right corne",
+      "Instruction": "I need to pick an entity from the entity dropdown, pick a use case, optionally click Generate Template or confirm the button state, then close the slide-in panel.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -273,7 +276,7 @@
       }
     },
     {
-      "Instruction": "I need to pick an entity from the entity dropdown list, pick a use case, click 'Generate Template' (or verify it can be clicked), then close the panel by clicking the 'x' button in the top right corne",
+      "Instruction": "I need to pick an entity from the entity dropdown, pick a use case, optionally click Generate Template or confirm the button state, then close the slide-in panel.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -281,12 +284,12 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Search",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/div[1]/button[2]",
+          "Name": "Duplicate Detection",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1005,
+            "XMin": 824,
             "YMin": 186,
-            "XMax": 1099,
+            "XMax": 997,
             "YMax": 219
           }
         }
@@ -297,32 +300,7 @@
       }
     },
     {
-      "Instruction": "I will select the 'Search' use case, click 'Generate Template', and then close the slide-in panel using the close 'X' button to complete the suggest-document-dialog task.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Search",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/div[1]/button[2]",
-          "BoundingBox": {
-            "XMin": 997,
-            "YMin": 186,
-            "XMax": 1092,
-            "YMax": 219
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Vectors"
-      }
-    },
-    {
-      "Instruction": "I will select the 'Search' use case, click 'Generate Template', and then close the slide-in panel using the close 'X' button to complete the suggest-document-dialog task.",
+      "Instruction": "I need to pick an entity from the entity dropdown, pick a use case, optionally click Generate Template or confirm the button state, then close the slide-in panel.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -346,7 +324,7 @@
       }
     },
     {
-      "Instruction": "I will select the 'Search' use case, click 'Generate Template', and then close the slide-in panel using the close 'X' button to complete the suggest-document-dialog task.",
+      "Instruction": "We selected an entity, clicked Generate Template (which entered/tested the generate state), and now we just need to close the slide-in panel using the 'X' button or confirm the completion of both requ",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Action": {
         "Method": "click",
@@ -365,7 +343,8 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Vectors"
       }
     }
   ],
@@ -375,5 +354,8 @@
       "UrlPattern": "http://localhost:4200/app/knowledge-hub/Vectors",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "suggest-document-dialog"
   ]
 }

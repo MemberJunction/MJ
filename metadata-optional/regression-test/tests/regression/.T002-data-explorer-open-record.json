@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T002 - Data Explorer Open Entity Record",
     "Description": "From the People entity grid in Data Explorer, opens the Elena Rodriguez record to view its detail form with fields like First Name, Last Name, Title and Email.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'People' entity (type 'People' in the LEFT sidebar 'Search record types...' box and click the exact 'People' match, or navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People) to see the records grid. Type 'Rodriguez' in the grid's filter box ('Filter records...'), click the row for Elena Rodriguez, then click 'Open Full Record'. Verify that the detail form displays with populated fields such as First Name, Last Name, Title, or Email.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'People' entity (type 'People' in the LEFT sidebar 'Search record types...' box and click the exact 'People' match, or navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People) to see the records grid. Type 'Rodriguez' in the grid's filter box ('Filter records...'), click the row for Elena Rodriguez, then click 'Open Full Record'. Verify that the detail form displays with populated fields such as First Name, Last Name, Title, or Email.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t002@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"localhost:4200\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The People detail form for Elena Rodriguez is displayed with populated fields\",\n    \"Fields such as First Name, Last Name, Title (Head Cheesemaker) or Email are visible and have values\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t002-data-explorer-open-entity-record.json"
     },
     "Status": "Active",
     "Tags": "P0,regression",
@@ -59,7 +60,7 @@
     "ID": "8FA3BAC1-016B-48F1-88DE-B751011B2452"
   },
   "sync": {
-    "lastModified": "2026-11-13T08:35:59.300Z",
-    "checksum": "c3b4165fe476da8c22e3e0525d862797126d1d587b7446dbc660241e099fed04"
+    "lastModified": "2026-11-25T21:40:13.980Z",
+    "checksum": "22fa89c0cacb47779784756b30648909769a9eced28e3afd092217183b811427"
   }
 }

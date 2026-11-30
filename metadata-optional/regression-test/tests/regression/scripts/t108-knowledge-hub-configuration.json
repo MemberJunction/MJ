@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "b48b1138",
-  "RecordedAt": "2026-11-13T09:07:52.141Z",
+  "RecordedAt": "2026-11-22T18:52:15.839Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking application switcher dropdown next to the logo to switch to Knowledge Hub.",
+      "Instruction": "I need to switch to the Knowledge Hub app using the app switcher dropdown or by clicking the Knowledge Hub tile under 'My applications'. Looking at interactive element [49] 'Knowledge Hub', I can clic",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "Name": "Knowledge Hub",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[36]",
           "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 168,
-            "YMax": 48
+            "XMin": 928,
+            "YMin": 1363,
+            "XMax": 1198,
+            "YMax": 1449
           }
         }
       },
@@ -38,40 +38,11 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "I need to switch to the Knowledge Hub app. I can type 'Knowledge Hub' into the 'Find an app...' search box in the app launcher modal.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "type",
-        "Text": "Knowledge Hub",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Find an app",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
-          "Scope": "dialog:Application launcher",
-          "BoundingBox": {
-            "XMin": 256,
-            "YMin": 113,
-            "XMax": 1000,
-            "YMax": 135
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
       }
     },
     {
-      "Instruction": "We are now in Knowledge Hub app! Next step is to click 'Configuration' (or 'More 5' -> Configuration or find Configuration tab). Let's see 'More 5' (index 6). Let's click 'More 5' to reveal 'Configura",
+      "Instruction": "We are in Knowledge Hub app (Classify section). The goal asks to click 'Configuration' in the left nav (fa-cogs icon) or check under 'More' navigation items if Configuration is located there. Looking ",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
@@ -96,7 +67,7 @@
       }
     },
     {
-      "Instruction": "The 'More' menu is open and 'Configuration' (Index 11) is visible. I will click on 'Configuration'.",
+      "Instruction": "Clicking 'Configuration' link (index 11) in the opened 'More' menu to navigate to Knowledge Hub Configuration.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
@@ -124,7 +95,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Knowledge Hub Configuration page. Checkpoint 1 (kh-config-nav) requires us to: (1) confirm the default section renders in the inner settings rail (Pipeline, Vector Database, etc.) — ",
+      "Instruction": "We have arrived at the Knowledge Hub Configuration page. The default section 'Pipeline' is currently displayed in the inner rail. I will click 'Vector Database' to check the 3-step setup progress as r",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -149,7 +120,7 @@
       }
     },
     {
-      "Instruction": "Vector Database section loaded showing 'Setup Progress 3 of 3 complete' (confirming 3-step setup progress). Now clicking another section ('Pipeline') to confirm inner content swaps while outer header ",
+      "Instruction": "We clicked Vector Database and confirmed the 3-step setup progress ('Setup Progress 3 of 3 complete', Providers, Embedding Models, Vector Indexes). Now clicking Pipeline to confirm the content swaps w",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -174,7 +145,7 @@
       }
     },
     {
-      "Instruction": "We clicked Pipeline and verified the content swapped back to Pipeline while outer header stayed. This completes all parts of (1) kh-config-nav! I will set checkpointReached to 'kh-config-nav' and now ",
+      "Instruction": "We clicked back to 'Pipeline', confirming the inner content swapped while the outer header stayed. This satisfies checkpoint (1) 'kh-config-nav'. Now we set checkpointReached to 'kh-config-nav' and pr",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -199,12 +170,12 @@
       }
     },
     {
-      "Instruction": "We have reached the 'Thresholds' section. I will report checkpoint 'kh-thresholds-edit'. Now I need to edit one of the range sliders (e.g. index 20), confirm its percentage updates and the Unsaved cha",
+      "Instruction": "We have reached the 'Thresholds' section. Now we report checkpoint 'kh-thresholds-edit'. Next, we will edit one of the range sliders (e.g. by typing into its input or dragging it) to confirm its perce",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "type",
         "Text": "0.85",
-        "PressEnter": false,
+        "PressEnter": true,
         "Target": {
           "Role": "textbox",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-knowledge-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/input[1]",
@@ -223,7 +194,7 @@
       }
     },
     {
-      "Instruction": "The slider was changed to 0.85 (percentage label updated to 85%), and 'Unsaved changes' indicator + Save/Reset bar appeared. Now I will click 'Reset' (Index 27) to clear the unsaved-changes state, com",
+      "Instruction": "We see the label updated to (85%), 'Unsaved changes' indicator appeared in the header and lower bar. Now we need to click 'Reset' to clear the unsaved changes state.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -248,7 +219,7 @@
       }
     },
     {
-      "Instruction": "The Reset button was clicked and the unsaved-changes bar cleared, resetting the slider back to 95%. Now I need to navigate to 'Search Scopes' (Checkpoint 3: kh-search-scopes). I will click on 'Search ",
+      "Instruction": "The Reset action cleared the unsaved changes state (label back to 95%, unsaved indicator gone). Now proceeding to checkpoint (3) kh-search-scopes by clicking 'Search Scopes' in the left nav (index 16)",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -256,7 +227,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Search Scopes\nDefine reusable search scopes — which providers, entities, external indexes, and storage accounts particip",
+          "Name": "Search Scopes\nDefine reusable search scopes \u2014 which providers, entities, external indexes, and storage accounts particip",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-knowledge-config-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[6]",
           "BoundingBox": {
             "XMin": 8,
@@ -273,7 +244,7 @@
       }
     },
     {
-      "Instruction": "We have reached Search Scopes section (checkpoint kh-search-scopes). The scope 'Global' is selected, displaying the tab strip (Definition, Providers, External Indexes, Entities, Storage, Permissions) ",
+      "Instruction": "We are now on Search Scopes. The scope list on the left shows 'Global', and the detail area on the right shows the tab strip (Definition, Providers, External Indexes, Entities, Storage, Permissions) w",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -298,7 +269,7 @@
       }
     },
     {
-      "Instruction": "We clicked on the 'Providers' tab, and the detail content updated to show the Providers table and '+ Add provider' button. Now clicking the 'Entities' tab to exercise another tab.",
+      "Instruction": "We are now on Search Scopes. The scope list on the left shows 'Global', and the detail area on the right shows the tab strip (Definition, Providers, External Indexes, Entities, Storage, Permissions) w",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Action": {
         "Method": "click",
@@ -318,8 +289,7 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration"
+        "ReadyBeacon": false
       }
     }
   ],
@@ -329,5 +299,10 @@
       "UrlPattern": "http://localhost:4200/app/knowledge-hub/Configuration",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "kh-search-scopes",
+    "kh-config-nav",
+    "kh-thresholds-edit"
   ]
 }

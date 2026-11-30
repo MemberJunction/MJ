@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T015 - Query Result Entity Link",
     "Description": "Runs a multi-row no-parameter query and interacts with the results grid (sort/click).",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer > Queries. Find and Run a no-parameter Approved query (use the 'Search queries...' sidebar box or a visible folder query like 'Entities with Field Counts'). Once results display in the grid, interact with the results — click a column header to sort, or click a result row — and verify the grid responds. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer > Queries. Find and Run a no-parameter Approved query (use the 'Search queries...' sidebar box or a visible folder query like 'Entities with Field Counts'). Once results display in the grid, interact with the results \\u2014 click a column header to sort, or click a result row \\u2014 and verify the grid responds. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t015@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 45,\n  \"judgeValidationCriteria\": [\n    \"A no-parameter query was run and results displayed in a grid\",\n    \"Interacting with the results grid (sort or row click) produced a visible response\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t015-query-result-entity-link.json"
     },
     "Status": "Active",
     "Tags": "P3,regression,query",
@@ -51,7 +52,7 @@
     "ID": "72C775CA-7C8B-411B-90C9-D1A812939D4D"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.793Z",
-    "checksum": "0967b83e262efbe104a8d72f69184c6e11eb0365bd3b1d31bbc73089398387bc"
+    "lastModified": "2026-11-23T01:13:14.697Z",
+    "checksum": "41fa15392fd086fc799214c5c5651dd11f266e857c256f6cd8dc32db897bda6e"
   }
 }

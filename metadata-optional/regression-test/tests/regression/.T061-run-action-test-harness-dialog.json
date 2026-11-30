@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T061 - Run Action Test Harness Dialog",
-    "Description": "The action execution harness (parameter collection + Execute + result surface) — a unique, side-effect-bearing surface deliberately kept user-driven; no other test opens it.",
-    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo, switch to the 'Actions' application, and open the 'Explorer' nav item. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away. Find an action whose status is 'Active' (its card shows a green/Active chip; the Run/play button is enabled only for Active actions). Click that action's Run button (a play icon). A test-harness dialog should open showing a 'Test Harness for ...' title, an Input Parameters section, and an 'Execute Action' button. Verify the harness renders with its parameter inputs and the Execute button. Seeing the harness dialog render is success — do NOT click 'Execute Action' (running has real side effects). Close the dialog when done.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "The action execution harness (parameter collection + Execute + result surface) \u2014 a unique, side-effect-bearing surface deliberately kept user-driven; no other test opens it.",
+    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo, switch to the 'Actions' application, and open the 'Explorer' nav item. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away. Find an action whose status is 'Active' (its card shows a green/Active chip; the Run/play button is enabled only for Active actions). Click that action's Run button (a play icon). A test-harness dialog should open showing a 'Test Harness for ...' title, an Input Parameters section, and an 'Execute Action' button. Verify the harness renders with its parameter inputs and the Execute button. Seeing the harness dialog render is success \\u2014 do NOT click 'Execute Action' (running has real side effects). Close the dialog when done.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t061@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"An Active action exposes an enabled Run (play) button; the harness dialog opens when clicked\",\n    \"The dialog shows a Test Harness title, an Input Parameters section, and an 'Execute Action' button\",\n    \"The dialog can be closed and returns to the Explorer\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t061-run-action-test-harness-dialog.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,actions",
@@ -51,7 +52,7 @@
     "ID": "C96643E0-3F3D-4622-B70E-93B3C4D180C4"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.778Z",
-    "checksum": "6344bf14ef9e46fe79290152edbbf6cee4451c89bf3a325e8f3447e92798b8d8"
+    "lastModified": "2026-11-22T21:33:26.011Z",
+    "checksum": "d37c2455ecfecb0954446cc2983e9dd59f44e46405d69a1afa4c3b2d47c5eb72"
   }
 }

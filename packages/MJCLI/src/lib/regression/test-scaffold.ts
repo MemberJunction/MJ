@@ -13,7 +13,9 @@ export const REGRESSION_PARITY_SCRIPT = '.github/scripts/check-regression-suite.
 const COMPUTER_USE_TYPE = '@lookup:MJ: Test Types.Name=Computer Use';
 const MEMBER_ENTITY = 'MJ: Test Suite Tests';
 const BASE_URL = 'http://localhost:4200';
-const ALLOWED_DOMAINS = ['localhost', '*.auth0.com'];
+const ALLOWED_DOMAINS = ['localhost'];
+const DEV_USER_HEADER = 'X-MJ-Dev-User';
+const DEV_USER_DOMAIN = 'regression.test';
 const NOT_LOGIN_PAGE = '(?!/login|/callback)';
 const MS_PER_STEP = 12000;
 const MIN_EXECUTION_MS = 300000;
@@ -222,7 +224,12 @@ function suiteMembers(suite: RegressionSuiteFile): RegressionSuiteMember[] {
   return list as RegressionSuiteMember[];
 }
 
-function buildInputDefinition(goal: string, startUrl: string): string {
+/** The dev login email of a test: `cu-t###@regression.test`. The stack's db-setup creates the user. */
+export function TestUserEmail(testNumber: number): string {
+  return `cu-${FormatTestNumber(testNumber).toLowerCase()}@${DEV_USER_DOMAIN}`;
+}
+
+function buildInputDefinition(goal: string, startUrl: string, testNumber: number): string {
   const input = {
     goal,
     startUrl,
@@ -231,7 +238,7 @@ function buildInputDefinition(goal: string, startUrl: string): string {
       bindings: [
         {
           domains: ALLOWED_DOMAINS,
-          method: { Type: 'Basic', Username: '{{authUsername}}', Password: '{{authPassword}}', Strategy: 'FormLogin' },
+          method: { Type: 'APIKey', Key: TestUserEmail(testNumber), HeaderName: DEV_USER_HEADER },
         },
       ],
     },
@@ -273,7 +280,7 @@ export function BuildScaffold(repoRoot: string, options: ScaffoldOptions): Scaff
       TypeID: COMPUTER_USE_TYPE,
       Name: name,
       Description: (options.Description ?? options.Goal).trim(),
-      InputDefinition: buildInputDefinition(options.Goal.trim(), startUrl),
+      InputDefinition: buildInputDefinition(options.Goal.trim(), startUrl, number),
       ExpectedOutcomes: buildExpectedOutcomes(finalUrlPattern, options.MaxSteps, criteria),
       Configuration: buildConfiguration(options.MaxSteps, finalUrlPattern, source),
       Status: 'Active',

@@ -2,8 +2,8 @@
   "TestId": "B1241A3E-43AB-40C3-848F-4885E4BBDB81",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "bc7ff9f1",
-  "RecordedAt": "2026-11-13T09:06:42.649Z",
+  "GoalHash": "cbb0da31",
+  "RecordedAt": "2026-11-22T00:01:28.958Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the application switcher dropdown next to the Home logo to find and select Integrations.",
+      "Instruction": "Open the application switcher dropdown to switch to Integrations.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application launcher dialog is now open. 'Integrations' is visible under RECENT (element index 4). Clicking it will navigate to the Integrations application.",
+      "Instruction": "The application launcher dialog is open with a search box 'Find an app...'. I can select Integrations directly from element [37] or type into the search box.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[33]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 264
+            "XMin": 788,
+            "YMin": 1057,
+            "XMax": 1063,
+            "YMax": 1135
           }
         }
       },
@@ -71,7 +71,7 @@
       }
     },
     {
-      "Instruction": "I am in the Integrations app. Next step is to navigate to the 'Schedules' section by clicking the 'Schedules' link in the top bar.",
+      "Instruction": "I am in Integrations application Overview tab. I need to navigate to 'Schedules' section. Element [6] is the 'Schedules' tab.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -99,7 +99,7 @@
       }
     },
     {
-      "Instruction": "I am on the Schedules section of the Integrations app. There is a schedule card ('File Feed') with an 'Auto-sync' toggle currently off. I need to click the Auto-sync toggle (index 12) to reveal the sc",
+      "Instruction": "I have navigated to Schedules tab. Now I need to turn on the 'Auto-sync' toggle (element index 12) so schedule config controls become visible.",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -123,7 +123,7 @@
       }
     },
     {
-      "Instruction": "The Auto-sync toggle is turned on, revealing the schedule type pills (Manual, Interval, Cron). Next, I need to click the 'Interval' type pill to confirm interval options.",
+      "Instruction": "Auto-sync toggle is now ON. The type pills (Manual, Interval, Cron) are visible. I will click the 'Interval' pill (element [14]).",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -148,7 +148,7 @@
       }
     },
     {
-      "Instruction": "The Interval pill was clicked and the interval preset buttons (5m, 15m, 30m, 1h, 6h, 12h, 24h) and Custom min input are visible. Now I need to click the 'Cron' type pill (index 15) to confirm cron pre",
+      "Instruction": "Clicked 'Interval' pill, confirming interval presets (5m, 15m, 30m, 1h, 6h, 12h, 24h) and custom min input appeared. Now clicking 'Cron' pill (element index 15).",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -163,6 +163,31 @@
             "YMin": 251,
             "XMax": 525,
             "YMax": 275
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Schedules"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Every hour' preset button to populate the cron expression input and display its human-readable description.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Every hour",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 325,
+            "YMin": 290,
+            "XMax": 409,
+            "YMax": 314
           }
         }
       },

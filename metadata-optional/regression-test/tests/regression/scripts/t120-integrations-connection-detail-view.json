@@ -1,0 +1,321 @@
+{
+  "TestId": "BB482345-E6E1-4C69-8D09-4C72C9C18C43",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "a4ddfe67",
+  "RecordedAt": "2026-11-22T21:08:20.419Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to open the Integrations application. Element [45] is the Integrations app button on the page (or [1] for the dropdown, but [45] is right there under My Applications or dropdown). Let's click e",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Integrations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[32]",
+          "BoundingBox": {
+            "XMin": 928,
+            "YMin": 1265,
+            "XMax": 1198,
+            "YMax": 1351
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
+      }
+    },
+    {
+      "Instruction": "We are now in the Integrations app overview. Goal instructions state: 'open its Integrations (Connections) section, and click a connection card body (the icon/name area, not the footer buttons) to ope",
+      "UrlBefore": "http://localhost:4200/app/integrations/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Integrations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 408,
+            "YMin": 13,
+            "XMax": 540,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "I am in the Integrations section. Now I need to click the body of a connection card (e.g. 'Regression People Feed', element [17]) to open its detail view.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "INACTIVE\nRegression People Feed\nRegression Test Company\nAPI\u00b7API Key configured\n Syncing 1 entities",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 166,
+            "XMax": 420,
+            "YMax": 350
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "We are now on the connection detail page for 'Regression People Feed', confirming checkpoint 1 (connection-detail-maps). Next sub-action (2): entity-map-filter \u2014 type text matching an entity/external ",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "type",
+        "Text": "people",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter entity maps...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 755,
+            "YMin": 382,
+            "XMax": 955,
+            "YMax": 399
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "connection-detail-maps"
+      ]
+    },
+    {
+      "Instruction": "I have typed 'people' into the filter box and confirmed the list shows matching maps ('people_export'). Now typing a non-matching string 'xyz123' to confirm the empty filter message.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "type",
+        "Text": "xyz123",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter entity maps...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 755,
+            "YMin": 382,
+            "XMax": 955,
+            "YMax": 399
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "Sub-action (2) entity-map-filter is complete: we typed 'people' to filter matching maps, then typed 'xyz123' to confirm 'No entity maps match your filter' is shown. Now setting checkpoint 'entity-map-",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "type",
+        "Text": "",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter entity maps...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 755,
+            "YMin": 382,
+            "XMax": 955,
+            "YMax": 399
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "entity-map-filter"
+      ]
+    },
+    {
+      "Instruction": "The filter box is now cleared and the entity map row 'people_export' is visible. I will click element [22] (or the row) to open the visual field-mapping editor.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open field mapping for people_export to MJ_BizApps_Common: People",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[5]/div[1]/span[5]/span[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1215,
+            "YMin": 489,
+            "XMax": 1239,
+            "YMax": 513
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "The visual field-mapping editor has loaded completely showing two columns (Source Fields, MJ Entity Fields), SVG lines, stats headers, and filter inputs. I will type into the 'Filter source fields...'",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "type",
+        "Text": "email",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter source fields...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/app-visual-field-editor[1]/div[1]/div[2]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "Scope": "region:Field Mappings5 mapped",
+          "BoundingBox": {
+            "XMin": 66,
+            "YMin": 315,
+            "XMax": 528,
+            "YMax": 343
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "We typed 'email' in the source field filter box, and the field list narrowed to just 'email'. This completes sub-action (3) visual-field-editor! We report checkpoint 'visual-field-editor' and now move",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Back to entity maps",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/app-visual-field-editor[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 44,
+            "YMin": 179,
+            "XMax": 76,
+            "YMax": 211
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "visual-field-editor"
+      ]
+    },
+    {
+      "Instruction": "We are back on the connection detail page for 'Regression People Feed'. Now we need to test sub-action (4): auto-map-panel by clicking 'Auto-Map Schema' (element index 19).",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Auto-Map Schema",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 998,
+            "YMin": 406,
+            "XMax": 1157,
+            "YMax": 435
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "The Auto-Map Schema inline panel is now visible with 'Target Schema' dropdown, direction buttons (Pull/Bidirectional/Push), 'Auto-Map' button, and close (X) button. This fulfills sub-action 4! I will ",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Select source objects and create entity tables",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 724,
+            "YMin": 406,
+            "XMax": 853,
+            "YMax": 435
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "auto-map-panel"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/integrations/Integrations",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "create-tables-panel"
+  ]
+}

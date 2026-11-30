@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "df64e3c9",
-  "RecordedAt": "2026-11-13T09:00:33.823Z",
+  "RecordedAt": "2026-11-21T12:44:15.601Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Chat application. In the current screenshot, the application switcher (or the Chat card on the landing page) is available. Element [12] is the 'Chat' card under My Applications, and",
+      "Instruction": "Goal is to open Chat app (via app switcher or card), test 'Search conversations...' input by typing text to filter the list, verify reaction, then clear it and verify full list returns. I will click t",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -26,9 +26,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 82,
-            "YMin": 486,
+            "YMin": 579,
             "XMax": 352,
-            "YMax": 572
+            "YMax": 665
           }
         }
       },
@@ -42,11 +42,36 @@
       }
     },
     {
-      "Instruction": "The Chat application workspace is loaded. I can see the 'Search conversations...' input field [9] in the left sidebar, along with existing conversations ('Event sponsorship ideas', 'Quarterly report d",
+      "Instruction": "We are now in the Chat application (Conversations view). The left sidebar is currently collapsed/hidden (the toggle sidebar icon is at top left, index 18 / icon at X: 27, Y: 124). Let's click the side",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show conversations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 73,
+            "XMax": 52,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The sidebar is now open. Element [9] is 'Search conversations...'. I will type 'Quarterly' into element [9] to see if the conversation list filters.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "type",
-        "Text": "Event",
+        "Text": "Quarterly",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -55,7 +80,7 @@
           "BoundingBox": {
             "XMin": 8,
             "YMin": 70,
-            "XMax": 251,
+            "XMax": 173,
             "YMax": 103
           }
         }
@@ -67,7 +92,7 @@
       }
     },
     {
-      "Instruction": "I typed 'Event' into the search conversations box. The sidebar updated to display only 'Event sponsorship ideas' matching the text. Now I will click the 'Clear search' button (index 10) to clear the s",
+      "Instruction": "I typed 'Quarterly' into the search input. The list narrowed down to only show 'Quarterly report draft'. Now I need to clear the search box and verify that the full list returns.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",

@@ -1,0 +1,384 @@
+{
+  "TestId": "437E0E1B-3DBA-4CE3-B6DC-011524191B81",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8f9dc18e",
+  "RecordedAt": "2026-11-23T04:58:07.303Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The user wants to open the Lists app using the application switcher dropdown next to the logo. Element [1] is 'Switch application \u2014 current: Home'. I will click it to open the application switcher dro",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application launcher dialog is now open. 'Lists' is visible in the modal dialog as link/button [10]. I will click on 'Lists' to open the Lists app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[6]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 788,
+            "YMin": 289,
+            "XMax": 1063,
+            "YMax": 367
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "We are now in the Lists application. I see a '+ New List' button (index 11). I will click it to open the creation dialog for a new list.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New List",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1155,
+            "YMin": 89,
+            "XMax": 1256,
+            "YMax": 123
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "I need to enter 'Regression Test List 2' in the Name field [19] and search/select 'People' in the Entity field [21]. Let's fill the Name first.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Test List 2",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Enter list name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/div[2]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 207,
+            "XMax": 870,
+            "YMax": 245
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "I need to enter 'Regression Test List 2' in the Name field [19] and search/select 'People' in the Entity field [21]. Let's fill the Name first.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "People",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search and select an entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/div[2]/div[2]/div[3]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 405,
+            "XMax": 870,
+            "YMax": 443
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'People' autocomplete option is visible in the dropdown below the Entity input (element [25]). I need to click on it to select 'People' as the entity, which will enable the 'Create' button.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "People",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/div[3]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 411,
+            "YMin": 444,
+            "XMax": 869,
+            "YMax": 481
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "The Entity field is set to 'People' and the Create button is now enabled (blue). I will click the 'Create' button to create the list.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 558,
+            "XMax": 492,
+            "YMax": 596
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "The list 'Regression Test List 2' has been created for 'MJ_BizApps_Common: People'. Now I need to click on the newly created list card to open it and add a record (e.g. Elena Rodriguez) to it.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "listitem",
+          "Name": "Regression Test List 2\nMJ_BizApps_Common: People\n0 items\nYou\nToday",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-browse-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]",
+          "Scope": "list:Lists",
+          "BoundingBox": {
+            "XMin": 48,
+            "YMin": 309,
+            "XMax": 332,
+            "YMax": 491
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "We are now inside 'Regression Test List 2'. To add a People record to this list, there is a blue '+ Add to List' button in the upper right (or index 12 in Interactive Elements). I will click it to ope",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add to List",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1077,
+            "YMin": 90,
+            "XMax": 1260,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "Click on 'Add Records' (index 15) in the dropdown to open the search modal for adding specific records to this list.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Add Records\nSearch and add specific records to this list",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/div[1]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1021,
+            "YMin": 139,
+            "XMax": 1259,
+            "YMax": 208
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Add MJ_BizApps_Common: People to List' modal is open with an active search input. I will type 'Elena Rodriguez' into the search input (index 16).",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "Elena Rodriguez",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search MJ_BizApps_Common: People...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Add MJ_BizApps_Common: People to List",
+          "BoundingBox": {
+            "XMin": 310,
+            "YMin": 129,
+            "XMax": 970,
+            "YMax": 168
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "Searching for 'Elena Rodriguez' yielded no records. Let's try searching for just a single common name or letters like 'Elena', 'Smith', or 'a' to find any valid People record to add.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "Elena",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search MJ_BizApps_Common: People...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Add MJ_BizApps_Common: People to List",
+          "BoundingBox": {
+            "XMin": 310,
+            "YMin": 129,
+            "XMax": 970,
+            "YMax": 168
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "Searching for 'Elena' successfully displayed 'Elena Rodriguez' in the checklist. I will select her checkbox (or click 'Select All') and then click 'Add Records'.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[2]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Add MJ_BizApps_Common: People to List",
+          "BoundingBox": {
+            "XMin": 326,
+            "YMin": 286,
+            "XMax": 339,
+            "YMax": 302
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "Elena Lindqvist is selected, or I can select Elena Rodriguez (or keep Elena Lindqvist, as the requirement says 'add at least one People record (for example Elena Rodriguez)'). Let's click 'Add 1 Recor",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add 1 Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "dialog:Add MJ_BizApps_Common: People to List",
+          "BoundingBox": {
+            "XMin": 310,
+            "YMin": 624,
+            "XMax": 443,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/lists/Lists",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

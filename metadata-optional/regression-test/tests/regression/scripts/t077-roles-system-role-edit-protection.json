@@ -2,8 +2,8 @@
   "TestId": "6051D3BD-95CA-4A29-AD2B-576A0ABCDD73",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "eafa7aed",
-  "RecordedAt": "2026-11-13T08:55:35.273Z",
+  "GoalHash": "8fc8c9c2",
+  "RecordedAt": "2026-11-21T13:33:11.635Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the application switcher dropdown next to the logo to switch to Admin.",
+      "Instruction": "I need to switch to the Admin application. Element [1] is the application switcher ('Switch application \u2014 current: Home') or element [36] is 'Admin' under 'My applications'. Clicking element [36] dire",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[23]",
           "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 168,
-            "YMax": 48
+            "XMin": 646,
+            "YMin": 1069,
+            "XMax": 916,
+            "YMax": 1155
           }
         }
       },
@@ -38,40 +38,11 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "The application launcher dialog is now open. Admin is visible under RECENT (and ALL APPS). I will click the Admin link/card.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
-          "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 264
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
       }
     },
     {
-      "Instruction": "I am in Admin -> Identity & Access. The current sub-section is 'Users'. I need to select the 'Roles' sub-section.",
+      "Instruction": "We are now in Admin -> Identity & Access. Next step is to select the 'Roles' sub-section (element [11] in the left sidebar).",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -99,7 +70,7 @@
       }
     },
     {
-      "Instruction": "Now in Roles sub-section. I can see custom roles (Account Director, Agent Administrator, Checkout Operator) have active Edit (pencil) and Delete (trash) buttons. I need to click the expand chevron for",
+      "Instruction": "We are now on the Roles sub-section. The custom roles (e.g. Account Director) show green 'CUSTOM' badges and active Edit/Delete icons. Next, click the 'Filters' button (index 19) to filter by System r",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
       "Action": {
         "Method": "click",
@@ -107,14 +78,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Toggle details for Account Director",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]",
-          "Scope": "list:Roles list",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "Scope": "search:Filter roles",
           "BoundingBox": {
-            "XMin": 293,
-            "YMin": 365,
-            "XMax": 1227,
-            "YMax": 457
+            "XMin": 1148,
+            "YMin": 278,
+            "XMax": 1247,
+            "YMax": 311
           }
         }
       },
@@ -125,7 +96,7 @@
       }
     },
     {
-      "Instruction": "I need to expand a role card (such as Developer or Agent Administrator) to reveal its details (stats and Permissions Preview note) while also having verified that system roles have disabled action but",
+      "Instruction": "Clicking the 'System' filter button (index 49) will filter the roles to system roles.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
       "Action": {
         "Method": "click",
@@ -133,14 +104,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Toggle details",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-body-interior[1]/div[1]/div[4]/div[1]/div[2]/button[1]",
-          "Scope": "list:Roles list",
+          "Name": "System",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
+          "Scope": "dialog:Filters",
           "BoundingBox": {
-            "XMin": 1159,
-            "YMin": 654,
-            "XMax": 1203,
-            "YMax": 698
+            "XMin": 991,
+            "YMin": 378,
+            "XMax": 1060,
+            "YMax": 407
           }
         }
       },
@@ -148,6 +119,57 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
+      }
+    },
+    {
+      "Instruction": "We selected System filter. Now 'Developer' system role is shown. The Edit and Delete action buttons are not rendered / disabled for system roles. We need to expand the Developer role card by clicking ",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters\n1",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "Scope": "search:Filter roles",
+          "BoundingBox": {
+            "XMin": 1122,
+            "YMin": 278,
+            "XMax": 1247,
+            "YMax": 312
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
+      }
+    },
+    {
+      "Instruction": "We selected System filter. Now 'Developer' system role is shown. The Edit and Delete action buttons are not rendered / disabled for system roles. We need to expand the Developer role card by clicking ",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Toggle details for Developer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-role-management[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]",
+          "Scope": "list:Roles list",
+          "BoundingBox": {
+            "XMin": 293,
+            "YMin": 366,
+            "XMax": 1227,
+            "YMax": 458
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
       }
     }
   ],

@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5a751365",
-  "RecordedAt": "2026-11-13T09:15:34.036Z",
+  "RecordedAt": "2026-11-22T18:54:12.872Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Open application switcher dropdown to select 'Version History'.",
+      "Instruction": "Open the application switcher dropdown by clicking the app switcher button next to the logo.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,33 +42,7 @@
       }
     },
     {
-      "Instruction": "The application switcher dialog is open and contains a search box 'Find an app...'. I will type 'Version History' into it to quickly filter the applications.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "type",
-        "Text": "Version History",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Find an app",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
-          "Scope": "dialog:Application launcher",
-          "BoundingBox": {
-            "XMin": 256,
-            "YMin": 113,
-            "XMax": 1000,
-            "YMax": 135
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "Click on the filtered 'Version History' application card (or link) to switch to the Version History app.",
+      "Instruction": "The application switcher dialog is open with element [42] being 'Version History'. Let's click element [42] to open the Version History app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -77,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Version History",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[1]/div[1]",
-          "Scope": "dialog:Application launcher",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[38]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 155,
-            "XMax": 492,
-            "YMax": 233
+            "XMin": 502,
+            "YMin": 1233,
+            "XMax": 778,
+            "YMax": 1311
           }
         }
       },
@@ -97,7 +71,7 @@
       }
     },
     {
-      "Instruction": "Now in the Version History app. I need to click the 'Diff Viewer' navigation tab to enter the Diff Viewer section and start the checkpoints tour.",
+      "Instruction": "We are now in the Version History app. I need to click on 'Diff Viewer' in the top navigation bar / left nav (element [4]) to proceed to the diff-mode-toggle checkpoint.",
       "UrlBefore": "http://localhost:4200/app/version-history/Labels",
       "Action": {
         "Method": "click",
@@ -125,7 +99,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Diff Viewer page. We need to reach checkpoint 1: 'diff-mode-toggle'. We see two mode buttons 'Label vs Current' and 'Label vs Label'. We will switch to 'Label vs Label', verify secon",
+      "Instruction": "We are now on the Diff Viewer page. Section (1) 'diff-mode-toggle': confirm two mode buttons ('Label vs Current' and 'Label vs Label') appear. Switch to 'Label vs Label' to confirm a second 'To label'",
       "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer",
       "Action": {
         "Method": "click",
@@ -150,7 +124,7 @@
       }
     },
     {
-      "Instruction": "In 'Label vs Label' mode, we confirmed the 'To label' dropdown and swap button appear. Now switching back to 'Label vs Current' mode to complete checkpoint (1) 'diff-mode-toggle' and confirm 'Current ",
+      "Instruction": "We clicked 'Label vs Label' and confirmed a second 'To label' selector plus swap button appeared. Now we need to switch back to 'Label vs Current' and confirm 'Current State' indicator appears, comple",
       "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer",
       "Action": {
         "Method": "click",
@@ -175,7 +149,7 @@
       }
     },
     {
-      "Instruction": "We switched back to 'Label vs Current' mode, confirming the 'Current State' indicator is visible. Section (1) diff-mode-toggle is complete. Now moving to section (2) run-comparison: keeping 'Label vs ",
+      "Instruction": "We are now back on 'Label vs Current' mode and the 'Current State' indicator is visible on the right. Section (1) 'diff-mode-toggle' is complete. Now evaluating section (2) 'run-comparison': keeping '",
       "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer",
       "Action": {
         "Method": "click",
@@ -197,7 +171,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer"
-      }
+      },
+      "CheckpointsSeen": [
+        "diff-mode-toggle"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -206,5 +183,8 @@
       "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "run-comparison"
   ]
 }

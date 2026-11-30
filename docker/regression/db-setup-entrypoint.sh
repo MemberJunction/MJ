@@ -21,6 +21,8 @@
 #   4. Push application metadata (the baseline migration only seeds 2 of ~20)
 #   5. Push prompt metadata (refreshes Computer Use controller/judge templates
 #      if their .template.md files have changed)
+#   6. Seed the sample integration connection
+#   7. Create the test users: the shared one and one for each regression test
 #
 # Inline JavaScript steps live in scripts/*.cjs — see scripts/lib/db.cjs for
 # the shared mssql connection helper.
@@ -139,6 +141,22 @@ echo "Step 6: Seeding sample integration connection..."
 node "$SCRIPTS/seed-sample-data.cjs" integration 2>&1 || {
     echo "  WARNING: Integration seed failed — T120 will see an empty Integrations app"
 }
+echo ""
+
+# Step 7: Test users. MJAPI reads the users one time at start, and dev login finds a user
+# only in that cache, so every test's user is made here and not in the test-runner.
+# The shared test user comes first: its lists are the source of the per-test list copies.
+# The push runs from a writable copy, because it writes primaryKey/sync blocks into its files.
+echo "Step 7: Creating the test users..."
+TEST_METADATA_DIR="$(mktemp -d)/test-metadata"
+cp -R /app/test-metadata "$TEST_METADATA_DIR"
+node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADATA_DIR" --include="tags,users" 2>&1 || {
+    echo "  WARNING: Test user metadata sync failed — the SQL setup still makes the user"
+}
+node "$SCRIPTS/setup-test-user.cjs" 2>&1
+node "$SCRIPTS/setup-per-test-users.cjs"
+node "$SCRIPTS/setup-lane-user.cjs"
+echo "  ✓ Test users ready"
 echo ""
 
 echo "  ═══════════════════════════════════════════"

@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "d9228a6d",
-  "RecordedAt": "2026-11-13T09:14:30.240Z",
+  "RecordedAt": "2026-11-22T18:54:55.152Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the 'Realtime Recordings' application via the application switcher dropdown next to the logo. In the interactive elements, index 1 is the 'Switch application — current: Home' button, or",
+      "Instruction": "I need to open the 'Realtime Recordings' application via the application switcher dropdown next to the logo.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application switcher dialog is open and 'Realtime Recordings' is visible (interactive element index 15). I will click on it to open the Realtime Recordings app.",
+      "Instruction": "The application switcher dialog is open with a 'Find an app...' input field focused (or index [44] link 'Realtime Recordings' in the interactive elements list). I can click 'Realtime Recordings' direc",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Realtime Recordings",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[8]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[40]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 486,
-            "XMax": 778,
-            "YMax": 564
+            "XMin": 217,
+            "YMin": 1321,
+            "XMax": 492,
+            "YMax": 1399
           }
         }
       },
@@ -77,5 +77,9 @@
       "UrlPattern": "http://localhost:4200/app/realtime-recordings/Recordings",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "click-select-playback",
+    "keyboard-select-row"
   ]
 }

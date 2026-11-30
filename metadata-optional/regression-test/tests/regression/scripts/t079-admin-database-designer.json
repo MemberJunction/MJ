@@ -2,8 +2,8 @@
   "TestId": "8A1677B6-CCBC-422D-B8F4-934A33460040",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "8e2f37a4",
-  "RecordedAt": "2026-11-13T08:55:48.121Z",
+  "GoalHash": "6c7c7e1b",
+  "RecordedAt": "2026-11-22T20:14:40.730Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Switch to Admin application using application switcher dropdown next to logo.",
+      "Instruction": "Switching to Admin application using application switcher dropdown or clicking the Admin app card if visible (index 36 is 'Admin' in Interactive Elements). Let's click element index 36 (Admin app card",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[23]",
           "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 168,
-            "YMax": 48
+            "XMin": 646,
+            "YMin": 1069,
+            "XMax": 916,
+            "YMax": 1155
           }
         }
       },
@@ -38,41 +38,12 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/Home"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to click on 'Admin' to switch to the Admin application.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[2]",
-          "Scope": "group:Recent applications",
-          "BoundingBox": {
-            "XMin": 502,
-            "YMin": 186,
-            "XMax": 778,
-            "YMax": 264
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
-      }
-    },
-    {
-      "Instruction": "Now in Admin app. Next setup step: click 'Data & Schema' in top bar.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "We are currently in the Admin application on 'Identity & Access'. We need to click 'Data & Schema' (index 4) to navigate to the Data & Schema section, and then open the Database Designer.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -92,15 +63,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema"
       }
     },
     {
-      "Instruction": "Now on 'Data & Schema'. I need to click on 'Database Designer' in the left menu (element index 12).",
-      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Instruction": "We are on Data & Schema page in Admin app. We need to open the Database Designer section by clicking 'Database Designer' in the left navigation sidebar.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -120,19 +91,19 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
+        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
       }
     },
     {
-      "Instruction": "The Database Designer loaded into a 'No entities yet' zero-state ('0 of 0 entities' and 'No entities yet' icon/text). As specified in instructions:",
+      "Instruction": "We are now in the Database Designer. The screen displays '0 of 0 entities' with 'No entities yet'. According to instructions for (1) designer-entity-search: 'type a partial term into the Search by nam",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "type",
-        "Text": "test",
-        "PressEnter": false,
+        "Text": "Widget",
+        "PressEnter": true,
         "Target": {
           "Role": "textbox",
           "Name": "Search by name, table, or schema...",
@@ -153,7 +124,7 @@
       }
     },
     {
-      "Instruction": "The search term 'test' resulted in 'No entities match \"test\"' zero-state with a 'Clear search' button. This confirms checkpoint (1) designer-entity-search. Now set checkpointReached to 'designer-entit",
+      "Instruction": "We typed 'Widget' into the search box, and the zero-state 'No entities match \"Widget\"' with a 'Clear search' button appeared. This confirms designer-entity-search requirement. Now setting checkpointRe",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "click",
@@ -175,10 +146,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "designer-entity-search"
+      ]
     },
     {
-      "Instruction": "Checkpoint 'designer-entity-search' was confirmed in the previous step (search showed zero-state 'No entities match \"test\"'). Now we clear the search and acknowledge section (2) designer-column-sort. ",
+      "Instruction": "We are currently on the 'No entities yet' zero-state page. According to requirement (2) designer-column-sort: 'if there are no entity rows, confirming the sortable headers are present OR the documente",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "click",
@@ -201,10 +175,14 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "designer-column-sort",
+        "edit-entity-panel"
+      ]
     },
     {
-      "Instruction": "We are now on step (3) new-entity-wizard. The slide-over panel titled 'New Entity' is open with steps (Basics, Fields, Relationships, Review & Create) and the Basics form alongside a preview pane. I w",
+      "Instruction": "We are now on section (3) new-entity-wizard. The slide-over panel titled 'New Entity' is open with step indicators (Basics, Fields, Relationships) and the Basics form alongside a preview pane. I will ",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "type",
@@ -215,9 +193,9 @@
           "Name": "Entity Name *",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-database-designer-dashboard[1]/mj-slide-panel[1]/div[2]/div[3]/mj-database-create-wizard[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-step-basics[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 24,
+            "XMin": 79,
             "YMin": 179,
-            "XMax": 677,
+            "XMax": 732,
             "YMax": 218
           }
         }
@@ -226,10 +204,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "new-entity-wizard"
+      ]
     },
     {
-      "Instruction": "The Entity Name 'Regression Test Widget' is typed, Table Name auto-populated to 'RegressionTestWidget' with an 'AUTO' badge, and the right preview diagram updated to show 'Regression Test Widget'. Thi",
+      "Instruction": "We typed 'Regression Test Widget' into Entity Name, and the right side preview pane updated to show 'Regression Test Widget' along with the Table Name auto-populating with 'RegressionTestWidget' and a",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "click",
@@ -251,7 +232,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "wizard-live-sql-preview"
+      ]
     }
   ],
   "GoalPostconditions": [

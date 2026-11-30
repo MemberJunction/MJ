@@ -1,0 +1,281 @@
+{
+  "TestId": "C034F558-3B3D-4325-9D42-2DD76B4CCA7B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "e027907d",
+  "RecordedAt": "2026-11-22T20:42:37.015Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to navigate to Data Explorer and open the 'Certifications' entity. I can click the Data Explorer application switcher or card on the page.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 579,
+            "XMax": 634,
+            "YMax": 665
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "I am in Data Explorer. The task asks to find the 'Certifications' entity (MoreCheese; type 'Certifications' in the 'Search record types...' or 'Search your data...' box and select the match). Let's ty",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "type",
+        "Text": "Certifications",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search your data...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 340,
+            "YMin": 222,
+            "XMax": 940,
+            "YMax": 273
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "I need to open the 'Certifications' entity under MoreCheese. The search results show 'Certifications' (The credential catalog...). I will click on it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "The credential catalog (CCP, sensory evaluation, food safety)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 140,
+            "YMin": 421,
+            "XMax": 393,
+            "YMax": 477
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Certifications"
+      }
+    },
+    {
+      "Instruction": "We are now on the Certifications entity grid. Next step is to click the '+ New' button or the '+' icon button on the grid toolbar to open the new record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Certifications",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create new record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 862,
+            "YMin": 317,
+            "XMax": 933,
+            "YMax": 346
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Certifications"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/new"
+      }
+    },
+    {
+      "Instruction": "We are now on the New Certifications Record form. The form shows textboxes for Certification Key (textbox [17]), Name (textbox [18]), and Description (textbox [19]). We need to fill Name with 'Regress",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/new",
+      "Action": {
+        "Method": "type",
+        "Text": "REG-DELETE-ME",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcertification-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[1]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 447,
+            "YMin": 313,
+            "XMax": 1027,
+            "YMax": 339
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/new"
+      }
+    },
+    {
+      "Instruction": "We are now on the New Certifications Record form. The form shows textboxes for Certification Key (textbox [17]), Name (textbox [18]), and Description (textbox [19]). We need to fill Name with 'Regress",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/new",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Delete Me",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcertification-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 447,
+            "YMin": 355,
+            "XMax": 1027,
+            "YMax": 381
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The values for Certification Key ('REG-DELETE-ME') and Name ('Regression Delete Me') are entered. Now I will click 'Save Changes' (element index 14) to create the record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcertification-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1008,
+            "YMin": 150,
+            "XMax": 1152,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/new"
+      }
+    },
+    {
+      "Instruction": "The record was saved successfully ('Record saved successfully' notification is displayed). Now I need to delete it. Let's see if the trash can (Delete) button is under '... More' or visible as an icon",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcertification-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 183,
+            "YMin": 156,
+            "XMax": 271,
+            "YMax": 189
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The '... More' menu is open and 'Delete record' (index 36) is visible. I will click 'Delete record'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete this Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcertification-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
+          "Scope": "group:More actions",
+          "BoundingBox": {
+            "XMin": 188,
+            "YMin": 459,
+            "XMax": 438,
+            "YMax": 487
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The delete confirmation dialog is displayed on screen with a 'Delete' button. I need to click the 'Delete' button to confirm deletion.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-morecheeselearningcertification-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[2]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 385,
+            "YMin": 424,
+            "XMax": 478,
+            "YMax": 457
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MoreCheese:%20Certifications/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MoreCheese: Certifications",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

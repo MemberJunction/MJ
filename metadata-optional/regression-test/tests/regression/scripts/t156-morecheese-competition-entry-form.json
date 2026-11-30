@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5b8ed693",
-  "RecordedAt": "2026-11-13T15:30:39.688Z",
+  "RecordedAt": "2026-11-21T12:59:14.039Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,21 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "Type 'Old Alderwick' into the grid filter box [11] to show only Old Alderwick entries, then click 'Open Full Record' [106].",
+      "Instruction": "I see 'Competition Entries' tile directly on the current screen (MoreCheese app home). I'll click it.",
       "UrlBefore": "http://localhost:4200/app/morecheese",
       "Action": {
-        "Method": "type",
-        "Text": "Old Alderwick",
-        "PressEnter": true,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Filter records... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Role": "div",
+          "Name": "Annual competition entries; org membership is the eligibility gate, results are medal or none",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[2]/div[1]/div[3]",
           "BoundingBox": {
-            "XMin": 409,
-            "YMin": 121,
-            "XMax": 832,
-            "YMax": 159
+            "XMin": 646,
+            "YMin": 289,
+            "XMax": 917,
+            "YMax": 346
           }
         }
       },
@@ -38,35 +38,70 @@
         "UrlPattern": "http://localhost:4200/app/morecheese"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries&record=ID|{uuid}"
+        "UrlPattern": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries"
       }
     },
     {
-      "Instruction": "Clicking 'Open Full Record' button on the side panel to open the full record form for ICF-000107:2019:1 (Henri Dubois, 2019).",
-      "UrlBefore": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries&record=ID|{uuid}",
+      "Instruction": "I have opened the Competition Entries view. Now I need to filter the grid by 'Old Alderwick' in the 'Filter records...' box [11].",
+      "UrlBefore": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "type",
+        "Text": "Old Alderwick",
+        "PressEnter": true,
         "Target": {
-          "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Role": "textbox",
+          "Name": "Filter records... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
+            "XMin": 521,
+            "YMin": 121,
+            "XMax": 1121,
+            "YMax": 159
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries&record=ID|{uuid}"
+        "UrlPattern": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries"
+      }
+    },
+    {
+      "Instruction": "I typed 'Old Alderwick' into the filter box. Now I need to press Enter to apply the filter.",
+      "UrlBefore": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Enter"
       },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/morecheese/record/MoreCheese:%20Competition%20Entries/ID%7C{uuid}"
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries"
+      }
+    },
+    {
+      "Instruction": "The grid is filtered showing 3 records for 'Old Alderwick'. Row 1 is Entry Year 2,019, Aged Cheddar & Territorials, Old Alderwick, Silver, Henri Dubois. I will double click this row to open the full r",
+      "UrlBefore": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 2,
+        "Target": {
+          "Role": "row",
+          "Name": "2,019\nAged Cheddar & Territorials\nOld Alderwick\nSilver\nHenri Dubois\nFromagerie Saint-R\u00e9mille",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[3]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 328,
+            "XMax": 930,
+            "YMax": 368
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/morecheese?entity=MoreCheese: Competition Entries"
       }
     }
   ],

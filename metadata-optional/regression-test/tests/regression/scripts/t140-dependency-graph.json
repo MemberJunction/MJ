@@ -1,0 +1,265 @@
+{
+  "TestId": "0743F4C5-D23C-4A57-AA30-8C16D8D0004F",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8cc73ac2",
+  "RecordedAt": "2026-11-22T21:28:57.749Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Goal asks to go to 'Version History' app using the application switcher dropdown (chevron next to logo). Let's open the application switcher.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher dialog is open and focused on the 'Find an app...' search box. I will type 'Version History' into the search box or click on the Version History link.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "type",
+        "Text": "Version History",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
+          "BoundingBox": {
+            "XMin": 256,
+            "YMin": 113,
+            "XMax": 1000,
+            "YMax": 135
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Click on the 'Version History' application card in the launcher popup.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Version History",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[1]/div[1]",
+          "Scope": "dialog:Application launcher",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 155,
+            "XMax": 492,
+            "YMax": 233
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "We are now in the Version History app. We need to click 'Dependency Graph'. In the navigation bar at the top, there is a 'More' button (index 6). Let's click 'More' or check its items to find 'Depende",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 709,
+            "YMin": 13,
+            "XMax": 823,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "Click on 'Dependency Graph' in the dropdown menu under 'More'.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Dependency Graph",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 625,
+            "YMin": 59,
+            "XMax": 823,
+            "YMax": 96
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
+      }
+    },
+    {
+      "Instruction": "We are now on the Entity Dependency Graph page. The stat badges ('662 entities', '333 with dependents', '1416 relationships') and scrollable entity list are visible. I will select an entity ('Users' o",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "type",
+        "Text": "Users",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter entities...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 120,
+            "YMin": 193,
+            "XMax": 343,
+            "YMax": 216
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
+      }
+    },
+    {
+      "Instruction": "We typed 'Users' into the filter box and now the entity list shows 'Users'. Clicking on 'Users' in the list will populate the detail panel with 'Referenced By' and 'Depends On' sections, satisfying ch",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Users\n165\n2",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 33,
+            "YMin": 352,
+            "XMax": 355,
+            "YMax": 390
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
+      }
+    },
+    {
+      "Instruction": "We selected 'Users' and the detail panel populated with 'Referenced By' (and lower down 'Depends On'). This satisfies checkpoint (1) depgraph-entity-select. Now we test (2) depgraph-search-filter: we ",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "__mj_BizAppsAccounting\n(26)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-chip[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 469,
+            "YMin": 190,
+            "XMax": 667,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
+      }
+    },
+    {
+      "Instruction": "We clicked '__mj_BizAppsAccounting (26)' which filtered the entities, confirming schema chip functionality for checkpoint (2) depgraph-search-filter. Now we need to click a related entity under 'Refer",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "MJ_BizApps_Accounting: Accounting Company Profiles\nApprovalCFOUserID",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[2]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 409,
+            "YMin": 509,
+            "XMax": 1231,
+            "YMax": 544
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "depgraph-relationship-nav",
+    "depgraph-entity-select",
+    "depgraph-search-filter"
+  ]
+}

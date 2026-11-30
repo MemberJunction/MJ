@@ -96,7 +96,7 @@
       "UrlBefore": "http://localhost:4200/app/communication/Logs",
       "Action": {
         "Method": "keypress",
-        "Key": "a"
+        "Key": "ControlOrMeta+a"
       },
       "Precondition": {
         "WaitForTarget": false,

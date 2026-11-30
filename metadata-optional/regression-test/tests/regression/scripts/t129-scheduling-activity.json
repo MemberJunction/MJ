@@ -1,0 +1,205 @@
+{
+  "TestId": "D3611D18-B122-440F-BD35-9D9D36A8347D",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8642444d",
+  "RecordedAt": "2026-11-22T21:12:20.408Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Open the application switcher dropdown to switch to the 'Scheduling' application.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher dialog is open. I need to switch to 'Scheduling'. I can see Scheduling in the interactive elements list (index 32 or 89) or type 'Scheduling' in the search box / scroll down.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Scheduling",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 969,
+            "XMax": 492,
+            "YMax": 1047
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard"
+      }
+    },
+    {
+      "Instruction": "We are now in the Scheduling application. The next step is to click the 'Activity' section link in the top nav bar.",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Dashboard",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Activity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 13,
+            "XMax": 610,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "We are now on the Activity page of the Scheduling application. The summary cards, Execution Trends chart, and Execution History table are visible. To complete checkpoint (1) 'activity-history', I need",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tr",
+          "Name": "Completed\tForms \u2014 Automation Outbox Sweep (every 30 s)\t11/22/26, 9:11 PM\t0s\t-",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-activity-resource[1]/app-scheduling-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/table[1]/tbody[1]/tr[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 987,
+            "XMax": 1255,
+            "YMax": 1028
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "The execution row is expanded showing fields like Started, Completed, Duration, Status, and buttons 'Open Run Record' and 'Open Job'. Checkpoint (1) 'activity-history' is fulfilled. Now I need to emit",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -288
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      },
+      "CheckpointsSeen": [
+        "activity-history"
+      ]
+    },
+    {
+      "Instruction": "I need to set `checkpointReached` to 'activity-history' first as instructed by feedback, but wait, the prompt asks to exercise time-range-chips now. Let's look for where the time-range chips ('24 Hour",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-activity-resource[1]/app-scheduling-activity[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1157,
+            "YMin": 154,
+            "XMax": 1256,
+            "YMax": 187
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "The Filters panel is open, revealing the TIME RANGE chips ('24 Hours', '7 Days', '30 Days', '90 Days'). First, I will set checkpointReached to 'activity-history' since checkpoint 1 was completed in th",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "30 Days",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[3]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1085,
+            "YMin": 254,
+            "XMax": 1159,
+            "YMax": 283
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/scheduling/Activity",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "time-range-chips"
+  ]
+}

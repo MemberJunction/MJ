@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "3f450218",
-  "RecordedAt": "2026-11-13T09:18:28.058Z",
+  "RecordedAt": "2026-11-22T18:58:38.369Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,11 +14,11 @@
   ],
   "Steps": [
     {
-      "Instruction": "I will open the command palette using Ctrl+/ (or Cmd+/), type 'Admin' to filter the applications, and then press Enter or click the matching application to open it.",
+      "Instruction": "Pressing Ctrl+/ to open the command palette for checkpoint (1) palette-jump-to-app.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "keypress",
-        "Key": "/"
+        "Key": "ControlOrMeta+/"
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -30,12 +30,12 @@
       }
     },
     {
-      "Instruction": "The command palette modal is open with focus on 'Search applications...'. I will type 'Admin' to filter the list and press Enter to navigate to the Admin application.",
+      "Instruction": "The command palette dialog is now visible with 'Search applications...' field. I will type 'Admin' into the search input element (index 60) to narrow the list, then click the Admin matching result or ",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "type",
         "Text": "Admin",
-        "PressEnter": true,
+        "PressEnter": false,
         "Target": {
           "Role": "textbox",
           "Name": "Search applications",
@@ -53,29 +53,55 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The palette has narrowed results for 'Admin'. Clicking option [61] ('Admin') will navigate to the Admin application, completing step (1).",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "Admin\nMemberJunction Administration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-command-palette[1]/div[2]/div[2]/div[1]",
+          "Scope": "listbox:Application results",
+          "BoundingBox": {
+            "XMin": 320,
+            "YMin": 211,
+            "XMax": 960,
+            "YMax": 269
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
       }
     },
     {
-      "Instruction": "The Admin app has successfully loaded after selecting it from the command palette. Checkpoint 'palette-jump-to-app' is reached. Now I will reopen the command palette using Ctrl+/ to test the no-match ",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access",
+      "Instruction": "We clicked 'Admin' in the command palette in the previous step, and now the page has loaded the Admin application (Identity & Access view). This completes checkpoint (1) 'palette-jump-to-app'. Now we ",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "keypress",
-        "Key": "/"
+        "Key": "ControlOrMeta+/"
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
-      }
+      },
+      "CheckpointsSeen": [
+        "palette-jump-to-app"
+      ]
     },
     {
-      "Instruction": "The command palette is open. I need to type a nonsense string like 'zzzqqqxyz' into the palette search box to test the no-match empty state.",
+      "Instruction": "We need to test the command palette no-match state. The command palette is currently open with the search box 'Search applications...'. I will type 'zzzqqqxyz' into the input box (index 83) to check f",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "type",
@@ -107,5 +133,8 @@
       "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "palette-no-match"
   ]
 }

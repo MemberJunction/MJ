@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "c208968d",
-  "RecordedAt": "2026-11-13T09:01:26.373Z",
+  "RecordedAt": "2026-11-22T20:15:30.251Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "The user wants to open the Permissions app (already in Permissions app, or click Audit Log tab directly). The instructions say: 'Open the Permissions app via the application switcher dropdown next to ",
+      "Instruction": "We are already in the Permissions app. We need to click 'Audit Log' link in the top/nav bar. Element [5] is link 'Audit Log'.",
       "UrlBefore": "http://localhost:4200/app/permissions",
       "Action": {
         "Method": "click",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "We are on the Audit Log tab and see the 'No query yet' empty-state, matching section (1) audit-timeline-query. We will signal this checkpoint and click 'Query' (Index 14).",
+      "Instruction": "We are now on the Audit Log surface. We see 'No query yet' empty-state, confirming section (1) audit-timeline-query. We will click 'Query' to run the timeline query.",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "click",
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "We need to set a filter (e.g. change Domain combobox or type date without filling malformed value), then click Query, emit checkpoint audit-reset-filters, then click Reset to return to defaults and 'N",
+      "Instruction": "The 'From:' date input is focused. Typing into a date field directly via fill can fail if format is unexpected, so let's type digits '11012026' or choose a domain filter. Actually, let's select an opt",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "click",
@@ -89,10 +89,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
-      }
+      },
+      "CheckpointsSeen": [
+        "audit-timeline-query"
+      ]
     },
     {
-      "Instruction": "The Domain combobox is open. I will select 'AI Skill Permissions' (or press Down arrow and Enter), then click Query to apply the filter. Then emit audit-reset-filters, click Reset, and confirm return ",
+      "Instruction": "The 'From:' date input is focused. Typing into a date field directly via fill can fail if format is unexpected, so let's type digits '11012026' or choose a domain filter. Actually, let's select an opt",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "keypress",
@@ -100,12 +103,11 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The Domain combobox is open. I will select 'AI Skill Permissions' (or press Down arrow and Enter), then click Query to apply the filter. Then emit audit-reset-filters, click Reset, and confirm return ",
+      "Instruction": "The 'From:' date input is focused. Typing into a date field directly via fill can fail if format is unexpected, so let's type digits '11012026' or choose a domain filter. Actually, let's select an opt",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "keypress",
@@ -117,7 +119,7 @@
       }
     },
     {
-      "Instruction": "The Domain combobox is open. I will select 'AI Skill Permissions' (or press Down arrow and Enter), then click Query to apply the filter. Then emit audit-reset-filters, click Reset, and confirm return ",
+      "Instruction": "Domain filter is currently set to 'AI Skill Permissions'. We need to click 'Query' [14] to execute the filtered query, then click 'Reset' [15] to reset filters back to defaults ('All domains', 'Any us",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "click",
@@ -137,11 +139,12 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
       }
     },
     {
-      "Instruction": "The Domain filter is now set to 'AI Skill Permissions'. I will click 'Query' so that the results (or no-results state) appear under this non-default filter. Then I will signal the 'audit-reset-filters",
+      "Instruction": "We set Domain to 'AI Skill Permissions'. Now we need to click 'Query' [14] to execute the filtered search (or confirm 'No audit entries found' / entries table), then click 'Reset' [15] to clear filter",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "click",
@@ -166,7 +169,7 @@
       }
     },
     {
-      "Instruction": "Now that we have executed Query with a non-default filter ('AI Skill Permissions') and confirmed a no-results state ('No audit entries found'), we hit the checkpoint 'audit-reset-filters'. Next, we cl",
+      "Instruction": "We have set a non-default filter (Domain: AI Skill Permissions) and ran a Query, producing the 'No audit entries found' state. Now we click the 'Reset' button [15] to clear filters back to defaults ('",
       "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
       "Action": {
         "Method": "click",
@@ -197,5 +200,8 @@
       "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "audit-reset-filters"
   ]
 }

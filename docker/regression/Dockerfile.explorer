@@ -7,6 +7,7 @@ FROM node:24-slim AS builder
 
 ARG AUTH0_DOMAIN
 ARG AUTH0_CLIENTID
+ARG EXPLORER_AUTH_TYPE=auth0
 
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential python3 \
     && rm -rf /var/lib/apt/lists/*

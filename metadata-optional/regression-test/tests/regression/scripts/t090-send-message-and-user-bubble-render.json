@@ -1,0 +1,100 @@
+{
+  "TestId": "D6987F75-C212-452D-8705-EAD07DBBE88B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "75317739",
+  "RecordedAt": "2026-11-23T06:14:26.778Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click on the 'Chat' card in the 'My applications' section to navigate to the Chat application.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 82,
+            "YMin": 579,
+            "XMax": 352,
+            "YMax": 665
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "We are now in the Chat workspace, which shows 'Welcome to Conversations' and a composer box at the bottom ('Type your message to start a new conversation...'). I will click into the composer box, type",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/mj-conversation-empty-state[1]/div[1]/div[1]/div[3]/mj-message-input[1]/div[1]/mj-ai-composer[1]/mj-message-input-box[1]/div[1]/div[1]/mj-mention-editor[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 247,
+            "YMin": 507,
+            "XMax": 1033,
+            "YMax": 564
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "We are now in the Chat workspace, which shows 'Welcome to Conversations' and a composer box at the bottom ('Type your message to start a new conversation...'). I will click into the composer box, type",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "type",
+        "Text": "Hello, what can you help me with?"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are now in the Chat workspace, which shows 'Welcome to Conversations' and a composer box at the bottom ('Type your message to start a new conversation...'). I will click into the composer box, type",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Enter"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

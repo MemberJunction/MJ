@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4e514ec6",
-  "RecordedAt": "2026-11-13T08:40:17.169Z",
+  "RecordedAt": "2026-11-22T18:46:39.215Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to switch to the Admin application using the application switcher dropdown next to the logo. Element [1] is 'Switch application — current: Home'. Alternatively, Admin is visible on screen as el",
+      "Instruction": "Switch to the Admin application using the application switcher dropdown next to the logo. Element index [1] is 'Switch application \u2014 current: Home'. Alternatively element index [36] is 'Admin' under '",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,7 +22,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
+          "Name": "Switch application \u2014 current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to select the Admin application. I can click on 'Admin' (element 32 or button 89) or type 'Admin' in the 'Find an app...' field.",
+      "Instruction": "The application switcher dialog is open. I need to switch to Admin app. I can click on 'Admin' link in the dialog or type 'Admin' in 'Find an app...' search box.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[24]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 981,
-            "XMax": 492,
-            "YMax": 1059
+            "XMin": 788,
+            "YMin": 793,
+            "XMax": 1063,
+            "YMax": 871
           }
         }
       },
@@ -71,7 +71,7 @@
       }
     },
     {
-      "Instruction": "We have switched to the Admin application and arrived at Identity & Access > Users. This completes checkpoint 1: admin-users.",
+      "Instruction": "We have arrived at Admin > Identity & Access > Users (admin-users). We mark checkpoint 'admin-users' and proceed to click 'Roles' (admin-roles) on the left sidebar.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -96,10 +96,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-users"
+      ]
     },
     {
-      "Instruction": "We clicked on Roles and the Roles grid/list (14 of 14 roles, e.g., Account Director, Agent Administrator, Checkout Operator) is now visible on screen. We have reached checkpoint 2: admin-roles. Next, ",
+      "Instruction": "We have loaded the Roles page (admin-roles). Now marking checkpoint 'admin-roles' and navigating to (3) admin-permissions by clicking 'Permissions' on the left sidebar.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
       "Action": {
         "Method": "click",
@@ -124,10 +127,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permissions"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-roles"
+      ]
     },
     {
-      "Instruction": "We have loaded the Entity Permissions section ('Permissions' under Identity & Access). This fulfills checkpoint (3) admin-permissions. Next, we need to move to section (4) admin-erd, which lives under",
+      "Instruction": "We have loaded the Entity Permissions matrix page (admin-permissions). We mark checkpoint 'admin-permissions' and then click 'Data & Schema' in the top header tabs to reach (4) admin-erd.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permissions",
       "Action": {
         "Method": "click",
@@ -152,10 +158,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-permissions"
+      ]
     },
     {
-      "Instruction": "The current page shows Data & Schema > ERD (Entity Relationship Diagram) loaded. I need to report checkpoint 'admin-permissions' (which was reached in the previous step but feedback requested setting ",
+      "Instruction": "We are currently on Data & Schema > ERD page. ERD is selected on the left sidebar and the interactive ERD diagram is visible. We set checkpointReached to 'admin-erd'. Next checkpoint is (5) admin-data",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
       "Action": {
         "Method": "click",
@@ -180,10 +189,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-erd"
+      ]
     },
     {
-      "Instruction": "We have loaded Database Designer under Data & Schema. This fulfills checkpoint (5) admin-database-designer. Now we need to navigate to section (6) admin-diagnostics, which lives under Monitoring > Dia",
+      "Instruction": "We are now on Data & Schema > Database Designer. I will set checkpointReached to 'admin-database-designer'. Next, we need to go to (6) admin-diagnostics, which lives under Monitoring > Diagnostics. In",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "click",
@@ -205,10 +217,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-database-designer"
+      ]
     },
     {
-      "Instruction": "I am currently on Database Designer, which corresponds to checkpoint (5) 'admin-database-designer'. I need to mark 'admin-database-designer' as reached in this step. Next, I need to navigate to Monito",
+      "Instruction": "We are currently on Database Designer (checkpoint 'admin-database-designer' was set/verified). Now we click on 'Monitoring' in the More menu dropdown to navigate to Monitoring > Diagnostics.",
       "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=database-designer",
       "Action": {
         "Method": "click",
@@ -236,7 +251,7 @@
       }
     },
     {
-      "Instruction": "We have arrived at Monitoring > Diagnostics (System Diagnostics view). Setting checkpointReached to 'admin-diagnostics'. Next, we will navigate to (7) admin-sql-logging by clicking 'SQL Logging' in th",
+      "Instruction": "We are now on Monitoring > Diagnostics page. We must set checkpointReached to 'admin-diagnostics'. Next, we will navigate to (7) admin-sql-logging by clicking 'SQL Logging' in the left sub-navigation.",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring",
       "Action": {
         "Method": "click",
@@ -261,10 +276,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Monitoring?section=sql-logging"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-diagnostics"
+      ]
     },
     {
-      "Instruction": "We have loaded Monitoring > SQL Logging (showing Access Denied, which is explicitly noted as acceptable in the instructions). Setting checkpointReached to 'admin-sql-logging'. Next section is (8) admi",
+      "Instruction": "We are now on Monitoring > SQL Logging, which shows an Access Denied message (noted as acceptable in instructions). We set checkpointReached to 'admin-sql-logging'. Next, we need to go to (8) admin-ap",
       "UrlBefore": "http://localhost:4200/app/admin/Monitoring?section=sql-logging",
       "Action": {
         "Method": "click",
@@ -289,10 +307,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permissions"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-sql-logging"
+      ]
     },
     {
-      "Instruction": "I need to confirm checkpoint 'admin-sql-logging' for the previous frame showing SQL Logging (Access Denied). Now I am navigating to section (8) admin-apps, which corresponds to 'Apps' under Identity &",
+      "Instruction": "We clicked 'Identity & Access' tab to navigate to (8) admin-apps. On the left sidebar, 'Apps' is element index 12. Let's click it to open the Apps section.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=permissions",
       "Action": {
         "Method": "click",
@@ -320,7 +341,7 @@
       }
     },
     {
-      "Instruction": "The current frame shows 'Identity & Access > Apps' loaded (Applications list with 51 applications). Setting checkpointReached to 'admin-apps'. Next, section (9) admin-api-keys is 'API Keys' under Iden",
+      "Instruction": "We are now on Identity & Access > Apps, showing the Applications grid. I will set checkpointReached to 'admin-apps'. Next, I will click on 'API Keys' in the left sub-navigation (index 15) to reach (9)",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=apps",
       "Action": {
         "Method": "click",
@@ -345,10 +366,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-apps"
+      ]
     },
     {
-      "Instruction": "The page has loaded the API Keys section under Identity & Access. I will mark checkpoint 'admin-api-keys' as reached. Next, section (10) admin-graphql-console lives under Developer Tools > GraphQL Con",
+      "Instruction": "We are now on Identity & Access > API Keys. We set checkpointReached to 'admin-api-keys'. Next, we need to navigate to (10) admin-graphql-console, which lives under Developer Tools > GraphQL Console. ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -370,10 +394,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-api-keys"
+      ]
     },
     {
-      "Instruction": "Setting checkpointReached to 'admin-api-keys' because the current frame shows Identity & Access > API Keys loaded. Next step is to navigate to (10) Developer Tools > GraphQL Console by clicking 'Devel",
+      "Instruction": "We are currently on Identity & Access > API Keys. We must set checkpointReached to 'admin-api-keys', then navigate to Developer Tools > GraphQL Console (admin-graphql-console). The 'More' menu is open",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -401,7 +428,7 @@
       }
     },
     {
-      "Instruction": "We have loaded Developer Tools > GraphQL Console. Setting checkpointReached to 'admin-graphql-console'. Next, we will navigate to (11) admin-class-registry by clicking 'Class Registry' in the left sid",
+      "Instruction": "We are now on Developer Tools > GraphQL Console (admin-graphql-console). I will set checkpointReached to 'admin-graphql-console', then navigate to Developer Tools > Class Registry by clicking 'Class R",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools",
       "Action": {
         "Method": "click",
@@ -426,7 +453,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=classes"
-      }
+      },
+      "CheckpointsSeen": [
+        "admin-graphql-console"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -435,5 +465,8 @@
       "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "admin-class-registry"
   ]
 }

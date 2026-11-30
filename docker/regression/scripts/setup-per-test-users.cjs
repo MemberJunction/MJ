@@ -1,0 +1,179 @@
+/**
+ * Creates one MJ user for each regression test, plus the records that some tests need their
+ * user to own.
+ *
+ * A test names its user in `auth.bindings`: an `APIKey` method with header `X-MJ-Dev-User`
+ * whose key is the user's email. The dev login proxy (dev-auth-proxy.cjs) logs the browser in
+ * as that user. This script reads the emails from the test files, then:
+ *
+ *   1. runs setup-test-user.cjs for each email (user, roles, applications, favorites);
+ *   2. seeds the extra records listed in test-user-fixtures.json:
+ *      - `conversations`: the conversation fixture, owned by the user;
+ *      - `lists`: copies of the shared test user's lists and their records;
+ *      - `dashboards`: copies of an installed dashboard under a new name.
+ *
+ * Runs in db-setup, before MJAPI starts: MJAPI reads the users one time at start, and dev
+ * login finds a user only in that cache. Re-runs are harmless.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const { sql, connect } = require('./lib/db.cjs');
+
+const TESTS_DIR = process.env.REGRESSION_TESTS_DIR || '/app/metadata-optional/regression-test/tests/regression';
+const FIXTURES_FILE = process.env.TEST_USER_FIXTURES || '/app/docker/regression/test-user-fixtures.json';
+const CONVERSATION_FIXTURE = process.env.CONVERSATION_FIXTURE || '/app/test-metadata/conversations/.conversations.json';
+const SHARED_USER_EMAIL = process.env.TEST_UID || 'computeruse@bluecypress.io';
+const DEV_USER_HEADER = 'x-mj-dev-user';
+const PARALLEL = 6;
+
+/** Returns the dev login emails that the test files name, sorted, each one time. */
+function readTestUserEmails() {
+    const emails = new Set();
+    for (const file of fs.readdirSync(TESTS_DIR)) {
+        if (!/^\.T\d+.*\.json$/.test(file)) {
+            continue;
+        }
+        const parsed = JSON.parse(fs.readFileSync(path.join(TESTS_DIR, file), 'utf8'));
+        for (const record of Array.isArray(parsed) ? parsed : [parsed]) {
+            const input = JSON.parse(record.fields?.InputDefinition || '{}');
+            for (const binding of input.auth?.bindings ?? []) {
+                const method = binding.method ?? {};
+                if (method.Type === 'APIKey' && String(method.HeaderName).toLowerCase() === DEV_USER_HEADER && method.Key) {
+                    emails.add(method.Key);
+                }
+            }
+        }
+    }
+    return [...emails].sort();
+}
+
+/** Runs a sibling script with extra environment variables. Resolves to its exit code. */
+function runScript(script, env) {
+    return new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(__dirname, script)], {
+            env: { ...process.env, ...env },
+            stdio: ['ignore', 'ignore', 'inherit'],
+        });
+        child.on('close', resolve);
+    });
+}
+
+/** Runs setup-test-user.cjs for every email, a few at a time. Returns the emails that failed. */
+async function createUsers(emails) {
+    const queue = [...emails];
+    const failed = [];
+    const worker = async () => {
+        for (let email = queue.shift(); email; email = queue.shift()) {
+            if (await runScript('setup-test-user.cjs', { TEST_UID: email }) !== 0) {
+                failed.push(email);
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: PARALLEL }, worker));
+    return failed;
+}
+
+/** Seeds the conversation fixture with `email` as the owner of every conversation and message. */
+async function seedConversations(email) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversations-'));
+    const file = path.join(dir, 'conversations.json');
+    const fixture = fs.readFileSync(CONVERSATION_FIXTURE, 'utf8')
+        .replace(/(@lookup:MJ: Users\.Email=)[^"]+/g, `$1${email}`);
+    fs.writeFileSync(file, fixture);
+    const code = await runScript('seed-conversations.cjs', { CONVERSATION_FIXTURE: file });
+    if (code !== 0) {
+        throw new Error(`conversation seed failed for ${email}`);
+    }
+}
+
+/** Copies the shared test user's lists, with their records, to the user. Skips a list name the user already has. */
+async function copyLists(pool, email) {
+    const result = await pool.request()
+        .input('email', sql.NVarChar, email)
+        .input('source', sql.NVarChar, SHARED_USER_EMAIL)
+        .query(`
+            DECLARE @userId uniqueidentifier = (SELECT ID FROM __mj.[User] WHERE Email = @email);
+            DECLARE @map TABLE (OldID uniqueidentifier, NewID uniqueidentifier);
+            INSERT @map
+            SELECT l.ID, NEWID()
+            FROM __mj.List l
+            JOIN __mj.[User] u ON u.ID = l.UserID
+            WHERE u.Email = @source
+              AND NOT EXISTS (SELECT 1 FROM __mj.List e WHERE e.UserID = @userId AND e.Name = l.Name);
+            INSERT __mj.List (ID, Name, Description, EntityID, UserID, CategoryID, RefreshMode, UseSnapshot)
+            SELECT m.NewID, l.Name, l.Description, l.EntityID, @userId, l.CategoryID, l.RefreshMode, l.UseSnapshot
+            FROM __mj.List l JOIN @map m ON m.OldID = l.ID;
+            INSERT __mj.ListDetail (ListID, RecordID, Sequence, Status, AdditionalData)
+            SELECT m.NewID, d.RecordID, d.Sequence, d.Status, d.AdditionalData
+            FROM __mj.ListDetail d JOIN @map m ON m.OldID = d.ListID;
+            SELECT COUNT(*) AS copied FROM @map;`);
+    return result.recordset[0].copied;
+}
+
+/** Copies the dashboard named `copyOf` to a dashboard named `name` that the user owns. */
+async function copyDashboard(pool, { user, name, copyOf }) {
+    const result = await pool.request()
+        .input('email', sql.NVarChar, user)
+        .input('name', sql.NVarChar, name)
+        .input('copyOf', sql.NVarChar, copyOf)
+        .query(`
+            DECLARE @userId uniqueidentifier = (SELECT ID FROM __mj.[User] WHERE Email = @email);
+            INSERT __mj.Dashboard (Name, Description, UserID, UIConfigDetails, Type, Scope, ApprovalStatus)
+            SELECT TOP 1 @name, d.Description, @userId, d.UIConfigDetails, d.Type, 'Global', d.ApprovalStatus
+            FROM __mj.Dashboard d
+            WHERE d.Name = @copyOf AND @userId IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM __mj.Dashboard e WHERE e.Name = @name AND e.UserID = @userId)
+            ORDER BY d.__mj_CreatedAt;
+            SELECT @@ROWCOUNT AS copied,
+                   (SELECT COUNT(*) FROM __mj.Dashboard e WHERE e.Name = @name AND e.UserID = @userId) AS present;`);
+    return result.recordset[0];
+}
+
+(async () => {
+    const emails = readTestUserEmails();
+    if (emails.length === 0) {
+        console.log('  No test names a dev login user — nothing to do');
+        return;
+    }
+
+    const failed = await createUsers(emails);
+    console.log(`  Test users: ${emails.length - failed.length} of ${emails.length} ready`);
+    if (failed.length > 0) {
+        throw new Error(`user setup failed for: ${failed.join(', ')}`);
+    }
+
+    const fixtures = JSON.parse(fs.readFileSync(FIXTURES_FILE, 'utf8'));
+    const known = new Set(emails);
+    const unknown = [
+        ...(fixtures.conversations ?? []),
+        ...(fixtures.lists ?? []),
+        ...(fixtures.dashboards ?? []).map((d) => d.user),
+    ].filter((email) => !known.has(email));
+    if (unknown.length > 0) {
+        throw new Error(`test-user-fixtures.json names users that no test uses: ${[...new Set(unknown)].join(', ')}`);
+    }
+
+    for (const email of fixtures.conversations ?? []) {
+        await seedConversations(email);
+    }
+    console.log(`  Conversation fixture: ${(fixtures.conversations ?? []).length} users`);
+
+    const pool = await connect();
+    for (const email of fixtures.lists ?? []) {
+        console.log(`  Lists for ${email}: ${await copyLists(pool, email)} copied`);
+    }
+    for (const dashboard of fixtures.dashboards ?? []) {
+        const { copied, present } = await copyDashboard(pool, dashboard);
+        if (!present) {
+            throw new Error(`dashboard '${dashboard.copyOf}' not found — cannot make '${dashboard.name}' for ${dashboard.user}`);
+        }
+        console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: ${copied ? 'created' : 'exists'}`);
+    }
+    await pool.close();
+})().catch((err) => {
+    console.error(`  Per-test user setup failed: ${err.message}`);
+    process.exit(1);
+});
