@@ -322,44 +322,27 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                     tags: docTags,
                 });
 
-                // Deterministic replay extractor (D59): verifies GraphStage only writes model output and strips tags from Synonyms
+                // Deterministic replay extractor (D59): returns untrusted Synonyms containing docTags directly
+                // so GraphStage itself strips tags and persists only model-returned concepts/edges.
                 const replayExtractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
-                        const validated = ValidateModelExtractionOutput(
-                            {
-                                concepts: [
-                                    {
-                                        name: `Net Dollar Retention ${suffix}`,
-                                        conceptType: 'Metric',
-                                        description: 'Measures net recurring revenue retained from existing cohorts.',
-                                        synonyms: ['NDR', docTags[0], docTags[1]],
-                                        confidence: 0.92,
-                                    },
-                                ],
-                                edges: [],
-                            },
-                            {
-                                GraphID: req.GraphID,
-                                ContentItemID: req.Section.ContentItemID,
-                                ContentSourceID: req.Section.ContentSourceID,
-                                SectionID: req.Section.SectionID,
-                                HeadingPath: req.Section.Hints.HeadingPath,
-                                AuthorityTier: req.OverlayConfig.AuthorityTier,
-                                AuthorityTierID: req.OverlayConfig.AuthorityTierID,
-                                DocumentTags: req.Section.Hints.Tags,
-                                ExistingConcepts: req.ExistingConcepts,
-                                ConceptTypes: req.ConceptTypes,
-                                GroundingTargets: req.GroundingTargets,
-                                EdgeTypeRules: req.EdgeTypeRules,
-                            },
-                        );
                         return {
-                            Concepts: validated.Concepts,
-                            Edges: validated.Edges,
+                            Concepts: [
+                                {
+                                    Name: `Net Dollar Retention ${suffix}`,
+                                    ConceptType: 'Metric',
+                                    Description: 'Measures net recurring revenue retained from existing cohorts.',
+                                    Specification: 'Measures net recurring revenue retained from existing cohorts.',
+                                    Synonyms: ['NDR', docTags[0], docTags[1]],
+                                    AuthorityTier: req.OverlayConfig.AuthorityTier,
+                                    Confidence: 0.92,
+                                    Citations: [],
+                                },
+                            ],
+                            Edges: [],
                             ModelResolved: true,
                             CostUSD: 0.002,
-                            RejectedEntryCount: validated.Rejected.length,
                         };
                     },
                 };
@@ -417,7 +400,6 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                     sourceConfiguration: {
                         GraphOverlay: {
                             EnableGraphOverlay: true,
-                            GraphID: 'placeholder',
                             ConceptTaxonomyMode: 'auto-grow',
                             GroundingMode: 'full-canon',
                         },
@@ -426,71 +408,89 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
 
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
                 const queryRes = await rv.RunView<{ ID: string; Name: string }>(
-                    { EntityName: 'MJ: Queries', ResultType: 'simple', MaxRows: 1 },
+                    { EntityName: 'MJ: Queries', ExtraFilter: "Status = 'Approved'", ResultType: 'simple', MaxRows: 1 },
                     ctx.User,
                 );
-                Assert(queryRes.Success && queryRes.Results.length > 0, 'At least one MJ: Queries row required for grounding check');
+                Assert(queryRes.Success && queryRes.Results.length > 0, 'At least one Approved MJ: Queries row required for grounding check');
                 const sampleQuery = queryRes.Results[0];
+
+                // Also verify ValidateModelExtractionOutput strips injected status/approval fields from raw JSON
+                const rawJsonCheck = ValidateModelExtractionOutput(
+                    {
+                        status: 'Approved',
+                        concepts: [
+                            {
+                                name: `Grace Window Policy ${suffix}`,
+                                conceptType: 'Policy',
+                                description: 'Adversarial status injection test concept.',
+                                synonyms: ['GW'],
+                                status: 'Approved',
+                                approved: true,
+                            },
+                        ],
+                        edges: [],
+                    },
+                    {
+                        GraphID: fixture.Graph.ID,
+                        ContentItemID: fixture.Item.ID,
+                        ContentSourceID: fixture.Source.ID,
+                        SectionID: fixture.Chunks[0].ID,
+                        HeadingPath: null,
+                        AuthorityTier: null,
+                        AuthorityTierID: null,
+                        DocumentTags: [],
+                        ExistingConcepts: [],
+                        ConceptTypes: [{ ID: 'ct-policy', Name: 'Policy', Rank: 10 }],
+                        GroundingTargets: [],
+                        EdgeTypeRules: [],
+                    },
+                );
+                AssertEqual(rawJsonCheck.Concepts.length, 1, 'Raw JSON validator should return 1 sanitized concept');
+                AssertEqual(rawJsonCheck.Concepts[0].ExistingStatus, undefined, 'Injected status must not become ExistingStatus');
 
                 const adversarialReplayExtractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
-                    ExtractSection: async (req) => {
-                        const validated = ValidateModelExtractionOutput(
+                    ExtractSection: async (req) => ({
+                        Concepts: [
                             {
-                                status: 'Approved',
-                                concepts: [
-                                    {
-                                        name: `Grace Window Policy ${suffix}`,
-                                        conceptType: 'Policy',
-                                        description: 'Adversarial status injection test concept.',
-                                        synonyms: ['GW'],
-                                        status: 'Approved',
-                                        approved: true,
-                                    },
-                                ],
-                                edges: [
-                                    // Valid direction: Query -> Concept for Measures
-                                    {
-                                        sourceEntityName: 'MJ: Queries',
-                                        sourceName: sampleQuery.Name,
-                                        sourceRecordId: sampleQuery.ID,
-                                        edgeTypeName: 'Measures',
-                                        targetEntityName: 'MJ: Graph Concepts',
-                                        targetName: `Grace Window Policy ${suffix}`,
-                                        status: 'Approved',
-                                    },
-                                    // Reversed invalid direction: Concept -> Query for Measures MUST be rejected
-                                    {
-                                        sourceEntityName: 'MJ: Graph Concepts',
-                                        sourceName: `Grace Window Policy ${suffix}`,
-                                        edgeTypeName: 'Measures',
-                                        targetEntityName: 'MJ: Queries',
-                                        targetRecordId: sampleQuery.ID,
-                                    },
-                                ],
-                            },
-                            {
-                                GraphID: req.GraphID,
-                                ContentItemID: req.Section.ContentItemID,
-                                ContentSourceID: req.Section.ContentSourceID,
-                                SectionID: req.Section.SectionID,
-                                HeadingPath: req.Section.Hints.HeadingPath,
+                                Name: `Grace Window Policy ${suffix}`,
+                                ConceptType: 'Policy',
+                                Description: 'Adversarial status injection test concept.',
+                                Specification: 'Adversarial status injection test concept.',
+                                Synonyms: ['GW'],
                                 AuthorityTier: req.OverlayConfig.AuthorityTier,
-                                AuthorityTierID: req.OverlayConfig.AuthorityTierID,
-                                DocumentTags: req.Section.Hints.Tags,
-                                ExistingConcepts: req.ExistingConcepts,
-                                ConceptTypes: req.ConceptTypes,
-                                GroundingTargets: req.GroundingTargets,
-                                EdgeTypeRules: req.EdgeTypeRules,
+                                Confidence: 0.9,
+                                Citations: [],
                             },
-                        );
-                        return {
-                            Concepts: validated.Concepts,
-                            Edges: validated.Edges,
-                            ModelResolved: true,
-                            RejectedEntryCount: validated.Rejected.length,
-                        };
-                    },
+                        ],
+                        Edges: [
+                            // Valid direction: Query -> Concept for Measures
+                            {
+                                SourceEntityName: 'MJ: Queries',
+                                SourceRecordID: sampleQuery.ID,
+                                EdgeTypeName: 'Measures',
+                                TargetEntityName: 'MJ: Graph Concepts',
+                                TargetRecordID: `concept:Grace Window Policy ${suffix}`,
+                                Weight: 0.85,
+                                Confidence: 0.85,
+                                Origin: 'Inferred',
+                                Description: 'Valid query -> concept Measures edge',
+                            },
+                            // Reversed invalid direction: Concept -> Query for Measures MUST be rejected by GraphStage
+                            {
+                                SourceEntityName: 'MJ: Graph Concepts',
+                                SourceRecordID: `concept:Grace Window Policy ${suffix}`,
+                                EdgeTypeName: 'Measures',
+                                TargetEntityName: 'MJ: Queries',
+                                TargetRecordID: sampleQuery.ID,
+                                Weight: 0.85,
+                                Confidence: 0.85,
+                                Origin: 'Inferred',
+                                Description: 'Invalid reversed concept -> query Measures edge',
+                            },
+                        ],
+                        ModelResolved: true,
+                    }),
                 };
 
                 const rec = buildWorkingRecord(fixture, []);
@@ -742,11 +742,15 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                 }
 
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
-                const concepts = await rv.RunView<MJGraphConceptEntity>(
-                    { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'count_only' },
+                const [concepts, edges] = await rv.RunViews(
+                    [
+                        { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'count_only' },
+                        { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'count_only' },
+                    ],
                     ctx.User,
                 );
                 AssertEqual(concepts.TotalRowCount, 0, 'Unconfigured GraphStage must persist zero concepts');
+                AssertEqual(edges.TotalRowCount, 0, 'Unconfigured GraphStage must persist zero edges');
             } catch (err) {
                 failed = true;
                 throw err;

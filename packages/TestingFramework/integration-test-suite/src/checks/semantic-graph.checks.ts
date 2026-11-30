@@ -10,7 +10,7 @@
  *   - `semantic-graph.SG2` — Physical catalog PK, UQ, FK, and CHECK constraints on all 6 Graph tables + `FK_ContentSource_Graph`
  *   - `semantic-graph.SG3` — Live `RunView` (`simple` and `count_only`) across all 6 Semantic Graph base views and `MJ: Content Sources`
  *   - `semantic-graph.SG4` — (`RequiresMutation: true`) Live DB entity CRUD (`MJGraphEntity`, `MJGraphConceptEntity`, `MJGraphEdgeTypeEntity`, `MJGraphEdgeEntity`), virtual view columns, and self-loop/self-parent CHECK enforcement
- *   - `semantic-graph.SG5` — Content Pipeline `GraphStage` end-to-end execution with live `ctx.Provider.Entities` schema grounding and cross-source authority conflict detection
+ *   - `semantic-graph.SG5` — Labelled replay of recorded model output (D59) proving Content Pipeline `GraphStage` code around the model (status `Proposed`, `Bylaws` tier, provenance/grounding/`Contradicts` writes), not extraction quality
  *   - `semantic-graph.SG6` — Executable Canon deterministic `TaskGraph` DAG fingerprinting, WL isomorphism invariance, and `DiscoverWorkflowPromotionCandidates`
  *   - `semantic-graph.SG7` — Executable Canon `EvaluateWorkflowCanonHealth` telemetry across `Dormant`, `UsageDecay` vs. seasonal slowdown, `ExceptionSpike`, `OutcomeDrift`, and `ShadowBypassed`
  */
@@ -639,6 +639,7 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
     record.SetExtension(TAG_STAGE, 'tags', tags);
 
+    // D59 labelled replay of recorded model output (proves GraphStage persistence/validation code around the model, not extraction quality).
     const replayExtractor: IGraphModelExtractor = {
         CanResolveModel: async () => ({ Resolved: true }),
         ExtractSection: async (req: ExtractSectionConceptsRequest) => {
@@ -1007,7 +1008,7 @@ export const SemanticGraphChecks: NamedCheck[] = [
     },
     {
         Id: 'semantic-graph.SG5',
-        Name: 'SG5: Content Pipeline GraphStage clusters multi-source chunks, enforces AuthorityTier precedence, grounds to live Entities, and emits Contradicts edges',
+        Name: 'SG5: [Replay of recorded model output, D59] Content Pipeline GraphStage persists Proposed concepts, preserves AuthorityTier, grounds to live Entities, and emits Contradicts edges (proves code around the model, not extraction quality)',
         Fn: checkSg5ContentPipelineGraphStage,
     },
     {

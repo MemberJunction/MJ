@@ -218,6 +218,24 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
         const savedBaseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Wave0BaselineSnapshot;
         expect(savedBaseline.SchemaVersion).toBe('canon-gold-set-baseline/v1');
         expect(savedBaseline.DocumentCount).toBe(10);
+
+        // Re-score the stored Wave 0 real-pipeline predictions to verify Scorer + historical snapshot parity (Finding #20)
+        const storedCandidate: CandidateExtractionSet = {
+            ExtractorName: savedBaseline.ExtractorName,
+            Documents: savedBaseline.PerDocumentSummary.map((d) => ({
+                DocumentID: d.DocumentID,
+                Concepts: d.PredictedConcepts,
+                Edges: d.PredictedEdges,
+            })),
+        };
+        const rescoredBaseline = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, storedCandidate, {
+            ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+        });
+        expect(rescoredBaseline.MicroConceptMetrics).toEqual(savedBaseline.MicroConceptMetrics);
+        expect(rescoredBaseline.MacroConceptMetrics).toEqual(savedBaseline.MacroConceptMetrics);
+        expect(rescoredBaseline.MicroEdgeMetrics).toEqual(savedBaseline.MicroEdgeMetrics);
+        expect(rescoredBaseline.MacroEdgeMetrics).toEqual(savedBaseline.MacroEdgeMetrics);
+        expect(rescoredBaseline.EquivalenceCollisions.length).toBe(savedBaseline.CollisionCount);
     });
 
     it('validates the 15-document synthetic unit-test fixture corpus invariants and provenance', () => {
@@ -398,9 +416,26 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
         expect(unconfiguredStore.SavedConcepts).toHaveLength(0);
     });
 
-    it('computes oracle precision/recall/F1 scores cleanly against wave0-baseline.json without rule-based synthesis', () => {
+    it('re-scores wave0-baseline.json stored predictions exactly and computes oracle precision/recall/F1 scores cleanly', () => {
         const baselinePath = join(__dirname, '..', '..', '..', 'evaluation', 'gold-set', 'wave0-baseline.json');
         const savedBaseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Wave0BaselineSnapshot;
+
+        const storedCandidate: CandidateExtractionSet = {
+            ExtractorName: savedBaseline.ExtractorName,
+            Documents: savedBaseline.PerDocumentSummary.map((d) => ({
+                DocumentID: d.DocumentID,
+                Concepts: d.PredictedConcepts,
+                Edges: d.PredictedEdges,
+            })),
+        };
+        const rescoredBaseline = ScoreGoldSetExtraction(CANON_GOLD_SET_CORPUS, storedCandidate, {
+            ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+        });
+        expect(rescoredBaseline.MicroConceptMetrics).toEqual(savedBaseline.MicroConceptMetrics);
+        expect(rescoredBaseline.MacroConceptMetrics).toEqual(savedBaseline.MacroConceptMetrics);
+        expect(rescoredBaseline.MicroEdgeMetrics).toEqual(savedBaseline.MicroEdgeMetrics);
+        expect(rescoredBaseline.MacroEdgeMetrics).toEqual(savedBaseline.MacroEdgeMetrics);
+        expect(rescoredBaseline.EquivalenceCollisions.length).toBe(savedBaseline.CollisionCount);
 
         // Verify an oracle extraction using synonym aliases scores 1.0 and improves all deltas over Wave 0 baseline
         const oracleCandidate: CandidateExtractionSet = {

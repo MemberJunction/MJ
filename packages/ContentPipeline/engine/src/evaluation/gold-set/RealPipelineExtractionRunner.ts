@@ -4,11 +4,11 @@
  * Runs raw Markdown documents through the REAL three-stage ContentPipeline chain:
  *   1. {@link SegmentStage} (`Structural` segmenter from `@memberjunction/ai-segmentation`)
  *   2. {@link TagStage} (`DeterministicMarkdownKeyword` classifier extending {@link BaseContentClassifier})
- *   3. {@link GraphStage} (`Deterministic` concept synthesizer over an in-memory {@link IGraphOverlayStore})
+ *   3. {@link GraphStage} (model-backed `IGraphModelExtractor` over an in-memory {@link IGraphOverlayStore},
+ *      or cleanly skipping via D58 when no model/AI configuration is provided)
  *
- * Unlike {@link RunWave0DeterministicExtraction} (which feeds pre-chunked unit-test fixtures directly
- * into the synthesizer), this runner ingests actual repository Markdown files with zero pre-chunking
- * and zero LLM calls so Wave 0 extraction baselines measure the real pipeline end-to-end.
+ * Unlike synthetic pre-chunked unit-test fixtures, this runner ingests actual repository Markdown
+ * files with zero pre-chunking so Wave 1b+ extraction evaluations measure the real pipeline end-to-end.
  *
  * @module @memberjunction/content-pipeline
  */

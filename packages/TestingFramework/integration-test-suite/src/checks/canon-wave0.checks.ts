@@ -23,9 +23,10 @@
  *     self-approval by the latest code author (even after a second user makes a trivial `Description`
  *     edit — Finding #27) and resets `CodeApprovalStatus` to `'Pending'` when toggling
  *     `limits.networkAccess` (`false` -> `true`) on an approved Runtime action.
- *   - `canon-wave0.CW5` — Slice 0.5 Gold-Set real 3-stage pipeline (`SegmentStage` -> `TagStage` ->
- *     `GraphStage`) over `REAL_DOCS_GOLD_CORPUS`, asserting exact equality against
- *     `wave0-real-pipeline-baseline.json` (Finding #20) and one-to-one anti-cheat bounds.
+ *   - `canon-wave0.CW5` — Slice 0.5 Gold-Set historical baseline (`wave0-real-pipeline-baseline.json`,
+ *     pinned & re-scored deterministically after D56/D59 retired the live rule-based comparison),
+ *     D58 unconfigured `GraphStage` skip over `REAL_DOCS_GOLD_CORPUS`, D59 replay determinism, and
+ *     one-to-one `Same As` anti-cheat bounds.
  *   - `canon-wave0.CW6` — Slice 0.4 Memory DB isolation, cache preload/lifecycle (`AIEngine._agentNotes`
  *     across `Pending -> Active -> Archived`), omitted-dimension and cross-tenant isolation
  *     (`composeNoteFilters` & `fallbackGetNotesFromCache`), expired `Pending` note DB lookup
@@ -1193,11 +1194,11 @@ export const CanonWave0Checks: NamedCheck[] = [
     },
 
     // =========================================================================
-    // CW5: Slice 0.5 Gold-Set Real 3-Stage Pipeline, Unconfigured Skip, & Anti-Cheat
+    // CW5: Slice 0.5 Historical Baseline (Pinned + Re-Scored), D58 Skip, & Anti-Cheat
     // =========================================================================
     {
         Id: `${BUNDLE}.CW5`,
-        Name: 'CW5: Real Segment -> Tag -> Graph skips cleanly unconfigured (D58), replays model-only extraction deterministically (D56/D59), preserves wave0-real-pipeline-baseline.json, and bounds Same As-all anti-cheat',
+        Name: 'CW5: Historical wave0-real-pipeline-baseline.json pinned & re-scored exactly (live rule-based comparison retired per D56/D59), D58 unconfigured skip, D59 replay determinism, and Same As-all anti-cheat',
         Fn: async (ctx: IntegrationCheckContext) => {
             const repoRoot = locateRepoRoot();
 
@@ -1270,7 +1271,8 @@ export const CanonWave0Checks: NamedCheck[] = [
                 'Replay extraction metrics must be deterministic across repeated runs',
             );
 
-            // Verify historical wave0-real-pipeline-baseline.json remains intact on disk
+            // Verify historical wave0-real-pipeline-baseline.json remains intact on disk with pinned Wave 0 numbers
+            // and that re-scoring its stored predictions reproduces every metric exactly (D59 / Finding #20).
             const baselinePath = join(
                 repoRoot,
                 'packages',
@@ -1282,7 +1284,89 @@ export const CanonWave0Checks: NamedCheck[] = [
                 'wave0-real-pipeline-baseline.json',
             );
             const savedBaseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Wave0BaselineSnapshot;
+            const pinnedMicroConcept = {
+                TruePositives: 1,
+                FalsePositives: 194,
+                FalseNegatives: 32,
+                GoldCount: 33,
+                PredictedCount: 195,
+                Precision: 0.0051,
+                Recall: 0.0303,
+                F1: 0.0088,
+            };
+            const pinnedMacroConcept = { DocumentCount: 10, Precision: 0.025, Recall: 0.0333, F1: 0.0286 };
+            const pinnedMicroEdge = {
+                TruePositives: 0,
+                FalsePositives: 150,
+                FalseNegatives: 23,
+                GoldCount: 23,
+                PredictedCount: 150,
+                Precision: 0,
+                Recall: 0,
+                F1: 0,
+            };
+            const pinnedMacroEdge = { DocumentCount: 10, Precision: 0, Recall: 0, F1: 0 };
+
+            AssertEqual(savedBaseline.ExtractorName, 'Wave0-RealPipeline-Segment-Tag-Graph', 'Saved Wave 0 ExtractorName');
             AssertEqual(savedBaseline.DocumentCount, 10, 'Saved Wave 0 baseline must cover 10 documents');
+            AssertEqual(savedBaseline.CollisionCount, 0, 'Saved Wave 0 CollisionCount');
+            AssertEqual(
+                JSON.stringify(savedBaseline.MicroConceptMetrics),
+                JSON.stringify(pinnedMicroConcept),
+                'Saved Wave 0 MicroConceptMetrics must match pinned history',
+            );
+            AssertEqual(
+                JSON.stringify(savedBaseline.MacroConceptMetrics),
+                JSON.stringify(pinnedMacroConcept),
+                'Saved Wave 0 MacroConceptMetrics must match pinned history',
+            );
+            AssertEqual(
+                JSON.stringify(savedBaseline.MicroEdgeMetrics),
+                JSON.stringify(pinnedMicroEdge),
+                'Saved Wave 0 MicroEdgeMetrics must match pinned history',
+            );
+            AssertEqual(
+                JSON.stringify(savedBaseline.MacroEdgeMetrics),
+                JSON.stringify(pinnedMacroEdge),
+                'Saved Wave 0 MacroEdgeMetrics must match pinned history',
+            );
+
+            const storedCandidate: CandidateExtractionSet = {
+                ExtractorName: savedBaseline.ExtractorName,
+                Documents: savedBaseline.PerDocumentSummary.map((d) => ({
+                    DocumentID: d.DocumentID,
+                    Concepts: d.PredictedConcepts,
+                    Edges: d.PredictedEdges,
+                })),
+            };
+            const rescored = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, storedCandidate, {
+                ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+            });
+            AssertEqual(
+                JSON.stringify(rescored.MicroConceptMetrics),
+                JSON.stringify(savedBaseline.MicroConceptMetrics),
+                'Re-scored stored MicroConceptMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                JSON.stringify(rescored.MacroConceptMetrics),
+                JSON.stringify(savedBaseline.MacroConceptMetrics),
+                'Re-scored stored MacroConceptMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                JSON.stringify(rescored.MicroEdgeMetrics),
+                JSON.stringify(savedBaseline.MicroEdgeMetrics),
+                'Re-scored stored MicroEdgeMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                JSON.stringify(rescored.MacroEdgeMetrics),
+                JSON.stringify(savedBaseline.MacroEdgeMetrics),
+                'Re-scored stored MacroEdgeMetrics drifted from wave0-real-pipeline-baseline.json',
+            );
+            AssertEqual(
+                rescored.EquivalenceCollisions.length,
+                savedBaseline.CollisionCount,
+                'Re-scored stored EquivalenceCollisions count drifted from wave0-real-pipeline-baseline.json',
+            );
 
             // One-to-one anti-cheat: 1 predicted concept + Same As to all gold concepts records collisions and can match at most 1 gold concept
             const doc0 = REAL_DOCS_GOLD_CORPUS.Documents[0];
