@@ -560,7 +560,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             return {};
         }
         const rawValue = res.Results[0]?.Value;
-        const parsed = rawValue ? SafeJSONParse<Record<string, unknown>>(rawValue) : null;
+        const parsed = rawValue ? SafeJSONParse<Record<string, string | number | boolean | null>>(rawValue) : null;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             return {};
         }

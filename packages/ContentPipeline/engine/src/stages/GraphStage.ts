@@ -88,7 +88,7 @@ export interface GraphExtractionCostTracker {
 }
 
 /** Optional in-memory run spend tracker shared automatically per `context.Configuration` object. */
-const RUN_COST_TRACKERS_BY_CONFIG = new WeakMap<Readonly<Record<string, unknown>>, Map<string, number>>();
+const RUN_COST_TRACKERS_BY_CONFIG = new WeakMap<Readonly<StageContext['Configuration']>, Map<string, number>>();
 
 /** Stage registration key for the Graph overlay stage. */
 export const GRAPH_STAGE = 'Graph';
@@ -715,7 +715,7 @@ export class GraphStage extends BasePipelineStage {
 
     private resolveModelExtractor(
         overlayConfig: ResolvedGraphOverlayConfig,
-        configuration: Record<string, unknown>,
+        configuration: StageContext['Configuration'],
     ): IGraphModelExtractor | null {
         const injected = configuration['ModelExtractor'];
         if (IsGraphModelExtractor(injected)) {
@@ -733,7 +733,7 @@ export class GraphStage extends BasePipelineStage {
         return IsGraphModelExtractor(resolved) ? resolved : null;
     }
 
-    private resolveCostTracker(configuration: Readonly<Record<string, unknown>>): GraphExtractionCostTracker {
+    private resolveCostTracker(configuration: Readonly<StageContext['Configuration']>): GraphExtractionCostTracker {
         const injected = configuration['GraphCostTracker'];
         if (
             injected &&
@@ -785,7 +785,7 @@ export class GraphStage extends BasePipelineStage {
         }
     }
 
-    private resolveStore(configuration: Record<string, unknown>, isTest: boolean): IGraphOverlayStore | null {
+    private resolveStore(configuration: StageContext['Configuration'], isTest: boolean): IGraphOverlayStore | null {
         const configStore = configuration['GraphOverlayStore'];
         if (configStore && typeof configStore === 'object' && 'UpsertConcept' in configStore) {
             return configStore as IGraphOverlayStore;
@@ -804,8 +804,8 @@ export class GraphStage extends BasePipelineStage {
         context: StageContext,
     ): Promise<{
         explicitGraphID: string | null;
-        typeConfig: Record<string, unknown> | undefined;
-        sourceConfig: Record<string, unknown> | undefined;
+        typeConfig: StageContext['Configuration'] | undefined;
+        sourceConfig: StageContext['Configuration'] | undefined;
     }> {
         if (!contentSourceID) {
             return { explicitGraphID: null, typeConfig: undefined, sourceConfig: undefined };
@@ -821,10 +821,10 @@ export class GraphStage extends BasePipelineStage {
                 ? knowledge.GetContentSourceTypeByID(source.ContentSourceTypeID)
                 : undefined;
             const parsedTypeConfig = sourceType?.Configuration
-                ? (SafeJSONParse<Record<string, unknown>>(sourceType.Configuration) ?? undefined)
+                ? (SafeJSONParse<StageContext['Configuration']>(sourceType.Configuration) ?? undefined)
                 : undefined;
             const parsedConfig = source.Configuration
-                ? (SafeJSONParse<Record<string, unknown>>(source.Configuration) ?? undefined)
+                ? (SafeJSONParse<StageContext['Configuration']>(source.Configuration) ?? undefined)
                 : undefined;
             return {
                 explicitGraphID: source.GraphID ?? null,

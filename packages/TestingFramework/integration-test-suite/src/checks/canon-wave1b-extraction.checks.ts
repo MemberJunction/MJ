@@ -96,7 +96,9 @@ function qTable(ctx: IntegrationCheckContext, table: string): string {
     return isPostgres(ctx) ? `"${schema}"."${table}"` : `[${schema}].[${table}]`;
 }
 
-async function execSql<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
+type SqlColumnValue = string | number | boolean | Date | null;
+
+async function execSql<T = Record<string, SqlColumnValue>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
     const p = getSqlExecProvider(ctx);
     Assert(typeof p.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
     return p.ExecuteSQL!<T>(sql);
@@ -160,7 +162,7 @@ async function createDbFixture(
         suffix: string;
         chunkTexts: readonly string[];
         tags?: readonly string[];
-        sourceConfiguration?: Record<string, unknown>;
+        sourceConfiguration?: StageContext['Configuration'];
     },
 ): Promise<DbFixture> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -286,8 +288,8 @@ function buildWorkingRecord(fixture: DbFixture, tags: readonly string[]): Workin
 
 function buildLiveStageContext(
     ctx: IntegrationCheckContext,
-    overlayOverrides: Record<string, unknown>,
-    extraConfig: Record<string, unknown> = {},
+    overlayOverrides: StageContext['Configuration'],
+    extraConfig: StageContext['Configuration'] = {},
 ): StageContext {
     return {
         ContextUser: ctx.User,

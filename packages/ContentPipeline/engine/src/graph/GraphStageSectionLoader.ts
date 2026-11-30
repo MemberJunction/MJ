@@ -64,7 +64,7 @@ export async function LoadChunksForGraphRecord(
             .map((child, idx) => {
                 const text = (child.Get('Text') as string | null) ?? '';
                 const decorator = (child.Get('Decorator') as string | null) ?? itemDecorator;
-                const cols = child.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+                const cols = child.GetExtension<StageContext['Configuration']>('Pipeline', 'columns');
                 const seq = typeof cols?.Sequence === 'number' ? cols.Sequence : idx;
                 const segTitleFromCols =
                     typeof cols?.SegmentTitle === 'string' && cols.SegmentTitle.trim().length > 0

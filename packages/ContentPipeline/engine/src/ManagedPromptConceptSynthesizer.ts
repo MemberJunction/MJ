@@ -28,6 +28,8 @@ import {
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
+    type ExtractionRawRecord,
+    type ExtractionRawValue,
     ValidateModelExtractionOutput,
 } from './graph/ModelExtractionOutputValidator.js';
 
@@ -143,7 +145,7 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
 
         const params = this.BuildPromptParams(prompt, request);
         const runner = new AIPromptRunner();
-        const runResult: AIPromptRunResult<Record<string, unknown>> = await runner.ExecutePrompt<Record<string, unknown>>(params);
+        const runResult: AIPromptRunResult<ExtractionRawRecord> = await runner.ExecutePrompt<ExtractionRawRecord>(params);
         const costUSD = extractPromptRunCostUSD(runResult.promptRun);
         const promptRunID = runResult.promptRun?.ID ?? null;
 
@@ -163,7 +165,7 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
         }
 
         // Pass rawResult directly as a string when result is null so ValidateModelExtractionOutput can unwrap markdown fences.
-        const rawPayload: unknown = runResult.result ?? runResult.rawResult ?? null;
+        const rawPayload: ExtractionRawValue = runResult.result ?? runResult.rawResult ?? null;
         const validated = ValidateModelExtractionOutput(rawPayload, {
             GraphID: request.GraphID,
             ContentItemID: request.Section.ContentItemID,

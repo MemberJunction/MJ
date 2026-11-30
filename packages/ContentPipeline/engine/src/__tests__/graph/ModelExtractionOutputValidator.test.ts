@@ -248,7 +248,7 @@ describe('ValidateModelExtractionOutput', () => {
             ReportProgress: () => {},
         });
 
-        const data = (promptParams.data ?? {}) as Record<string, unknown>;
+        const data = (promptParams.data ?? {}) as Record<string, string | number | boolean | null | undefined>;
         const renderedPrompt = templateText.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, key: string) => {
             expect(Object.prototype.hasOwnProperty.call(data, key)).toBe(true);
             return String(data[key] ?? '');

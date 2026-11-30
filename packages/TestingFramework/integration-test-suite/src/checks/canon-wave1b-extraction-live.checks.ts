@@ -104,7 +104,9 @@ function locateExtractionTemplatePath(): string {
     throw new Error(`Could not locate extraction prompt template at ${rel}`);
 }
 
-function renderTemplatePlaceholders(template: string, data: Record<string, unknown>): string {
+type PromptTemplateScalar = string | number | boolean | null | undefined;
+
+function renderTemplatePlaceholders(template: string, data: Record<string, PromptTemplateScalar | object>): string {
     return template.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_m, key: string) => String(data[key] ?? ''));
 }
 
@@ -178,7 +180,7 @@ async function checkSg5LiveModelExtraction(ctx: IntegrationCheckContext): Promis
         CanResolveModel: async () => ({ Resolved: true }),
         ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
             const params = synthesizer.BuildPromptParams(promptStub, req);
-            const data = (params.data ?? {}) as Record<string, unknown>;
+            const data = (params.data ?? {}) as Record<string, PromptTemplateScalar | object>;
             const renderedPrompt = renderTemplatePlaceholders(templateText, data);
             const result = await llm.ChatCompletion({
                 model: 'gemini-4-hydrogen',

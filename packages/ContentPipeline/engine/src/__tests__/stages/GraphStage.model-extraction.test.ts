@@ -130,7 +130,7 @@ class TestGraphOverlayStore implements IGraphOverlayStore {
     }
 }
 
-function makeStageContext(store: IGraphOverlayStore, config: Record<string, unknown> = {}): StageContext {
+function makeStageContext(store: IGraphOverlayStore, config: StageContext['Configuration'] = {}): StageContext {
     const contextUser = new UserInfo(undefined, { ID: 'user-1', Name: 'Test', Email: 'test@example.com' });
     const minimalProvider: Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> &
         Pick<IRunViewProvider, 'RunView'> = {
@@ -155,7 +155,7 @@ function makeStageContext(store: IGraphOverlayStore, config: Record<string, unkn
                 GraphID: 'graph-wave1b',
                 ConceptTaxonomyMode: 'auto-grow',
                 GroundingMode: 'full-canon',
-                ...((config.GraphOverlay as Record<string, unknown> | undefined) ?? {}),
+                ...((config.GraphOverlay as StageContext['Configuration'] | undefined) ?? {}),
             },
             GraphOverlayStore: store,
             ...config,

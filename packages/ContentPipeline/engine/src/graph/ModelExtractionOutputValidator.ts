@@ -89,52 +89,61 @@ export interface ValidatedModelExtractionOutput {
     readonly Rejected: readonly RejectedExtractionEntry[];
 }
 
+/** Primitive scalar types accepted inside untrusted model extraction payloads. */
+export type ExtractionScalar = string | number | boolean | null | undefined;
+
+/** Any untrusted scalar, array, or object value supplied to extraction validation without `any` or `unknown`. */
+export type ExtractionRawValue = ExtractionScalar | object;
+
+/** Plain record shape produced when narrowing an untrusted object payload. */
+export type ExtractionRawRecord = Record<string, ExtractionScalar | object>;
+
 /** Strict parsed object shape accepted before field-by-field validation. */
 interface RawModelPayload {
-    concepts?: unknown;
-    Concepts?: unknown;
-    edges?: unknown;
-    Edges?: unknown;
+    concepts?: ExtractionRawValue;
+    Concepts?: ExtractionRawValue;
+    edges?: ExtractionRawValue;
+    Edges?: ExtractionRawValue;
 }
 
 interface RawConceptCandidate {
-    name?: unknown;
-    Name?: unknown;
-    conceptType?: unknown;
-    ConceptType?: unknown;
-    description?: unknown;
-    Description?: unknown;
-    specification?: unknown;
-    Specification?: unknown;
-    synonyms?: unknown;
-    Synonyms?: unknown;
-    parentConceptName?: unknown;
-    ParentConceptName?: unknown;
-    confidence?: unknown;
-    Confidence?: unknown;
+    name?: ExtractionRawValue;
+    Name?: ExtractionRawValue;
+    conceptType?: ExtractionRawValue;
+    ConceptType?: ExtractionRawValue;
+    description?: ExtractionRawValue;
+    Description?: ExtractionRawValue;
+    specification?: ExtractionRawValue;
+    Specification?: ExtractionRawValue;
+    synonyms?: ExtractionRawValue;
+    Synonyms?: ExtractionRawValue;
+    parentConceptName?: ExtractionRawValue;
+    ParentConceptName?: ExtractionRawValue;
+    confidence?: ExtractionRawValue;
+    Confidence?: ExtractionRawValue;
 }
 
 interface RawEdgeCandidate {
-    sourceName?: unknown;
-    SourceName?: unknown;
-    sourceEntityName?: unknown;
-    SourceEntityName?: unknown;
-    sourceRecordId?: unknown;
-    SourceRecordID?: unknown;
-    edgeTypeName?: unknown;
-    EdgeTypeName?: unknown;
-    targetName?: unknown;
-    TargetName?: unknown;
-    targetEntityName?: unknown;
-    TargetEntityName?: unknown;
-    targetRecordId?: unknown;
-    TargetRecordID?: unknown;
-    weight?: unknown;
-    Weight?: unknown;
-    confidence?: unknown;
-    Confidence?: unknown;
-    description?: unknown;
-    Description?: unknown;
+    sourceName?: ExtractionRawValue;
+    SourceName?: ExtractionRawValue;
+    sourceEntityName?: ExtractionRawValue;
+    SourceEntityName?: ExtractionRawValue;
+    sourceRecordId?: ExtractionRawValue;
+    SourceRecordID?: ExtractionRawValue;
+    edgeTypeName?: ExtractionRawValue;
+    EdgeTypeName?: ExtractionRawValue;
+    targetName?: ExtractionRawValue;
+    TargetName?: ExtractionRawValue;
+    targetEntityName?: ExtractionRawValue;
+    TargetEntityName?: ExtractionRawValue;
+    targetRecordId?: ExtractionRawValue;
+    TargetRecordID?: ExtractionRawValue;
+    weight?: ExtractionRawValue;
+    Weight?: ExtractionRawValue;
+    confidence?: ExtractionRawValue;
+    Confidence?: ExtractionRawValue;
+    description?: ExtractionRawValue;
+    Description?: ExtractionRawValue;
 }
 
 /**
@@ -144,7 +153,7 @@ interface RawEdgeCandidate {
  * returned item will be persisted only as `'Proposed'`.
  */
 export function ValidateModelExtractionOutput(
-    rawOutput: unknown,
+    rawOutput: ExtractionRawValue,
     context: ModelExtractionValidationContext,
 ): ValidatedModelExtractionOutput {
     const parsed = parsePayload(rawOutput);
@@ -207,13 +216,13 @@ export function ValidateModelExtractionOutput(
     };
 }
 
-function parsePayload(rawOutput: unknown): RawModelPayload | null {
+function parsePayload(rawOutput: ExtractionRawValue): RawModelPayload | null {
     if (typeof rawOutput === 'string') {
         const unwrapped = stripCodeFence(rawOutput.trim());
         if (unwrapped.length === 0) {
             return null;
         }
-        const parsed = SafeJSONParse<unknown>(unwrapped);
+        const parsed = SafeJSONParse<ExtractionRawValue>(unwrapped);
         return isPlainObject(parsed) ? (parsed as RawModelPayload) : null;
     }
     return isPlainObject(rawOutput) ? (rawOutput as RawModelPayload) : null;
@@ -233,7 +242,7 @@ function stripCodeFence(text: string): string {
 }
 
 function validateSingleConcept(
-    raw: unknown,
+    raw: ExtractionRawValue,
     context: ModelExtractionValidationContext,
     forbiddenTagSet: ReadonlySet<string>,
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
@@ -315,7 +324,7 @@ function validateSingleConcept(
 }
 
 function validateSingleEdge(
-    raw: unknown,
+    raw: ExtractionRawValue,
     context: ModelExtractionValidationContext,
     enforceEdgeRules: boolean,
     edgeRuleLookup: ReadonlyMap<string, GraphExtractionEdgeTypeRule>,
@@ -401,9 +410,9 @@ interface ResolvedEndpoint {
 }
 
 function resolveEdgeEndpoint(
-    rawEntityName: unknown,
-    rawName: unknown,
-    rawRecordID: unknown,
+    rawEntityName: ExtractionRawValue,
+    rawName: ExtractionRawValue,
+    rawRecordID: ExtractionRawValue,
     context: ModelExtractionValidationContext,
     acceptedConceptNames: ReadonlySet<string>,
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
@@ -502,7 +511,7 @@ function entityAllowedInEndpointList(allowed: readonly string[], entityName: str
 }
 
 function sanitizeSynonyms(
-    rawSynonyms: unknown,
+    rawSynonyms: ExtractionRawValue,
     existingSynonyms: readonly string[],
     conceptName: string,
     forbiddenTagSet: ReadonlySet<string>,
@@ -583,17 +592,17 @@ function stripConceptPrefix(id: string | null): string | null {
     return null;
 }
 
-function pickArray(primary: unknown, secondary: unknown): unknown[] {
+function pickArray(primary: ExtractionRawValue, secondary: ExtractionRawValue): ExtractionRawValue[] {
     if (Array.isArray(primary)) {
-        return primary;
+        return primary as ExtractionRawValue[];
     }
     if (Array.isArray(secondary)) {
-        return secondary;
+        return secondary as ExtractionRawValue[];
     }
     return [];
 }
 
-function readBoundedString(val: unknown, maxLen: number): string | null {
+function readBoundedString(val: ExtractionRawValue, maxLen: number): string | null {
     if (typeof val !== 'string') {
         return null;
     }
@@ -604,7 +613,7 @@ function readBoundedString(val: unknown, maxLen: number): string | null {
     return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
 }
 
-function clampUnitInterval(val: unknown, fallback: number): number {
+function clampUnitInterval(val: ExtractionRawValue, fallback: number): number {
     if (typeof val !== 'number' || !Number.isFinite(val)) {
         return fallback;
     }
@@ -625,11 +634,11 @@ function normalizeEdgeType(value: string): string {
     return value.trim().toLowerCase().replace(/\s+/g, '');
 }
 
-function isPlainObject(val: unknown): val is Record<string, unknown> {
+function isPlainObject(val: ExtractionRawValue): val is ExtractionRawRecord {
     return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-function summarizeRaw(val: unknown): string {
+function summarizeRaw(val: ExtractionRawValue): string {
     if (!isPlainObject(val)) {
         return String(val);
     }
