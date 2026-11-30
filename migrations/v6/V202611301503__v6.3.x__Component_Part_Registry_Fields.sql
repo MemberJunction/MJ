@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Migration: Central MJ: Components Part Registry Fields (SQL Server)
 -- Adds application ownership, compiled driver class, execution mode, icon,
--- category, and supported surfaces columns to __mj.Component so compiled
+-- category, and supported surfaces columns to ${flyway:defaultSchema}.Component so compiled
 -- Angular BaseDashboardPart widgets and runtime ComponentSpec widgets share
 -- one unified, app-categorized Part Gallery registry with lazy-load support.
 -- =============================================================================
