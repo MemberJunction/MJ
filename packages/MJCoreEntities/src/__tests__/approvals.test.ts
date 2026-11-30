@@ -6,7 +6,7 @@
  * version changes; and the regression Nakagawa-master asked for — approve D1, edit to D2 (stale),
  * restore D1 exactly (current again).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { contract } = vi.hoisted(() => ({ contract: { version: 1 } }));
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -36,6 +36,8 @@ import { BaseCanonFingerprintRecorder, CanonFingerprintRecording, type CanonFing
 import {
     AuthorizationInfo,
     AuthorizationRoleInfo,
+    CODE_FALLBACK_LIMITS,
+    LimitsConfigResolver,
     Metadata,
     ProviderBase,
     UserInfo,
@@ -452,5 +454,47 @@ describe('GetQueryApprovalStateAsync: bounded wait for the recording (Finding 77
 
     it('defaults to RECORDING_WAIT_MS', () => {
         expect(RECORDING_WAIT_MS).toBe(5000);
+        expect(CODE_FALLBACK_LIMITS.Tuning.QueryApprovalRecordingWaitMs).toBe(RECORDING_WAIT_MS);
+        expect(LimitsConfigResolver.Resolve({ MjConfig: null }).Limits.Tuning.QueryApprovalRecordingWaitMs).toBe(RECORDING_WAIT_MS);
+    });
+
+    describe('the wait comes from LimitsConfigResolver when the caller names none (Finding 79)', () => {
+        afterEach(() => {
+            LimitsConfigResolver.Instance.ClearMjConfigLimits();
+        });
+
+        it('uses limits.Tuning.QueryApprovalRecordingWaitMs registered from mj.config.cjs', async () => {
+            LimitsConfigResolver.Instance.RegisterMjConfigLimits({ Tuning: { QueryApprovalRecordingWaitMs: 25 } });
+            const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+            try {
+                const started = Date.now();
+                await expect(
+                    GetQueryApprovalStateAsync(
+                        { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                        ROWS,
+                        { Provider: rowWithoutFingerprint(), RecordMissingFingerprint: true },
+                    ),
+                ).rejects.toThrow(/did not finish within 25 ms/);
+                expect(Date.now() - started).toBeLessThan(2000);
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('lets an explicit RecordingWaitMs win over the configured limit', async () => {
+            LimitsConfigResolver.Instance.RegisterMjConfigLimits({ Tuning: { QueryApprovalRecordingWaitMs: 60_000 } });
+            const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockReturnValue(new Promise<boolean>(() => undefined));
+            try {
+                await expect(
+                    GetQueryApprovalStateAsync(
+                        { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                        ROWS,
+                        { Provider: rowWithoutFingerprint(), RecordMissingFingerprint: true, RecordingWaitMs: 15 },
+                    ),
+                ).rejects.toThrow(/did not finish within 15 ms/);
+            } finally {
+                spy.mockRestore();
+            }
+        });
     });
 });
