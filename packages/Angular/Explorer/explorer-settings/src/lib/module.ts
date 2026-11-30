@@ -16,7 +16,8 @@ import {
   MJViewToggleComponent,
   MJEmptyStateComponent,
   MJAlertComponent,
-  MJAccordionModule
+  MJAccordionModule,
+  MJDropdownComponent
 } from '@memberjunction/ng-ui-components';
 
 import { EntityPermissionsModule } from '@memberjunction/ng-entity-permissions';
@@ -103,7 +104,8 @@ import { ApplicationDialogComponent } from './application-management/application
     MJViewToggleComponent,
     MJEmptyStateComponent,
     MJAlertComponent,
-    MJAccordionModule
+    MJAccordionModule,
+    MJDropdownComponent
   ],
   exports: [
     // Re-export user settings components

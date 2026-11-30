@@ -16,8 +16,8 @@ import {
     CardGridValidationResult,
     CardGridWidgetDescriptor,
     CardGridWidgetRef,
+    CleanupPlacementsUserState,
     CleanupPlacementUserState,
-    ClearCardGridUserOverrides,
     DashboardConfig,
     RemoveCardGridUserWidget,
     ResetCardGridResult,
@@ -28,12 +28,17 @@ import {
     WidgetDiscoveryMetadata,
     WidgetUserSettingsStore,
 } from '@memberjunction/ng-dashboard-viewer';
-
-/**
- * UserInfoEngine setting key storing per-user Core Home Card Grid overrides
- * (`visibility/hide`, `order`, `colSpan`, `rowSpan`, and placement `config`).
- */
-export const HOME_CARD_GRID_USER_OVERLAY_SETTING = 'HomeApp.CardGridUserOverlay';
+import { ComputeOverrideBreakdown } from '../DashboardEditor/dashboard-layer-state';
+import {
+    AppendLayoutVersion,
+    BuildDefaultSnapshotName,
+    FormatVersionChangeSummary,
+    LoadDashboardCardGridUserState,
+    ReadCachedDashboardCardGridUserState,
+    ResolveHomeDashboardId,
+    SaveDashboardCardGridUserState,
+} from '../DashboardEditor/dashboard-user-state-storage';
+import type { DashboardCardGridUserState, DashboardLayoutVersion } from '../DashboardEditor/dashboard-user-state-storage';
 
 /**
  * UserInfoEngine setting key indicating whether Core Home renders in layered Card Grid mode.
@@ -77,13 +82,19 @@ const HOME_TWO_THIRDS_COL_SPAN = 8; // 8 of 12 columns = 66% width on desktop gr
 const HOME_FULL_WIDTH_COL_SPAN = 12; // 12 of 12 columns = 100% width row span
 
 /** Minimum configurable column span offered in Core Home customize controls. */
-export const HOME_MIN_CUSTOMIZE_COL_SPAN = 4; // 4 of 12 columns = one-third compact card width
+export const HOME_MIN_CUSTOMIZE_COL_SPAN = 3; // 3 of 12 columns = quarter-width card unlocking 3+9, 4+8, 5+7, 6+6, 4+4+4, 3+3+3+3
 
-/** Allowed column-span presets exposed by Core Home customize/resize controls. */
+/** Allowed fluid column-span presets exposed by Core Home customize/resize controls (every integer 3..12). */
 export const HOME_CUSTOMIZE_COL_SPAN_PRESETS: readonly number[] = [
     HOME_MIN_CUSTOMIZE_COL_SPAN,
+    4,
+    5,
     HOME_HALF_WIDTH_COL_SPAN,
+    7,
     HOME_TWO_THIRDS_COL_SPAN,
+    9,
+    10,
+    11,
     HOME_FULL_WIDTH_COL_SPAN,
 ];
 
@@ -124,19 +135,34 @@ export interface ValidatedHomeCardGridResult {
 }
 
 /**
- * Options for mutating or resetting Core Home user overrides.
+ * Options for mutating or resetting Core Home user overrides in `MJ: Dashboard User States`.
  */
 export interface HomeOverlayPersistenceOptions {
     /** Current user's role UUIDs for validating unlocked base placements. */
     UserRoleIds?: readonly string[];
-    /** Provider owning the `UserInfoEngine` and `CurrentUser` session. */
+    /** Provider owning `CurrentUser` and entity creation for `MJ: Dashboard User States`. */
     Provider?: IMetadataProvider | null;
-    /** Optional `UserInfoEngine` store override for deterministic unit testing. */
+    /** Optional `UserInfoEngine` store override for per-placement widget internal settings cleanup. */
     Store?: HomeCardGridSettingsStore | null;
-    /** Optional Core Home dashboard scope ID for per-placement cleanup (defaults to `CORE_HOME_DASHBOARD_SCOPE_ID`). */
+    /** Optional Home `MJ: Dashboards.ID` override (defaults to {@link ResolveHomeDashboardId}). */
+    DashboardId?: string;
+    /** Optional Core Home dashboard scope ID for per-placement widget settings cleanup (defaults to `CORE_HOME_DASHBOARD_SCOPE_ID`). */
     DashboardScopeId?: string;
     /** Optional current user overrides so reset cleans up per-placement state for user-added widgets too. */
     ExistingOverrides?: CardGridUserOverrides | null;
+    /** Saved layout snapshots to preserve alongside overlay mutations. */
+    Versions?: readonly DashboardLayoutVersion[];
+    /** Active snapshot ID (cleared when layout is manually edited). */
+    ActiveVersionId?: string | null;
+    /** When true on reset, saves a snapshot of `ExistingOverrides` before clearing overrides. */
+    SaveSnapshot?: boolean;
+    /** Optional custom name for the pre-reset snapshot. */
+    SnapshotName?: string;
+}
+
+/** Result of {@link ResetHomeCardGridToDefault}, including updated saved versions. */
+export interface ResetHomeCardGridResult extends ResetCardGridResult {
+    Versions: DashboardLayoutVersion[];
 }
 
 /**
@@ -231,6 +257,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     order: 1,
                     locked: false,
                     frameless: true,
+                    selfHeaded: true,
                     surface: 'home',
                 },
                 {
@@ -243,6 +270,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     order: 2,
                     locked: false,
                     frameless: true,
+                    selfHeaded: true,
                     surface: 'home',
                     config: {
                         props: {
@@ -261,6 +289,7 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                     order: 3,
                     locked: false,
                     frameless: true,
+                    selfHeaded: true,
                     surface: 'home',
                 },
             ],
@@ -417,20 +446,37 @@ export function IsHomeCardGridSettingEnabled(
 }
 
 /**
- * Loads per-user Core Home Card Grid overrides from `UserInfoEngine` under
- * `HomeApp.CardGridUserOverlay` (never `localStorage` or `sessionStorage`).
+ * Synchronously reads Core Home's personal Card Grid overrides and saved versions from
+ * `DashboardEngine.Instance.DashboardUserStates` (`MJ: Dashboard User States`).
+ */
+export function ReadCachedHomeCardGridUserState(
+    provider?: IMetadataProvider | null,
+    dashboardId?: string,
+): DashboardCardGridUserState {
+    return ReadCachedDashboardCardGridUserState(dashboardId ?? ResolveHomeDashboardId(), provider);
+}
+
+/**
+ * Ensures `DashboardEngine` is configured and loads Core Home's personal Card Grid overrides
+ * and saved versions from `MJ: Dashboard User States`.
+ */
+export function LoadHomeCardGridUserState(
+    provider?: IMetadataProvider | null,
+    dashboardId?: string,
+): Promise<DashboardCardGridUserState> {
+    return LoadDashboardCardGridUserState(dashboardId ?? ResolveHomeDashboardId(), provider);
+}
+
+/**
+ * Synchronously loads per-user Core Home Card Grid overrides from `MJ: Dashboard User States`
+ * (`DashboardEngine.Instance.DashboardUserStates`).
  * Returns `{ placements: {} }` when unset or invalid JSON.
  */
 export function LoadHomeCardGridUserOverlay(
     provider?: IMetadataProvider | null,
-    overrideStore?: HomeCardGridSettingsStore | null,
+    dashboardId?: string,
 ): CardGridUserOverrides {
-    const store = ResolveHomeSettingsStore(provider, overrideStore);
-    const raw = store?.GetSetting(HOME_CARD_GRID_USER_OVERLAY_SETTING);
-    if (!raw) {
-        return { placements: {} };
-    }
-    return ParseHomeCardGridOverlayJson(raw);
+    return ReadCachedHomeCardGridUserState(provider, dashboardId).overlay;
 }
 
 /**
@@ -458,6 +504,11 @@ export function ParseHomeCardGridOverlayJson(raw: string): CardGridUserOverrides
             }
             if (typeof entry['rowSpan'] === 'number' && Number.isFinite(entry['rowSpan'])) {
                 cleanEntry.rowSpan = entry['rowSpan'];
+            }
+            if (entry['heightPx'] === null) {
+                cleanEntry.heightPx = null;
+            } else if (typeof entry['heightPx'] === 'number' && Number.isFinite(entry['heightPx'])) {
+                cleanEntry.heightPx = entry['heightPx'];
             }
             if (typeof entry['order'] === 'number' && Number.isFinite(entry['order'])) {
                 cleanEntry.order = entry['order'];
@@ -549,29 +600,31 @@ export function HasHomeCardGridOverrides(overrides: CardGridUserOverrides | null
 }
 
 /**
- * Persists per-user Core Home Card Grid overrides to `UserInfoEngine` under
- * `HomeApp.CardGridUserOverlay` via `SetSettingDebounced` (never `localStorage`/`sessionStorage`).
+ * Persists per-user Core Home Card Grid overrides (and saved layout versions) to
+ * `MJ: Dashboard User States` (`MJDashboardUserStateEntity`), preserving any other keys in `UserState`.
  */
 export function SaveHomeCardGridUserOverlay(
     overrides: CardGridUserOverrides,
     provider?: IMetadataProvider | null,
-    overrideStore?: HomeCardGridSettingsStore | null,
-): boolean {
-    const store = ResolveHomeSettingsStore(provider, overrideStore);
-    if (!store) return false;
+    options: Pick<HomeOverlayPersistenceOptions, 'DashboardId' | 'Versions' | 'ActiveVersionId'> = {},
+): Promise<boolean> {
+    const dashboardId = options.DashboardId ?? ResolveHomeDashboardId();
+    const existing = options.Versions !== undefined
+        ? null
+        : ReadCachedHomeCardGridUserState(provider, dashboardId);
 
-    const user: UserInfo | undefined = provider?.CurrentUser;
-    store.SetSettingDebounced(
-        HOME_CARD_GRID_USER_OVERLAY_SETTING,
-        JSON.stringify(overrides),
-        user,
-    );
-    return true;
+    const payload: DashboardCardGridUserState = {
+        overlay: overrides,
+        versions: options.Versions ? [...options.Versions] : (existing?.versions ?? []),
+        activeVersionId: options.ActiveVersionId !== undefined ? options.ActiveVersionId : null,
+        updatedAt: new Date().toISOString(),
+    };
+    return SaveDashboardCardGridUserState(dashboardId, payload, provider);
 }
 
 /**
  * Applies a flat per-placement override against the winning base Core Home layout (refusing locked
- * or missing placements) and persists the updated overlay via `UserInfoEngine.SetSettingDebounced`.
+ * or missing placements) and persists the updated overlay to `MJ: Dashboard User States`.
  */
 export function ApplyHomeCardGridOverride(
     config: CardGridLayoutConfig | null | undefined,
@@ -593,7 +646,11 @@ export function ApplyHomeCardGridOverride(
         };
     }
 
-    SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, options.Store);
+    void SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, {
+        DashboardId: options.DashboardId,
+        Versions: options.Versions,
+        ActiveVersionId: null,
+    });
     return {
         Overrides: result.Overrides,
         Applied: true,
@@ -674,7 +731,11 @@ export function ReorderHomeCardGridPlacement(
         }
     });
 
-    SaveHomeCardGridUserOverlay(updatedOverrides, options.Provider, options.Store);
+    void SaveHomeCardGridUserOverlay(updatedOverrides, options.Provider, {
+        DashboardId: options.DashboardId,
+        Versions: options.Versions,
+        ActiveVersionId: null,
+    });
     return {
         Overrides: updatedOverrides,
         Applied: true,
@@ -683,19 +744,24 @@ export function ReorderHomeCardGridPlacement(
 
 /**
  * Applies a direct-manipulation drag-and-drop placement order across visible unlocked cards
- * and persists the updated `order` overrides via `UserInfoEngine.SetSettingDebounced`.
+ * and persists the updated `order` overrides to `MJ: Dashboard User States`.
  */
 export function ApplyHomeCardGridReorderOrder(
     config: CardGridLayoutConfig | null | undefined,
     currentOverrides: CardGridUserOverrides | null | undefined,
     orderedPlacementIds: readonly string[],
-    options: HomeOverlayPersistenceOptions = {},
+    options: HomeOverlayPersistenceOptions & {
+        StartNewRowOverrides?: Readonly<Record<string, boolean>>;
+        ColSpanOverrides?: Readonly<Record<string, number>>;
+    } = {},
 ): ApplyHomeOverlayResult {
     const res = ApplyCardGridReorderOrder(
         config,
         currentOverrides,
         orderedPlacementIds,
         options.UserRoleIds,
+        options.StartNewRowOverrides,
+        options.ColSpanOverrides,
     );
     if (!res.Applied) {
         return {
@@ -705,7 +771,11 @@ export function ApplyHomeCardGridReorderOrder(
         };
     }
 
-    SaveHomeCardGridUserOverlay(res.Overrides, options.Provider, options.Store);
+    void SaveHomeCardGridUserOverlay(res.Overrides, options.Provider, {
+        DashboardId: options.DashboardId,
+        Versions: options.Versions,
+        ActiveVersionId: null,
+    });
     return {
         Overrides: res.Overrides,
         Applied: true,
@@ -713,8 +783,8 @@ export function ApplyHomeCardGridReorderOrder(
 }
 
 /**
- * Resizes an unlocked placement's `colSpan` (and optional `rowSpan`) and persists the updated
- * overlay via `UserInfoEngine.SetSettingDebounced`.
+ * Resizes an unlocked placement's `colSpan`, optional `rowSpan`, and optional `heightPx` (`null` resets to Auto)
+ * and persists the updated overlay to `MJ: Dashboard User States`.
  */
 export function ResizeHomeCardGridPlacement(
     config: CardGridLayoutConfig | null | undefined,
@@ -722,12 +792,13 @@ export function ResizeHomeCardGridPlacement(
     placementId: string,
     colSpan: number,
     rowSpan?: number,
-    options: HomeOverlayPersistenceOptions = {},
+    options: HomeOverlayPersistenceOptions & { HeightPx?: number | null } = {},
 ): ApplyHomeOverlayResult {
     const patch: CardGridUserPlacementOverride = {
         placementId,
         colSpan,
         ...(rowSpan !== undefined ? { rowSpan } : {}),
+        ...(options.HeightPx !== undefined ? { heightPx: options.HeightPx } : {}),
     };
     return ApplyHomeCardGridOverride(config, currentOverrides, patch, options);
 }
@@ -775,7 +846,11 @@ export function AddHomeCardGridWidget(
         };
     }
 
-    SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, options.Store);
+    void SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, {
+        DashboardId: options.DashboardId,
+        Versions: options.Versions,
+        ActiveVersionId: null,
+    });
     return {
         Overrides: result.Overrides,
         Placement: result.Placement,
@@ -784,8 +859,8 @@ export function AddHomeCardGridWidget(
 }
 
 /**
- * Removes a user-added widget from Core Home's user overlay, persists `HomeApp.CardGridUserOverlay`
- * via `UserInfoEngine.SetSettingDebounced`, and cleans up per-placement widget settings.
+ * Removes a user-added widget from Core Home's user overlay, persists to `MJ: Dashboard User States`,
+ * and cleans up per-placement widget settings.
  */
 export async function RemoveHomeCardGridUserWidget(
     currentOverrides: CardGridUserOverrides | null | undefined,
@@ -797,7 +872,11 @@ export async function RemoveHomeCardGridUserWidget(
         return result;
     }
 
-    SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, options.Store);
+    await SaveHomeCardGridUserOverlay(result.Overrides, options.Provider, {
+        DashboardId: options.DashboardId,
+        Versions: options.Versions,
+        ActiveVersionId: null,
+    });
     const scopeId = options.DashboardScopeId ?? CORE_HOME_DASHBOARD_SCOPE_ID;
     await CleanupPlacementUserState(
         placementId,
@@ -854,13 +933,14 @@ export function ListHomeCustomizablePlacements(
 }
 
 /**
- * Restores Core Home's winning base Card Grid layout, deletes `HomeApp.CardGridUserOverlay`,
- * and cleans up all unlocked & user-added per-placement widget settings in `UserInfoEngine`.
+ * Restores Core Home's winning base Card Grid layout, persists empty overrides to
+ * `MJ: Dashboard User States` (optionally saving a snapshot first), and cleans up
+ * per-placement widget internal settings.
  */
 export async function ResetHomeCardGridToDefault(
     config: CardGridLayoutConfig | null | undefined,
     options: HomeOverlayPersistenceOptions = {},
-): Promise<ResetCardGridResult> {
+): Promise<ResetHomeCardGridResult> {
     const effectiveConfig = config ?? BuildDefaultHomeCardGridConfig();
     const resetResult = ResetCardGridToDefault(effectiveConfig, {
         userRoleIds: options.UserRoleIds,
@@ -868,26 +948,52 @@ export async function ResetHomeCardGridToDefault(
         existingOverrides: options.ExistingOverrides,
     });
 
-    const store = ResolveHomeSettingsStore(options.Provider, options.Store);
-    const scopeId = options.DashboardScopeId ?? CORE_HOME_DASHBOARD_SCOPE_ID;
+    const dashboardId = options.DashboardId ?? ResolveHomeDashboardId();
+    const existingState = options.Versions !== undefined
+        ? null
+        : ReadCachedHomeCardGridUserState(options.Provider, dashboardId);
+    let nextVersions: DashboardLayoutVersion[] = options.Versions
+        ? [...options.Versions]
+        : (existingState?.versions ?? []);
 
+    if (options.SaveSnapshot && HasHomeCardGridOverrides(options.ExistingOverrides)) {
+        const breakdown = ComputeOverrideBreakdown(
+            effectiveConfig,
+            options.ExistingOverrides,
+            options.UserRoleIds,
+            'home',
+        );
+        const customName = options.SnapshotName?.trim() ?? '';
+        nextVersions = AppendLayoutVersion(nextVersions, {
+            name: customName || BuildDefaultSnapshotName(true),
+            autoSaved: !customName,
+            summary: FormatVersionChangeSummary(breakdown),
+            overlay: options.ExistingOverrides!,
+        });
+    }
+
+    await SaveHomeCardGridUserOverlay(resetResult.EmptyOverrides, options.Provider, {
+        DashboardId: dashboardId,
+        Versions: nextVersions,
+        ActiveVersionId: null,
+    });
+
+    const scopeId = options.DashboardScopeId ?? CORE_HOME_DASHBOARD_SCOPE_ID;
+    const store = ResolveHomeSettingsStore(options.Provider, options.Store);
     if (store) {
-        const user = options.Provider?.CurrentUser;
-        if (user) {
-            await store.Config(false, user, options.Provider ?? undefined);
-        }
-        await store.FlushPendingSettings();
-        await store.DeleteSetting(HOME_CARD_GRID_USER_OVERLAY_SETTING);
         const widgetStore = store as WidgetUserSettingsStore;
-        await ClearCardGridUserOverrides(
-            scopeId,
+        await CleanupPlacementsUserState(
             resetResult.ClearedPlacementIds,
+            scopeId,
             options.Provider ?? null,
             widgetStore,
         );
     }
 
-    return resetResult;
+    return {
+        ...resetResult,
+        Versions: nextVersions,
+    };
 }
 
 /**

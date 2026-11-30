@@ -70,6 +70,8 @@ export interface WidgetDiscoveryMetadata {
     SettingsSchema?: WidgetSettingsSchema;
     /** Approval status from `MJ: Components` when applicable. */
     ApprovalStatus?: MJComponentEntity['ApprovalStatus'];
+    /** When true, the widget renders its own header bar so Card Grid view mode suppresses `.card-grid-item__header`. */
+    SelfHeaded?: boolean;
 }
 
 /**
@@ -92,6 +94,7 @@ export interface BuildSpecDiscoveryOptions {
     ApprovalStatus?: MJComponentEntity['ApprovalStatus'];
     SettingsSchema?: WidgetSettingsSchema;
     Language?: 'jsx' | 'tsx';
+    SelfHeaded?: boolean;
 }
 
 /**
@@ -121,6 +124,7 @@ export function BuildWidgetDiscoveryFromSpec(
         Properties: spec.properties ?? [],
         SettingsSchema: options.SettingsSchema,
         ApprovalStatus: options.ApprovalStatus,
+        ...(options.SelfHeaded !== undefined ? { SelfHeaded: options.SelfHeaded } : {}),
     };
 }
 
@@ -138,6 +142,7 @@ export interface BuildCompiledWidgetDiscoveryOptions {
     DefaultRowSpan?: number;
     Properties?: readonly ComponentProperty[];
     SettingsSchema?: WidgetSettingsSchema;
+    SelfHeaded?: boolean;
 }
 
 /**
@@ -162,6 +167,7 @@ export function BuildWidgetDiscoveryFromCompiledClass(
         DefaultRowSpan: options.DefaultRowSpan ?? 2,
         Properties: options.Properties ?? [],
         SettingsSchema: options.SettingsSchema,
+        ...(options.SelfHeaded !== undefined ? { SelfHeaded: options.SelfHeaded } : {}),
     };
 }
 
