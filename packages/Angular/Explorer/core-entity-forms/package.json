@@ -80,6 +80,7 @@
     "@memberjunction/record-cloning-base": "6.3.0-edge.2",
     "@memberjunction/rubrics-base": "6.3.0-edge.2",
     "@memberjunction/templates-base-types": "6.3.0-edge.2",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.2",
     "@types/d3": "^7.4.3",
     "ag-grid-angular": "^35.0.1",
     "ag-grid-community": "^35.0.1",

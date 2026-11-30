@@ -23,7 +23,7 @@ export { MJTestSuiteRunFormComponentExtended } from './lib/custom/Tests/test-sui
 export { MJTestSuiteFormComponentExtended } from './lib/custom/Tests/test-suite-form.component';
 export { MJTestRunFeedbackFormComponentExtended } from './lib/custom/Tests/test-run-feedback-form.component';
 export { MJTestRubricFormComponentExtended } from './lib/custom/Tests/test-rubric-form.component';
-export { MJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
+export { MJListFormComponentExtended, MJListFormPolicy, LoadMJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
 export { MJAIAgentSessionFormComponentExtended } from './lib/custom/AIAgentSessions/ai-agent-session-form.component';
 export { MJAIAgentChannelFormComponentExtended } from './lib/custom/AIAgentChannels/ai-agent-channel-form.component';
 export { MJRubricFormComponentExtended, RubricFormPolicy } from './lib/custom/Rubrics/rubric-form.component';

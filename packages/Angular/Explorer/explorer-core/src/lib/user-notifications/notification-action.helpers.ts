@@ -273,6 +273,70 @@ export function NavigateToNotificationTarget(
   return navigateToResource(notification, deps);
 }
 
+/**
+ * Handles a click on a live toast created from a `PushStatusUpdates` notification event.
+ * Looks up the corresponding `MJ: User Notifications` entity (refreshing once if the toast
+ * was clicked before the cache finished refreshing), marks it read, and routes through
+ * {@link NavigateToNotificationTarget}. Falls back to direct conversation / routine routing
+ * when the entity is not yet in cache.
+ */
+export async function HandlePushNotificationToastClick(
+  statusObj: Record<string, unknown>,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const notificationId = typeof statusObj['notificationId'] === 'string'
+    ? statusObj['notificationId'].trim()
+    : '';
+
+  if (notificationId.length > 0) {
+    let entity = MJNotificationService.UserNotifications.find(n => UUIDsEqual(n.ID, notificationId)) ?? null;
+    if (!entity) {
+      await MJNotificationService.RefreshUserNotifications();
+      entity = MJNotificationService.UserNotifications.find(n => UUIDsEqual(n.ID, notificationId)) ?? null;
+    }
+    if (entity) {
+      void MarkNotificationAsRead(entity, true, null, deps.Provider);
+      if (NavigateToNotificationTarget(entity, deps)) {
+        return true;
+      }
+    }
+  }
+
+  const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+    && statusObj['resourceConfiguration'] !== null
+    && !Array.isArray(statusObj['resourceConfiguration'])
+    ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+    : null;
+
+  const conversationId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+    || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+    || '';
+
+  if (conversationId.length > 0) {
+    const chatApp = deps.AppManager.GetAppByName('Chat');
+    if (chatApp) {
+      await deps.NavigationService.OpenNavItemByName('Conversations', { conversationId }, chatApp.ID, {
+        queryParams: { conversationId },
+      });
+      return true;
+    }
+  }
+
+  const routineId = (typeof statusObj['routineId'] === 'string' && statusObj['routineId'].trim())
+    || (typeof resourceConfig?.['routineId'] === 'string' && resourceConfig['routineId'].trim())
+    || '';
+
+  if (routineId.length > 0) {
+    const routinesApp = deps.AppManager.GetAppByName('Routines');
+    if (routinesApp) {
+      await deps.NavigationService.OpenNavItemByName('My Routines', { routine: routineId }, routinesApp.ID);
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function navigateToMeetRoom(notification: MJUserNotificationEntity, deps: NotificationNavigationDeps): boolean {
   if (!notification.ResourceConfiguration || notification.ResourceConfiguration.trim().length === 0) {
     return false;

@@ -3,16 +3,21 @@ import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import {
     AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
+    ApplyCardGridReorderOrder,
     CardGridLayoutConfig,
     CardGridUserOverrides,
     CardGridValidationContext,
     ClearCardGridUserOverrides,
+    ComputeReorderedPlacementIds,
+    FormatColSpanLabel,
     LoadCardGridUserOverrides,
     RemoveCardGridUserWidget,
     ResetCardGridToDefault,
     ResolveLayeredCardGridLayout,
     ResolvePlacementSizeClass,
     SaveCardGridUserOverrides,
+    SnapColSpanFromRatio,
+    StepColSpanPreset,
     ValidateCardGridLayout,
 } from '../card-grid-layout';
 import { ResolveDashboardLayoutMode } from '../dashboard-types';
@@ -542,5 +547,75 @@ describe('ValidateCardGridLayout (Gate G11)', () => {
         expect(codes).toContain('INVALID_PLACEMENT_BOUNDS');
         expect(codes).toContain('INVALID_PROP_TYPE');
         expect(codes).toContain('MISSING_REQUIRED_PROP');
+    });
+});
+
+describe('Montessori direct-manipulation & frameless helpers', () => {
+    it('resolves frameless placements and adopts framed chrome when resized narrower than full width', () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            gapPx: 24,
+            frameless: true,
+            globalLayout: {
+                placements: [
+                    { placementId: 'a', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 12, rowSpan: 1, order: 1, frameless: true },
+                    { placementId: 'b', widgetRef: { compiledWidgetClassName: 'W2' }, colSpan: 12, rowSpan: 1, order: 2, frameless: true },
+                ],
+            },
+        };
+
+        const viewDefault = ResolveLayeredCardGridLayout(config);
+        expect(viewDefault.Placements[0].frameless).toBe(true);
+        expect(viewDefault.Placements[1].frameless).toBe(true);
+
+        const resized = ResolveLayeredCardGridLayout(config, {
+            userOverrides: { placements: { b: { placementId: 'b', colSpan: 6 } } },
+        });
+        expect(resized.Placements[0].frameless).toBe(true);
+        expect(resized.Placements[1].colSpan).toBe(6);
+        expect(resized.Placements[1].frameless).toBe(false);
+    });
+
+    it('snaps colSpan ratios cleanly across 1/3, 1/2, 2/3, Full and steps via keyboard', () => {
+        expect(SnapColSpanFromRatio(0.28, 12)).toBe(4);
+        expect(SnapColSpanFromRatio(0.51, 12)).toBe(6);
+        expect(SnapColSpanFromRatio(0.68, 12)).toBe(8);
+        expect(SnapColSpanFromRatio(0.92, 12)).toBe(12);
+
+        expect(StepColSpanPreset(4, 1, 12)).toBe(6);
+        expect(StepColSpanPreset(6, 1, 12)).toBe(8);
+        expect(StepColSpanPreset(8, 1, 12)).toBe(12);
+        expect(StepColSpanPreset(12, 1, 12)).toBe(12);
+        expect(StepColSpanPreset(12, -1, 12)).toBe(8);
+        expect(StepColSpanPreset(4, -1, 12)).toBe(4);
+
+        expect(FormatColSpanLabel(4, 12)).toBe('1/3');
+        expect(FormatColSpanLabel(6, 12)).toBe('1/2');
+        expect(FormatColSpanLabel(8, 12)).toBe('2/3');
+        expect(FormatColSpanLabel(12, 12)).toBe('Full');
+    });
+
+    it('reorders unlocked placements cleanly and persists sequential order overrides while protecting locked cards', () => {
+        expect(ComputeReorderedPlacementIds(['a', 'b', 'c'], 'c', 0)).toEqual(['c', 'a', 'b']);
+        expect(ComputeReorderedPlacementIds(['a', 'b', 'c'], 'a', 1)).toEqual(['b', 'a', 'c']);
+
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'locked-top', widgetRef: { compiledWidgetClassName: 'W0' }, colSpan: 12, rowSpan: 1, order: 1, locked: true },
+                    { placementId: 'card-a', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 12, rowSpan: 1, order: 2 },
+                    { placementId: 'card-b', widgetRef: { compiledWidgetClassName: 'W2' }, colSpan: 12, rowSpan: 1, order: 3 },
+                ],
+            },
+        };
+        const res = ApplyCardGridReorderOrder(config, { placements: {} }, ['locked-top', 'card-b', 'card-a']);
+        expect(res.Applied).toBe(true);
+        expect(res.Overrides.placements['locked-top']).toBeUndefined();
+        expect(res.Overrides.placements['card-b']?.order).toBe(2);
+        expect(res.Overrides.placements['card-a']?.order).toBe(3);
+
+        const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: res.Overrides });
+        expect(resolved.Placements.map(p => p.placementId)).toEqual(['locked-top', 'card-b', 'card-a']);
     });
 });

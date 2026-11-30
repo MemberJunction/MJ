@@ -259,4 +259,83 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(saveMock).not.toHaveBeenCalled();
         expect(fixture.componentInstance.LastSaveError).toContain('MissingWidget');
     });
+
+    it('renders frameless view mode cleanly and reveals Montessori resize/drag/floating-bar controls in customize mode', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const dashboard = createDashboardEntity(
+            'dash-montessori',
+            'Montessori Home',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 24,
+                    frameless: true,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 'p-1', title: 'Pinned', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 12, rowSpan: 1, order: 1, frameless: true },
+                            { placementId: 'p-2', title: 'Apps', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 12, rowSpan: 1, order: 2, frameless: true },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: false,
+                Dashboard: dashboard,
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        // View mode: frameless cards, zero customize bar or resize handles
+        const itemsView = fixture.nativeElement.querySelectorAll('.card-grid-item--frameless');
+        expect(itemsView.length).toBe(2);
+        expect(fixture.nativeElement.querySelector('.card-grid-floating-bar')).toBeNull();
+        expect(fixture.nativeElement.querySelector('.card-grid-resize-handle')).toBeNull();
+
+        // Customize mode: lifted cards, drag grip, edge resize handle, floating glass bar
+        fixture.componentRef.setInput('IsEditing', true);
+        fixture.detectChanges();
+        await settle();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelectorAll('.card-grid-item--customizing').length).toBe(2);
+        expect(fixture.nativeElement.querySelectorAll('.card-grid-resize-handle').length).toBe(2);
+        expect(fixture.nativeElement.querySelector('.card-grid-floating-bar')).not.toBeNull();
+
+        const resizedEvents: { placementId: string; colSpan: number }[] = [];
+        fixture.componentInstance.CardGridPlacementResized.subscribe(e => resizedEvents.push(e));
+        const handle = fixture.nativeElement.querySelector('.card-grid-resize-handle') as HTMLElement;
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+        fixture.detectChanges();
+        expect(resizedEvents).toEqual([{ placementId: 'p-1', colSpan: 8 }]);
+
+        let addRequested = false;
+        let doneRequested = false;
+        fixture.componentInstance.CardGridAddWidgetRequested.subscribe(() => { addRequested = true; });
+        fixture.componentInstance.CardGridDoneCustomizing.subscribe(() => { doneRequested = true; });
+        (fixture.nativeElement.querySelector('.floating-bar-btn--accent') as HTMLButtonElement).click();
+        (fixture.nativeElement.querySelector('.floating-bar-btn--done') as HTMLButtonElement).click();
+        expect(addRequested).toBe(true);
+        expect(doneRequested).toBe(true);
+    });
 });

@@ -100,7 +100,7 @@ function CostBudgetUTCDayKey(d: Date): string {
             </div>
         } @else {
             <!-- Cost KPI Row -->
-            <mj-surface class="kpi-strip" Level="base" Padding="sm" Radius="surface">
+            <mj-surface class="kpi-strip" Level="bare" [Frameless]="true" Padding="none">
                 <div class="kpi-row">
                     @for (kpi of CostKpis; track kpi.Label) {
                         <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm" [class.kpi-card--highlighted]="kpi.Highlighted">

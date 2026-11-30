@@ -88,7 +88,7 @@ interface ReviewFormState {
 
       <!-- KPI Summary Row -->
       @if (Metrics) {
-        <mj-surface class="review-kpi-surface" Level="base" Padding="md" Radius="surface" style="margin-bottom: 20px;">
+        <mj-surface class="review-kpi-surface" Level="bare" [Frameless]="true" Padding="none" style="margin-bottom: 20px;">
           <div class="kpi-row" style="margin-bottom: 0;">
             <mj-stat-tile class="kpi-card" Label="Pending Review" [Value]="Metrics.humanPendingCount" IconName="alert-triangle" [IconTone]="Metrics.humanPendingCount > 0 ? 'warning' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="kpi-card" Label="Reviewed" [Value]="Metrics.humanReviewedCount" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
