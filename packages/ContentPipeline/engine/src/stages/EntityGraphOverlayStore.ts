@@ -44,6 +44,7 @@ import {
     TaxonomyModeFromGraphTypeValue,
 } from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
+import { LoadConceptsReadableByItemReaders } from './EntityConceptReadabilityReader.js';
 import type { GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js';
 
 /**
@@ -78,6 +79,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         const result = await rv.RunView<MJGraphConceptEntity>(
             {
                 EntityName: 'MJ: Graph Concepts',
+                // Names, synonyms and status only: these pick and bind candidates (finding 83). The
+                // text of the few concepts a section may see is read by FilterConceptsReadableByItemReaders.
+                Fields: ['ID', 'Name', 'ConceptType', 'ConceptTypeID', 'Synonyms', 'AuthorityTier', 'AuthorityTierID', 'Status'],
                 ExtraFilter: WhereEqual({ GraphID: graphID }),
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
@@ -103,14 +107,27 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 ConceptType: (row.ConceptType ?? 'Term') as GraphConceptType,
                 ConceptTypeID: row.ConceptTypeID,
                 Synonyms: Array.isArray(parsedSynonyms) ? parsedSynonyms : [],
-                Description: row.Description,
-                Specification: row.Specification,
                 AuthorityTier: tierName,
                 AuthorityTierID: row.AuthorityTierID,
                 Status: row.Status,
             });
         }
         return seeds;
+    }
+
+    /**
+     * Of `concepts`, the ones every reader of `contentItemID` may already read (finding 82), with their
+     * `Description` and `Specification`. See {@link LoadConceptsReadableByItemReaders}.
+     */
+    public FilterConceptsReadableByItemReaders(
+        graphID: string,
+        isCanonGraph: boolean,
+        contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return LoadConceptsReadableByItemReaders(graphID, isCanonGraph, contentItemID, concepts, contextUser, provider);
     }
 
     /**
@@ -297,6 +314,14 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return targets;
     }
 
+    /**
+     * Writes a new `Proposed` concept, or returns the ID of the existing one the model bound to.
+     *
+     * Model output never changes an existing row (finding 84): whatever its status or origin, its name,
+     * type, tier, text, synonyms and parent stay as they are. Edges are attached to it separately, and a
+     * different definition becomes a separate proposal (see `GraphStage`). The existing row must be in
+     * `graphID`; one that is not, or that cannot be loaded, fails closed.
+     */
     public async UpsertConcept(
         graphID: string,
         concept: SynthesizedGraphConcept,
@@ -305,33 +330,29 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         provider: IMetadataProvider,
     ): Promise<string> {
         const entity = await provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', contextUser);
-        let loadedExisting = false;
 
         if (concept.ExistingConceptID) {
-            loadedExisting = await entity.InnerLoad(CompositeKey.FromID(concept.ExistingConceptID)); // first-pk-ok: single PK ID
-            if (!loadedExisting) {
+            const loaded = await entity.InnerLoad(CompositeKey.FromID(concept.ExistingConceptID)); // first-pk-ok: single PK ID
+            if (!loaded) {
                 throw new Error(
                     `Could not load existing MJ: Graph Concepts record '${concept.ExistingConceptID}' in graph '${graphID}'.`,
                 );
             }
-        }
-
-        if (loadedExisting && (entity.Status === 'Approved' || entity.Status === 'Deprecated' || entity.Status === 'Provisional')) {
-            // Preserve human-governed Approved, Provisional, and Deprecated concepts in place: pipeline re-runs may link
-            // new edges to an existing governed concept ID, but must never overwrite its definition or status
-            // without a Graph: Approve Edges steward.
+            if (!UUIDsEqual(entity.GraphID, graphID)) {
+                throw new Error(
+                    `Existing MJ: Graph Concepts record '${concept.ExistingConceptID}' belongs to graph '${entity.GraphID}', not '${graphID}'; refusing to bind to it.`,
+                );
+            }
             this.conceptIDByNameCache.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
             return entity.ID;
         }
 
-        if (!loadedExisting) {
-            entity.NewRecord();
-            entity.GraphID = graphID;
-            entity.Status = status;
-            // Synthesized from document chunks: the provenance access policy keeps it behind its
-            // sources even after they are retracted (an authored concept stays 'Declared').
-            entity.Origin = 'Inferred';
-        }
+        entity.NewRecord();
+        entity.GraphID = graphID;
+        entity.Status = status;
+        // Synthesized from document chunks: the provenance access policy keeps it behind its
+        // sources even after they are retracted (an authored concept stays 'Declared').
+        entity.Origin = 'Inferred';
 
         const conceptTypeID = await this.resolveConceptTypeID(concept, contextUser, provider);
         if (!conceptTypeID) {
@@ -350,7 +371,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             const parentID = this.conceptIDByNameCache.get(
                 `${graphID.toLowerCase()}::${concept.ParentConceptName.trim().toLowerCase()}`,
             );
-            if (parentID && !UUIDsEqual(parentID, entity.ID)) {
+            if (parentID) {
                 entity.ParentID = parentID;
             }
         }
@@ -376,6 +397,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     ): Promise<number> {
         await this.ensureEdgeTypesLoaded(graphID, contextUser, provider);
         let savedCount = 0;
+        const writtenThisCall = new Set<string>();
 
         for (const edge of edges) {
             const contract = this.checkEdgeContract(edge, provider);
@@ -390,6 +412,12 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             if (!sourceRecordID || !targetRecordID) {
                 continue;
             }
+            const edgeKey = { GraphID: graphID, EdgeTypeID: edgeTypeID, SourceEntityID: sourceEntityID, SourceRecordID: sourceRecordID, TargetEntityID: targetEntityID, TargetRecordID: targetRecordID };
+            const signature = JSON.stringify(Object.values(edgeKey).map((v) => v.toLowerCase()));
+            if (writtenThisCall.has(signature) || (await this.edgeExists(edgeKey, contextUser, provider))) {
+                continue; // finding 92: a re-extracted section never duplicates an edge already in the graph
+            }
+            writtenThisCall.add(signature);
 
             const edgeEntity = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', contextUser);
             edgeEntity.NewRecord();
@@ -416,6 +444,27 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         }
 
         return savedCount;
+    }
+
+    /**
+     * True when the graph already has this exact edge (the columns of `UQ_GraphEdge`). A failed read
+     * counts as present, so nothing is written on a guess; it is logged.
+     */
+    private async edgeExists(
+        edgeKey: Record<'GraphID' | 'EdgeTypeID' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID', string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ ID: string }>(
+            { EntityName: 'MJ: Graph Edges', Fields: ['ID'], ExtraFilter: WhereEqual(edgeKey), ResultType: 'simple', MaxRows: 1 },
+            contextUser,
+        );
+        if (!res.Success) {
+            LogError(`EntityGraphOverlayStore: could not check for an existing edge, not writing it: ${res.ErrorMessage}`);
+            return true;
+        }
+        return (res.Results ?? []).length > 0;
     }
 
     /**

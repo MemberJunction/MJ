@@ -452,7 +452,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1-push': 4,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
-        'canon-wave1b-extraction': 5,
+        'canon-wave1b-extraction': 8,
         'canon-wave1b-extraction-live': 1,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,

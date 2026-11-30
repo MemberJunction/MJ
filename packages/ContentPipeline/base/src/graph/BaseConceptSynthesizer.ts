@@ -1,16 +1,17 @@
 /**
- * @fileoverview Pluggable Concept & Graph Edge Synthesizer contract (`BaseConceptSynthesizer`).
+ * @fileoverview Pluggable model-backed concept & graph edge extractor contract (`BaseConceptSynthesizer`
+ * + {@link IGraphModelExtractor}).
  *
- * Follows the exact `BaseContentClassifier` pattern: pipeline stages and corpus-level onboarding
- * services resolve a registered synthesizer via `BaseConceptSynthesizer.Resolve(key)` rather than
- * hardcoding prompt or LLM logic inside the stage.
+ * Follows the `BaseContentClassifier` pattern: `GraphStage` resolves a registered extractor via
+ * `BaseConceptSynthesizer.Resolve(key)` rather than hardcoding prompt or LLM logic inside the stage.
+ * Extraction is done by a model, one document section at a time (D56); there is no rule-based
+ * synthesis path, and nothing is created that the model did not return.
  *
  * @module @memberjunction/content-pipeline-base
  */
 
 import { MJGlobal } from '@memberjunction/global';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { ConceptSeedCluster } from './ConceptSeedClustering.js';
 import type {
     GraphAuthorityTier,
     GraphAuthorityTierDescriptor,
@@ -89,26 +90,6 @@ export interface SynthesizedGraphEdge {
     readonly Attributes?: Record<string, unknown>;
 }
 
-/** Request passed to `BaseConceptSynthesizer.SynthesizeCluster`. */
-export interface SynthesizeConceptRequest {
-    readonly GraphID: string;
-    readonly OverlayConfig: ResolvedGraphOverlayConfig;
-    readonly SeedCluster: ConceptSeedCluster;
-    /** Active `MJ: Graph Authority Tiers` rows, for ranking chunks. Empty means every chunk ranks equally. */
-    readonly AuthorityTiers?: readonly GraphAuthorityTierDescriptor[];
-    readonly ContextUser: UserInfo;
-    readonly Provider: IMetadataProvider;
-    readonly Signal: AbortSignal;
-    readonly ReportProgress: (message: string) => void;
-}
-
-/** Result returned by `BaseConceptSynthesizer.SynthesizeCluster`. */
-export interface SynthesizeConceptResult {
-    readonly Concept: SynthesizedGraphConcept | null;
-    readonly Edges: readonly SynthesizedGraphEdge[];
-    readonly PromptRunID?: string | null;
-}
-
 /** Weak contextual hints supplied to the model extractor (never promoted directly into synonyms or concepts). */
 export interface GraphExtractionMetadataHints {
     readonly Title: string;
@@ -178,12 +159,54 @@ export interface ExtractSectionConceptsResult {
     readonly Concepts: readonly SynthesizedGraphConcept[];
     readonly Edges: readonly SynthesizedGraphEdge[];
     readonly PromptRunID?: string | null;
-    /** Recorded spend in USD for this section's prompt call, when known. */
-    readonly CostUSD?: number;
+    /**
+     * Spend in USD for this section's prompt call (finding 86).
+     * - a number: the call's recorded cost;
+     * - `null`: a model call was made but its cost is unknown, so a cost cap cannot be enforced —
+     *   never counted as zero; `GraphStage` stops after this call and says the cap could not be enforced;
+     * - omitted: no model call was made.
+     */
+    readonly CostUSD?: number | null;
     /** False when no runnable model / AI configuration resolved (GraphStage skips cleanly). */
     readonly ModelResolved: boolean;
     readonly UnavailableReason?: string;
     readonly RejectedEntryCount?: number;
+    /** Why entries were rejected by output validation, one line per rejection (finding 85: logged, never only counted). */
+    readonly RejectionReasons?: readonly string[];
+    /**
+     * True when the model's payload could not be parsed, or every entry was rejected (finding 85). The
+     * section is then NOT recorded as extracted (its content hash is not saved) and the run reports it
+     * as incomplete.
+     */
+    readonly ExtractionFailed?: boolean;
+}
+
+/** Options for {@link GraphModelExtractionError}. */
+export interface GraphModelExtractionErrorOptions {
+    /**
+     * Spend in USD of the failed call, with the same meaning as {@link ExtractSectionConceptsResult.CostUSD}:
+     * a number when recorded, `null` when a call was made but its cost is unknown, omitted when no call was made.
+     */
+    readonly CostUSD?: number | null;
+    /** `MJ: AI Prompt Runs` ID of the failed call, when one was recorded. */
+    readonly PromptRunID?: string | null;
+}
+
+/**
+ * Thrown by an extractor when a model call failed for a reason other than "no model is configured"
+ * (e.g. a provider error). It is a failure, never a skip, and it carries the call's spend so the
+ * caller can count it before exiting (finding 86).
+ */
+export class GraphModelExtractionError extends Error {
+    public readonly CostUSD: number | null | undefined;
+    public readonly PromptRunID: string | null;
+
+    constructor(message: string, options: GraphModelExtractionErrorOptions = {}) {
+        super(message);
+        this.name = 'GraphModelExtractionError';
+        this.CostUSD = options.CostUSD;
+        this.PromptRunID = options.PromptRunID ?? null;
+    }
 }
 
 /** Result of preflighting whether an AI model / AI configuration can be resolved for extraction. */
@@ -210,14 +233,12 @@ export function IsGraphModelExtractor(candidate: unknown): candidate is IGraphMo
 }
 
 /**
- * Abstract base class for registered Concept Synthesizers (`@RegisterClass(BaseConceptSynthesizer, key)`).
+ * Abstract base class for registered concept extractors (`@RegisterClass(BaseConceptSynthesizer, key)`).
+ * `GraphStage` uses a resolved instance only when it also implements {@link IGraphModelExtractor}.
  */
 export abstract class BaseConceptSynthesizer {
     /** Registration key matching `@RegisterClass(BaseConceptSynthesizer, Key)`. */
     public abstract readonly Key: string;
-
-    /** Synthesizes or updates a `GraphConcept` and its `GraphEdge`s from a grouped `ConceptSeedCluster`. */
-    public abstract SynthesizeCluster(request: SynthesizeConceptRequest): Promise<SynthesizeConceptResult>;
 
     /** Resolves a registered synthesizer by key, returning `null` if unregistered. */
     public static Resolve(key: string): BaseConceptSynthesizer | null {

@@ -25,7 +25,7 @@
  *     `limits.networkAccess` (`false` -> `true`) on an approved Runtime action.
  *   - `canon-wave0.CW5` — Slice 0.5 Gold-Set historical baseline (`wave0-real-pipeline-baseline.json`,
  *     pinned & re-scored deterministically after D56/D59 retired the live rule-based comparison),
- *     D58 unconfigured `GraphStage` skip over `REAL_DOCS_GOLD_CORPUS`, D59 replay determinism, and
+ *     D58 unconfigured `GraphStage` skip over `REAL_DOCS_GOLD_CORPUS`, gold-derived stub determinism, and
  *     one-to-one `Same As` anti-cheat bounds.
  *   - `canon-wave0.CW6` — Slice 0.4 Memory DB isolation, cache preload/lifecycle (`AIEngine._agentNotes`
  *     across `Pending -> Active -> Archived`), omitted-dimension and cross-tenant isolation
@@ -1198,15 +1198,19 @@ export const CanonWave0Checks: NamedCheck[] = [
     // =========================================================================
     {
         Id: `${BUNDLE}.CW5`,
-        Name: 'CW5: Historical wave0-real-pipeline-baseline.json pinned & re-scored exactly (live rule-based comparison retired per D56/D59), D58 unconfigured skip, D59 replay determinism, and Same As-all anti-cheat',
+        Name: 'CW5: Historical wave0-real-pipeline-baseline.json pinned & re-scored exactly (live rule-based comparison retired per D56/D59), D58 unconfigured skip, gold-derived stub determinism, and Same As-all anti-cheat',
         Fn: async (ctx: IntegrationCheckContext) => {
             const repoRoot = locateRepoRoot();
 
-            // 1. Unconfigured run skips GraphStage cleanly with zero synthesized concepts or edges (D58)
+            // 1. Unconfigured run skips GraphStage cleanly with zero synthesized concepts or edges (D58). "No model"
+            //    is forced (finding 95): the run names an AI configuration that does not exist, so it skips for that
+            //    reason whatever models this database has, and the reason is asserted, not just the status.
+            const missingConfigurationID = randomUUID();
             const unconfigured = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
                 RepoRoot: repoRoot,
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
+                AIConfigurationID: missingConfigurationID,
             });
             AssertEqual(unconfigured.Documents.length, 10, 'Expected 10 real repository documents processed');
             for (const doc of unconfigured.Documents) {
@@ -1215,12 +1219,17 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'Skipped',
                     `${doc.DocumentID}: unconfigured GraphStage must report Outcome.Skipped`,
                 );
+                Assert(
+                    (doc.GraphStageMessage ?? '').includes(missingConfigurationID),
+                    `${doc.DocumentID}: GraphStage must skip because AI configuration '${missingConfigurationID}' does not resolve, got '${doc.GraphStageMessage ?? ''}'`,
+                );
                 AssertEqual(doc.Concepts.length, 0, `${doc.DocumentID}: unconfigured GraphStage must write 0 concepts`);
                 AssertEqual(doc.Edges.length, 0, `${doc.DocumentID}: unconfigured GraphStage must write 0 edges`);
             }
 
-            // 2. Deterministic replay ModelExtractor run (D59): verifies repeatable model-only scoring
-            const replayExtractor: IGraphModelExtractor = {
+            // 2. Gold-derived stub ModelExtractor run: it returns the gold labels (not recorded model output, so not a
+            //    D59 replay) and verifies that model-only scoring is repeatable
+            const goldDerivedStubExtractor: IGraphModelExtractor = {
                 CanResolveModel: async () => ({ Resolved: true }),
                 ExtractSection: async (req) => {
                     if (req.Section.Sequence > 0) {
@@ -1234,8 +1243,8 @@ export const CanonWave0Checks: NamedCheck[] = [
                                   {
                                       Name: c0.CanonicalName,
                                       ConceptType: c0.ConceptType,
-                                      Description: `Replay ${c0.CanonicalName}`,
-                                      Specification: 'Replay specification',
+                                      Description: `Gold-derived stub ${c0.CanonicalName}`,
+                                      Specification: 'Gold-derived stub specification',
                                       Synonyms: [...c0.Synonyms],
                                       AuthorityTier: goldDoc?.AuthorityTier ?? null,
                                       Confidence: 0.9,
@@ -1254,13 +1263,13 @@ export const CanonWave0Checks: NamedCheck[] = [
                 RepoRoot: repoRoot,
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
-                ModelExtractor: replayExtractor,
+                ModelExtractor: goldDerivedStubExtractor,
             });
             const extracted2 = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
                 RepoRoot: repoRoot,
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
-                ModelExtractor: replayExtractor,
+                ModelExtractor: goldDerivedStubExtractor,
             });
 
             const report1 = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, extracted1, {
@@ -1273,7 +1282,7 @@ export const CanonWave0Checks: NamedCheck[] = [
             AssertEqual(
                 JSON.stringify(report1.MicroConceptMetrics),
                 JSON.stringify(report2.MicroConceptMetrics),
-                'Replay extraction metrics must be deterministic across repeated runs',
+                'Gold-derived stub extraction metrics must be deterministic across repeated runs',
             );
 
             // Verify historical wave0-real-pipeline-baseline.json remains intact on disk with pinned Wave 0 numbers

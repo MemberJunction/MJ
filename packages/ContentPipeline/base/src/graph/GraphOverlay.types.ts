@@ -148,7 +148,11 @@ export type ConceptTaxonomyMode =
     | 'constrained'
     /** Match existing concepts and propose new `GraphConcept`s / `GraphEdge`s with `Status = 'Proposed'`. */
     | 'propose-only'
-    /** Automatically create/merge `GraphConcept`s and `GraphEdge`s with `Status = 'Approved'` (GraphRAG default). */
+    /**
+     * Same writes as `'propose-only'`: model-extracted concepts and edges are written `Status = 'Proposed'`
+     * and wait for review. Nothing the model returns is ever written `Approved` (D56); the mode only marks
+     * a non-Canon graph as one that is expected to grow from its sources.
+     */
     | 'auto-grow';
 
 /**

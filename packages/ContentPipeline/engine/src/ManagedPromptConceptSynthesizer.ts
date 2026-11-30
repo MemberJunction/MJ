@@ -7,9 +7,15 @@
  * model or AI configuration can be resolved, {@link CanResolveModel} reports `{ Resolved: false }` so
  * `GraphStage` returns `Outcome.Skipped` cleanly without writing any concepts or edges.
  *
+ * Untrusted document data (section text, title, heading path, tags, URL, file type, and existing
+ * concept text) is rendered between fixed `<<<BEGIN_…>>>` / `<<<END_…>>>` markers. Every data value has
+ * its `<<<` / `>>>` runs neutralized first ({@link NeutralizeDataBlockMarkers}), so a document can never
+ * close the block it sits in (finding 88).
+ *
  * @module @memberjunction/content-pipeline
  */
 
+import { LogStatus } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -20,16 +26,16 @@ import {
     ExtractSectionConceptsRequest,
     ExtractSectionConceptsResult,
     GraphExtractionEdgeTypeRule,
+    GraphModelExtractionError,
     IGraphModelExtractor,
     ModelResolutionCheckResult,
-    SynthesizeConceptRequest,
-    SynthesizeConceptResult,
 } from '@memberjunction/content-pipeline-base';
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
     type ExtractionRawRecord,
     type ExtractionRawValue,
+    type ValidatedModelExtractionOutput,
     ValidateModelExtractionOutput,
 } from './graph/ModelExtractionOutputValidator.js';
 
@@ -39,8 +45,12 @@ export const MANAGED_PROMPT_CONCEPT_SYNTHESIZER = 'ManagedPrompt';
 /** Legacy registration key retained solely for config migration / detection; never emits deterministic output. */
 export const LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER = 'Deterministic';
 
-/** Deterministic sampling temperature for reproducible extraction across identical inputs. */
-const EXTRACTION_TEMPERATURE = 0.0; // Minimizes stochastic variance in structured concept extraction
+/**
+ * Prefix of the error `AIPromptRunner` returns when model selection finds no runnable model for a prompt
+ * (see `BuildNoModelFoundMessage` in `@memberjunction/ai-prompts` `no-model-found-message.ts`). It is the
+ * only failure that means "no model is configured"; every other failure is a real failure (finding 87).
+ */
+export const NO_MODEL_FOUND_MESSAGE_PREFIX = 'No suitable model found for prompt';
 
 /** Canonical MJ edge-type contracts advertised to the extraction prompt when metadata rules are omitted. */
 export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
@@ -56,6 +66,15 @@ export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
     { EdgeTypeName: 'Contradicts', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks', 'MJ: Graph Concepts'] },
     { EdgeTypeName: 'RelatedTo', IsDirected: false, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
 ];
+
+/**
+ * Replaces every run of three or more `<` or `>` with two, so untrusted data can never contain the
+ * `<<<…>>>` markers that delimit the prompt's data blocks (finding 88). Deterministic, so the same
+ * inputs always render the same prompt.
+ */
+export function NeutralizeDataBlockMarkers(text: string): string {
+    return text.replace(/<{3,}/g, '<<').replace(/>{3,}/g, '>>');
+}
 
 /**
  * Default {@link BaseConceptSynthesizer} registered under `'ManagedPrompt'`.
@@ -120,6 +139,11 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
     /**
      * Extracts concepts and edges from a single delimited section using MJ's managed prompt runner.
      * Validates untrusted JSON strictly and guarantees no document tags enter concept `Synonyms`.
+     *
+     * - No model configured → `ModelResolved: false` (the stage skips).
+     * - Any other prompt failure → throws {@link GraphModelExtractionError} carrying the call's spend.
+     * - Unparseable payload, or every entry rejected → `ExtractionFailed: true` with `RejectionReasons`.
+     * - `CostUSD` is the prompt run's recorded cost, or `null` when the cost is unknown — never 0 by default.
      */
     public async ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> {
         const resolution = await this.CanResolveModel(request);
@@ -144,26 +168,31 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
         }
 
         const params = this.BuildPromptParams(prompt, request);
-        const runner = new AIPromptRunner();
+        const runner = this.CreatePromptRunner();
         const runResult: AIPromptRunResult<ExtractionRawRecord> = await runner.ExecutePrompt<ExtractionRawRecord>(params);
-        const costUSD = extractPromptRunCostUSD(runResult.promptRun);
         const promptRunID = runResult.promptRun?.ID ?? null;
 
         if (!runResult.success) {
             const msg = runResult.errorMessage ?? 'Model execution failed without error details';
-            if (isUnresolvableModelError(msg)) {
+            // A prompt run exists only once a model was selected and called, so only then is there spend to report.
+            const spend = runResult.promptRun ? { CostUSD: ExtractPromptRunCostUSD(runResult.promptRun) } : {};
+            if (IsNoModelConfiguredError(msg)) {
                 return {
                     Concepts: [],
                     Edges: [],
                     PromptRunID: promptRunID,
-                    CostUSD: costUSD,
+                    ...spend,
                     ModelResolved: false,
                     UnavailableReason: msg,
                 };
             }
-            throw new Error(`Graph concept extraction prompt failed: ${msg}`);
+            throw new GraphModelExtractionError(`Graph concept extraction prompt failed: ${msg}`, {
+                ...spend,
+                PromptRunID: promptRunID,
+            });
         }
 
+        const costUSD = ExtractPromptRunCostUSD(runResult.promptRun);
         // Pass rawResult directly as a string when result is null so ValidateModelExtractionOutput can unwrap markdown fences.
         const rawPayload: ExtractionRawValue = runResult.result ?? runResult.rawResult ?? null;
         const validated = ValidateModelExtractionOutput(rawPayload, {
@@ -182,6 +211,9 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             GroundingTargets: request.GroundingTargets,
             EdgeTypeRules: request.EdgeTypeRules,
         });
+        for (const notice of validated.Notices) {
+            LogStatus(`[Graph Concept Extraction] section ${request.Section.SectionID}: ${notice}`);
+        }
 
         return {
             Concepts: validated.Concepts,
@@ -190,15 +222,17 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             CostUSD: costUSD,
             ModelResolved: true,
             RejectedEntryCount: validated.Rejected.length,
+            RejectionReasons: validated.Rejected.map((r) => `${r.Kind} '${r.Summary}': ${r.Reason}`),
+            ExtractionFailed: IsFailedExtraction(validated),
         };
     }
 
     /**
-     * Legacy cluster interface retained only for abstract base compatibility; rule-based synthesis
-     * is disabled so this method always returns an empty result.
+     * Creates the runner for one extraction call. A subclass may return an `AIPromptRunner` subclass that
+     * observes the run (the SG5 recorder captures the raw response this way) without changing the path.
      */
-    public async SynthesizeCluster(_request: SynthesizeConceptRequest): Promise<SynthesizeConceptResult> {
-        return { Concept: null, Edges: [] };
+    protected CreatePromptRunner(): AIPromptRunner {
+        return new AIPromptRunner();
     }
 
     private findPromptByName(engine: AIEngine, name: string): MJAIPromptEntityExtended | undefined {
@@ -210,6 +244,10 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
      * Builds the strongly-typed {@link AIPromptParams} sent to `AIPromptRunner` for one section.
      * Exposes opaque provenance handles (`CurrentSectionRef`, `CurrentContentItemRef`) without leaking
      * internal database IDs into the prompt.
+     *
+     * No sampling parameters are set here: the AI configuration (the model tier) decides them (finding 97).
+     * The template renders as plain text for the model (no HTML escaping), and every data value is passed
+     * through {@link NeutralizeDataBlockMarkers} so it cannot close the data block it sits in (finding 88).
      */
     public BuildPromptParams(prompt: MJAIPromptEntityExtended, request: ExtractSectionConceptsRequest): AIPromptParams {
         const params = new AIPromptParams();
@@ -221,67 +259,84 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
         }
         params.attemptJSONRepair = true;
         params.skipValidation = false;
-        params.additionalParameters = { temperature: EXTRACTION_TEMPERATURE };
+        params.templateAutoescape = false;
         params.cancellationToken = request.Signal;
 
         const allowedEdgeTypes =
             request.EdgeTypeRules.length > 0 ? request.EdgeTypeRules : KNOWN_GRAPH_EDGE_TYPES;
+        const data = (text: string): string => NeutralizeDataBlockMarkers(text);
 
         params.data = {
-            Title: request.Section.Hints.Title,
-            HeadingPath: request.Section.Hints.HeadingPath ?? '(none)',
-            TagsJson: JSON.stringify(request.Section.Hints.Tags),
-            URL: request.Section.Hints.URL ?? '(none)',
-            FileType: request.Section.Hints.FileType ?? '(unknown)',
-            AuthorityTier: request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier ?? 'Unranked',
+            Title: data(request.Section.Hints.Title),
+            HeadingPath: data(request.Section.Hints.HeadingPath ?? '(none)'),
+            TagsJson: data(JSON.stringify(request.Section.Hints.Tags)),
+            URL: data(request.Section.Hints.URL ?? '(none)'),
+            FileType: data(request.Section.Hints.FileType ?? '(unknown)'),
+            AuthorityTier: data(request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier ?? 'Unranked'),
             CurrentSectionRef: EXTRACTION_SECTION_ALIAS,
             CurrentContentItemRef: EXTRACTION_CONTENT_ITEM_ALIAS,
-            ConceptTypesJson: JSON.stringify(request.ConceptTypes.map((ct) => ct.Name)),
-            AllowedEdgeTypesJson: JSON.stringify(allowedEdgeTypes),
-            ExistingConceptsJson: JSON.stringify(
-                request.ExistingConcepts.map((c) => ({
-                    Name: c.Name,
-                    ConceptType: c.ConceptType,
-                    Synonyms: c.Synonyms ?? [],
-                    ...(c.AuthorityTier ? { AuthorityTier: c.AuthorityTier } : {}),
-                    ...(c.Description ? { Description: c.Description } : {}),
-                    ...(c.Specification ? { Specification: c.Specification } : {}),
-                })),
+            ConceptTypesJson: data(JSON.stringify(request.ConceptTypes.map((ct) => ct.Name))),
+            AllowedEdgeTypesJson: data(JSON.stringify(allowedEdgeTypes)),
+            ExistingConceptsJson: data(
+                JSON.stringify(
+                    request.ExistingConcepts.map((c) => ({
+                        Name: c.Name,
+                        ConceptType: c.ConceptType,
+                        Synonyms: c.Synonyms ?? [],
+                        ...(c.AuthorityTier ? { AuthorityTier: c.AuthorityTier } : {}),
+                        ...(c.Description ? { Description: c.Description } : {}),
+                        ...(c.Specification ? { Specification: c.Specification } : {}),
+                    })),
+                ),
             ),
-            GroundingTargetsJson: JSON.stringify(
-                request.GroundingTargets.map((t) => ({
-                    EntityName: t.EntityName,
-                    RecordID: t.RecordID,
-                    Name: t.Name,
-                    ...(t.Description ? { Description: t.Description } : {}),
-                    ...(t.SynonymsOrKeywords && t.SynonymsOrKeywords.length > 0 ? { Keywords: t.SynonymsOrKeywords } : {}),
-                })),
+            GroundingTargetsJson: data(
+                JSON.stringify(
+                    request.GroundingTargets.map((t) => ({
+                        EntityName: t.EntityName,
+                        RecordID: t.RecordID,
+                        Name: t.Name,
+                        ...(t.Description ? { Description: t.Description } : {}),
+                        ...(t.SynonymsOrKeywords && t.SynonymsOrKeywords.length > 0 ? { Keywords: t.SynonymsOrKeywords } : {}),
+                    })),
+                ),
             ),
-            SectionText: request.Section.Text,
+            SectionText: data(request.Section.Text),
         };
 
         return params;
     }
 }
 
-function extractPromptRunCostUSD(promptRun: MJAIPromptRunEntity | undefined): number {
+/**
+ * Spend in USD recorded on a prompt run: `TotalCost` (which includes child runs such as a JSON repair),
+ * else the run's own `Cost`. Returns `null` when neither is a valid number — an unknown cost is never
+ * reported as zero (finding 86).
+ */
+export function ExtractPromptRunCostUSD(promptRun: MJAIPromptRunEntity | undefined): number | null {
     if (!promptRun) {
-        return 0;
+        return null;
     }
-    const cost = promptRun.TotalCost;
-    return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : 0;
+    for (const cost of [promptRun.TotalCost, promptRun.Cost]) {
+        if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+            return cost;
+        }
+    }
+    return null;
 }
 
-function isUnresolvableModelError(message: string): boolean {
-    const lower = message.toLowerCase();
-    return (
-        lower.includes('no model') ||
-        lower.includes('no suitable model') ||
-        lower.includes('no runnable model') ||
-        lower.includes('unable to select') ||
-        lower.includes('could not select') ||
-        lower.includes('api key') ||
-        lower.includes('no active') ||
-        lower.includes('configuration')
-    );
+/** True only for the runner's "no suitable model found" failure: the one case that means no model is configured. */
+export function IsNoModelConfiguredError(message: string): boolean {
+    return message.trim().startsWith(NO_MODEL_FOUND_MESSAGE_PREFIX);
+}
+
+/**
+ * True when the model's output gave nothing usable (finding 85): the payload was empty or unparseable,
+ * or it contained entries and every one was rejected. An honest empty response (`{"concepts":[],"edges":[]}`)
+ * is a successful extraction of a section with no concepts.
+ */
+function IsFailedExtraction(validated: ValidatedModelExtractionOutput): boolean {
+    if (!validated.PayloadParsed) {
+        return true;
+    }
+    return validated.EntryCount > 0 && validated.Concepts.length === 0 && validated.Edges.length === 0;
 }

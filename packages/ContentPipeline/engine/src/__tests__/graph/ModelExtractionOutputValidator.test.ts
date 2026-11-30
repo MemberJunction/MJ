@@ -9,6 +9,9 @@ import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
     GRAPH_CONCEPTS_ENTITY_NAME,
+    MAX_CONCEPT_NAME_LENGTH,
+    MAX_CONCEPT_TEXT_LENGTH,
+    MAX_SYNONYMS_PER_CONCEPT,
     ValidateModelExtractionOutput,
     type ModelExtractionValidationContext,
 } from '../../graph/ModelExtractionOutputValidator.js';
@@ -141,6 +144,14 @@ describe('ValidateModelExtractionOutput', () => {
                         targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
                         targetName: 'Revenue Recognition',
                     },
+                    // Dangling target: a concept name the model never returned and the graph does not hold
+                    {
+                        sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        sourceName: 'Revenue Recognition',
+                        edgeTypeName: 'RelatedTo',
+                        targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        targetName: 'Deferred Revenue',
+                    },
                 ],
             },
             baseContext(),
@@ -148,22 +159,33 @@ describe('ValidateModelExtractionOutput', () => {
 
         expect(result.Concepts).toHaveLength(1);
         expect(result.Edges).toHaveLength(0);
-        expect(result.Rejected).toHaveLength(3);
+        expect(result.Rejected).toHaveLength(4);
         expect(result.Rejected[0].Reason).toContain('not an allowed Source');
         expect(result.Rejected[1].Reason).toContain('does not exist');
         expect(result.Rejected[2].Reason).toContain('Self-loop');
+        expect(result.Rejected[3].Reason).toContain("Referenced concept 'Deferred Revenue' was not extracted or found in graph");
     });
 
-    it('returns empty collections cleanly for malformed JSON or empty inputs', () => {
+    it('returns empty collections for malformed JSON or empty inputs, and says the payload did not parse', () => {
         const bad = ValidateModelExtractionOutput('not json at all', baseContext());
         expect(bad.Concepts).toHaveLength(0);
         expect(bad.Edges).toHaveLength(0);
         expect(bad.Rejected).toHaveLength(1);
+        expect(bad.Rejected[0].Reason).toBe('Malformed JSON payload');
+        expect(bad.PayloadParsed).toBe(false);
+
+        for (const nothing of [null, undefined, '   ']) {
+            const none = ValidateModelExtractionOutput(nothing, baseContext());
+            expect(none.PayloadParsed).toBe(false);
+            expect(none.Rejected.map((r) => r.Reason)).toEqual(['Empty model response']);
+        }
 
         const empty = ValidateModelExtractionOutput('{"concepts":[],"edges":[]}', baseContext());
         expect(empty.Concepts).toHaveLength(0);
         expect(empty.Edges).toHaveLength(0);
         expect(empty.Rejected).toHaveLength(0);
+        expect(empty.PayloadParsed).toBe(true);
+        expect(empty.EntryCount).toBe(0);
     });
 
     it('preserves ExistingConcept ConceptTypeID and clears self-referential ParentConceptName', () => {
@@ -343,5 +365,197 @@ describe('ValidateModelExtractionOutput', () => {
         expect(validated.Edges.find((e) => e.EdgeTypeName === 'Contradicts')?.TargetRecordID).toBe(realSectionID);
         expect(validated.Rejected).toHaveLength(1);
         expect(validated.Rejected[0].Reason).toContain('not in grounding targets');
+    });
+});
+
+describe('ValidateModelExtractionOutput — untrusted entry cases (findings 96, 100)', () => {
+    const conceptEdge = (target: string, extra: Record<string, string | number> = {}) => ({
+        sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+        sourceName: 'Revenue Recognition',
+        edgeTypeName: 'RelatedTo',
+        targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+        targetName: target,
+        ...extra,
+    });
+
+    it('rejects a concept name over 250 characters instead of truncating it', () => {
+        const longName = 'R'.repeat(MAX_CONCEPT_NAME_LENGTH + 1);
+        const result = ValidateModelExtractionOutput({ concepts: [{ name: longName, conceptType: 'Policy' }] }, baseContext());
+        expect(result.Concepts).toHaveLength(0);
+        expect(result.Rejected).toHaveLength(1);
+        expect(result.Rejected[0].Reason).toBe(`Concept name is ${longName.length} characters; the limit is ${MAX_CONCEPT_NAME_LENGTH}`);
+
+        const atLimit = ValidateModelExtractionOutput({ concepts: [{ name: 'R'.repeat(MAX_CONCEPT_NAME_LENGTH) }] }, baseContext());
+        expect(atLimit.Concepts[0].Name).toHaveLength(MAX_CONCEPT_NAME_LENGTH);
+    });
+
+    it('rejects an over-length description or specification instead of cutting it (finding 96)', () => {
+        const longText = 'x'.repeat(MAX_CONCEPT_TEXT_LENGTH + 1);
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    { name: 'Long Description', description: longText },
+                    { name: 'Long Specification', description: 'Short.', specification: longText },
+                ],
+            },
+            baseContext(),
+        );
+        expect(result.Concepts).toHaveLength(0);
+        expect(result.Rejected.map((r) => r.Reason)).toEqual([
+            `Concept description is ${longText.length} characters; the limit is ${MAX_CONCEPT_TEXT_LENGTH}`,
+            `Concept specification is ${longText.length} characters; the limit is ${MAX_CONCEPT_TEXT_LENGTH}`,
+        ]);
+    });
+
+    it('keeps the first 25 synonyms and reports the ones it dropped', () => {
+        const synonyms = Array.from({ length: MAX_SYNONYMS_PER_CONCEPT + 5 }, (_, i) => `Alias ${i + 1}`);
+        const result = ValidateModelExtractionOutput({ concepts: [{ name: 'Many Aliases', synonyms }] }, baseContext());
+        expect(result.Concepts[0].Synonyms).toHaveLength(MAX_SYNONYMS_PER_CONCEPT);
+        expect(result.Notices).toEqual([`Concept 'Many Aliases': dropped 5 synonym(s) beyond the limit of ${MAX_SYNONYMS_PER_CONCEPT}`]);
+    });
+
+    it("records an unknown concept type as 'Term' and says so; rejects it when the catalog has no Term", () => {
+        const result = ValidateModelExtractionOutput({ concepts: [{ name: 'Dues Waiver', conceptType: 'Gizmo' }] }, baseContext());
+        expect(result.Concepts[0].ConceptType).toBe('Term');
+        expect(result.Concepts[0].ConceptTypeID).toBe('ct-term');
+        expect(result.Notices).toEqual(["Concept 'Dues Waiver': unknown concept type 'Gizmo' recorded as 'Term'"]);
+
+        const noTerm = ValidateModelExtractionOutput(
+            { concepts: [{ name: 'Dues Waiver', conceptType: 'Gizmo' }] },
+            baseContext({ ConceptTypes: [{ ID: 'ct-policy', Name: 'Policy', Rank: 10 }] }),
+        );
+        expect(noTerm.Concepts).toHaveLength(0);
+        expect(noTerm.Rejected[0].Reason).toBe("Unknown concept type 'Gizmo'");
+    });
+
+    it('keeps the first of duplicate names in one response and reports the duplicate', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    { name: 'Dues Waiver', conceptType: 'Policy', description: 'First.' },
+                    { name: '  dues waiver ', conceptType: 'Policy', description: 'Second.' },
+                ],
+            },
+            baseContext(),
+        );
+        expect(result.Concepts).toHaveLength(1);
+        expect(result.Concepts[0].Description).toBe('First.');
+        expect(result.Rejected).toEqual([
+            { Kind: 'concept', Summary: 'dues waiver', Reason: 'Duplicate concept name in one response; the first entry was kept' },
+        ]);
+    });
+
+    it('rejects concepts whose name is not a non-empty string', () => {
+        const result = ValidateModelExtractionOutput(
+            { concepts: [{ name: 42 }, { name: null }, { name: { text: 'x' } }, { name: ['x'] }, { name: '   ' }, { Name: true }] },
+            baseContext(),
+        );
+        expect(result.Concepts).toHaveLength(0);
+        expect(result.Rejected).toHaveLength(6);
+        for (const r of result.Rejected) {
+            expect(r.Reason).toBe('Concept entry is missing a non-empty name');
+        }
+        expect(result.EntryCount).toBe(6);
+    });
+
+    it('clamps a negative weight to 0, a weight above 1 to 1, and defaults a NaN or non-numeric weight', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [{ name: 'Revenue Recognition' }],
+                edges: [
+                    conceptEdge('Net Dollar Retention', { weight: -0.5, confidence: -2 }),
+                    conceptEdge('NDR', { weight: Number.NaN }),
+                    conceptEdge('net dollar retention', { weight: 7 }),
+                    conceptEdge('Net Dollar Retention', { weight: 'heavy' }),
+                ],
+            },
+            baseContext(),
+        );
+        expect(result.Edges.map((e) => e.Weight)).toEqual([0, 0.75, 1, 0.75]);
+        expect(result.Edges[0].Confidence).toBe(0);
+    });
+
+    it('ignores a model-supplied existing concept ID, status or origin', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    {
+                        name: 'Brand New Policy',
+                        conceptType: 'Policy',
+                        ExistingConceptID: 'existing-1',
+                        existingConceptId: 'existing-1',
+                        ExistingStatus: 'Approved',
+                        status: 'Approved',
+                    },
+                ],
+                edges: [
+                    {
+                        sourceEntityName: 'MJ: Queries',
+                        sourceRecordId: 'qry-ndr',
+                        edgeTypeName: 'Measures',
+                        targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        targetName: 'Brand New Policy',
+                        origin: 'Declared',
+                        Origin: 'Declared',
+                        status: 'Approved',
+                    },
+                ],
+            },
+            baseContext(),
+        );
+        expect(result.Concepts).toHaveLength(1);
+        expect(result.Concepts[0].ExistingConceptID).toBeUndefined();
+        expect(result.Concepts[0].ExistingStatus).toBeUndefined();
+        expect(result.Edges).toHaveLength(1);
+        expect(result.Edges[0].Origin).toBe('Inferred');
+    });
+
+    it('rejects an edge whose concept record ID is not an existing concept offered to the model', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [{ name: 'Revenue Recognition' }],
+                edges: [
+                    {
+                        sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        sourceName: 'Revenue Recognition',
+                        edgeTypeName: 'RelatedTo',
+                        targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        targetRecordId: 'concept-from-another-graph',
+                    },
+                    {
+                        sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        sourceName: 'Revenue Recognition',
+                        edgeTypeName: 'RelatedTo',
+                        targetEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        targetRecordId: 'existing-1',
+                    },
+                ],
+            },
+            baseContext(),
+        );
+        expect(result.Edges).toHaveLength(1);
+        expect(result.Edges[0].TargetRecordID).toBe('existing-1');
+        expect(result.Rejected).toHaveLength(1);
+        expect(result.Rejected[0].Reason).toContain('Missing concept endpoint name');
+    });
+
+    it('rejects an edge to a concept name the model never returned', () => {
+        const result = ValidateModelExtractionOutput(
+            { concepts: [{ name: 'Revenue Recognition' }], edges: [conceptEdge('Never Returned Concept')] },
+            baseContext(),
+        );
+        expect(result.Edges).toHaveLength(0);
+        expect(result.Rejected[0].Reason).toBe(
+            "Invalid target endpoint on 'RelatedTo': Referenced concept 'Never Returned Concept' was not extracted or found in graph",
+        );
+    });
+
+    it('rejects an over-length edge endpoint name instead of truncating it', () => {
+        const result = ValidateModelExtractionOutput(
+            { concepts: [{ name: 'Revenue Recognition' }], edges: [conceptEdge('N'.repeat(MAX_CONCEPT_NAME_LENGTH + 1))] },
+            baseContext(),
+        );
+        expect(result.Edges).toHaveLength(0);
+        expect(result.Rejected[0].Reason).toContain(`Endpoint name is ${MAX_CONCEPT_NAME_LENGTH + 1} characters`);
     });
 });

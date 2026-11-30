@@ -50,6 +50,15 @@ class WorldSeedGraphOverlayStore implements IGraphOverlayStore {
     public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
         return this.ExistingConcepts;
     }
+    /** In-memory test store with no readers to keep apart: every concept counts as readable (finding 82). */
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return [...concepts];
+    }
 
     public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
         return [...WORLD_SEED_GRAPH.ConceptTypes];
@@ -154,7 +163,7 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
         }
     });
 
-    it('runs the real Segment -> Tag -> Graph pipeline over 10 repo guides cleanly skipping without a model and deterministically replaying when ModelExtractor is provided', async () => {
+    it('runs the real Segment -> Tag -> Graph pipeline over 10 repo guides cleanly skipping without a model and running deterministically with a gold-derived stub ModelExtractor', async () => {
         // Without a model or AI configuration, GraphStage skips cleanly and produces zero concepts/edges
         const skippedRun = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, { RepoRoot: REPO_ROOT });
         expect(skippedRun.ExtractorName).toBe('Wave1b-UnconfiguredSkip');
@@ -165,8 +174,9 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
             expect(doc.Edges).toHaveLength(0);
         }
 
-        // With a replay ModelExtractor, only model-returned concepts/edges are emitted and tags never leak into Synonyms
-        const replayExtractor: IGraphModelExtractor = {
+        // With a gold-derived stub ModelExtractor (it returns the gold labels; it is not recorded model output),
+        // only model-returned concepts/edges are emitted and tags never leak into Synonyms
+        const goldDerivedStubExtractor: IGraphModelExtractor = {
             CanResolveModel: async () => ({ Resolved: true }),
             ExtractSection: async (req: ExtractSectionConceptsRequest) => {
                 if (req.Section.Sequence > 0) {
@@ -180,8 +190,8 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
                               {
                                   Name: firstConcept.CanonicalName,
                                   ConceptType: firstConcept.ConceptType,
-                                  Description: `Replay description for ${firstConcept.CanonicalName}`,
-                                  Specification: `Replay specification`,
+                                  Description: `Gold-derived stub description for ${firstConcept.CanonicalName}`,
+                                  Specification: `Gold-derived stub specification`,
                                   Synonyms: [...firstConcept.Synonyms],
                                   AuthorityTier: doc?.AuthorityTier ?? null,
                                   Confidence: 0.9,
@@ -198,11 +208,11 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
 
         const extracted1 = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
             RepoRoot: REPO_ROOT,
-            ModelExtractor: replayExtractor,
+            ModelExtractor: goldDerivedStubExtractor,
         });
         const extracted2 = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
             RepoRoot: REPO_ROOT,
-            ModelExtractor: replayExtractor,
+            ModelExtractor: goldDerivedStubExtractor,
         });
 
         const report1 = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, extracted1, {
@@ -291,8 +301,9 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
                                   ExistingStatus: 'Approved',
                                   Name: 'Membership Grace Period',
                                   ConceptType: 'Policy',
-                                  Description: 'Existing approved concept.',
-                                  Specification: 'Preserved in place.',
+                                  // Same definition as the stored row, so no alternate-definition proposal (finding 84).
+                                  Description: 'Approved 60-day dues grace window prior to membership suspension.',
+                                  Specification: '',
                                   Synonyms: [],
                                   AuthorityTier: 'Bylaws',
                                   Confidence: 0.95,
@@ -317,10 +328,11 @@ describe('Gold-Set Corpus Evaluation & Real 3-Stage Pipeline Baseline (@memberju
 
         const record1 = new WorkingRecord(new WorkingRecordIdentity('Content Item', `canon://${doc01.DocumentID}`, doc01.DocumentID));
         record1.Propose('Title', doc01.Title, 1.0, 'Extract');
+        // The source is ranked Bylaws like the stored concept, so the matching definition makes no proposal (finding 84).
         const outcome1 = await stage!.Run(record1, {
-            ...buildWorldStageContext(store, 'GRAPH-CANON-WORLD'),
+            ...buildWorldStageContext(store, 'GRAPH-CANON-WORLD', { AuthorityTier: 'Bylaws' }),
             Configuration: {
-                ...buildWorldStageContext(store, 'GRAPH-CANON-WORLD').Configuration,
+                ...buildWorldStageContext(store, 'GRAPH-CANON-WORLD', { AuthorityTier: 'Bylaws' }).Configuration,
                 ModelExtractor: doc01Extractor,
             },
         });

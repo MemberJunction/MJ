@@ -6,8 +6,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { RunView } from '@memberjunction/core';
-import { MJContentItemChunkEntity, MJContentItemTagEntity } from '@memberjunction/core-entities';
+import { LogError, RunView } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
+import { MJContentItemChunkEntity, MJContentItemTagEntity, MJTemplateContentEntity } from '@memberjunction/core-entities';
 import {
     ClassifiedTag,
     ContentChunkSeedInput,
@@ -119,7 +120,12 @@ export async function LoadChunksForGraphRecord(
             },
             context.ContextUser,
         );
-        if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
+        if (!res.Success) {
+            const message = `GraphStage could not read MJ: Content Item Chunks for Content Item '${record.Identity.RecordID}': ${res.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
+        if (Array.isArray(res.Results) && res.Results.length > 0) {
             return res.Results.map((row, idx) => ({
                 ChunkID: row.ID,
                 ContentItemID: row.ContentItemID,
@@ -134,8 +140,11 @@ export async function LoadChunksForGraphRecord(
         }
     }
 
+    // A saved item with no chunk rows has no sections: inventing a chunk ID would leave every
+    // `SourcedFrom` edge pointing at a row that does not exist (finding 94). Only a dry run
+    // (`IsTest`), which writes nothing, may treat the record's raw text as one section.
     const rawText = readStringField(record, 'Text');
-    if (rawText && rawText.trim().length > 0) {
+    if (context.IsTest && rawText && rawText.trim().length > 0) {
         return [
             {
                 ChunkID: `${itemID}#chunk-0`,
@@ -179,9 +188,12 @@ export async function LoadTagsForGraphRecord(
             },
             context.ContextUser,
         );
-        if (res.Success && Array.isArray(res.Results)) {
-            return res.Results.map((row) => row.Tag);
+        if (!res.Success) {
+            const message = `GraphStage could not read MJ: Content Item Tags for Content Item '${record.Identity.RecordID}': ${res.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
         }
+        return (res.Results ?? []).map((row) => row.Tag);
     }
 
     return [];
@@ -192,6 +204,7 @@ export function BuildGraphSectionInputs(
     record: WorkingRecord,
     chunks: readonly ContentChunkSeedInput[],
     overlayConfig: ResolvedGraphOverlayConfig,
+    promptFingerprint: string,
 ): GraphExtractionSectionInput[] {
     const url = record.Identity.Key || record.GetExtension<string>('Pipeline', 'url') || null;
     const fileType = record.GetExtension<string>('Pipeline', 'fileType') ?? record.GetExtension<string>('Pipeline', 'mimeType') ?? null;
@@ -212,9 +225,14 @@ export function BuildGraphSectionInputs(
             Text: chunk.Text,
             Hints: hints,
             ContentHash: ComputeSectionContentHash(
-                overlayConfig.GraphID ?? '',
-                overlayConfig.ExtractionPromptName,
-                overlayConfig.GroundingMode,
+                {
+                    GraphID: overlayConfig.GraphID ?? '',
+                    PromptName: overlayConfig.ExtractionPromptName,
+                    PromptFingerprint: promptFingerprint,
+                    AIConfigurationID: overlayConfig.AIConfigurationID,
+                    TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
+                    GroundingMode: overlayConfig.GroundingMode,
+                },
                 chunk.Text,
                 hints,
             ),
@@ -223,18 +241,33 @@ export function BuildGraphSectionInputs(
     });
 }
 
-/** Computes a deterministic SHA-256 content hash for a normalized section and its extraction config. */
+/**
+ * Everything besides the section itself that decides what the model returns. A change to any of it
+ * re-extracts the section instead of skipping it as unchanged (finding 91).
+ */
+export interface SectionExtractionSettings {
+    readonly GraphID: string;
+    readonly PromptName: string;
+    /** From {@link ResolveExtractionPromptFingerprint}: the prompt row's version and its template text. */
+    readonly PromptFingerprint: string;
+    readonly AIConfigurationID: ResolvedGraphOverlayConfig['AIConfigurationID'];
+    readonly TaxonomyMode: ResolvedGraphOverlayConfig['ConceptTaxonomyMode'];
+    readonly GroundingMode: ResolvedGraphOverlayConfig['GroundingMode'];
+}
+
+/** Computes a deterministic SHA-256 content hash for a normalized section and its extraction settings. */
 export function ComputeSectionContentHash(
-    graphID: string,
-    promptName: string,
-    groundingMode: string,
+    settings: SectionExtractionSettings,
     text: string,
     hints: GraphExtractionSectionInput['Hints'],
 ): string {
     const normalizedPayload = JSON.stringify({
-        graphID: graphID.trim().toLowerCase(),
-        promptName: promptName.trim(),
-        groundingMode,
+        graphID: settings.GraphID.trim().toLowerCase(),
+        promptName: settings.PromptName.trim(),
+        promptFingerprint: settings.PromptFingerprint,
+        aiConfigurationID: settings.AIConfigurationID?.trim().toLowerCase() ?? null,
+        taxonomyMode: settings.TaxonomyMode,
+        groundingMode: settings.GroundingMode,
         text: text.trim(),
         title: hints.Title.trim(),
         headingPath: hints.HeadingPath?.trim() ?? null,
@@ -244,4 +277,48 @@ export function ComputeSectionContentHash(
         authorityTier: hints.AuthorityTier ?? null,
     });
     return createHash('sha256').update(normalizedPayload, 'utf8').digest('hex');
+}
+
+/**
+ * A fingerprint of the extraction prompt as the model will see it: the `MJ: AI Prompts` row's ID and
+ * last update, and a SHA-256 of its active template contents. When `AIEngine` has not been loaded
+ * (an injected extractor that never touches it), the prompt name stands in. A failed template read is
+ * logged and fails the stage, since a section cannot be judged unchanged without it.
+ */
+export async function ResolveExtractionPromptFingerprint(promptName: string, context: StageContext): Promise<string> {
+    const engine = AIEngine.Instance;
+    if (!engine.Loaded) {
+        return `prompt-name:${promptName.trim()}`;
+    }
+    const target = promptName.trim().toLowerCase();
+    const prompt = engine.Prompts.find((p) => p.Name.trim().toLowerCase() === target);
+    if (!prompt) {
+        return `prompt-missing:${promptName.trim()}`;
+    }
+    const updatedAt: Date | string | null | undefined = prompt.__mj_UpdatedAt;
+    const promptVersion = `prompt:${prompt.ID.toLowerCase()}@${updatedAt instanceof Date ? updatedAt.toISOString() : String(updatedAt ?? '')}`;
+    if (!prompt.TemplateID) {
+        return `${promptVersion}|no-template`;
+    }
+    const rv = RunView.FromMetadataProvider(context.Provider);
+    const res = await rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'TemplateText' | 'Priority' | 'IsActive'>>(
+        {
+            EntityName: 'MJ: Template Contents',
+            Fields: ['ID', 'TemplateText', 'Priority', 'IsActive'],
+            ExtraFilter: WhereEqual({ TemplateID: prompt.TemplateID }),
+            ResultType: 'simple',
+        },
+        context.ContextUser,
+    );
+    if (!res.Success) {
+        const message = `GraphStage could not read the template of prompt '${prompt.Name}': ${res.ErrorMessage}`;
+        LogError(message);
+        throw new Error(message);
+    }
+    const contents = (res.Results ?? [])
+        .filter((c) => c.IsActive)
+        .map((c) => `${c.ID.toLowerCase()}:${c.Priority}:${c.TemplateText ?? ''}`)
+        .sort();
+    const templateHash = createHash('sha256').update(JSON.stringify(contents), 'utf8').digest('hex');
+    return `${promptVersion}|template:${templateHash}`;
 }

@@ -125,6 +125,8 @@ export interface CandidateDocumentExtraction {
     readonly SameAsLinks?: readonly GoldSameAsLink[];
     /** Outcome status reported by GraphStage during real-pipeline extraction (e.g. `'Complete'` or `'Skipped'`). */
     readonly GraphStageStatus?: StageOutcomeStatus;
+    /** GraphStage's outcome message, e.g. why it skipped (finding 95: checks assert the reason, not just the status). */
+    readonly GraphStageMessage?: string | null;
 }
 
 /** Candidate extraction run over a full corpus. */

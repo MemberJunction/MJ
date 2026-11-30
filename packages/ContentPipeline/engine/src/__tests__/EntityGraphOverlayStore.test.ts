@@ -77,7 +77,7 @@ function viewResult(rows: unknown[]): RunViewResult {
     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
 }
 
-function makeProvider(saves: SaveRecord[], endpoints: unknown[] = MEASURES_ENDPOINTS): IMetadataProvider {
+function makeProvider(saves: SaveRecord[], endpoints: unknown[] = MEASURES_ENDPOINTS, existingEdgeRows: unknown[] = []): IMetadataProvider {
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
@@ -89,6 +89,9 @@ function makeProvider(saves: SaveRecord[], endpoints: unknown[] = MEASURES_ENDPO
                 { ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'Sourced From', GraphID: null },
                 { ID: EDGE_TYPE_IDS.Measures, Name: 'Measures', GraphID: null },
             ];
+        }
+        if (params.EntityName === 'MJ: Graph Edges') {
+            return existingEdgeRows;
         }
         return params.EntityName === 'MJ: Graph Edge Type Endpoints' ? endpoints : [];
     };
@@ -173,6 +176,21 @@ describe('EntityGraphOverlayStore.UpsertEdges — the edge-type contract is chec
         expect(store.RejectedEdgeCount).toBe(1);
     });
 
+    it('does not insert an edge the graph already has (finding 92)', async () => {
+        const saves: SaveRecord[] = [];
+        const store = new EntityGraphOverlayStore();
+        const written = await store.UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, makeProvider(saves, MEASURES_ENDPOINTS, [{ ID: 'existing-edge' }]));
+        expect(written).toBe(0);
+        expect(saves).toEqual([]);
+    });
+
+    it('writes a repeated edge only once within one call (finding 92)', async () => {
+        const saves: SaveRecord[] = [];
+        const written = await new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom(), sourcedFrom()], 'Proposed', runUser, makeProvider(saves));
+        expect(written).toBe(1);
+        expect(saves).toHaveLength(1);
+    });
+
     it('lets any endpoint through when the type has no endpoint rows', async () => {
         const saves: SaveRecord[] = [];
         const store = new EntityGraphOverlayStore();
@@ -180,6 +198,12 @@ describe('EntityGraphOverlayStore.UpsertEdges — the edge-type contract is chec
         expect(store.RejectedEdgeCount).toBe(0);
     });
 });
+
+interface ExistingConceptRow {
+    Name: string;
+    Status: MJGraphConceptEntity['Status'];
+    GraphID?: string;
+}
 
 interface ConceptSaveRecord {
     Name: string;
@@ -203,7 +227,7 @@ class RecordingConcept {
     public constructor(
         private readonly user: UserInfo,
         private readonly saves: ConceptSaveRecord[],
-        private readonly existingById: ReadonlyMap<string, { Name: string; Status: MJGraphConceptEntity['Status'] }>,
+        private readonly existingById: ReadonlyMap<string, ExistingConceptRow>,
     ) {}
 
     public async InnerLoad(key: { GetValueByIndex(idx: number): unknown }): Promise<boolean> {
@@ -215,6 +239,7 @@ class RecordingConcept {
         this.ID = id;
         this.Name = found.Name;
         this.Status = found.Status;
+        this.GraphID = found.GraphID ?? GRAPH_ID;
         return true;
     }
 
@@ -236,7 +261,7 @@ class RecordingConcept {
 
 function makeConceptProvider(
     saves: ConceptSaveRecord[],
-    existingById: ReadonlyMap<string, { Name: string; Status: MJGraphConceptEntity['Status'] }> = new Map(),
+    existingById: ReadonlyMap<string, ExistingConceptRow> = new Map(),
 ): IMetadataProvider {
     const provider = {
         Entities: [],
@@ -294,19 +319,23 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         expect(ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Concepts', runUser)).toBe(false);
     });
 
-    it('preserves existing Approved and Deprecated concepts without calling Save(), while still updating Proposed ones', async () => {
-        for (const protectedStatus of ['Approved', 'Deprecated'] as const) {
+    it('never changes an existing concept, whatever its status: no Save() for Draft, Proposed, Provisional, Approved or Deprecated (finding 84)', async () => {
+        for (const status of ['Draft', 'Proposed', 'Provisional', 'Approved', 'Deprecated'] as const) {
             const saves: ConceptSaveRecord[] = [];
-            const existing = new Map([[CONCEPT_ID, { Name: 'Grace Period', Status: protectedStatus }]]);
-            const id = await new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(CONCEPT_ID), 'Approved', runUser, makeConceptProvider(saves, existing));
+            const existing = new Map([[CONCEPT_ID, { Name: 'Grace Period', Status: status }]]);
+            const id = await new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(CONCEPT_ID), 'Proposed', runUser, makeConceptProvider(saves, existing));
             expect(id).toBe(CONCEPT_ID);
             expect(saves).toEqual([]);
         }
+    });
 
-        const proposedSaves: ConceptSaveRecord[] = [];
-        const existingProposed = new Map([[CONCEPT_ID, { Name: 'Grace Period', Status: 'Proposed' as const }]]);
-        await new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(CONCEPT_ID), 'Approved', runUser, makeConceptProvider(proposedSaves, existingProposed));
-        expect(proposedSaves).toEqual([{ Name: 'Grace Period', Status: 'Proposed', InScope: true }]);
+    it('refuses to bind to an existing concept that belongs to another graph (finding 84)', async () => {
+        const saves: ConceptSaveRecord[] = [];
+        const existing = new Map([[CONCEPT_ID, { Name: 'Grace Period', Status: 'Proposed' as const, GraphID: '9C1E2F00-0000-4000-8000-0000000000FF' }]]);
+        await expect(
+            new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(CONCEPT_ID), 'Proposed', runUser, makeConceptProvider(saves, existing)),
+        ).rejects.toThrow('belongs to graph');
+        expect(saves).toEqual([]);
     });
 
     it('fails closed when ExistingConceptID is provided but cannot be loaded', async () => {

@@ -21,8 +21,8 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
+import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import {
-    CreateGraphExtractionCostTracker,
     GRAPH_STAGE,
     GraphStage,
     GraphStageExecutionSummary,
@@ -74,6 +74,15 @@ class TestGraphOverlayStore implements IGraphOverlayStore {
 
     public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
         return this.ExistingConcepts;
+    }
+    /** In-memory test store with no readers to keep apart: every concept counts as readable (finding 82). */
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return [...concepts];
     }
     public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
         return this.ConceptTypes;
@@ -177,7 +186,8 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
 
     it('AC-1B1-1: writes zero unreturned concepts/edges on all 10 gold documents and keeps tags out of Synonyms', async () => {
         const modelCalls: string[] = [];
-        const modelExtractor: IGraphModelExtractor = {
+        // Gold-derived stub: it returns each document's first gold label, not recorded model output.
+        const goldDerivedStubExtractor: IGraphModelExtractor = {
             CanResolveModel: async () => ({ Resolved: true }),
             ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => {
                 modelCalls.push(req.Section.ContentItemID);
@@ -228,7 +238,7 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
 
         const extraction = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
             RepoRoot: REPO_ROOT,
-            ModelExtractor: modelExtractor,
+            ModelExtractor: goldDerivedStubExtractor,
         });
 
         expect(extraction.Documents).toHaveLength(10);
@@ -555,6 +565,9 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
             expect(segOutcome.Status).toBe('Complete');
             expect(rec.Children.length).toBeGreaterThan(0);
 
+            // Force "no model" (finding 95): the run names a prompt that does not exist, so the production
+            // extractor cannot resolve one whatever this environment has configured; the reason is asserted.
+            const missingPromptName = `W1B missing prompt ${synthesizerKey}`;
             const graphOutcome = await graphStage.Run(
                 rec,
                 makeStageContext(itemStore, {
@@ -562,12 +575,13 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
                         EnableGraphOverlay: true,
                         GraphID: 'graph-wave1b',
                         SynthesizerKey: synthesizerKey,
+                        ExtractionPromptName: missingPromptName,
                     },
                 }),
             );
 
             expect(graphOutcome.Status).toBe('Skipped');
-            expect((graphOutcome.Message ?? '').trim().length).toBeGreaterThan(0);
+            expect(graphOutcome.Message ?? '').toContain(missingPromptName);
             expect(itemStore.SavedConcepts).toHaveLength(0);
             expect(itemStore.SavedEdges).toHaveLength(0);
         }
@@ -701,7 +715,14 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
         s2Only.SetExtension('Pipeline', 'columns', { Sequence: 1 });
         s2Only.Propose('Text', 'Already cached trailing section');
         seedRec.AddChild(s2Only);
-        await seedStage.Run(seedRec, makeStageContext(store, { ModelExtractor: seedExtractor }));
+        // Same overlay settings as the main run: the taxonomy mode is part of the section hash (finding 91).
+        await seedStage.Run(
+            seedRec,
+            makeStageContext(store, {
+                ModelExtractor: seedExtractor,
+                GraphOverlay: { EnableGraphOverlay: true, GraphID: 'graph-wave1b', MaxNewConceptsPerRun: 1, MaxCostPerRunUSD: 1.0 },
+            }),
+        );
 
         const extractor: IGraphModelExtractor = {
             CanResolveModel: async () => ({ Resolved: true }),

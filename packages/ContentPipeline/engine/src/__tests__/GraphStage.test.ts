@@ -86,6 +86,15 @@ class InMemoryGraphOverlayStore implements IGraphOverlayStore {
     public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
         return this.ExistingConcepts;
     }
+    /** In-memory test store with no readers to keep apart: every concept counts as readable (finding 82). */
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return [...concepts];
+    }
 
     public async LoadConceptTypes(): Promise<GraphConceptTypeDescriptor[]> {
         return this.ConceptTypes;
@@ -202,7 +211,7 @@ function buildWorkingItemWithChunks(
     return item;
 }
 
-function makeReplayExtractor(
+function makeStubExtractor(
     handler: (req: ExtractSectionConceptsRequest) => Omit<ExtractSectionConceptsResult, 'ModelResolved'> | null,
 ): IGraphModelExtractor {
     return {
@@ -297,7 +306,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         record.Propose('Title', 'Governance & Membership Manual', 0.9, 'Extract');
         record.SetExtension(TAG_STAGE, 'tags', [{ Name: 'Membership Grace Period', Score: 0.95 }]);
 
-        const graceExtractor = makeReplayExtractor((req) => {
+        const graceExtractor = makeStubExtractor((req) => {
             if (req.Section.SectionID === 'CHUNK-SOP-2') {
                 return {
                     Concepts: [],
@@ -436,7 +445,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             [],
         );
 
-        const nrrExtractor = makeReplayExtractor(() => ({
+        const nrrExtractor = makeStubExtractor(() => ({
             Concepts: [
                 {
                     ExistingConceptID: 'EXISTING-CONCEPT-ARR',
@@ -470,13 +479,15 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(outcome.Status).toBe('Complete');
         const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
         expect(summary).toBeDefined();
-        expect(store.SavedConcepts.length).toBe(1);
+        // The existing row is bound to, never rewritten; the model's text (the row has none) is a separate proposal (finding 84).
+        expect(store.SavedConcepts.length).toBe(2);
         expect(store.SavedConcepts[0].ID).toBe('EXISTING-CONCEPT-ARR');
-        expect(store.SavedConcepts[0].Status).toBe('Proposed');
+        expect(store.SavedConcepts[1].Concept.Name).toMatch(/^Net Retention Rate \(proposed definition [0-9a-f]{8}\)$/);
+        expect(store.SavedConcepts.every((c) => c.Status === 'Proposed')).toBe(true);
         expect(summary!.ProcessedSectionCount).toBe(1);
     });
 
-    it('honors AbortSignal cancellation, dry-run IsTest mode, DefaultStore registration, Broader Than edges, and schema-and-queries grounding filter', async () => {
+    it('honors AbortSignal cancellation, dry-run IsTest mode, DefaultStore registration, rejection of a self-loop Broader Than edge, and schema-and-queries grounding filter', async () => {
         const stage = new GraphStage();
         GraphStage.SetDefaultStore(store);
         expect(GraphStage.GetDefaultStore()).toBe(store);
@@ -487,7 +498,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const abortedCtx = {
             ...buildStageContext({
                 GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-1' },
-                ModelExtractor: makeReplayExtractor(() => null),
+                ModelExtractor: makeStubExtractor(() => null),
             }),
             Signal: abortedController.signal,
         };
@@ -524,7 +535,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             'Annual Dues Assessment is calculated on January 1 based on organizational tier.',
         );
 
-        const duesExtractor = makeReplayExtractor(() => ({
+        const duesExtractor = makeStubExtractor(() => ({
             Concepts: [
                 {
                     Name: 'Annual Dues Assessment',
@@ -598,6 +609,8 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const edgeTypes = synth.Edges.map((e) => e.EdgeTypeName);
         expect(edgeTypes).toContain('Measures'); // MJ: Queries included in schema-and-queries mode
         expect(edgeTypes).not.toContain('Implements'); // MJ: Actions excluded in schema-and-queries mode
+        expect(edgeTypes).not.toContain('BroaderThan'); // the model's BroaderThan points at its own source: a self-loop, rejected
+        expect(summary.RejectionReasons.some((r) => r.includes('BroaderThan'))).toBe(true);
         expect(synth.Edges.every((e) => e.Origin === 'Inferred')).toBe(true);
 
         // A metric concept trained from content is MEASURED BY its query: query -> concept, the
@@ -638,7 +651,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
                     ConceptTaxonomyMode: 'propose-only',
                 },
                 GraphOverlayStore: store,
-                ModelExtractor: makeReplayExtractor(() => ({
+                ModelExtractor: makeStubExtractor(() => ({
                     Concepts: [
                         {
                             ExistingConceptID: 'EXISTING-DEPRECATED-POLICY',
@@ -672,10 +685,16 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
 
         expect(outcome.Status).toBe('Complete');
         const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
-        expect(summary.SynthesizedResults).toHaveLength(1);
+        // The existing row is only bound to; the model's text (the row has none) becomes a separate
+        // Proposed concept linked back to it (finding 84).
+        expect(summary.SynthesizedResults).toHaveLength(2);
         expect(summary.SynthesizedResults[0].ConceptID).toBe('EXISTING-DEPRECATED-POLICY');
         expect(summary.SynthesizedResults[0].Status).toBe('Deprecated');
         expect(summary.SynthesizedResults[0].EdgeStatus).toBe('Proposed');
+        expect(summary.SynthesizedResults[1].Status).toBe('Proposed');
+        expect(summary.SynthesizedResults[1].Concept.Name).toMatch(/^Legacy Paper Check Policy \(proposed definition [0-9a-f]{8}\)$/);
+        expect(summary.SynthesizedResults[1].Edges.map((e) => e.EdgeTypeName).sort()).toEqual(['RelatedTo', 'SourcedFrom']);
+        expect(store.SavedConcepts.filter((c) => c.ID === 'EXISTING-DEPRECATED-POLICY').every((c) => c.Concept.Name === 'Legacy Paper Check Policy')).toBe(true);
         expect(store.SavedEdges.length).toBeGreaterThan(0);
         expect(store.SavedEdges.every((e) => e.Status === 'Proposed')).toBe(true);
         expect(store.SavedEdges.every((e) => e.Edge.Origin === 'Inferred')).toBe(true);
@@ -725,7 +744,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             buildStageContext({
                 GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-CANON-Y' },
                 GraphOverlayStore: store,
-                ModelExtractor: makeReplayExtractor(() => ({
+                ModelExtractor: makeStubExtractor(() => ({
                     Concepts: [
                         {
                             Name: 'Refund Window',

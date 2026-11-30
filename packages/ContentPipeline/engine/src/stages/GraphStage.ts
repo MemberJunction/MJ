@@ -11,13 +11,16 @@
  *   3. Collects document sections (`MJ: Content Item Chunks` or record text) and weak metadata hints
  *      (`Title`, `HeadingPath`, `Tags`, `URL`, `FileType`, `AuthorityTier`) without ever promoting
  *      document tags into `Synonyms` (D56).
- *   4. Computes deterministic SHA-256 content hashes per section and skips sections whose hash already
- *      matches persisted state (`MJ: Content Item Attributes` or store cache), making zero model calls
- *      when content is unchanged.
- *   5. Enforces the per-source `MaxCostPerRunUSD` cap, stopping further model calls and reporting the
- *      cap stop explicitly on the run outcome and {@link GraphStageExecutionSummary}.
- *   6. Persists ONLY model-returned, validated concepts and edges with `Status = 'Proposed'` (unless
- *      binding an already-existing `Approved`/`Deprecated` concept, which stays preserved in place).
+ *   4. Computes deterministic SHA-256 content hashes per section (covering the prompt's template, the
+ *      AI configuration and the taxonomy mode) and skips sections whose hash already matches persisted
+ *      state (`MJ: Content Item Attributes`), making zero model calls when nothing changed. A section
+ *      whose extraction failed is never recorded, and finished sections are recorded on every exit.
+ *   5. Offers the model, per section, only the existing concepts relevant to that section and readable
+ *      by every reader of its source ({@link SelectRelevantConcepts}, `FilterConceptsReadableByItemReaders`).
+ *   6. Enforces the per-source `MaxCostPerRunUSD` cap, stopping further model calls and reporting the
+ *      cap stop explicitly; a call of unknown cost stops the run and says the cap could not be enforced.
+ *   7. Persists ONLY model-returned, validated concepts and edges with `Status = 'Proposed'`. An existing
+ *      concept the model binds to is never changed; a different definition becomes a separate proposal.
  *
  * @module @memberjunction/content-pipeline
  */
@@ -70,6 +73,7 @@ import {
     BuildGraphSectionInputs,
     LoadChunksForGraphRecord,
     LoadTagsForGraphRecord,
+    ResolveExtractionPromptFingerprint,
 } from '../graph/GraphStageSectionLoader.js';
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
@@ -77,18 +81,46 @@ import {
     ValidateModelExtractionOutput,
 } from '../graph/ModelExtractionOutputValidator.js';
 import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
+import { PersistSectionResults } from './GraphStageConceptWriter.js';
+import { CostFromExtractionError, type GraphExtractionCostTracker, ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
+import {
+    PROMPT_CONCEPT_CANDIDATE_CAP_KEY,
+    ResolvePromptConceptCandidateCap,
+    SelectRelevantConcepts,
+} from './GraphPromptCandidates.js';
 import { TAG_STAGE } from './TagStage.js';
 
 void ManagedPromptConceptSynthesizer;
 
-/** Tracks cumulative USD spend per content source across items within a single pipeline run. */
-export interface GraphExtractionCostTracker {
-    GetSpend(sourceKey: string): number;
-    AddSpend(sourceKey: string, deltaUSD: number): number;
+/** Relevant concepts read per section before the readability filter, as a multiple of the cap. */
+const CANDIDATE_OVERFETCH_FACTOR = 3; // Leaves room for concepts the readability rule removes
+
+/** Lookups loaded once per item and passed to every section. */
+interface SectionRunInputs {
+    readonly ConceptTypes: readonly GraphConceptTypeDescriptor[];
+    readonly GroundingTargets: readonly SchemaGroundingTarget[];
+    readonly EdgeTypeRules: readonly GraphExtractionEdgeTypeRule[];
+    readonly AuthorityTiers: readonly GraphAuthorityTierDescriptor[];
 }
 
-/** Optional in-memory run spend tracker shared automatically per `context.Configuration` object. */
-const RUN_COST_TRACKERS_BY_CONFIG = new WeakMap<Readonly<StageContext['Configuration']>, Map<string, number>>();
+/** What one item's extraction has done so far. */
+interface ExtractionRunState {
+    SynthesizedResults: GraphStageExecutionSummary['SynthesizedResults'];
+    /** Concept IDs written or bound in this run. */
+    PersistedConceptIDs: Set<string>;
+    /** Lowercased IDs of concept rows created in this run (from this item, so readable by its readers). */
+    CreatedConceptIDs: Set<string>;
+    PersistedConceptCount: number;
+    PersistedEdgeCount: number;
+    CachedSectionCount: number;
+    ModelCallCount: number;
+    RejectedEntryCount: number;
+    RejectionReasons: string[];
+    FailedSections: Array<{ SectionID: string; Reasons: string[] }>;
+    StoppedAtCostCap: boolean;
+    CostUnknown: boolean;
+    UnavailableReason: string | null;
+}
 
 /** Stage registration key for the Graph overlay stage. */
 export const GRAPH_STAGE = 'Graph';
@@ -106,9 +138,27 @@ export type GraphStageUpsertStatus = Extract<MJGraphConceptEntity['Status'], MJG
  * in-memory stores in unit tests and dry runs.
  */
 export interface IGraphOverlayStore {
-    /** Load existing concepts in the target graph for deduplication and hierarchy resolution. */
+    /**
+     * Load the target graph's concepts (names, synonyms, type, tier, status) for choosing prompt
+     * candidates and binding model output. Their text need not be loaded here.
+     */
     LoadExistingConcepts(
         graphID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ExistingGraphConceptSeed[]>;
+
+    /**
+     * Of `concepts` (all from `graphID`), the ones every reader of `contentItemID` may already read
+     * (finding 82), returned with `Description` and `Specification`. Only these reach the prompt or
+     * can be bound to. A store without this method offers no existing concepts at all (fail closed);
+     * an in-memory store with no readers may return every concept.
+     */
+    FilterConceptsReadableByItemReaders?(
+        graphID: string,
+        isCanonGraph: boolean,
+        contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ExistingGraphConceptSeed[]>;
@@ -223,23 +273,21 @@ export interface GraphStageExecutionSummary {
     AccumulatedCostUSD: number;
     CostCapUSD: number;
     StoppedAtCostCap: boolean;
+    /**
+     * True when a model call's cost was unknown (finding 86): it is never counted as zero, the run
+     * stops after that call, and the cost cap could not be enforced.
+     */
+    CostUnknown: boolean;
     RejectedEntryCount: number;
+    /** Why entries were rejected, one line each, prefixed with the section ID (finding 85). */
+    RejectionReasons: string[];
+    /**
+     * Sections whose extraction failed (an unparseable payload, every entry rejected, or the model
+     * call threw). Their content hashes are not saved, so the next run extracts them again.
+     */
+    FailedSections: Array<{ SectionID: string; Reasons: string[] }>;
     /** Non-null when the run stopped early because the model became unavailable mid-run. */
     UnavailableReason?: string | null;
-}
-
-/** Creates an isolated per-run {@link GraphExtractionCostTracker} suitable for `context.Configuration.GraphCostTracker`. */
-export function CreateGraphExtractionCostTracker(): GraphExtractionCostTracker {
-    const spendBySource = new Map<string, number>();
-    return {
-        GetSpend: (sourceKey: string): number => spendBySource.get(sourceKey) ?? 0,
-        AddSpend: (sourceKey: string, deltaUSD: number): number => {
-            const safeDelta = Number.isFinite(deltaUSD) && deltaUSD > 0 ? deltaUSD : 0;
-            const next = Number(((spendBySource.get(sourceKey) ?? 0) + safeDelta).toFixed(6));
-            spendBySource.set(sourceKey, next);
-            return next;
-        },
-    };
 }
 
 /**
@@ -340,8 +388,8 @@ export class GraphStage extends BasePipelineStage {
         context: StageContext,
     ): Promise<StageOutcome> {
         const targetGraphID = overlayConfig.GraphID!;
-        const existingConcepts = store
-            ? await store.LoadExistingConcepts(targetGraphID, context.ContextUser, context.Provider)
+        const graphConcepts: ExistingGraphConceptSeed[] = store
+            ? [...(await store.LoadExistingConcepts(targetGraphID, context.ContextUser, context.Provider))]
             : [];
         const conceptTypes = store?.LoadConceptTypes
             ? await store.LoadConceptTypes(context.ContextUser, context.Provider)
@@ -358,71 +406,286 @@ export class GraphStage extends BasePipelineStage {
         const cachedHashes = await this.loadSectionHashMap(itemID, targetGraphID, record, store, context);
         const nextHashes: Record<string, string> = { ...cachedHashes };
         const spendKey = sourceID ?? targetGraphID;
-        const costTracker = this.resolveCostTracker(context.Configuration);
-
-        const sections = BuildGraphSectionInputs(record, chunks, overlayConfig);
-        const synthesizedResults: GraphStageExecutionSummary['SynthesizedResults'] = [];
-        let persistedConceptCount = 0;
-        let persistedEdgeCount = 0;
-        let cachedSectionCount = 0;
-        let modelCallCount = 0;
-        let rejectedEntryCount = 0;
-        let stoppedAtCostCap = false;
-        let modelUnavailableReason: string | null = null;
+        const costTracker = ResolveGraphCostTracker(context.Configuration);
+        const candidateCap = ResolvePromptConceptCandidateCap(context.Configuration[PROMPT_CONCEPT_CANDIDATE_CAP_KEY]);
+        const promptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
+        const sections = BuildGraphSectionInputs(record, chunks, overlayConfig, promptFingerprint);
+        const shared: SectionRunInputs = { ConceptTypes: conceptTypes, GroundingTargets: groundingTargets, EdgeTypeRules: edgeTypeRules, AuthorityTiers: authorityTiers };
+        const run: ExtractionRunState = {
+            SynthesizedResults: [],
+            PersistedConceptIDs: new Set<string>(),
+            CreatedConceptIDs: new Set<string>(),
+            PersistedConceptCount: 0,
+            PersistedEdgeCount: 0,
+            CachedSectionCount: 0,
+            ModelCallCount: 0,
+            RejectedEntryCount: 0,
+            RejectionReasons: [],
+            FailedSections: [],
+            StoppedAtCostCap: false,
+            CostUnknown: false,
+            UnavailableReason: null,
+        };
+        let interruption: StageOutcome | null = null;
         let hashesChanged = false;
-        const persistedConceptIDsThisRun = new Set<string>();
 
-        const runtimeExistingConcepts: ExistingGraphConceptSeed[] = [...existingConcepts];
-        for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
-            const section = sections[sectionIdx];
-            if (context.Signal.aborted) {
-                return Outcome.Retry('cancelled during graph concept extraction');
-            }
-
-            const cacheKey = this.sectionCacheKey(section);
-            if (cachedHashes[cacheKey] === section.ContentHash) {
-                cachedSectionCount++;
-                continue;
-            }
-
-            if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
-                stoppedAtCostCap = true;
-                break;
-            }
-
-            const extractRequest: ExtractSectionConceptsRequest = {
-                GraphID: targetGraphID,
-                OverlayConfig: overlayConfig,
-                Section: section,
-                ExistingConcepts: runtimeExistingConcepts,
-                ConceptTypes: conceptTypes,
-                GroundingTargets: groundingTargets,
-                EdgeTypeRules: edgeTypeRules,
-                AuthorityTiers: authorityTiers,
-                ContextUser: context.ContextUser,
-                Provider: context.Provider,
-                Signal: context.Signal,
-                ReportProgress: (m) => context.ReportProgress(m),
-            };
-
-            const rawResult: ExtractSectionConceptsResult = await extractor.ExtractSection(extractRequest);
-            if (!rawResult.ModelResolved) {
-                const reason = rawResult.UnavailableReason ?? 'no runnable AI model resolved';
-                if (modelCallCount === 0 && persistedConceptCount === 0) {
-                    return Outcome.Skipped(`GraphStage skipped: ${reason}`);
+        // Finding 92: whatever ends the loop (cancellation, a cap, a throw), the hashes of the sections
+        // that finished are saved, so a later run does not pay to extract them again.
+        try {
+            for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
+                const section = sections[sectionIdx];
+                if (context.Signal.aborted) {
+                    interruption = Outcome.Retry('cancelled during graph concept extraction');
+                    break;
                 }
-                modelUnavailableReason = reason;
+                const cacheKey = this.sectionCacheKey(section);
+                if (cachedHashes[cacheKey] === section.ContentHash) {
+                    run.CachedSectionCount++;
+                    continue;
+                }
+                if (costTracker.IsCostUnknown?.(spendKey)) {
+                    run.CostUnknown = true;
+                    break;
+                }
+                if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
+                    run.StoppedAtCostCap = true;
+                    break;
+                }
+
+                const candidates = await this.selectPromptCandidates(section, graphConcepts, run.CreatedConceptIDs, candidateCap, overlayConfig, store, context);
+                const rawResult = await this.callExtractor(extractor, {
+                    GraphID: targetGraphID,
+                    OverlayConfig: overlayConfig,
+                    Section: section,
+                    ExistingConcepts: candidates,
+                    ConceptTypes: conceptTypes,
+                    GroundingTargets: groundingTargets,
+                    EdgeTypeRules: edgeTypeRules,
+                    AuthorityTiers: authorityTiers,
+                    ContextUser: context.ContextUser,
+                    Provider: context.Provider,
+                    Signal: context.Signal,
+                    ReportProgress: (m) => context.ReportProgress(m),
+                }, run, costTracker, spendKey);
+
+                if (!rawResult.ModelResolved) {
+                    if (rawResult.CostUSD !== undefined) {
+                        run.ModelCallCount++; // a call was made before the model turned out unusable
+                    }
+                    const reason = rawResult.UnavailableReason ?? 'no runnable AI model resolved';
+                    if (run.ModelCallCount === 0 && run.PersistedConceptCount === 0) {
+                        return Outcome.Skipped(`GraphStage skipped: ${reason}`);
+                    }
+                    run.UnavailableReason = reason;
+                    break;
+                }
+                run.ModelCallCount++;
+
+                if (await this.validateAndPersistSection(section, rawResult, candidates, graphConcepts, shared, overlayConfig, run, store, context)) {
+                    nextHashes[cacheKey] = section.ContentHash;
+                    hashesChanged = true;
+                }
+
+                const moreToDo = this.hasRemainingUncachedSection(sections, sectionIdx, cachedHashes);
+                if (run.CostUnknown && moreToDo) {
+                    break;
+                }
+                if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD && moreToDo) {
+                    run.StoppedAtCostCap = true;
+                    break;
+                }
+            }
+        } finally {
+            if (hashesChanged) {
+                await this.saveSectionHashMap(itemID, targetGraphID, nextHashes, record, store, context);
+            }
+        }
+
+        const accumulatedCostUSD = costTracker.GetSpend(spendKey);
+        const summary: GraphStageExecutionSummary = {
+            GraphID: targetGraphID,
+            OverlayConfig: overlayConfig,
+            SynthesizedResults: run.SynthesizedResults,
+            PersistedConceptCount: run.PersistedConceptCount,
+            PersistedEdgeCount: run.PersistedEdgeCount,
+            ProcessedSectionCount: sections.length - run.CachedSectionCount,
+            CachedSectionCount: run.CachedSectionCount,
+            ModelCallCount: run.ModelCallCount,
+            AccumulatedCostUSD: accumulatedCostUSD,
+            CostCapUSD: overlayConfig.MaxCostPerRunUSD,
+            StoppedAtCostCap: run.StoppedAtCostCap,
+            CostUnknown: run.CostUnknown,
+            RejectedEntryCount: run.RejectedEntryCount,
+            RejectionReasons: run.RejectionReasons,
+            FailedSections: run.FailedSections,
+            ...(run.UnavailableReason ? { UnavailableReason: run.UnavailableReason } : {}),
+        };
+        record.SetExtension(GRAPH_STAGE, 'summary', summary);
+
+        return interruption ?? this.finalOutcome(run, overlayConfig, accumulatedCostUSD, targetGraphID, context);
+    }
+
+    /** The run's outcome, most serious first: model unavailable, failed sections, unknown cost, cost cap. */
+    private finalOutcome(
+        run: ExtractionRunState,
+        overlayConfig: ResolvedGraphOverlayConfig,
+        accumulatedCostUSD: number,
+        targetGraphID: string,
+        context: StageContext,
+    ): StageOutcome {
+        const counts = `${run.ModelCallCount} model call(s) (${run.PersistedConceptCount} concept(s), ${run.PersistedEdgeCount} edge(s))`;
+        const unknownCostNote = run.CostUnknown
+            ? ` A model call's cost was unknown, so the cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD) could not be enforced; extraction stopped after that call.`
+            : '';
+        if (run.UnavailableReason) {
+            const msg = `GraphStage incomplete: model became unavailable after ${counts}: ${run.UnavailableReason}.${unknownCostNote}`;
+            context.Log.Warning(msg);
+            context.ReportProgress(msg);
+            return Outcome.Retry(msg);
+        }
+        if (run.FailedSections.length > 0) {
+            const first = run.FailedSections[0];
+            const msg =
+                `GraphStage incomplete: extraction failed for ${run.FailedSections.length} section(s), which will be extracted again ` +
+                `(first: '${first.SectionID}': ${first.Reasons.slice(0, 3).join('; ')}) after ${counts}.${unknownCostNote}`;
+            context.Log.Warning(msg);
+            context.ReportProgress(msg);
+            return Outcome.Retry(msg);
+        }
+        if (run.CostUnknown) {
+            const msg = `Cost cap could not be enforced after ${counts}.${unknownCostNote}`;
+            context.Log.Warning(msg);
+            context.ReportProgress(msg);
+            return Outcome.Complete(msg);
+        }
+        if (run.StoppedAtCostCap) {
+            const capMessage =
+                `Stopped at per-source cost cap ($${accumulatedCostUSD.toFixed(4)} / $${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD) ` +
+                `after ${counts}`;
+            context.ReportProgress(capMessage);
+            return Outcome.Complete(capMessage);
+        }
+        context.ReportProgress(
+            `extracted ${run.SynthesizedResults.length} concept(s) into graph '${targetGraphID}' (${run.ModelCallCount} model call(s), ${run.CachedSectionCount} cached)`,
+        );
+        return Outcome.Complete(
+            `extracted ${run.SynthesizedResults.length} concept(s) (${run.PersistedConceptCount} persisted, ${run.PersistedEdgeCount} edge(s), ${run.CachedSectionCount} cached section(s))`,
+        );
+    }
+
+    /**
+     * Calls the extractor and adds the call's spend before anything else happens (finding 86). A
+     * `null` cost is unknown: never counted as zero, it marks the run as unable to enforce the cap. When
+     * the extractor throws after a call, the cost it attached is added and the section is recorded as
+     * failed before the error goes on.
+     */
+    private async callExtractor(
+        extractor: IGraphModelExtractor,
+        request: ExtractSectionConceptsRequest,
+        run: ExtractionRunState,
+        costTracker: GraphExtractionCostTracker,
+        spendKey: string,
+    ): Promise<ExtractSectionConceptsResult> {
+        let result: ExtractSectionConceptsResult;
+        try {
+            result = await extractor.ExtractSection(request);
+        } catch (err) {
+            const cost = err instanceof Error ? CostFromExtractionError(err) : undefined;
+            if (cost !== undefined) {
+                run.ModelCallCount++;
+                this.recordSpend(cost, run, costTracker, spendKey);
+            }
+            run.FailedSections.push({ SectionID: request.Section.SectionID, Reasons: [err instanceof Error ? err.message : String(err)] });
+            throw err;
+        }
+        if (result.CostUSD !== undefined) {
+            this.recordSpend(result.CostUSD, run, costTracker, spendKey);
+        }
+        return result;
+    }
+
+    private recordSpend(cost: number | null, run: ExtractionRunState, costTracker: GraphExtractionCostTracker, spendKey: string): void {
+        if (cost === null) {
+            run.CostUnknown = true;
+            costTracker.MarkCostUnknown?.(spendKey);
+            return;
+        }
+        costTracker.AddSpend(spendKey, cost);
+    }
+
+    /**
+     * The existing concepts offered to the model for one section (findings 82 and 83): the most relevant
+     * by name/synonym match against the section, of those every reader of the section's item may read,
+     * up to `cap`. Concepts written earlier in this run come from this item, so they always qualify.
+     */
+    private async selectPromptCandidates(
+        section: GraphExtractionSectionInput,
+        graphConcepts: readonly ExistingGraphConceptSeed[],
+        createdConceptIDs: ReadonlySet<string>,
+        cap: number,
+        overlayConfig: ResolvedGraphOverlayConfig,
+        store: IGraphOverlayStore | null,
+        context: StageContext,
+    ): Promise<ExistingGraphConceptSeed[]> {
+        const relevant = SelectRelevantConcepts(`${section.Hints.HeadingPath ?? ''}\n${section.Text}`, graphConcepts, cap * CANDIDATE_OVERFETCH_FACTOR);
+        const isCreated = (c: ExistingGraphConceptSeed): boolean => createdConceptIDs.has(c.ConceptID.toLowerCase());
+        const readable = await this.filterReadable(section, relevant.filter((c) => !isCreated(c)), overlayConfig, store, context);
+        const readableByID = new Map(readable.map((c) => [c.ConceptID.toLowerCase(), c]));
+        const chosen: ExistingGraphConceptSeed[] = [];
+        for (const concept of relevant) {
+            const pick = isCreated(concept) ? concept : readableByID.get(concept.ConceptID.toLowerCase());
+            if (pick) {
+                chosen.push(pick);
+            }
+            if (chosen.length >= cap) {
                 break;
             }
+        }
+        return chosen;
+    }
 
-            modelCallCount++;
-            costTracker.AddSpend(spendKey, rawResult.CostUSD ?? 0);
+    private async filterReadable(
+        section: GraphExtractionSectionInput,
+        concepts: readonly ExistingGraphConceptSeed[],
+        overlayConfig: ResolvedGraphOverlayConfig,
+        store: IGraphOverlayStore | null,
+        context: StageContext,
+    ): Promise<ExistingGraphConceptSeed[]> {
+        if (concepts.length === 0 || !store?.FilterConceptsReadableByItemReaders) {
+            return [];
+        }
+        return store.FilterConceptsReadableByItemReaders(
+            overlayConfig.GraphID!,
+            overlayConfig.IsCanon,
+            section.ContentItemID,
+            concepts,
+            context.ContextUser,
+            context.Provider,
+        );
+    }
 
-            // Re-validate output unconditionally so even custom/replay extractors enforce tag & endpoint invariants.
-            const validated = ValidateModelExtractionOutput(
+    /**
+     * Validates one section's model output, logs every rejection, and writes what passed. Returns
+     * `false` (the section's hash is then not saved) when the payload could not be parsed or every
+     * entry was rejected (finding 85). A new concept that would take the name of an existing concept
+     * the section's readers may not read is not written (finding 82).
+     */
+    private async validateAndPersistSection(
+        section: GraphExtractionSectionInput,
+        rawResult: ExtractSectionConceptsResult,
+        candidates: readonly ExistingGraphConceptSeed[],
+        graphConcepts: ExistingGraphConceptSeed[],
+        shared: SectionRunInputs,
+        overlayConfig: ResolvedGraphOverlayConfig,
+        run: ExtractionRunState,
+        store: IGraphOverlayStore | null,
+        context: StageContext,
+    ): Promise<boolean> {
+        const validate = (bindable: readonly ExistingGraphConceptSeed[]) =>
+            ValidateModelExtractionOutput(
                 { concepts: rawResult.Concepts, edges: rawResult.Edges },
                 {
-                    GraphID: targetGraphID,
+                    GraphID: overlayConfig.GraphID!,
                     ContentItemID: section.ContentItemID,
                     ContentSourceID: section.ContentSourceID,
                     SectionID: section.SectionID,
@@ -432,104 +695,90 @@ export class GraphStage extends BasePipelineStage {
                     AuthorityTier: section.Hints.AuthorityTier ?? overlayConfig.AuthorityTier,
                     AuthorityTierID: overlayConfig.AuthorityTierID,
                     DocumentTags: section.Hints.Tags,
-                    ExistingConcepts: runtimeExistingConcepts,
-                    ConceptTypes: conceptTypes,
-                    GroundingTargets: groundingTargets,
-                    EdgeTypeRules: edgeTypeRules,
+                    ExistingConcepts: bindable,
+                    ConceptTypes: shared.ConceptTypes,
+                    GroundingTargets: shared.GroundingTargets,
+                    EdgeTypeRules: shared.EdgeTypeRules,
                 },
             );
-            rejectedEntryCount += (rawResult.RejectedEntryCount ?? 0) + validated.Rejected.length;
+        const nameKey = (name: string): string => name.trim().toLowerCase();
+        const graphByName = new Map(graphConcepts.map((c) => [nameKey(c.Name), c]));
 
-            const startIdx = synthesizedResults.length;
-            const persisted = await this.persistSectionResults(
-                targetGraphID,
-                validated.Concepts,
-                validated.Edges,
-                rawResult.PromptRunID ?? null,
-                overlayConfig.ConceptTaxonomyMode,
-                overlayConfig.MaxNewConceptsPerRun,
-                synthesizedResults,
-                persistedConceptIDsThisRun,
-                store,
-                context,
-            );
-            persistedConceptCount += persisted.ConceptCount;
-            persistedEdgeCount += persisted.EdgeCount;
-
-            for (let i = startIdx; i < synthesizedResults.length; i++) {
-                const created = synthesizedResults[i];
-                if (!runtimeExistingConcepts.some((c) => c.Name.trim().toLowerCase() === created.Concept.Name.trim().toLowerCase())) {
-                    runtimeExistingConcepts.push({
-                        ConceptID: created.ConceptID,
-                        Name: created.Concept.Name,
-                        ConceptType: created.Concept.ConceptType,
-                        Status: created.Status,
-                        Synonyms: [...created.Concept.Synonyms],
-                        AuthorityTier: created.Concept.AuthorityTier,
-                        Description: created.Concept.Description,
-                        Specification: created.Concept.Specification,
-                    });
-                }
-            }
-
-            nextHashes[cacheKey] = section.ContentHash;
-            hashesChanged = true;
-
-            if (
-                costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD &&
-                this.hasRemainingUncachedSection(sections, sectionIdx, cachedHashes)
-            ) {
-                stoppedAtCostCap = true;
-                break;
+        // Re-validate unconditionally so custom extractors are held to the same tag and endpoint rules.
+        let bindable: readonly ExistingGraphConceptSeed[] = candidates;
+        let validated = validate(bindable);
+        const candidateIDs = new Set(candidates.map((c) => c.ConceptID.toLowerCase()));
+        const collided = validated.Concepts.filter((c) => !c.ExistingConceptID)
+            .map((c) => graphByName.get(nameKey(c.Name)))
+            .filter((c): c is ExistingGraphConceptSeed => c !== undefined && !candidateIDs.has(c.ConceptID.toLowerCase()));
+        if (collided.length > 0) {
+            const readableExtra = await this.filterReadable(section, collided, overlayConfig, store, context);
+            if (readableExtra.length > 0) {
+                bindable = [...candidates, ...readableExtra];
+                validated = validate(bindable);
             }
         }
+        const blocked = validated.Concepts.filter((c) => !c.ExistingConceptID && graphByName.has(nameKey(c.Name)));
+        const conceptsToWrite = validated.Concepts.filter((c) => !blocked.includes(c));
 
-        if (hashesChanged) {
-            await this.saveSectionHashMap(itemID, targetGraphID, nextHashes, record, store, context);
+        const reasons = [
+            ...(rawResult.RejectionReasons ?? []),
+            ...validated.Rejected.map((r) => `${r.Kind} ${r.Summary}: ${r.Reason}`),
+            ...blocked.map((c) => `concept '${c.Name}': an existing concept this section's readers may not read has that name; not written`),
+        ];
+        run.RejectedEntryCount += (rawResult.RejectedEntryCount ?? 0) + validated.Rejected.length + blocked.length;
+        if (reasons.length > 0) {
+            run.RejectionReasons.push(...reasons.map((r) => `${section.SectionID}: ${r}`));
+            context.Log.Warning(`GraphStage rejected ${reasons.length} entr${reasons.length === 1 ? 'y' : 'ies'} in section '${section.SectionID}': ${reasons.join('; ')}`);
+        }
+        const extractorRejectedAll = rawResult.Concepts.length === 0 && rawResult.Edges.length === 0 && (rawResult.RejectedEntryCount ?? 0) > 0;
+        const stageRejectedAll = validated.Concepts.length === 0 && validated.Edges.length === 0 && validated.Rejected.length > 0;
+        if (rawResult.ExtractionFailed === true || extractorRejectedAll || stageRejectedAll) {
+            run.FailedSections.push({ SectionID: section.SectionID, Reasons: reasons.length > 0 ? reasons : ['the extractor reported the extraction as failed'] });
+            return false;
         }
 
-        const accumulatedCostUSD = costTracker.GetSpend(spendKey);
-        const summary: GraphStageExecutionSummary = {
-            GraphID: targetGraphID,
-            OverlayConfig: overlayConfig,
-            SynthesizedResults: synthesizedResults,
-            PersistedConceptCount: persistedConceptCount,
-            PersistedEdgeCount: persistedEdgeCount,
-            ProcessedSectionCount: sections.length - cachedSectionCount,
-            CachedSectionCount: cachedSectionCount,
-            ModelCallCount: modelCallCount,
-            AccumulatedCostUSD: accumulatedCostUSD,
-            CostCapUSD: overlayConfig.MaxCostPerRunUSD,
-            StoppedAtCostCap: stoppedAtCostCap,
-            RejectedEntryCount: rejectedEntryCount,
-            ...(modelUnavailableReason ? { UnavailableReason: modelUnavailableReason } : {}),
-        };
-
-        record.SetExtension(GRAPH_STAGE, 'summary', summary);
-
-        if (modelUnavailableReason) {
-            const unavailableMsg =
-                `GraphStage incomplete: model became unavailable after ${modelCallCount} model call(s) ` +
-                `(${persistedConceptCount} concept(s), ${persistedEdgeCount} edge(s)): ${modelUnavailableReason}`;
-            context.Log.Warning(unavailableMsg);
-            context.ReportProgress(unavailableMsg);
-            return Outcome.Retry(unavailableMsg);
-        }
-
-        if (stoppedAtCostCap) {
-            const capMessage =
-                `Stopped at per-source cost cap ($${accumulatedCostUSD.toFixed(4)} / $${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD) ` +
-                `after ${modelCallCount} model call(s) (${persistedConceptCount} concept(s), ${persistedEdgeCount} edge(s))`;
-            context.ReportProgress(capMessage);
-            return Outcome.Complete(capMessage);
-        }
-
-        context.ReportProgress(
-            `extracted ${synthesizedResults.length} concept(s) into graph '${targetGraphID}' (${modelCallCount} model call(s), ${cachedSectionCount} cached)`,
+        const startIdx = run.SynthesizedResults.length;
+        const written = await PersistSectionResults(
+            {
+                GraphID: overlayConfig.GraphID!,
+                Section: section,
+                PromptRunID: rawResult.PromptRunID ?? null,
+                TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
+                MaxNewConceptsPerRun: overlayConfig.MaxNewConceptsPerRun,
+                BoundConceptsByID: new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c])),
+                GraphConceptIDByName: new Map(graphConcepts.map((c) => [nameKey(c.Name), c.ConceptID])),
+                SynthesizedResults: run.SynthesizedResults,
+                PersistedConceptIDsThisRun: run.PersistedConceptIDs,
+                Store: store,
+                Context: context,
+            },
+            conceptsToWrite,
+            validated.Edges,
         );
-        return Outcome.Complete(
-            `extracted ${synthesizedResults.length} concept(s) (${persistedConceptCount} persisted, ${persistedEdgeCount} edge(s), ${cachedSectionCount} cached section(s))`,
-        );
+        run.PersistedConceptCount += written.ConceptCount;
+        run.PersistedEdgeCount += written.EdgeCount;
+
+        for (let i = startIdx; i < run.SynthesizedResults.length; i++) {
+            const created = run.SynthesizedResults[i];
+            if (created.Concept.ExistingConceptID) {
+                continue;
+            }
+            run.CreatedConceptIDs.add(created.ConceptID.toLowerCase());
+            if (!graphByName.has(nameKey(created.Concept.Name))) {
+                graphConcepts.push({
+                    ConceptID: created.ConceptID,
+                    Name: created.Concept.Name,
+                    ConceptType: created.Concept.ConceptType,
+                    Status: created.Status,
+                    Synonyms: [...created.Concept.Synonyms],
+                    AuthorityTier: created.Concept.AuthorityTier ?? undefined,
+                    Description: created.Concept.Description,
+                    Specification: created.Concept.Specification,
+                });
+            }
+        }
+        return true;
     }
 
     private hasRemainingUncachedSection(
@@ -544,142 +793,6 @@ export class GraphStage extends BasePipelineStage {
             }
         }
         return false;
-    }
-
-    private async persistSectionResults(
-        graphID: string,
-        concepts: readonly SynthesizedGraphConcept[],
-        edges: readonly SynthesizedGraphEdge[],
-        promptRunID: string | null,
-        conceptTaxonomyMode: ResolvedGraphOverlayConfig['ConceptTaxonomyMode'],
-        maxNewConceptsPerRun: number | null,
-        synthesizedResults: GraphStageExecutionSummary['SynthesizedResults'],
-        persistedConceptIDsThisRun: Set<string>,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-    ): Promise<{ ConceptCount: number; EdgeCount: number }> {
-        // Canon Rule & Wave 1b invariant: newly extracted concepts and edges always enter as 'Proposed'.
-        const proposedStatus: GraphStageUpsertStatus = 'Proposed';
-        const resolvedConceptIDByName = new Map<string, string>();
-        const conceptsToPersist: Array<{ Concept: SynthesizedGraphConcept; ConceptID: string; SummaryStatus: MJGraphConceptEntity['Status'] }> = [];
-        let conceptCount = 0;
-
-        for (const concept of concepts) {
-            if (concept.ExistingConceptID && persistedConceptIDsThisRun.has(concept.ExistingConceptID)) {
-                resolvedConceptIDByName.set(concept.Name.trim().toLowerCase(), concept.ExistingConceptID);
-                continue;
-            }
-            if (conceptTaxonomyMode === 'constrained' && !concept.ExistingConceptID) {
-                continue;
-            }
-            const existingCount = synthesizedResults.filter((r) => !r.Concept.ExistingConceptID).length;
-            if (!concept.ExistingConceptID && maxNewConceptsPerRun != null && existingCount + conceptsToPersist.filter((c) => !c.Concept.ExistingConceptID).length >= maxNewConceptsPerRun) {
-                continue;
-            }
-            const summaryStatus: MJGraphConceptEntity['Status'] = concept.ExistingConceptID
-                ? (concept.ExistingStatus ?? proposedStatus)
-                : proposedStatus;
-            let conceptID =
-                concept.ExistingConceptID ??
-                `ephemeral-concept:${graphID}:${concept.Name.toLowerCase().replace(/\s+/g, '-')}`;
-
-            if (!context.IsTest && store) {
-                conceptID = await store.UpsertConcept(
-                    graphID,
-                    concept,
-                    proposedStatus,
-                    context.ContextUser,
-                    context.Provider,
-                );
-                conceptCount++;
-            }
-            persistedConceptIDsThisRun.add(conceptID);
-            resolvedConceptIDByName.set(concept.Name.trim().toLowerCase(), conceptID);
-            conceptsToPersist.push({ Concept: concept, ConceptID: conceptID, SummaryStatus: summaryStatus });
-        }
-
-        // Resolve concept:<Name> placeholders and drop any edge referencing a concept skipped by constrained/cap rules.
-        const resolvedEdges = edges
-            .map((edge) => ({
-                ...edge,
-                SourceRecordID: this.resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName),
-                TargetRecordID: this.resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName),
-            }))
-            .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));
-
-        const emittedEdgeIndices = new Set<number>();
-        let edgeCount = 0;
-
-        for (const entry of conceptsToPersist) {
-            const matchingEdges: SynthesizedGraphEdge[] = [];
-            for (let i = 0; i < resolvedEdges.length; i++) {
-                if (emittedEdgeIndices.has(i)) {
-                    continue;
-                }
-                const edge = resolvedEdges[i];
-                const matchesConcept =
-                    edge.SourceRecordID === entry.ConceptID ||
-                    edge.TargetRecordID === entry.ConceptID ||
-                    edge.SourceRecordID === `concept:${entry.Concept.Name}` ||
-                    edge.TargetRecordID === `concept:${entry.Concept.Name}`;
-                if (matchesConcept) {
-                    emittedEdgeIndices.add(i);
-                    matchingEdges.push(edge);
-                }
-            }
-
-            if (!context.IsTest && store && matchingEdges.length > 0) {
-                edgeCount += await store.UpsertEdges(
-                    graphID,
-                    entry.ConceptID,
-                    matchingEdges,
-                    proposedStatus,
-                    context.ContextUser,
-                    context.Provider,
-                );
-            }
-
-            synthesizedResults.push({
-                ConceptID: entry.ConceptID,
-                Status: entry.SummaryStatus,
-                EdgeStatus: proposedStatus,
-                Concept: entry.Concept,
-                Edges: matchingEdges,
-                PromptRunID: promptRunID,
-            });
-        }
-
-        // Persist and attach any remaining valid edges referencing concepts already persisted in an earlier section or graph.
-        const remainingEdges = resolvedEdges.filter((_, idx) => !emittedEdgeIndices.has(idx));
-        for (const edge of remainingEdges) {
-            const ownerEntry = synthesizedResults.find(
-                (r) => r.ConceptID === edge.SourceRecordID || r.ConceptID === edge.TargetRecordID,
-            );
-            if (ownerEntry) {
-                ownerEntry.Edges.push(edge);
-            }
-        }
-        if (!context.IsTest && store && remainingEdges.length > 0) {
-            const anchorConceptID = conceptsToPersist[0]?.ConceptID ?? remainingEdges[0].TargetRecordID;
-            edgeCount += await store.UpsertEdges(
-                graphID,
-                anchorConceptID,
-                remainingEdges,
-                proposedStatus,
-                context.ContextUser,
-                context.Provider,
-            );
-        }
-
-        return { ConceptCount: conceptCount, EdgeCount: edgeCount };
-    }
-
-    private resolveConceptPlaceholderID(rawID: string, conceptIDByName: ReadonlyMap<string, string>): string {
-        if (!rawID.startsWith('concept:')) {
-            return rawID;
-        }
-        const key = rawID.slice('concept:'.length).trim().toLowerCase();
-        return conceptIDByName.get(key) ?? rawID;
     }
 
     private sectionCacheKey(section: GraphExtractionSectionInput): string {
@@ -731,33 +844,6 @@ export class GraphStage extends BasePipelineStage {
         const resolved = BaseConceptSynthesizer.Resolve(effectiveKey) ??
             BaseConceptSynthesizer.Resolve(DEFAULT_GRAPH_SYNTHESIZER_KEY);
         return IsGraphModelExtractor(resolved) ? resolved : null;
-    }
-
-    private resolveCostTracker(configuration: Readonly<StageContext['Configuration']>): GraphExtractionCostTracker {
-        const injected = configuration['GraphCostTracker'];
-        if (
-            injected &&
-            typeof injected === 'object' &&
-            typeof (injected as Partial<GraphExtractionCostTracker>).GetSpend === 'function' &&
-            typeof (injected as Partial<GraphExtractionCostTracker>).AddSpend === 'function'
-        ) {
-            return injected as GraphExtractionCostTracker;
-        }
-
-        let map = RUN_COST_TRACKERS_BY_CONFIG.get(configuration);
-        if (!map) {
-            map = new Map<string, number>();
-            RUN_COST_TRACKERS_BY_CONFIG.set(configuration, map);
-        }
-        return {
-            GetSpend: (sourceKey: string): number => map!.get(sourceKey) ?? 0,
-            AddSpend: (sourceKey: string, deltaUSD: number): number => {
-                const safeDelta = Number.isFinite(deltaUSD) && deltaUSD > 0 ? deltaUSD : 0;
-                const next = Number(((map!.get(sourceKey) ?? 0) + safeDelta).toFixed(6));
-                map!.set(sourceKey, next);
-                return next;
-            },
-        };
     }
 
     /**

@@ -2,10 +2,10 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
     "Name": "IT201 - Canon Wave 1b Model-Only Graph Extraction, Prompt-Injection Resistance, Caching, Cost Caps, and Unconfigured Skips",
-    "Description": "Real-database deterministic checks for Canon Factory Run Wave 1b Slice 1 (W1B_1-W1B_5) against SQL Server and PostgreSQL. W1B_1 verifies strictly model-returned concept/edge persistence via EntityGraphOverlayStore and ensures document tags never populate Synonyms. W1B_2 verifies adversarial prompt-injection text still yields Status='Proposed' items and invalid edge endpoints are rejected. W1B_3 verifies per-section SHA-256 content-hash caching in MJ: Content Item Attributes makes zero model calls on unchanged reruns. W1B_4 verifies MaxCostPerRunUSD stops further model calls and reports explicitly on the run outcome. W1B_5 verifies unconfigured GraphStage (including legacy SynthesizerKey 'Deterministic'/'ManagedPrompt') reports Skipped and writes zero rows while upstream pipeline stages succeed. Self-cleaning throwaway fixtures.",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 1b Slice 1 (W1B_1-W1B_8) against SQL Server and PostgreSQL. W1B_1 verifies strictly model-returned concept/edge persistence via EntityGraphOverlayStore and ensures document tags never populate Synonyms. W1B_2 verifies adversarial prompt-injection text still yields Status='Proposed' items and invalid edge endpoints are rejected. W1B_3 verifies per-section SHA-256 content-hash caching in MJ: Content Item Attributes makes zero model calls on unchanged reruns. W1B_4 verifies MaxCostPerRunUSD stops further model calls and reports explicitly on the run outcome. W1B_5 verifies unconfigured GraphStage (including legacy SynthesizerKey 'Deterministic'/'ManagedPrompt') reports Skipped, for the forced no-model reason it asserts, and writes zero rows while upstream pipeline stages succeed. W1B_6 verifies a hostile document in one content source gets none of another source's concept text, or a hidden graph's Approved concept, into its prompt or written rows. W1B_7 verifies existing Draft, Proposed and Approved concepts are never changed by model output and a different definition becomes a separate Proposed concept. W1B_8 verifies a malformed model response is not recorded as extracted, so the next run calls the model again. Self-cleaning throwaway fixtures.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
-      "summary": "All 5 Canon Wave 1b Graph Extraction checks (W1B_1-W1B_5) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+      "summary": "All 8 Canon Wave 1b Graph Extraction checks (W1B_1-W1B_8) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
     },
     "Configuration": {
       "tier": "deterministic",
@@ -19,6 +19,6 @@
     "Status": "Active"
   },
   "primaryKey": {
-    "ID": "3d997870-8b95-4b66-b07a-3095bb189653"
+    "ID": "3D997870-8B95-4B66-B07A-3095BB189653"
   }
 }

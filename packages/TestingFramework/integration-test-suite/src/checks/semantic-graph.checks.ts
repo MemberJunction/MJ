@@ -557,6 +557,16 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
         return this.ExistingConcepts;
     }
 
+    /** This in-memory fixture has no readers to keep apart, so every concept counts as readable (finding 82). */
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return [...concepts];
+    }
+
     public async LoadGroundingTargets(): Promise<SchemaGroundingTarget[]> {
         return this.GroundingTargets;
     }

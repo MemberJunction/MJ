@@ -18,7 +18,7 @@
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
     },
     "primaryKey": {
-      "ID": "6512d99a-3a12-4ca8-a9c5-c27154b03f1d"
+      "ID": "6512D99A-3A12-4CA8-A9C5-C27154B03F1D"
     }
   }
 ]

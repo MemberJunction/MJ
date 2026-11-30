@@ -347,13 +347,14 @@ async function runThreeStagesForDocument(
     }
 
     const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
-    return convertGraphSummaryToCandidate(doc, summary, graphOutcome.Status);
+    return convertGraphSummaryToCandidate(doc, summary, graphOutcome.Status, graphOutcome.Message);
 }
 
 function convertGraphSummaryToCandidate(
     doc: RealPipelineGoldDocument,
     summary: GraphStageExecutionSummary | undefined,
     graphStageStatus: StageOutcomeStatus,
+    graphStageMessage: string | null,
 ): CandidateDocumentExtraction {
     if (!summary) {
         return {
@@ -362,6 +363,7 @@ function convertGraphSummaryToCandidate(
             Edges: [],
             SameAsLinks: [],
             GraphStageStatus: graphStageStatus,
+            GraphStageMessage: graphStageMessage,
         };
     }
 
@@ -402,6 +404,7 @@ function convertGraphSummaryToCandidate(
         Edges: edges,
         SameAsLinks: [],
         GraphStageStatus: graphStageStatus,
+        GraphStageMessage: graphStageMessage,
     };
 }
 

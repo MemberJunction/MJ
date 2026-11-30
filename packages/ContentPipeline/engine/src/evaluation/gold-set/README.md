@@ -8,7 +8,7 @@ Deterministic evaluation harness for measuring Canon concept and graph-edge extr
 flowchart LR
     DOCS["Real Repo Docs (guides/*.md)"] --> SEG["SegmentStage (Structural)"]
     SEG --> TAG["TagStage (DeterministicMarkdownKeyword)"]
-    TAG --> GRAPH["GraphStage (Deterministic)"]
+    TAG --> GRAPH["GraphStage (model extraction, D56)"]
     GRAPH --> CAND["CandidateExtractionSet"]
     GOLD["Gold Set<br/>(Canonical Concepts, Synonyms, Edges)"] --> GIDX["Gold EquivalenceResolver<br/>(Resolved FIRST, Immutable)"]
     GIDX --> SCORE["GoldSetScorer<br/>(Anti-Collapse Guard + Undirected Edge Support)"]
@@ -38,7 +38,9 @@ flowchart LR
    - Empty gold + empty prediction (`TP=0, FP=0, FN=0`) yields `Precision=1, Recall=1, F1=1`.
    - One side empty yields `Precision=0, Recall=0, F1=0`.
 
-## Wave 0 Real-Pipeline Baseline (`Canon-Wave0-RealDocs-10`)
+## Wave 0 Real-Pipeline Baseline (`Canon-Wave0-RealDocs-10`) — historical floor
+
+> **History, not the current path.** These numbers were produced by the rule-based synthesizer that wave 1b removed (D56). `GraphStage` now extracts with a model, one section at a time, and skips with no writes when no model is configured (D58). The baseline file stays pinned unchanged as the floor a model extractor must beat.
 
 Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage` `Structural` → `TagStage` `DeterministicMarkdownKeyword` → `GraphStage` `Deterministic`) on **10 real MJ repository guides** under `guides/*.md` spanning 5 domains (2 documents per domain) and persisted with per-document predictions and collisions in [`wave0-real-pipeline-baseline.json`](./wave0-real-pipeline-baseline.json).
 
@@ -55,11 +57,11 @@ Executed end-to-end through the **real 3-stage ContentPipeline** (`SegmentStage`
 | **Edges (Micro)** | 0 | 150 | 23 | 23 | 150 | **0.0000** | **0.0000** | **0.0000** |
 | **Edges (Macro)** | — | — | — | — | — | **0.0000** | **0.0000** | **0.0000** |
 
-> **Why Wave 0's real-pipeline floor is intentionally low**: Wave 0 runs the rule-based `DeterministicConceptSynthesizer` (no LLM synthesis yet). On the 10 real Markdown guides it emits **195** heading-derived concepts vs 33 gold concepts (1 genuine concept match on `real-doc-03-ai-usage-cost-analytics`) and **150** grounding edges vs 23 gold edges (0 matches; `Governs` and semantic edges remain honest misses until LLM synthesis arrives in Wave 1). **Known extraction defect on `next` (owned by Slice 6.1):** `ManagedPromptConceptSynthesizer.ts:94,295` (`mergeSynonyms(cluster.AssociatedTags, …)`) writes document-level tags into every concept's `Synonyms`; the scorer isolates this by refusing to merge predicted concepts through candidate `Synonyms`. Per-document predictions are recorded in `wave0-real-pipeline-baseline.json` so Wave 1+ extractors have an exact, verifiable floor to beat.
+> **Why Wave 0's real-pipeline floor is intentionally low**: Wave 0 ran the rule-based `DeterministicConceptSynthesizer` (since removed; no model extraction yet). On the 10 real Markdown guides it emits **195** heading-derived concepts vs 33 gold concepts (1 genuine concept match on `real-doc-03-ai-usage-cost-analytics`) and **150** grounding edges vs 23 gold edges (0 matches; `Governs` and semantic edges remain honest misses until LLM synthesis arrives in Wave 1). **Extraction defect at the time (fixed in wave 1b):** the rule-based path wrote document-level tags into every concept's `Synonyms` (`mergeSynonyms(cluster.AssociatedTags, …)`); model extraction never copies tags into synonyms (D56), and the scorer isolates this by refusing to merge predicted concepts through candidate `Synonyms`. Per-document predictions are recorded in `wave0-real-pipeline-baseline.json` so Wave 1+ extractors have an exact, verifiable floor to beat.
 
-## Rule-Based Synthesizer Unit Fixtures (`Canon-Wave0-GoldSet-15`)
+## Rule-Based Synthesizer Unit Fixtures (`Canon-Wave0-GoldSet-15`) — historical
 
-> **Scope Notice**: `Canon-Wave0-GoldSet-15` ([`fixtures/index.ts`](../../__tests__/evaluation/gold-set/fixtures/index.ts), [`wave0-baseline.json`](./wave0-baseline.json)) measures **the rule-based synthesizer on synthetic pre-chunked fixtures** (`CorpusKind: "synthetic-fixture-unit-test"`, `DraftedByModel: "claude-opus-4-6"`, `SponsorSpotCheckStatus: "Pending"`). It is a deterministic unit-test fixture set for `ClusterContentIntoConceptSeeds` + `DeterministicConceptSynthesizer` and scorer mechanics — **not** an end-to-end pipeline baseline.
+> **Scope Notice**: `Canon-Wave0-GoldSet-15` ([`fixtures/index.ts`](../../__tests__/evaluation/gold-set/fixtures/index.ts), [`wave0-baseline.json`](./wave0-baseline.json)) recorded **the rule-based synthesizer (removed in wave 1b, D56) on synthetic pre-chunked fixtures** (`CorpusKind: "synthetic-fixture-unit-test"`, `DraftedByModel: "claude-opus-4-6"`, `SponsorSpotCheckStatus: "Pending"`). Those numbers came from `ClusterContentIntoConceptSeeds` + `DeterministicConceptSynthesizer`, both since deleted; the fixtures remain for scorer mechanics — **not** an end-to-end pipeline baseline.
 
 | Metric Scope (Synthetic Fixtures) | TP | FP | FN | Gold | Predicted | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|---|

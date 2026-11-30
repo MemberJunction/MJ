@@ -3,6 +3,10 @@
  * `GraphStage` extraction. Enforces prompt-injection resistance (`status='Proposed'` invariant),
  * filters document tags from `Synonyms` (D56), and rejects edges violating `MJ: Graph Edge Type Endpoints`.
  *
+ * Nothing is truncated silently (finding 96): a name, description or specification over its bound
+ * rejects the entry with a reason; a dropped synonym or a defaulted concept type is reported in
+ * {@link ValidatedModelExtractionOutput.Notices}.
+ *
  * @module @memberjunction/content-pipeline
  */
 
@@ -23,11 +27,14 @@ export const EXTRACTION_SECTION_ALIAS = 'section:current';
 /** Opaque stable alias representing the owning content item inside model extraction prompts. */
 export const EXTRACTION_CONTENT_ITEM_ALIAS = 'item:current';
 
-/** Maximum characters accepted for an extracted concept name to bound prompt-injected payloads. */
-const MAX_CONCEPT_NAME_LENGTH = 250; // Bounded to match GraphConcept.Name column width and reject text dumps
+/** Maximum characters accepted for an extracted concept name; a longer name rejects the entry. */
+export const MAX_CONCEPT_NAME_LENGTH = 250; // Matches GraphConcept.Name column width and rejects text dumps
 
-/** Maximum characters accepted for a description or specification string. */
-const MAX_CONCEPT_TEXT_LENGTH = 8000; // Bounds pathological LLM outputs without truncating multi-rule specs
+/** Maximum characters accepted for a description or specification; a longer one rejects the entry. */
+export const MAX_CONCEPT_TEXT_LENGTH = 8000; // Bounds pathological LLM outputs; a section-level spec is far shorter
+
+/** Characters of the description kept as a citation excerpt (an excerpt by design, not a stored field). */
+const CITATION_EXCERPT_LENGTH = 250; // Short pointer into the cited chunk
 
 /** Default confidence assigned when the model omits a valid [0, 1] confidence score. */
 const DEFAULT_EXTRACTION_CONFIDENCE = 0.7; // Neutral moderate confidence for unranked model outputs
@@ -35,8 +42,8 @@ const DEFAULT_EXTRACTION_CONFIDENCE = 0.7; // Neutral moderate confidence for un
 /** Default edge weight assigned when the model omits a valid [0, 1] weight. */
 const DEFAULT_EXTRACTION_EDGE_WEIGHT = 0.75; // Default directional strength below human-declared 1.0
 
-/** Maximum synonym count retained per concept to avoid synonym list flooding. */
-const MAX_SYNONYMS_PER_CONCEPT = 25; // Caps redundant aliases per concept row
+/** Maximum synonym count retained per concept to avoid synonym list flooding; extras are dropped and reported. */
+export const MAX_SYNONYMS_PER_CONCEPT = 25; // Caps redundant aliases per concept row
 
 /** Reference entry for an existing graph concept passed into validation. */
 export interface ExistingConceptValidationRef {
@@ -87,6 +94,12 @@ export interface ValidatedModelExtractionOutput {
     readonly Concepts: readonly SynthesizedGraphConcept[];
     readonly Edges: readonly SynthesizedGraphEdge[];
     readonly Rejected: readonly RejectedExtractionEntry[];
+    /** False when the payload was empty or could not be parsed into a JSON object (finding 85). */
+    readonly PayloadParsed: boolean;
+    /** Concept + edge entries the payload contained, accepted or not. */
+    readonly EntryCount: number;
+    /** Non-fatal adjustments made to accepted entries (dropped synonyms, defaulted concept type). */
+    readonly Notices: readonly string[];
 }
 
 /** Primitive scalar types accepted inside untrusted model extraction payloads. */
@@ -158,14 +171,19 @@ export function ValidateModelExtractionOutput(
 ): ValidatedModelExtractionOutput {
     const parsed = parsePayload(rawOutput);
     if (!parsed) {
+        const empty = rawOutput == null || (typeof rawOutput === 'string' && rawOutput.trim().length === 0);
         return {
             Concepts: [],
             Edges: [],
-            Rejected: rawOutput == null ? [] : [{ Kind: 'concept', Summary: 'payload', Reason: 'Malformed JSON payload' }],
+            Rejected: [{ Kind: 'concept', Summary: 'payload', Reason: empty ? 'Empty model response' : 'Malformed JSON payload' }],
+            PayloadParsed: false,
+            EntryCount: 0,
+            Notices: [],
         };
     }
 
     const rejected: RejectedExtractionEntry[] = [];
+    const notices: string[] = [];
     const forbiddenTagSet = new Set(context.DocumentTags.map((t) => normalizeLabel(t)).filter((t) => t.length > 0));
     const existingByNormalizedName = buildExistingLookup(context.ExistingConcepts);
     const conceptTypeLookup = new Map(context.ConceptTypes.map((ct) => [normalizeLabel(ct.Name), ct]));
@@ -177,16 +195,18 @@ export function ValidateModelExtractionOutput(
     const acceptedConceptNames = new Set<string>();
 
     for (const entry of rawConcepts) {
-        const result = validateSingleConcept(entry, context, forbiddenTagSet, existingByNormalizedName, conceptTypeLookup);
+        const result = validateSingleConcept(entry, context, forbiddenTagSet, existingByNormalizedName, conceptTypeLookup, notices);
         if (typeof result === 'string') {
             rejected.push({ Kind: 'concept', Summary: summarizeRaw(entry), Reason: result });
             continue;
         }
         const key = normalizeLabel(result.Name);
-        if (!acceptedConceptNames.has(key)) {
-            acceptedConceptNames.add(key);
-            validatedConcepts.push(result);
+        if (acceptedConceptNames.has(key)) {
+            rejected.push({ Kind: 'concept', Summary: result.Name, Reason: 'Duplicate concept name in one response; the first entry was kept' });
+            continue;
         }
+        acceptedConceptNames.add(key);
+        validatedConcepts.push(result);
     }
 
     const rawEdges = pickArray(parsed.edges, parsed.Edges);
@@ -213,6 +233,9 @@ export function ValidateModelExtractionOutput(
         Concepts: validatedConcepts,
         Edges: validatedEdges,
         Rejected: rejected,
+        PayloadParsed: true,
+        EntryCount: rawConcepts.length + rawEdges.length,
+        Notices: notices,
     };
 }
 
@@ -247,22 +270,42 @@ function validateSingleConcept(
     forbiddenTagSet: ReadonlySet<string>,
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
     conceptTypeLookup: ReadonlyMap<string, Pick<GraphConceptTypeDescriptor, 'ID' | 'Name' | 'Rank'>>,
+    notices: string[],
 ): SynthesizedGraphConcept | string {
     if (!isPlainObject(raw)) {
         return 'Concept entry is not an object';
     }
     const item = raw as RawConceptCandidate;
-    const rawName = readBoundedString(item.name ?? item.Name, MAX_CONCEPT_NAME_LENGTH);
+    const rawName = readString(item.name ?? item.Name);
     if (!rawName) {
         return 'Concept entry is missing a non-empty name';
     }
+    if (rawName.length > MAX_CONCEPT_NAME_LENGTH) {
+        return `Concept name is ${rawName.length} characters; the limit is ${MAX_CONCEPT_NAME_LENGTH}`;
+    }
 
     const existing = existingLookup.get(normalizeLabel(rawName));
-    const requestedType = readBoundedString(item.conceptType ?? item.ConceptType, MAX_CONCEPT_NAME_LENGTH) ?? 'Term';
+    const requestedType = readString(item.conceptType ?? item.ConceptType) ?? 'Term';
     const matchedType = conceptTypeLookup.get(normalizeLabel(requestedType));
     const fallbackTermType = conceptTypeLookup.get('term');
     if (conceptTypeLookup.size > 0 && !matchedType && !fallbackTermType) {
-        return `Unknown concept type '${requestedType}'`;
+        return `Unknown concept type '${clip(requestedType)}'`;
+    }
+    if (!existing && conceptTypeLookup.size > 0 && !matchedType && fallbackTermType) {
+        notices.push(`Concept '${rawName}': unknown concept type '${clip(requestedType)}' recorded as '${fallbackTermType.Name}'`);
+    }
+
+    const rawDescription = readString(item.description ?? item.Description);
+    if (rawDescription && rawDescription.length > MAX_CONCEPT_TEXT_LENGTH) {
+        return `Concept description is ${rawDescription.length} characters; the limit is ${MAX_CONCEPT_TEXT_LENGTH}`;
+    }
+    const rawSpecification = readString(item.specification ?? item.Specification);
+    if (rawSpecification && rawSpecification.length > MAX_CONCEPT_TEXT_LENGTH) {
+        return `Concept specification is ${rawSpecification.length} characters; the limit is ${MAX_CONCEPT_TEXT_LENGTH}`;
+    }
+    const rawParentName = readString(item.parentConceptName ?? item.ParentConceptName);
+    if (rawParentName && rawParentName.length > MAX_CONCEPT_NAME_LENGTH) {
+        return `Parent concept name is ${rawParentName.length} characters; the limit is ${MAX_CONCEPT_NAME_LENGTH}`;
     }
 
     const resolvedConceptType = existing
@@ -278,19 +321,14 @@ function validateSingleConcept(
         fallbackTermType?.ID ??
         null;
 
-    const description =
-        readBoundedString(item.description ?? item.Description, MAX_CONCEPT_TEXT_LENGTH) ?? rawName;
-    const specification =
-        readBoundedString(item.specification ?? item.Specification, MAX_CONCEPT_TEXT_LENGTH) ?? description;
+    const description = rawDescription ?? rawName;
+    const specification = rawSpecification ?? description;
     const synonyms = sanitizeSynonyms(
         item.synonyms ?? item.Synonyms,
         existing?.Synonyms ?? [],
         rawName,
         forbiddenTagSet,
-    );
-    const rawParentName = readBoundedString(
-        item.parentConceptName ?? item.ParentConceptName,
-        MAX_CONCEPT_NAME_LENGTH,
+        notices,
     );
     const canonicalName = existing ? existing.Name : rawName;
     const parentConceptName =
@@ -317,7 +355,7 @@ function validateSingleConcept(
                 ContentItemID: context.ContentItemID,
                 HeadingPath: context.HeadingPath,
                 AuthorityTier: context.AuthorityTier,
-                Excerpt: description.slice(0, MAX_CONCEPT_NAME_LENGTH),
+                Excerpt: description.slice(0, CITATION_EXCERPT_LENGTH),
             },
         ],
     };
@@ -336,14 +374,21 @@ function validateSingleEdge(
         return 'Edge entry is not an object';
     }
     const item = raw as RawEdgeCandidate;
-    const edgeTypeName = readBoundedString(item.edgeTypeName ?? item.EdgeTypeName, MAX_CONCEPT_NAME_LENGTH);
+    const edgeTypeName = readString(item.edgeTypeName ?? item.EdgeTypeName);
     if (!edgeTypeName) {
         return 'Edge entry is missing edgeTypeName';
+    }
+    if (edgeTypeName.length > MAX_CONCEPT_NAME_LENGTH) {
+        return `Edge type name is ${edgeTypeName.length} characters; the limit is ${MAX_CONCEPT_NAME_LENGTH}`;
+    }
+    const edgeDescription = readString(item.description ?? item.Description);
+    if (edgeDescription && edgeDescription.length > MAX_CONCEPT_TEXT_LENGTH) {
+        return `Edge description is ${edgeDescription.length} characters; the limit is ${MAX_CONCEPT_TEXT_LENGTH}`;
     }
 
     const rule = edgeRuleLookup.get(normalizeEdgeType(edgeTypeName));
     if (enforceEdgeRules && !rule) {
-        return `Edge type '${edgeTypeName}' does not exist in graph edge catalog`;
+        return `Edge type '${clip(edgeTypeName)}' does not exist in graph edge catalog`;
     }
 
     const sourceEndpoint = resolveEdgeEndpoint(
@@ -397,9 +442,7 @@ function validateSingleEdge(
         Weight: clampUnitInterval(item.weight ?? item.Weight, DEFAULT_EXTRACTION_EDGE_WEIGHT),
         Confidence: clampUnitInterval(item.confidence ?? item.Confidence, DEFAULT_EXTRACTION_CONFIDENCE),
         Origin: 'Inferred',
-        Description:
-            readBoundedString(item.description ?? item.Description, MAX_CONCEPT_TEXT_LENGTH) ??
-            `${sourceEndpoint.DisplayName} ${edgeTypeName} ${targetEndpoint.DisplayName}`,
+        Description: edgeDescription ?? `${sourceEndpoint.DisplayName} ${edgeTypeName} ${targetEndpoint.DisplayName}`,
     };
 }
 
@@ -418,9 +461,14 @@ function resolveEdgeEndpoint(
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
     groundingLookup: ReturnType<typeof buildGroundingLookup>,
 ): ResolvedEndpoint | string {
-    const entityName = readBoundedString(rawEntityName, MAX_CONCEPT_NAME_LENGTH) ?? GRAPH_CONCEPTS_ENTITY_NAME;
-    const displayName = readBoundedString(rawName, MAX_CONCEPT_NAME_LENGTH);
-    const recordID = readBoundedString(rawRecordID, MAX_CONCEPT_NAME_LENGTH);
+    const entityName = readString(rawEntityName) ?? GRAPH_CONCEPTS_ENTITY_NAME;
+    const displayName = readString(rawName);
+    const recordID = readString(rawRecordID);
+    for (const [label, value] of [['entity name', entityName], ['name', displayName], ['record ID', recordID]] as const) {
+        if (value && value.length > MAX_CONCEPT_NAME_LENGTH) {
+            return `Endpoint ${label} is ${value.length} characters; the limit is ${MAX_CONCEPT_NAME_LENGTH}`;
+        }
+    }
 
     if (normalizeLabel(entityName) === normalizeLabel(GRAPH_CONCEPTS_ENTITY_NAME)) {
         const candidateName = displayName ?? stripConceptPrefix(recordID);
@@ -515,22 +563,26 @@ function sanitizeSynonyms(
     existingSynonyms: readonly string[],
     conceptName: string,
     forbiddenTagSet: ReadonlySet<string>,
+    notices: string[],
 ): string[] {
     const out: string[] = [];
     const seen = new Set<string>();
     const canonicalKey = normalizeLabel(conceptName);
+    let overLength = 0;
+    let overCount = 0;
 
     const pushIfAllowed = (candidate: string): void => {
         const trimmed = candidate.trim();
         const key = normalizeLabel(trimmed);
-        if (
-            trimmed.length === 0 ||
-            trimmed.length > MAX_CONCEPT_NAME_LENGTH ||
-            key === canonicalKey ||
-            forbiddenTagSet.has(key) ||
-            seen.has(key) ||
-            out.length >= MAX_SYNONYMS_PER_CONCEPT
-        ) {
+        if (trimmed.length === 0 || key === canonicalKey || forbiddenTagSet.has(key) || seen.has(key)) {
+            return;
+        }
+        if (trimmed.length > MAX_CONCEPT_NAME_LENGTH) {
+            overLength++;
+            return;
+        }
+        if (out.length >= MAX_SYNONYMS_PER_CONCEPT) {
+            overCount++;
             return;
         }
         seen.add(key);
@@ -549,6 +601,12 @@ function sanitizeSynonyms(
         }
     }
 
+    if (overLength > 0) {
+        notices.push(`Concept '${conceptName}': dropped ${overLength} synonym(s) longer than ${MAX_CONCEPT_NAME_LENGTH} characters`);
+    }
+    if (overCount > 0) {
+        notices.push(`Concept '${conceptName}': dropped ${overCount} synonym(s) beyond the limit of ${MAX_SYNONYMS_PER_CONCEPT}`);
+    }
     return out;
 }
 
@@ -602,15 +660,19 @@ function pickArray(primary: ExtractionRawValue, secondary: ExtractionRawValue): 
     return [];
 }
 
-function readBoundedString(val: ExtractionRawValue, maxLen: number): string | null {
+/** Trimmed string value, or `null` for a non-string or blank value. Never truncates (finding 96). */
+function readString(val: ExtractionRawValue): string | null {
     if (typeof val !== 'string') {
         return null;
     }
     const trimmed = val.trim();
-    if (trimmed.length === 0) {
-        return null;
-    }
-    return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+    return trimmed.length === 0 ? null : trimmed;
+}
+
+/** Shortens untrusted text quoted inside a rejection or notice message so a log line stays readable. */
+function clip(text: string): string {
+    const LOG_QUOTE_LENGTH = 80; // Enough to identify the value in a log line
+    return text.length > LOG_QUOTE_LENGTH ? `${text.slice(0, LOG_QUOTE_LENGTH)}…` : text;
 }
 
 function clampUnitInterval(val: ExtractionRawValue, fallback: number): number {
