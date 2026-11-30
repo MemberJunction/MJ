@@ -6,8 +6,8 @@
   - [`@memberjunction/core-entities`](../packages/MJCoreEntities/package.json) — Generated entity classes for `MJ: Graph Types`, `MJ: Graph Concept Types`, `MJ: Graph Authority Tiers`, `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`, `MJ: Graph Edge Providers`, `MJ: Graph Edges`, and `MJ: Content Sources` (`GraphID`, `Configuration.GraphOverlay`), plus `GraphEngine`, `CanonGraphEngine`, `RenderCanonDocumentMarkdown`, `GraphAccessPolicyRegistry`, `ContentItemProvenancePolicy`, `ContentChunkProvenancePolicy`, `GraphConceptProvenancePolicy`, `LoadProvenanceAccessPolicies`, and `GraphFindPathOperation`
   - [`@memberjunction/core-entities-server`](../packages/MJCoreEntitiesServer/package.json) — Server entity gates (`MJGraphConceptEntityServer`, `MJGraphEdgeEntityServer`) and `GraphFindPathServerOperation`
   - [`@memberjunction/core-actions`](../packages/Actions/CoreActions/package.json) — `GetGraphContextAction` (`Get Graph Context`), `FindGraphPathAction` (`Find Graph Path`), `ProposeCanonDomainsAction` (`Propose Canon Domains`), and `RunRecordProcessAction` (`Run Record Process`)
-  - [`@memberjunction/content-pipeline-base`](../packages/ContentPipeline/base/README.md) — `ContentSourceGraphOverlayConfig`, `ResolveGraphOverlayConfig`, `GraphTypeDescriptor`, `GraphConceptTypeDescriptor`, `GraphAuthorityTierDescriptor`, `ClusterContentIntoConceptSeeds`, `BaseConceptSynthesizer`, `GetAuthorityTierRank`
-  - [`@memberjunction/content-pipeline`](../packages/ContentPipeline/engine/README.md) — `GraphStage` (`@RegisterClass(BasePipelineStage, 'Graph')`), `EntityGraphOverlayStore`, `GraphEvidenceRetractor`, `ArtifactGraphIndexer`, and `DeterministicConceptSynthesizer`
+  - [`@memberjunction/content-pipeline-base`](../packages/ContentPipeline/base/README.md) — `ContentSourceGraphOverlayConfig`, `ResolveGraphOverlayConfig`, `GraphTypeDescriptor`, `GraphConceptTypeDescriptor`, `GraphAuthorityTierDescriptor`, `BaseConceptSynthesizer`, `IGraphModelExtractor`, `GetAuthorityTierRank`, `DEFAULT_GRAPH_OVERLAY_MAX_COST_USD`
+  - [`@memberjunction/content-pipeline`](../packages/ContentPipeline/engine/README.md) — `GraphStage` (`@RegisterClass(BasePipelineStage, 'Graph')`), `EntityGraphOverlayStore`, `GraphEvidenceRetractor`, `ArtifactGraphIndexer`, `ManagedPromptConceptSynthesizer`, and `ValidateModelExtractionOutput`
   - [`@memberjunction/ai-core-plus`](../packages/AI/CorePlus/README.md) — Deterministic `TaskGraph` DAG fingerprinting, Weisfeiler-Lehman similarity, clustering, promotion discovery (`dag-similarity.ts`), and saved-workflow health telemetry (`workflow-telemetry.ts`)
 - **Companion Guides**:
   - **[Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md)** — **Canon Layer 1**: Governed SQL cohort views (`MJ: Entity Alternate Base Views`) that define canonical entity slices (e.g., *Active Subscribers*)
@@ -56,7 +56,7 @@ flowchart TB
         CS2["Content Source B<br/>(Finance SOPs)"]
         CS3["Content Source C<br/>(Staff Desk Manual)"]
         PIPE["Discover → Extract → Tag → Segment → Embed"]
-        GSTG["GraphStage<br/>(ConceptSeedClustering + BaseConceptSynthesizer)"]
+        GSTG["GraphStage<br/>(ManagedPromptConceptSynthesizer + ValidateModelExtractionOutput)"]
         CS1 & CS2 & CS3 --> PIPE --> GSTG
     end
 
@@ -129,23 +129,20 @@ A cornerstone of the Canon-First methodology is **using `GraphConcept`s for dura
 
 `GraphStage` (`@RegisterClass(BasePipelineStage, 'Graph')` in `@memberjunction/content-pipeline`) runs on `MJ: Content Items` after `Extract`, `Tag`, `Segment`, and `Embed`:
 
-1. **Standard RAG First**: `ExtractStage`, `TagStage`, `SegmentStage`, and `EmbedStage` parse the document, classify governed tags (`MJ: Content Item Tags`), split chunks (`MJ: Content Item Chunks`, each inheriting the content item's `Decorator`), and embed vectors into the vector index.
-2. **Deterministic Pre-Clustering (`ClusterContentIntoConceptSeeds`)**:
-   - Why not call an LLM chunk-by-chunk? Running an LLM over 5,000 chunks individually invents thousands of fragmented, near-duplicate concepts.
-   - Instead, `ClusterContentIntoConceptSeeds` (`@memberjunction/content-pipeline-base`) deterministically groups the chunks of the content item being processed (`GraphStage` runs once per `MJ: Content Item`) by:
-     - Normalized leaf section headings (`ExtractLeafTopicFromHeading`, stripping section numbers like `Article IV > §4.2.1` and boilerplate headers like `Overview` or `Introduction`).
-     - Governed `TagStage` tags (`MJ: Content Item Tags`).
-     - Stemmed lexical + synonym similarity (`ScoreConceptNameSimilarity`) against existing `MJ: Graph Concepts` in the target `GraphID`.
-   - Within each `ConceptSeedCluster`, chunks are sorted by their source's authority tier, using the `Rank` of its `MJ: Graph Authority Tiers` row (`GetAuthorityTierRank`; higher wins, a missing tier ranks 0), and scanned for numeric/threshold conflicts (`detectPotentialChunkConflicts`, e.g., `"60 days"` in one section vs. `"90 days"` in another, or `"$500"` vs. `"$1,000"`). Pairs of chunks from the same item under the same heading are skipped, and because each run clusters a single content item, conflicts between two different documents or sources are not detected. With the shipped stages, every chunk of an item has the same heading: `SegmentStage` copies the item's `Decorator` onto each chunk, and `GraphStage` uses that value (or the item's decorator) whether it reads in-memory chunks or persisted `MJ: Content Item Chunks`. So the scan finds no conflicts and `GraphStage` writes no `Contradicts` edges over real content today. The scan compares sections only when chunks arrive with distinct headings, for example from a custom `IGraphOverlayStore.LoadItemChunks` that supplies per-section heading paths, as MJ's semantic-graph integration check does. Until then, a `Contradicts` edge exists only if someone adds it to `MJ: Graph Edges` directly.
-3. **Concept & Edge Synthesis (`BaseConceptSynthesizer` / `DeterministicConceptSynthesizer`)**:
-   - Synthesizes one `SynthesizedGraphConcept` per cluster (preserving existing `Description`/`Specification` when enriching an existing concept, and extracting `ParentConceptName` from multi-level heading breadcrumbs).
-   - Emits provenance edges (`SourcedFrom` to `MJ: Content Item Chunks`, `Mentions` from `MJ: Content Items`), hierarchy edges (`BroaderThan` from parent concept), schema/operational grounding edges (`Describes`, `Defines`, `Measures`, `Implements`), and `Contradicts` edges for any conflicts step 2 reports (none with the shipped stages, as step 2 explains).
+1. **Standard RAG First**: `ExtractStage`, `TagStage`, `SegmentStage`, and `EmbedStage` parse the document, classify governed tags (`MJ: Content Item Tags`), split chunks (`MJ: Content Item Chunks`), and embed vectors into the vector index. These stages continue to complete cleanly even if `GraphStage` skips because no AI configuration or model is set.
+2. **Model-Backed Section Extraction (`ManagedPromptConceptSynthesizer` / `IGraphModelExtractor`)**:
+   - `GraphStage` does not run deterministic heading/tag clustering to mint concepts, and document tags never populate any concept's `Synonyms`.
+   - Instead, each document section (`MJ: Content Item Chunks`) is wrapped with strict untrusted-content delimiters (`<<<BEGIN_UNTRUSTED_DOCUMENT_SECTION>>> ... <<<END_UNTRUSTED_DOCUMENT_SECTION>>>`) and weak metadata hints (`Title`, `HeadingPath`, `Tags`, `URL`, `FileType`, `AuthorityTier`), then extracted via the managed `Graph Concept Extraction` prompt (`AIPromptRunner` + `AIConfigurationID`), or skipped (`StageOutcome` `Status = 'Skipped'`) with zero writes when no model/AI configuration resolves (including legacy `'Deterministic'`/`'ManagedPrompt'` configs).
+   - SHA-256 content hashes stored per `(ContentItemID, GraphID)` in `MJ: Content Item Attributes` prevent repeat model calls over unchanged sections, while `MaxCostPerRunUSD` (default `$5.00` via `DEFAULT_GRAPH_OVERLAY_MAX_COST_USD`) stops further model calls at the per-source spend ceiling.
+3. **Strict Validation & Proposed Governance (`ValidateModelExtractionOutput`)**:
+   - Strips any prompt-injected status/approval overrides and enforces `Status = 'Proposed'` on every newly extracted concept and edge pending human/steward review (existing `Approved`/`Deprecated` concepts remain preserved in place).
+   - Rejects malformed JSON entries, self-loops, unknown edge types, and edges violating `MJ: Graph Edge Type Endpoints` rules before writing.
 
 ### Single-Source vs. Multi-Source Shared Graphs
 
 `MJ: Content Sources` includes a nullable `GraphID` foreign key (`FK_ContentSource_Graph`) alongside `Configuration.GraphOverlay`:
 - **Dedicated Graph per Content Source**: Point a single `ContentSource.GraphID` to its own `MJ: Graphs` row (e.g., an isolated industry benchmark report).
-- **Shared Graph across Multiple Content Sources**: Point multiple `ContentSource` rows (e.g., *Association Bylaws*, *Board Policy Manual*, *Finance SOPs*, and *Member Services Handbook*) to the **same** `GraphID`, while assigning each source its own `AuthorityTier` in `Configuration.GraphOverlay`. Each source's chunks are matched against the concepts already in that graph, so all sources enrich the same `GraphConcept`s. `GraphStage` does not detect where a lower-tier manual disagrees with the Bylaws or Board Policy in another source (or, with the shipped stages, within one document; see step 2 above), so such a `Contradicts` edge exists only if someone adds it to `MJ: Graph Edges` directly.
+- **Shared Graph across Multiple Content Sources**: Point multiple `ContentSource` rows (e.g., *Association Bylaws*, *Board Policy Manual*, *Finance SOPs*, and *Member Services Handbook*) to the **same** `GraphID`, while assigning each source its own `AuthorityTier` in `Configuration.GraphOverlay`.
 
 ### Configuring `GraphOverlay` on `MJ: Content Sources`
 
@@ -158,9 +155,10 @@ A cornerstone of the Canon-First methodology is **using `GraphConcept`s for dura
     "ConceptTaxonomyMode": "propose-only",
     "AuthorityTier": "Bylaws",
     "GroundingMode": "full-canon",
-    "ConceptMatchThreshold": 0.82,
     "MaxNewConceptsPerRun": 50,
-    "SynthesizerKey": "Deterministic"
+    "MaxCostPerRunUSD": 5.0,
+    "AIConfigurationID": null,
+    "SynthesizerKey": "ManagedPrompt"
   }
 }
 ```

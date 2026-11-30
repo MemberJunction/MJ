@@ -229,6 +229,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT201 - Canon Wave 1b Model-Only Graph Extraction, Prompt-Injection Resistance, Caching, Cost Caps, and Unconfigured Skips",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "03517058-30A0-4446-B50A-C4D5E18713A7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"

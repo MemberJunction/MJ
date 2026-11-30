@@ -2,7 +2,7 @@
  * @fileoverview Integration check bundle `'semantic-graph'` (IT162) — verifies the Semantic Graph
  * substrate (`MJ: Graphs`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`,
  * `MJ: Graph Edge Providers`, `MJ: Graph Edges`, `MJ: Graph Concepts`, and `MJ: Content Sources.GraphID`),
- * the Content Pipeline `GraphStage` overlay (`ClusterContentIntoConceptSeeds` + `ManagedPromptConceptSynthesizer`),
+ * the Content Pipeline `GraphStage` overlay (model-backed `ManagedPromptConceptSynthesizer` / `IGraphModelExtractor`),
  * and Executable Canon deterministic `TaskGraph` DAG similarity & workflow health telemetry.
  *
  * Registered check IDs:
@@ -42,6 +42,8 @@ import {
     ClassifiedTag,
     ContentChunkSeedInput,
     ExistingGraphConceptSeed,
+    ExtractSectionConceptsRequest,
+    IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
     SynthesizedGraphConcept,
@@ -588,6 +590,15 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     Assert(contentSourcesMeta !== undefined, 'MJ: Content Sources must exist in Provider.Entities');
 
     const store = new IntegrationTestGraphOverlayStore();
+    store.ExistingConcepts = [
+        {
+            ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
+            Name: 'Membership Governance',
+            ConceptType: 'Domain',
+            Status: 'Approved',
+            AuthorityTier: 'Bylaws',
+        },
+    ];
     store.GroundingTargets = [
         {
             EntityName: 'MJ: Entities',
@@ -628,6 +639,95 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
     record.SetExtension(TAG_STAGE, 'tags', tags);
 
+    const replayExtractor: IGraphModelExtractor = {
+        CanResolveModel: async () => ({ Resolved: true }),
+        ExtractSection: async (req: ExtractSectionConceptsRequest) => {
+            if (req.Section.SectionID === 'CHK-SOP-202') {
+                return {
+                    Concepts: [],
+                    Edges: [
+                        {
+                            EdgeTypeName: 'Contradicts',
+                            SourceEntityName: 'MJ: Graph Concepts',
+                            SourceRecordID: 'concept:Dues Grace Period Policy',
+                            TargetEntityName: 'MJ: Content Item Chunks',
+                            TargetRecordID: 'CHK-SOP-202',
+                            Weight: 0.9,
+                            Confidence: 0.85,
+                            Origin: 'Inferred',
+                            Description: 'Staff SOP grants 90 days vs Bylaws 60 days',
+                        },
+                    ],
+                    ModelResolved: true,
+                    CostUSD: 0.001,
+                };
+            }
+            return {
+                Concepts: [
+                    {
+                        Name: 'Dues Grace Period Policy',
+                        ConceptType: 'Policy',
+                        ParentConceptName: 'Membership Governance',
+                        AuthorityTier: 'Bylaws',
+                        Description: 'Members receive 60 days past due date before suspension.',
+                        Specification: '60 days per Association Bylaws.',
+                        Synonyms: [],
+                        Confidence: 0.94,
+                        Citations: [],
+                    },
+                ],
+                Edges: [
+                    {
+                        EdgeTypeName: 'SourcedFrom',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'concept:Dues Grace Period Policy',
+                        TargetEntityName: 'MJ: Content Item Chunks',
+                        TargetRecordID: 'CHK-BYLAWS-101',
+                        Weight: 1,
+                        Confidence: 1,
+                        Origin: 'Inferred',
+                        Description: 'Concept sourced from Bylaws chunk',
+                    },
+                    {
+                        EdgeTypeName: 'Mentions',
+                        SourceEntityName: 'MJ: Content Items',
+                        SourceRecordID: 'ITEM-MANUAL-101',
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Dues Grace Period Policy',
+                        Weight: 0.94,
+                        Confidence: 0.94,
+                        Origin: 'Inferred',
+                        Description: 'Manual mentions policy concept',
+                    },
+                    {
+                        EdgeTypeName: 'BroaderThan',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Dues Grace Period Policy',
+                        Weight: 0.9,
+                        Confidence: 0.85,
+                        Origin: 'Inferred',
+                        Description: 'Parent concept Membership Governance is broader',
+                    },
+                    {
+                        EdgeTypeName: 'Describes',
+                        SourceEntityName: 'MJ: Entities',
+                        SourceRecordID: contentSourcesMeta!.ID,
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Dues Grace Period Policy',
+                        Weight: 0.9,
+                        Confidence: 0.9,
+                        Origin: 'Inferred',
+                        Description: 'Entity describes Dues Grace Period Policy',
+                    },
+                ],
+                ModelResolved: true,
+                CostUSD: 0.001,
+            };
+        },
+    };
+
     const stageCtx: StageContext = {
         ContextUser: ctx.User,
         Provider: ctx.Provider,
@@ -643,6 +743,7 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
                 GroundingMode: 'full-canon',
             },
             GraphOverlayStore: store,
+            ModelExtractor: replayExtractor,
         },
         IsTest: false,
         Signal: new AbortController().signal,
