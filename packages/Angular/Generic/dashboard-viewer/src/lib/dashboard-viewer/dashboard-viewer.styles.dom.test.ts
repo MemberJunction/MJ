@@ -192,4 +192,47 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         const componentPartSrc = readFileSync(join(__dirname, '../parts/component-part.component.ts'), 'utf8');
         expect(componentPartSrc).toContain('background: var(--mj-component-part-bg, var(--mj-bg-surface));');
     });
+
+    it('enables dense 2D Bento geometry, pointer-safe drag ghost & landing-zone blueprint, and uses only semantic tokens in new Card Grid rules', () => {
+        expect(declared('.card-grid-container', 'grid-auto-flow')?.Value).toBe('dense');
+        expect(declared('.card-grid-container', 'grid-auto-rows')?.Value).toContain('minmax(140px, auto)');
+
+        expect(declared('.card-grid-drag-ghost', 'position')?.Value).toBe('fixed');
+        expect(declared('.card-grid-drag-ghost', 'pointer-events')?.Value).toBe('none');
+        expect(Number(declared('.card-grid-drag-ghost', 'z-index')?.Value)).toBeGreaterThanOrEqual(1000);
+
+        expect(declared('.card-grid-landing-zone', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('dashed');
+        expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('var(--mj-brand-primary)');
+
+        const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
+        const newSelectors = [
+            '.card-grid-landing-zone',
+            '.card-grid-landing-zone__pill',
+            '.card-grid-landing-zone__size',
+            '.card-grid-drag-ghost',
+            '.card-grid-drag-ghost__icon',
+            '.card-grid-drag-ghost__title',
+            '.card-grid-drag-ghost__badge',
+            '.card-grid-drag-ghost__hint',
+            '.card-grid-origin-pill',
+            '.card-grid-origin-pill--global',
+            '.card-grid-origin-pill--role',
+            '.card-grid-origin-pill--custom',
+            '.card-grid-origin-pill--locked',
+            '.card-grid-lock-pill',
+            '.card-grid-lock-pill--locked',
+            '.card-grid-resize-handle-bottom',
+            '.card-grid-resize-pill-horizontal',
+            '.card-grid-resize-handle-corner',
+            '.card-grid-resize-corner-grip',
+        ];
+        for (const sel of newSelectors) {
+            const matching = rules.filter(r => selectorsOf(r).includes(sel));
+            expect(matching.length, `expected rule for ${sel}`).toBeGreaterThan(0);
+            for (const rule of matching) {
+                expect(rawColorPattern.test(rule.style.cssText), `raw color in ${sel}: ${rule.style.cssText}`).toBe(false);
+            }
+        }
+    });
 });
