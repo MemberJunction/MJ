@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { UserInfo, IMetadataProvider, BaseEntity, RunViewParams, RunViewResult } from '@memberjunction/core';
+import { type UserInfo, type IMetadataProvider, type BaseEntity, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import type { MJMLModelEntity, MJMLTrainingPipelineEntity } from '@memberjunction/core-entities';
 import type {
   PredictRequest,
@@ -11,6 +11,7 @@ import type {
   PredictionUnitSpec,
   PredictionUnitColumns,
   FeatureColumnSpec,
+  ScoringResult,
 } from '@memberjunction/predictive-studio-core';
 import type {
   RecordProcessorContext,
@@ -22,9 +23,10 @@ import {
   MatrixToFeatureRows,
   type MLInferenceResultPayload,
 } from '../ml-model-inference-processor';
-import { ModelNotScorableError, ModelNeedsTrainingError, ModelNotServableError } from '../model-readiness';
+import { ArtifactUnavailableError, ModelNotScorableError, ModelNeedsTrainingError, ModelNotServableError } from '../model-readiness';
+import { SnapshotHash } from '../../snapshot/snapshot-hash';
 import { InMemoryArtifactLoader } from '../artifact-loader';
-import type { IMLModelLoader, ISidecarPredictor, MLInferenceDeps } from '../types';
+import type { ArtifactBytesRead, IMLModelLoader, ISidecarPredictor, MLInferenceDeps } from '../types';
 import { FeatureAssemblyExecutor } from '../../feature-assembly';
 import { TrainingEngine } from '../../training/training-engine';
 import { TrainingRefusedError } from '../../training/training-refusal';
@@ -74,6 +76,20 @@ class FakeMLModel {
   public PipelineID = 'pipe-members';
   public Status: MJMLModelEntity['Status'] = 'Published';
   public ArtifactFileID: string | null = 'file-1';
+  /** The registered SHA-256 of the bytes `buildDeps` stores under `file-1`. */
+  public ArtifactSha256: string | null = SnapshotHash.Sha256Hex(new TextEncoder().encode('fake-model-bytes'));
+  public ArtifactStatus: MJMLModelEntity['ArtifactStatus'] = 'verified';
+  public ArtifactCheckedAt: Date | null = null;
+  /** What each `Save()` call saw: the status and artifact status it wrote. */
+  public Saves: Array<{ Status: MJMLModelEntity['Status']; ArtifactStatus: MJMLModelEntity['ArtifactStatus'] }> = [];
+  /** When set, `Save()` fails and `LatestResult.CompleteMessage` carries this message. */
+  public SaveFailure: string | null = null;
+  public LatestResult: { CompleteMessage: string } | null = null;
+  public async Save(): Promise<boolean> {
+    this.Saves.push({ Status: this.Status, ArtifactStatus: this.ArtifactStatus });
+    this.LatestResult = this.SaveFailure === null ? null : { CompleteMessage: this.SaveFailure };
+    return this.SaveFailure === null;
+  }
   public FittedPreprocessing: string | null = JSON.stringify(FROZEN_PREPROCESSING);
   public FeatureSchema = JSON.stringify(FROZEN_SCHEMA);
   public ProblemType: 'classification' | 'regression' = 'classification';
@@ -133,15 +149,19 @@ class TestAssembler extends FeatureAssemblyExecutor {
  * A provider whose only use is the pipeline-row fallback read (`RunView` of `MJ: ML Training Pipelines`): it answers
  * with `rows` and records each read. The one deliberate test-double cast at the seam, shared by every fallback test.
  */
-function pipelineRowProvider(rows: Record<string, string>[], reads: string[]): IMetadataProvider {
-  const slice = {
+/** The provider members the pipeline-row read calls, answering every view with `rows` and logging each read. */
+function pipelineRowSlice(rows: Record<string, string>[], reads: string[]) {
+  return {
     EntityByID: (): undefined => undefined,
     RunView: async (params: RunViewParams): Promise<RunViewResult<Record<string, string>>> => {
       reads.push(`${params.EntityName}|${params.ExtraFilter}`);
       return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' };
     },
   };
-  return slice as unknown as IMetadataProvider;
+}
+
+function pipelineRowProvider(rows: Record<string, string>[], reads: string[]): IMetadataProvider {
+  return pipelineRowSlice(rows, reads) as unknown as IMetadataProvider;
 }
 
 const CTX: RecordProcessorContext = {
@@ -302,6 +322,38 @@ describe('MLModelInferenceProcessor — a model trained before Prediction Units 
     expect(pipelineQueries).toEqual(["MJ: ML Training Pipelines|ID='pipe-members'"]);
   });
 
+  it('resolves the pipeline\'s TargetEntity for a Lineage without targetEntityName, never the pipeline\'s name (D4-61)', async () => {
+    const legacy = new FakeMLModel();
+    // The shape TrainingEngine.buildLineage wrote before 64f92aa3b9: no targetEntityName. `Pipeline` is the view's
+    // pipeline-name column, which names no entity.
+    legacy.Lineage = JSON.stringify({ pipelineId: 'pipe-members', pipelineVersion: 1, sourceBindings: [], asOfStrategy: { Mode: 'none' }, sidecarVersion: null, lockedHoldoutRowCount: 2, trainingRowCount: 8, assembledAt: '2026-05-01T00:00:00.000Z' });
+    legacy.Pipeline = 'Members renewal (pipeline)';
+    const { deps } = buildDeps(legacy);
+    const proc = new MLModelInferenceProcessor({ modelId: 'model-1', deps }, new TestAssembler(new InMemoryDataAccess()));
+    const pipelineQueries: string[] = [];
+    const row = { TargetEntity: 'Members', SourceBindings: JSON.stringify([{ Kind: 'Entity', Ref: 'Members' }]), FeatureSteps: JSON.stringify({ Steps: [{ Id: 's1', Kind: 'select', Columns: ['tenure'] }] }), AsOfStrategy: JSON.stringify({ Mode: 'none' }) };
+    const loaded = await proc.PrimeVerifiedModel(legacy as unknown as MJMLModelEntity, new TextEncoder().encode('fake-model-bytes'), { ...CTX, Provider: pipelineRowProvider([row], pipelineQueries) });
+    expect([loaded.targetEntityName, pipelineQueries]).toEqual(['Members', ["MJ: ML Training Pipelines|ID='pipe-members'"]]);
+  });
+
+  it('keeps a Lineage targetEntityName only when the provider knows that entity; otherwise the pipeline\'s TargetEntity', async () => {
+    const renamed = new FakeMLModel();
+    renamed.Lineage = JSON.stringify({ targetEntityName: 'Old Members', sourceBindings: [], asOfStrategy: { Mode: 'none' } });
+    const { deps } = buildDeps(renamed);
+    const proc = new MLModelInferenceProcessor({ modelId: 'model-1', deps }, new TestAssembler(new InMemoryDataAccess()));
+    const row = { TargetEntity: 'Members', SourceBindings: JSON.stringify([{ Kind: 'Entity', Ref: 'Members' }]), FeatureSteps: JSON.stringify({ Steps: [{ Id: 's1', Kind: 'select', Columns: ['tenure'] }] }), AsOfStrategy: JSON.stringify({ Mode: 'none' }) };
+    const known = (names: readonly string[]): IMetadataProvider => {
+      const reads: string[] = [];
+      const base = pipelineRowSlice([row], reads);
+      const slice = { EntityByID: base.EntityByID, RunView: base.RunView, EntityByName: (n: string) => (names.includes(n) ? { Name: n } : undefined) };
+      return slice as unknown as IMetadataProvider;
+    };
+    const bytes = new TextEncoder().encode('fake-model-bytes');
+    const stale = await proc.PrimeVerifiedModel(renamed as unknown as MJMLModelEntity, bytes, { ...CTX, Provider: known(['Members']) });
+    const real = await proc.PrimeVerifiedModel(renamed as unknown as MJMLModelEntity, bytes, { ...CTX, Provider: known(['Members', 'Old Members']) });
+    expect([stale.targetEntityName, real.targetEntityName]).toEqual(['Members', 'Old Members']);
+  });
+
   it('fails loudly for an unreadable Lineage on a unit-bound pipeline, and loads it as legacy on an unbound one', async () => {
     const errors = ConsoleCapture.Errors();
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -351,16 +403,16 @@ describe('MLModelInferenceProcessor — empty feature assembly guardrail', () =>
 });
 
 describe('MLModelInferenceProcessor — lifecycle status gate', () => {
-  for (const status of ['Draft', 'Archived'] as const) {
+  for (const status of ['Draft', 'Validated', 'Archived'] as const) {
     it(`refuses a ${status} model in Preflight before any record is scored or artifact is downloaded`, async () => {
       const model = new FakeMLModel();
       model.Status = status;
       const { deps, sidecar } = buildDeps(model);
       let artifactLoads = 0;
       deps.artifactLoader = {
-        async load(): Promise<Uint8Array | null> {
+        async load(): Promise<ArtifactBytesRead> {
           artifactLoads++;
-          return new Uint8Array([1, 2, 3]);
+          return { Kind: 'read', Bytes: new Uint8Array([1, 2, 3]) };
         },
       };
       const processor = buildProcessor(deps);
@@ -385,8 +437,8 @@ describe('MLModelInferenceProcessor — lifecycle status gate', () => {
     });
   }
 
-  for (const status of ['Validated', 'Published'] as const) {
-    it(`scores a ${status} model`, async () => {
+  for (const status of ['Published'] as const) {
+    it(`scores a ${status} model (the only status that scores without a binding's challenger, G0.7)`, async () => {
       const model = new FakeMLModel();
       model.Status = status;
       const { deps } = buildDeps(model);
@@ -426,6 +478,104 @@ describe('MLModelInferenceProcessor — lifecycle status gate', () => {
 // Models trained on a Prediction Unit: assembled as of each row's decision date by the same assembler as training.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// The artifact is loaded through the registry: only a verified load scores (S7.1).
+// ---------------------------------------------------------------------------
+
+describe('MLModelInferenceProcessor — verified artifact load', () => {
+  const otherBytes = new TextEncoder().encode('bytes of another model');
+
+  it('refuses scoring with the artifact refusal and records the artifact status', async () => {
+    const savedModel = new FakeMLModel();
+    const { deps, sidecar, artifacts } = buildDeps(savedModel);
+    artifacts.Set('file-1', otherBytes);
+    const processor = buildProcessor(deps);
+    await expect(processor.Preflight(CTX)).rejects.toMatchObject({ Refusal: { kind: 'artifact-hash-mismatch' } });
+    expect(savedModel.ArtifactStatus).toBe('hash-mismatch');
+    expect(savedModel.ArtifactCheckedAt).toBeInstanceOf(Date);
+    // The save changed the artifact status only; the lifecycle status is the gate's to write.
+    expect(savedModel.Saves).toEqual([{ Status: 'Published', ArtifactStatus: 'hash-mismatch' }]);
+    expect(sidecar.Requests).toHaveLength(0);
+  });
+
+  it('names both hashes in the refusal, and the model, its file and both hashes in its message', async () => {
+    const model = new FakeMLModel();
+    const { deps, artifacts } = buildDeps(model);
+    artifacts.Set('file-1', otherBytes);
+    const refusal = { kind: 'artifact-hash-mismatch', expected: model.ArtifactSha256, actual: SnapshotHash.Sha256Hex(otherBytes) };
+    const attempt = buildProcessor(deps).Preflight(CTX);
+    await expect(attempt).rejects.toBeInstanceOf(ArtifactUnavailableError);
+    await expect(attempt).rejects.toMatchObject({ Refusal: refusal, Source: 'MLModelInferenceProcessor', ModelID: 'model-1', FileID: 'file-1' });
+    await expect(attempt).rejects.toThrow(
+      `MLModelInferenceProcessor: ML Model 'model-1': its stored model artifact file 'file-1' does not match its registered SHA-256 ` +
+        `(registered ${model.ArtifactSha256}, stored bytes hash to ${SnapshotHash.Sha256Hex(otherBytes)})`,
+    );
+  });
+
+  it('names the model and its file in the missing and unverified messages', async () => {
+    const lost = new FakeMLModel();
+    lost.ArtifactFileID = 'file-gone';
+    await expect(buildProcessor(buildDeps(lost).deps).Preflight(CTX)).rejects.toThrow(
+      "MLModelInferenceProcessor: ML Model 'model-1': its model artifact file 'file-gone' is missing from storage",
+    );
+    const unregistered = new FakeMLModel();
+    unregistered.ArtifactSha256 = null;
+    await expect(buildProcessor(buildDeps(unregistered).deps).Preflight(CTX)).rejects.toThrow(
+      "MLModelInferenceProcessor: ML Model 'model-1' has no registered artifact SHA-256 for its artifact file 'file-1'",
+    );
+  });
+
+  it('refuses a model whose artifact object is gone as artifact-missing with its file, and records missing', async () => {
+    const model = new FakeMLModel();
+    model.ArtifactFileID = 'file-gone';
+    const { deps, sidecar } = buildDeps(model);
+    await expect(buildProcessor(deps).Preflight(CTX)).rejects.toMatchObject({ Refusal: { kind: 'artifact-missing', fileId: 'file-gone' } });
+    expect(model.ArtifactStatus).toBe('missing');
+    expect(sidecar.Requests).toHaveLength(0);
+  });
+
+  it('refuses a model with no registered hash as artifact-unverified, and records unverified', async () => {
+    const model = new FakeMLModel();
+    model.ArtifactSha256 = null;
+    const { deps } = buildDeps(model);
+    await expect(buildProcessor(deps).Preflight(CTX)).rejects.toMatchObject({ Refusal: { kind: 'artifact-unverified', modelId: 'model-1' } });
+    expect(model.ArtifactStatus).toBe('unverified');
+  });
+
+  it('fails every record of a model whose artifact does not verify, without calling the sidecar', async () => {
+    const model = new FakeMLModel();
+    const { deps, sidecar, artifacts } = buildDeps(model);
+    artifacts.Set('file-1', otherBytes);
+    const errors = ConsoleCapture.Errors();
+    const results = await buildProcessor(deps).ProcessBatch([memberRecord('a', 3, 1, 'NYC')], CTX);
+    expect(results.map((r) => r.Status)).toEqual(['Failed']);
+    expect(results[0].ErrorMessage).toContain('does not match its registered SHA-256');
+    expect(sidecar.Requests).toHaveLength(0);
+    expect(ConsoleCapture.Lines(errors)).toEqual([expect.stringContaining('MLModelInferenceProcessor: batch scoring failed:')]);
+  });
+
+  it('logs a failed artifact-status save with its CompleteMessage and still refuses with the artifact refusal', async () => {
+    const model = new FakeMLModel();
+    model.SaveFailure = 'permission denied on MJ: ML Models';
+    const { deps, artifacts } = buildDeps(model);
+    artifacts.Set('file-1', otherBytes);
+    const errors = ConsoleCapture.Errors();
+    await expect(buildProcessor(deps).Preflight(CTX)).rejects.toMatchObject({ Refusal: { kind: 'artifact-hash-mismatch' } });
+    expect(ConsoleCapture.Lines(errors)).toEqual([
+      expect.stringContaining("recording ArtifactStatus 'hash-mismatch' on ML Model 'model-1' failed: permission denied on MJ: ML Models"),
+    ]);
+  });
+
+  it('scores a verified artifact without writing the model row', async () => {
+    const model = new FakeMLModel();
+    const { deps } = buildDeps(model);
+    const processor = buildProcessor(deps);
+    await processor.Preflight(CTX);
+    expect((await processor.ProcessBatch([memberRecord('a', 3, 1, 'NYC')], CTX))[0].Status).toBe('Succeeded');
+    expect(model.Saves).toEqual([]);
+  });
+});
+
 describe('MLModelInferenceProcessor — Prediction Unit models', () => {
   const steps: FeatureStepGraph = { Steps: [{ Id: 's1', Kind: 'select', Columns: ['EventsAttended'] }, { Id: 's2', Kind: 'select', Entity: 'People', KeyField: 'PersonID', Columns: ['Status'] }] };
   const entityIDs: Record<string, string> = { Years: UnitYearsWorld.YearsEntity.ID, People: UnitYearsWorld.PeopleEntity.ID };
@@ -454,7 +604,7 @@ describe('MLModelInferenceProcessor — Prediction Unit models', () => {
     const unused = async (): Promise<never> => { throw new Error('not used by assembly'); };
     return {
       entityFactory: { getEntityObject: unused },
-      recordLoader: { loadPipeline: async () => pipeline, nextModelVersion: async () => 1, resolveAlgorithmIDForDriver: async () => null },
+      recordLoader: { loadPipeline: async () => pipeline, resolveAlgorithmIDForDriver: async () => null },
       artifactStore: { save: unused, delete: unused, AssertWritable: unused },
       contextUser: user,
       provider,
@@ -467,13 +617,13 @@ describe('MLModelInferenceProcessor — Prediction Unit models', () => {
   /** The pipeline → unit lookup: `pipe-u` points at the unit world's unit; any other pipeline has none. */
   const pipelineUnits = { PredictionUnitIDOf: async (pipelineId: string) => (pipelineId === 'pipe-u' ? UnitYearsWorld.UnitID : null) };
 
-  /** A Validated unit model whose lineage carries what training stored: the unit, the feature spec and the kept levels. */
+  /** A Published unit model whose lineage carries what training stored: the unit, the feature spec and the kept levels. */
   async function unitModel(lineageOverride?: string, lookup: typeof pipelineUnits = pipelineUnits, trainingRowIds: ReadonlySet<string> = new Set<string>(), world: ScoringWorld = defaultWorld()): Promise<{ deps: MLInferenceDeps; sidecar: FakeSidecar; training: Awaited<ReturnType<TrainingEngine['AssembleForTraining']>> }> {
     const dataAccess = new TableDataAccess(world.Tables);
     const training = await new TrainingEngine().AssembleForTraining('pipe-u', trainingDeps(dataAccess, world));
     if (training.Assembled.Status !== 'assembled') throw new Error(`training assembly refused: ${JSON.stringify(training.Assembled.Refusal)}`);
     const model = new FakeMLModel();
-    model.Status = 'Validated';
+    model.Status = 'Published';
     model.PipelineID = 'pipe-u';
     model.FeatureSchema = JSON.stringify(training.Assembled.Columns.map((c) => ({ Name: c.Name, Kind: c.Encoding === 'categorical' ? 'categorical' : 'numeric' })));
     model.Lineage = JSON.stringify({
@@ -640,18 +790,19 @@ describe('MLModelInferenceProcessor — Prediction Unit models', () => {
     }
   });
 
-  it('fails the batch with a typed refusal naming the entity and field when a scored row\'s parent was hard-deleted before its decision date', async () => {
+  it('skips a scored row whose parent was hard-deleted before its decision date, naming the field, and scores the rest of the batch (R5)', async () => {
     // Deleted 2025-03-01: training reads y2024-1 and excludes y2025-1 (exclude-and-count); scoring y2025-1 cannot read it.
-    const { deps } = await unitModel(undefined, pipelineUnits, new Set<string>(), worldWithDeletedPerson('2025-03-01T00:00:00Z', false, 'exclude-and-count'));
+    const { deps, sidecar } = await unitModel(undefined, pipelineUnits, new Set<string>(), worldWithDeletedPerson('2025-03-01T00:00:00Z', false, 'exclude-and-count'));
     const processor = new MLModelInferenceProcessor({ modelId: 'model-1', deps });
     const assembled = await processor.AssembleForScoring([{ ID: 'y2025-1' }], ctx(), 'unit-rule');
     expect(assembled.Status === 'assembled' && assembled.UncoveredRowsExcluded).toEqual([{ entity: 'People', field: 'Status', rows: 1 }]);
-    const errors = ConsoleCapture.Errors();
-    const records: RecordRef[] = [{ EntityID: UnitYearsWorld.YearsEntity.ID, RecordID: 'y2024-1' }, { EntityID: UnitYearsWorld.YearsEntity.ID, RecordID: 'y2025-1' }];
+    const records: RecordRef[] = [{ EntityID: UnitYearsWorld.YearsEntity.ID, RecordID: 'y2025-1' }, { EntityID: UnitYearsWorld.YearsEntity.ID, RecordID: 'y2024-1' }];
     const results = await processor.ProcessBatch(records, ctx(UnitYearsWorld.YearsEntity.ID));
-    const refusal = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'decision-date-before-change-history', entity: 'People', field: 'Status', historyStart: '2023-01-01T00:00:00.000Z', rowsAffected: 1 } });
-    expect(results).toEqual([{ Status: 'Failed', ErrorMessage: refusal }, { Status: 'Failed', ErrorMessage: refusal }]);
-    expect(ConsoleCapture.Lines(errors)).toEqual([`MLModelInferenceProcessor: batch scoring failed: ${refusal}`]);
+    expect(results.map((r) => [r.Status, r.Warnings || null])).toEqual([
+      ['Skipped', ['not scored: the change history of People.Status does not cover its decision date']], ['Succeeded', null],
+    ]);
+    expect(sidecar.Requests[sidecar.Requests.length - 1].rows).toHaveLength(1);
+    expect(results[1].ResultPayload).toMatchObject({ modelId: 'model-1' });
   });
 
   it('fails the run when the training rows cannot be read, naming the cause', async () => {
@@ -720,7 +871,7 @@ describe('MLModelInferenceProcessor — a fixed decision date that advances each
     const unused = async (): Promise<never> => { throw new Error('not used by assembly'); };
     const deps: TrainingDeps = {
       entityFactory: { getEntityObject: unused },
-      recordLoader: { loadPipeline: async () => pipeline, nextModelVersion: async () => 1, resolveAlgorithmIDForDriver: async () => null },
+      recordLoader: { loadPipeline: async () => pipeline, resolveAlgorithmIDForDriver: async () => null },
       artifactStore: { save: unused, delete: unused, AssertWritable: unused },
       contextUser: user, provider, predictionUnits: units, assemblyMetadata: metadata, dataAccess,
       now: () => new Date(`${TRAIN_DAY}T09:00:00Z`),
@@ -728,7 +879,7 @@ describe('MLModelInferenceProcessor — a fixed decision date that advances each
     const training = await new TrainingEngine().AssembleForTraining('pipe-u', deps);
     if (training.Assembled.Status !== 'assembled') throw new Error(`training assembly refused: ${JSON.stringify(training.Assembled.Refusal)}`);
     const model = new FakeMLModel();
-    model.Status = 'Validated';
+    model.Status = 'Published';
     model.PipelineID = 'pipe-u';
     model.FeatureSchema = JSON.stringify(training.Assembled.Columns.map((c) => ({ Name: c.Name, Kind: c.Encoding === 'categorical' ? 'categorical' : 'numeric' })));
     model.Lineage = JSON.stringify({
@@ -843,7 +994,7 @@ describe('MLModelInferenceProcessor — series history for scoring', () => {
     const scoringCtx: RecordProcessorContext = { ContextUser: { ID: 'user-1' } as UserInfo, Provider: undefined as unknown as IMetadataProvider };
     function seriesModelDeps(dataAccess: CountingDataAccess): MLInferenceDeps {
       const model = new FakeMLModel();
-      model.Status = 'Validated';
+      model.Status = 'Published';
       model.PipelineID = 'pipe-m';
       model.Lineage = JSON.stringify({
         predictionUnitId: unit.id, predictionUnitVersion: 1, labelVersion: 1, featureSpecVersion: 1, unitRowEntity: 'Months',
@@ -930,5 +1081,45 @@ describe('MLModelInferenceProcessor — series history for scoring', () => {
       if (onTheDay.Status !== 'assembled') throw new Error(JSON.stringify(onTheDay));
       expect(onTheDay.Rows[0].Values).toEqual([null, 121]);
     });
+  });
+});
+
+describe('MLModelInferenceProcessor — an unbound process writes no Feature Value (D-069, §5.8.3)', () => {
+  /** A provider that records every entity object asked for, and serves no rows. */
+  const recordingProvider = (): { readonly Provider: IMetadataProvider; readonly Asked: string[] } => {
+    const asked: string[] = [];
+    const empty = { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+    const provider = {
+      GetEntityObject: async <T>(entityName: string): Promise<T> => { asked.push(entityName); throw new Error(`no entity object expected (${entityName})`); },
+      RunView: async () => empty,
+      RunViews: async (views: unknown[]) => views.map(() => empty),
+    } as unknown as IMetadataProvider;
+    return { Provider: provider, Asked: asked };
+  };
+
+  it('scores a batch with one feature-row conversion and asks for no MJ: Feature Values object, in ProcessBatch or ProcessRecord', async () => {
+    const { deps } = buildDeps();
+    const { Provider, Asked } = recordingProvider();
+    const proc = new MLModelInferenceProcessor({ modelId: 'model-1', deps, recordProcessId: 'rp-batch-1' }, new TestAssembler(new InMemoryDataAccess()));
+    const spy = vi.spyOn(MLModelInferenceProcessor, 'MatrixToFeatureRows');
+    try {
+      const records = [memberRecord('m1', 10, 1, 'NYC'), memberRecord('m2', 20, 2, 'LA'), memberRecord('m3', 30, 3, 'NYC'), memberRecord('m4', 40, 4, 'LA')];
+      const ctx: RecordProcessorContext = { ...CTX, Provider, RecordProcessID: 'rp-batch-1' };
+      const results = await proc.ProcessBatch(records, ctx);
+      expect(results.map((r) => r.Status)).toEqual(['Succeeded', 'Succeeded', 'Succeeded', 'Succeeded']);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect((await proc.ProcessRecord(memberRecord('m5', 50, 5, 'LA'), ctx)).Status).toBe('Succeeded');
+      expect(Asked).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('MLModelInferenceProcessor.BoundResults — a record the run skipped (R5)', () => {
+  it('reports a skipped record as Skipped with the run\'s reason, not as a failure', () => {
+    const reason = 'not scored: the change history of People.Status does not cover its decision date';
+    const result: ScoringResult = { Status: 'completed', ScoringRunID: 'run-1', ModelID: 'model-1', ModelVersion: 1, ArtifactSha256: 'a'.repeat(64), Total: 1, Written: 0, DryRun: false, SkippedRecords: [{ recordId: 'Y2', message: reason }] };
+    expect(MLModelInferenceProcessor.BoundResults(['y2'], result, [])).toEqual([{ Status: 'Skipped', Warnings: [reason], ResultPayload: { scoringRunId: 'run-1', status: 'completed' } }]);
   });
 });

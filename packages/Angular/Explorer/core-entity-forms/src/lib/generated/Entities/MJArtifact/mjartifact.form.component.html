@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="ownershipContext"
         SectionName="Ownership & Context"
-        Icon="fa fa-user"
+        Icon="fa-solid fa-user"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -42,7 +42,7 @@
     <mj-collapsible-panel
         SectionKey="artifactCore"
         SectionName="Artifact Core"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -86,6 +86,23 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="DelegateEntityID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="DelegateRecordID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -93,7 +110,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -125,7 +142,7 @@
     <mj-collapsible-panel
         SectionKey="mJArtifactVersions"
         SectionName="Artifact Versions"
-        Icon="fa fa-history"
+        Icon="fa-solid fa-history"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -150,7 +167,7 @@
     <mj-collapsible-panel
         SectionKey="mJArtifactPermissions"
         SectionName="Artifact Permissions"
-        Icon="fa fa-key"
+        Icon="fa-solid fa-key"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -175,7 +192,7 @@
     <mj-collapsible-panel
         SectionKey="mJSignatureRequestDocuments"
         SectionName="Signature Request Documents"
-        Icon="fa fa-file-signature"
+        Icon="fa-solid fa-file-signature"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -190,6 +207,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJSignatureRequestDocuments', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Artifacts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordArtifacts"
+        SectionName="Record Artifacts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordArtifacts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Artifacts','ArtifactID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Artifacts','ArtifactID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordArtifacts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordArtifacts', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

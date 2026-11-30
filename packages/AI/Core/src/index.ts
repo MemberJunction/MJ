@@ -29,9 +29,18 @@ export * from './generic/realtimeProxyRegistry';
 export * from './generic/baseRealtimeChannelServer';
 export * from './generic/errorTypes';
 export * from './generic/errorAnalyzer';
+export * from './generic/aiTransportManager';
+export {
+    ConfigureLongRunningAIFetch,
+    GetLongRunningAIFetch,
+    IsLongRunningAIFetchConfigured,
+    ResetLongRunningAIFetch,
+} from './generic/httpDispatcher';
+export * from './generic/thinkingStreamExtractor';
 export * from './generic/cancellation';
 export * from './generic/realtimeToolBatchBarrier';
 export * from './generic/realtimeSessionResumption';
+export * from './generic/realtimeConversationMemory';
 export * from './generic/realtimeConnectionSetup';
 export * from './generic/realtimeTracks';
 export * from './generic/realtimeAgentVision';

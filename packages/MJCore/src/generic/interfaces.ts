@@ -76,6 +76,18 @@ export class ProviderConfigDataBase<D = any> {
     public DeltaUpdates?: boolean;
 
     /**
+     * Whether the provider loads the saved-query metadata (queries, their categories, fields,
+     * parameters, permissions, entities, dependencies, platform SQL and SQL dialects) into its
+     * metadata object, where the deprecated `Queries`, `QueryFields`, … getters read it. Defaults to
+     * `false`: those items are not read, a saved query does not refresh the metadata, and the
+     * getters return empty arrays. `QueryEngine` (`@memberjunction/core-entities`) is the source of
+     * query metadata either way. Set to `true` only for code that still reads the deprecated
+     * getters; the option is removed with them in 7.0. Every process sharing a metadata cache
+     * should use the same setting.
+     */
+    public LoadQueryMetadata?: boolean;
+
+    /**
      * Constructor for ProviderConfigDataBase
      * @param data 
      * @param MJCoreSchemaName 
@@ -712,15 +724,37 @@ export interface ILocalStorageProvider {
     readonly SupportsCrossProcessPersistence?: boolean;
 
     /**
-     * Whether other processes read and write the same storage — `true` for Redis, where every
-     * server in a fleet shares one keyspace; `false`/omitted for per-process or per-browser
-     * stores (in-memory, IndexedDB, localStorage, MMKV).
+     * Whether other server processes read and write the same distributed storage — `true` for
+     * Redis, where every server in a fleet shares one keyspace; `false`/omitted for per-process
+     * or per-browser stores (in-memory, IndexedDB, localStorage, MMKV).
      *
-     * `LocalCacheManager` keeps its registry (per-process eviction accounting) out of shared
-     * storage: persisting it there made every server overwrite one key with its own view and
-     * publish the whole registry to every peer on each write.
+     * Setting this to `true` opts into multi-server fleet semantics in `LocalCacheManager`:
+     * - Keeps the eviction registry (`__MJ_CACHE_REGISTRY__`) process-local (equivalent to
+     *   {@link ProcessLocalRegistry}).
+     * - On a schema mismatch during a serving read, leaves the slot in place and applies a
+     *   rolling-deploy write hold rather than deleting the slot (avoiding delete/reload loops
+     *   across peers on either side of a migration).
+     * - Delegates TTL expiry to the store itself instead of deleting entries by this process's
+     *   local clock.
+     *
+     * Providers that only want a process-local eviction registry without multi-server fleet
+     * semantics (for example, browser tabs sharing IndexedDB via a SharedWorker) should set
+     * {@link ProcessLocalRegistry} instead.
      */
     readonly SharedAcrossProcesses?: boolean;
+
+    /**
+     * Keeps `LocalCacheManager`'s eviction registry (`__MJ_CACHE_REGISTRY__`) in-memory per
+     * process/tab (skipping `loadRegistry` and `persistRegistry`) without opting into the
+     * multi-server fleet semantics of {@link SharedAcrossProcesses}.
+     *
+     * Use this when multiple execution contexts share a local store (such as browser tabs
+     * routing IndexedDB through a SharedWorker) so they do not overwrite one shared registry
+     * key, while still wanting immediate schema-mismatch slot eviction and local `defaultTTLMs`
+     * expiry because the underlying store is not a rolling-deploy server fleet and does not
+     * expire keys natively.
+     */
+    readonly ProcessLocalRegistry?: boolean;
 
     /**
      * Retrieves a value from storage. The implementation is responsible for any
@@ -781,6 +815,28 @@ export interface ILocalStorageProvider {
      * @param options - Optional expiry and index hints; a provider ignores what it cannot honour.
      */
     SetItem<T>(key: string, value: T, category?: string, options?: LocalStorageWriteOptions): Promise<void>;
+
+    /**
+     * Stores a structured object directly without requiring caller-side serialization.
+     * When implemented by providers like `BrowserIndexedDBStorageProvider`, the underlying
+     * store uses native structured cloning rather than JSON stringification.
+     *
+     * @typeParam T - Type of the object being stored
+     * @param key - The key to store under
+     * @param value - The object to store
+     * @param category - Optional category for key isolation
+     */
+    SetObject?<T>(key: string, value: T, category?: string): Promise<void>;
+
+    /**
+     * Retrieves a structured object directly without requiring caller-side parsing.
+     * Returns `null` if the key is missing or not present.
+     *
+     * @typeParam T - Expected type of the retrieved object
+     * @param key - The key to retrieve
+     * @param category - Optional category for key isolation
+     */
+    GetObject?<T>(key: string, category?: string): Promise<T | null>;
 
     /**
      * Removes an item from storage.
@@ -844,12 +900,39 @@ export interface ILocalStorageProvider {
      * next process waiting for it can proceed. Does nothing for a lease held by someone else.
      */
     ReleaseLease?(name: string): Promise<void>;
+
+    /**
+     * Applies an incremental row-level delta to an existing `RunViewCache` entry in place without
+     * serializing or transmitting the full row array.
+     *
+     * Implemented by two-tier L1+L2 and Redis HASH storage providers so single-row saves/deletes on
+     * large cached views update only the mutated row keys in $O(\Delta)$ instead of rewriting the
+     * entire multi-megabyte snapshot.
+     *
+     * @param fingerprint - The `RunViewCache` slot key
+     * @param deltaPayloadJson - Compact JSON string encoding `CacheRowDeltaPayload`
+     * @param updatedSlotValue - Full post-mutation slot object (`CachedRunViewData`) already held in memory by `LocalCacheManager` (so L1 reference-sharing tiers can adopt the frozen reference in $O(1)$ without re-parsing)
+     * @param options - Per-write TTL, `IndexGroup`, `PrimaryKeyFields`, and pub/sub hints
+     * @returns `true` when the provider applied the delta in place (skipping `SetItem`), or `false` when the slot was absent/incompatible and the caller should fall back to `SetItem`.
+     */
+    ApplyRunViewRowDelta?<T = unknown>(
+        fingerprint: string,
+        deltaPayloadJson: string,
+        updatedSlotValue: T,
+        options?: LocalStorageWriteOptions
+    ): Promise<boolean>;
 }
 
 /**
  * Per-write options for {@link ILocalStorageProvider.SetItem}.
  */
 export interface LocalStorageWriteOptions {
+    /**
+     * Ordered primary-key field names for `RunViewCache` entries so storage providers like
+     * Redis HASH / TwoTier L1+L2 can index rows by PK without heuristics.
+     */
+    PrimaryKeyFields?: string[];
+
     /**
      * Seconds until the entry expires, overriding the provider's default. `0` stores the entry
      * without expiry. Omit to use the provider's default.
@@ -915,6 +998,23 @@ export interface IFileSystemProvider {
 }
 
 /**
+ * Options controlling how {@link IMetadataProvider.GetEntityObject} initializes a newly
+ * instantiated entity when no `loadKey` is supplied.
+ */
+export interface GetEntityObjectOptions {
+    /**
+     * When `true`, skips calling `NewRecord()` after constructing and configuring the entity.
+     *
+     * Use this only when the caller immediately hydrates the entity via `LoadFromData(...)` or
+     * `LoadFromDataBatchAsISAParent(...)`. Skipping `NewRecord()` avoids minting a throwaway
+     * UUID primary key, hydrating all `EntityField` instances for defaults that `LoadFromData`
+     * immediately discards, and broadcasting a synthetic `'new_record'` event — keeping
+     * `BaseEntity`'s lazy `_raw` row fast path intact.
+     */
+    SkipNewRecord?: boolean;
+}
+
+/**
  * Core interface for metadata providers in MemberJunction.
  * Provides access to all system metadata including entities, applications, security, and queries.
  * This is the primary interface for accessing MemberJunction's metadata layer.
@@ -974,23 +1074,23 @@ export interface IMetadataProvider {
      */
     get AuthorizationRoles(): AuthorizationRoleInfo[]
 
-    /** @deprecated Use `QueryEngine.Instance.Queries` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.Queries` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get Queries(): QueryInfo[]
-    /** @deprecated Use `QueryEngine.Instance.Fields` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.Fields` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QueryFields(): QueryFieldInfo[]
-    /** @deprecated Use `QueryEngine.Instance.Categories` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.Categories` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QueryCategories(): QueryCategoryInfo[]
-    /** @deprecated Use `QueryEngine.Instance.Permissions` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.Permissions` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QueryPermissions(): QueryPermissionInfo[]
-    /** @deprecated Use `QueryEngine.Instance.QueryEntities` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.QueryEntities` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QueryEntities(): QueryEntityInfo[]
-    /** @deprecated Use `QueryEngine.Instance.Parameters` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.Parameters` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QueryParameters(): QueryParameterInfo[]
-    /** @deprecated Use `QueryEngine.Instance.Dependencies` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.Dependencies` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QueryDependencies(): QueryDependencyInfo[]
-    /** @deprecated Use `QueryEngine.Instance.SQLDialects` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.SQLDialects` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get SQLDialects(): SQLDialectInfo[]
-    /** @deprecated Use `QueryEngine.Instance.QuerySQLs` from `@memberjunction/core-entities` instead. */
+    /** @deprecated Use `QueryEngine.Instance.QuerySQLs` from `@memberjunction/core-entities` instead. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     get QuerySQLs(): QuerySQLInfo[]
 
     get Libraries(): LibraryInfo[]
@@ -1025,6 +1125,14 @@ export interface IMetadataProvider {
      * @throws Error if the record cannot be found or loaded
      */
     GetEntityObject<T extends BaseEntity>(entityName: string, loadKey: CompositeKey, contextUser?: UserInfo): Promise<T>
+
+    /**
+     * Optional fast-path entity instantiation method accepting {@link GetEntityObjectOptions}
+     * (for example `{ SkipNewRecord: true }` prior to `LoadFromData`).
+     * Keeping this separate and optional on `IMetadataProvider` preserves exact backwards
+     * compatibility for lightweight test stubs and custom `IMetadataProvider` implementations.
+     */
+    GetEntityObjectWithOptions?<T extends BaseEntity>(entityName: string, options: GetEntityObjectOptions, contextUser?: UserInfo): Promise<T>
     /**
      * Returns a list of dependencies - records that are linked to the specified Entity/RecordID combination. A dependency is as defined by the relationships in the database. The MemberJunction metadata that is used
      * for this simply reflects the foreign key relationships that exist in the database. The CodeGen tool is what detects all of the relationships and generates the metadata that is used by MemberJunction. The metadata in question
@@ -2164,23 +2272,23 @@ export class AllMetadata {
      * for lazy, on-demand filtering — mirrors the `AllQueryFields` pattern.
      */
     AllAuthorizationRoles: AuthorizationRoleInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueryCategories: QueryCategoryInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueries: QueryInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueryFields: QueryFieldInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueryPermissions: QueryPermissionInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueryEntities: QueryEntityInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueryParameters: QueryParameterInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQueryDependencies: QueryDependencyInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllSQLDialects: SQLDialectInfo[] = [];
-    /** @deprecated Query data now lives in QueryEngine. Will be removed in v6.x. */
+    /** @deprecated Saved-query metadata: use `QueryEngine` from `@memberjunction/core-entities`. Empty unless the provider is configured with `LoadQueryMetadata`; removed in 7.0. */
     AllQuerySQLs: QuerySQLInfo[] = [];
     AllEntityDocumentTypes: EntityDocumentTypeInfo[] = [];
     AllLibraries: LibraryInfo[] = [];

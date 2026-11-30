@@ -28,6 +28,7 @@ import {
   FormContext,
   FormModeSwitch,
   FormNotificationEvent,
+  FormWidthMode,
   RecordSavedEvent,
   RecordRefreshedEvent,
   RecordDeletedEvent,
@@ -327,6 +328,10 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   @Output() AskAIRequested = new EventEmitter<void>();
 
   private readonly _formPanels = new Set<BaseFormPanel>();
+  private readonly _subtypeValidators = new Set<{
+    Validate(): ValidationResult | Promise<ValidationResult>;
+    LastKnownValidation(): ValidationResult;
+  }>();
 
   /** Slot hosts register every mounted panel so validation can include panel-owned checks. */
   public RegisterFormPanel(panel: BaseFormPanel): void {
@@ -335,6 +340,21 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
 
   public UnregisterFormPanel(panel: BaseFormPanel): void {
     this._formPanels.delete(panel);
+  }
+
+  /** Folded subtype sections register custom UIDriver validators so SaveRecord awaits them. */
+  public RegisterSubtypeValidator(validator: {
+    Validate(): ValidationResult | Promise<ValidationResult>;
+    LastKnownValidation(): ValidationResult;
+  }): void {
+    this._subtypeValidators.add(validator);
+  }
+
+  public UnregisterSubtypeValidator(validator: {
+    Validate(): ValidationResult | Promise<ValidationResult>;
+    LastKnownValidation(): ValidationResult;
+  }): void {
+    this._subtypeValidators.delete(validator);
   }
 
   /**
@@ -444,8 +464,38 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
    * (the AI Agent form's "Remove action", added actions and prompts), and `CancelEdit` reverts
    * saves but leaves delete entries in the list, so outside edit mode they are stale.
    */
+  /**
+   * True when `SubtypeSelector.FoldIntoForm` is enabled and any folded `ISAChild` record
+   * holds dirty own-field edits.
+   */
+  public get IsFoldedSubtypeDirty(): boolean {
+    return this.FoldedSubtypeDirtyFieldNames.length > 0;
+  }
+
+  /**
+   * Dirty own-field names across any folded `ISAChild` chain when `FoldIntoForm` is enabled.
+   */
+  public get FoldedSubtypeDirtyFieldNames(): string[] {
+    if (!this.record || this.record.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm !== true) {
+      return [];
+    }
+    const dirtyNames: string[] = [];
+    let current = this.record.ISAChild;
+    while (current) {
+      const parentNames = current.EntityInfo.ParentEntityFieldNames;
+      for (const f of current.Fields) {
+        if (!f.EntityFieldInfo.IsPrimaryKey && !parentNames.has(f.Name) && f.Dirty) {
+          dirtyNames.push(f.Name);
+        }
+      }
+      current = current.EntityInfo.SubtypeSelectorConfig?.FoldIntoForm ? current.ISAChild : null;
+    }
+    return dirtyNames;
+  }
+
   public get HasUnsavedChangesBeyondRecord(): boolean {
     if (this.HasAdditionalUnsavedChanges) return true;
+    if (this.IsFoldedSubtypeDirty) return true;
     const isUnsaved = (p: PendingRecordItem): boolean => p.action === 'delete' || p.entityObject.Dirty;
     if (this.EditMode && this._pendingRecords.some(isUnsaved)) return true;
     const reported = this.RaiseEvent(BaseFormComponentEventCodes.POPULATE_PENDING_RECORDS).pendingChanges;
@@ -533,7 +583,10 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     if (this._omitLastKnownPanelValidation) {
       return valResults;
     }
-    return MergePanelValidation(valResults, [...this._formPanels].map((panel) => panel.LastKnownValidation()));
+    return MergePanelValidation(valResults, [
+      ...[...this._formPanels].map((panel) => panel.LastKnownValidation()),
+      ...[...this._subtypeValidators].map((v) => v.LastKnownValidation()),
+    ]);
   }
 
   /** True only while {@link ValidateAsync} calls {@link Validate}: the awaited panel results take the place of the last-known ones. */
@@ -559,12 +612,16 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     } finally {
       this._omitLastKnownPanelValidation = false;
     }
-    const panelResults = await Promise.all([...this._formPanels].map((panel) => panel.Validate()));
+    const panelResults = await Promise.all([
+      ...[...this._formPanels].map((panel) => panel.Validate()),
+      ...[...this._subtypeValidators].map((v) => v.Validate()),
+    ]);
     return MergePanelValidation(base, panelResults);
   }
 
   private validateRecordAndPending(): ValidationResult {
-    const valResults = (<BaseEntity>this.record).Validate();
+    const targetRecord = this.foldedValidationTarget(<BaseEntity>this.record);
+    const valResults = targetRecord.Validate();
     const pendingValResults = this.ValidatePendingRecords();
     for (let i = 0; i < pendingValResults.length; i++) {
       const pendingValResult = pendingValResults[i];
@@ -574,6 +631,14 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       }
     }
     return valResults;
+  }
+
+  private foldedValidationTarget(record: BaseEntity): BaseEntity {
+    let current = record;
+    while (current.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm === true && current.ISAChild) {
+      current = current.ISAChild;
+    }
+    return current;
   }
 
   protected RaiseEvent(eventCode: BaseFormComponentEventCodes) {
@@ -667,9 +732,13 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
       // can tell the host to dismiss the form (there's nothing to view).
       const wasNeverSaved = !r.IsSaved;
 
-      if (r.Dirty || this.PendingRecordsDirty()) {
+      if (r.Dirty || this.IsFoldedSubtypeDirty || this.PendingRecordsDirty()) {
         // Revert is safe here — the toolbar's discard dialog already confirmed with the user
-        r.Revert();
+        const leaf = this.foldedValidationTarget(r);
+        leaf.Revert();
+        if (r.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm === true) {
+          void r.ReconcileISAChild();
+        }
 
         const pendingRecords = this.PendingRecords;
         if (pendingRecords && pendingRecords.length > 0) {
@@ -1372,9 +1441,16 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
    * matches an empty Source) but still belong in the toast.
    */
   private fieldSourcedServerErrors(): ValidationErrorInfo[] {
-    const errors = DeserializeValidationErrors(this.record?.LatestResult?.Errors);
-    if (errors.length === 0) return [];
+    const target = this.record ? this.foldedValidationTarget(this.record) : null;
+    const rawErrors = target?.LatestResult?.Errors?.length ? target.LatestResult.Errors : this.record?.LatestResult?.Errors;
+    const errors = DeserializeValidationErrors(rawErrors);
+    if (errors.length === 0 || !this.record) return [];
     const fieldNames = new Set(this.record.EntityInfo.Fields.map(f => f.Name));
+    if (target && target !== this.record) {
+      for (const f of target.EntityInfo.Fields) {
+        fieldNames.add(f.Name);
+      }
+    }
     return errors.some(e => e.Source.length > 0 && fieldNames.has(e.Source)) ? errors : [];
   }
 
@@ -1574,21 +1650,29 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   }
 
   /**
-   * Component-level default width mode, used when the user has NOT
-   * explicitly chosen a width for this entity yet (first visit, nothing
-   * persisted in User Settings). Subclasses can override this — for
-   * example, custom forms with full-bleed layouts should return
-   * `'full-width'` here and the container will respect it on first open.
-   *
-   * Once the user toggles the width via the toolbar, their choice
-   * persists via `setFormWidthMode()` and takes priority over this
-   * default on subsequent opens.
+   * Component-level default width mode, used when neither entity metadata
+   * (`EntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode`) nor a user
+   * override persisted via `UserInfoEngine` specifies one.
+   * Subclasses (for example, custom full-bleed forms) can set this property or
+   * override `getDefaultFormWidthMode()`.
    */
-  public getDefaultFormWidthMode(): 'centered' | 'full-width' {
-    return this.Config?.WidthMode ?? 'centered';
+  public DefaultWidthMode: FormWidthMode = 'centered';
+
+  /**
+   * Effective default width mode when the user has NOT explicitly chosen a width
+   * for this entity yet (first visit, nothing persisted in User Settings).
+   *
+   * Once the user toggles the width via the toolbar, their choice persists via
+   * `setFormWidthMode()` (`UserInfoEngine`) and takes priority over this default.
+   */
+  public getDefaultFormWidthMode(): FormWidthMode {
+    return this.Config?.WidthMode
+      ?? this.EntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode
+      ?? this.DefaultWidthMode
+      ?? 'centered';
   }
 
-  public getFormWidthMode(): 'centered' | 'full-width' {
+  public getFormWidthMode(): FormWidthMode {
     const entityName = this.getEntityName();
     if (entityName && this.formStateService.hasExplicitWidthMode(entityName)) {
       return this.formStateService.getWidthMode(entityName);
@@ -1596,7 +1680,7 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
     return this.getDefaultFormWidthMode();
   }
 
-  public setFormWidthMode(widthMode: 'centered' | 'full-width'): void {
+  public setFormWidthMode(widthMode: FormWidthMode): void {
     const entityName = this.getEntityName();
     if (entityName) {
       this.formStateService.setWidthMode(entityName, widthMode);
@@ -1606,7 +1690,8 @@ export abstract class BaseFormComponent extends BaseRecordComponent implements A
   public toggleFormWidthMode(): void {
     const entityName = this.getEntityName();
     if (entityName) {
-      this.formStateService.toggleWidthMode(entityName);
+      const current = this.getFormWidthMode();
+      this.formStateService.setWidthMode(entityName, current === 'centered' ? 'full-width' : 'centered');
     }
   }
 

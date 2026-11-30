@@ -29,10 +29,23 @@ import {
   MJAlertComponent,
   MJAccordionModule
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJMetricComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
-import { ExplorerSettingsModule } from '@memberjunction/ng-explorer-settings';
+import { UserSettingsModule } from '@memberjunction/ng-explorer-settings/user-settings.module';
+import { DashboardEditorModule } from './dashboard-editor.module';
 import { EntityRelationshipDiagramModule } from '@memberjunction/ng-entity-relationship-diagram';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJTabStripModule } from '@memberjunction/ng-tabstrip';
@@ -49,6 +62,9 @@ import { SharedPipesModule } from './shared/shared-pipes.module';
 import { EntityAdminDashboardComponent } from './EntityAdmin/entity-admin-dashboard.component';
 import { HomeDashboardComponent } from './Home/home-dashboard.component';
 import { HomeDashboardSwitcherComponent } from './Home/home-dashboard-switcher.component';
+import { HomeQuickAccessWidgetComponent, LoadHomeQuickAccessWidget } from './Home/home-quick-access-widget.component';
+import { HomePinnedShortcutsWidgetComponent, LoadHomePinnedShortcutsWidget } from './Home/home-pinned-shortcuts-widget.component';
+import { HomeNotificationsSummaryWidgetComponent, LoadHomeNotificationsSummaryWidget } from './Home/home-notifications-summary-widget.component';
 import { ActionPinConfigDialogComponent } from './Home/action-pin-config-dialog.component';
 import { ActionPinRunnerDialogComponent } from './Home/action-pin-runner-dialog.component';
 // HomeApplication is a non-Angular class registered via @RegisterClass(BaseApplication, 'HomeApplication').
@@ -56,6 +72,13 @@ import { ActionPinRunnerDialogComponent } from './Home/action-pin-runner-dialog.
 // via the lazy loading system when ApplicationManager calls CreateInstanceAsync.
 import { HomeApplication } from './Home/home-application';
 import { SystemDiagnosticsComponent } from './SystemDiagnostics/system-diagnostics.component';
+import {
+  SystemHealthWidgetComponent,
+  SYSTEM_HEALTH_WIDGET_CLASS,
+  LoadSystemHealthWidget
+} from './SystemDiagnostics/system-health-widget.component';
+import { HealthObservatoryComponent } from './HealthObservatory/health-observatory.component';
+import { AdminLimitsResourceComponent } from './AdminLimits/admin-limits-resource.component';
 import { ThemeStudioDashboardComponent } from './ThemeStudio/theme-studio-dashboard.component';
 import { ThemeStudioResourceComponent } from './ThemeStudio/theme-studio-resource.component';
 import { ThemeManagerDashboardComponent } from './ThemeStudio/theme-manager-dashboard.component';
@@ -82,9 +105,7 @@ import { AdminDataSchemaComponent } from './Admin/admin-data-schema.component';
 import { AdminMonitoringComponent } from './Admin/admin-monitoring.component';
 import { QueryBrowserResourceComponent } from './QueryBrowser/query-browser-resource.component';
 import { DashboardBrowserResourceComponent } from './DashboardBrowser/dashboard-browser-resource.component';
-import { DashboardShareDialogComponent } from './DashboardBrowser/dashboard-share-dialog.component';
 import { DashboardsCategoriesResourceComponent } from './DashboardBrowser/dashboards-categories-resource.component';
-import { DashboardEditorComponent } from './DashboardEditor/dashboard-editor.component';
 // API Keys
 import { APIKeysResourceComponent } from './APIKeys/api-keys-resource.component';
 import { APIKeyCreateDialogComponent } from './APIKeys/api-key-create-dialog.component';
@@ -123,6 +144,9 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     EntityAdminDashboardComponent,
     HomeDashboardComponent,
     HomeDashboardSwitcherComponent,
+    HomeQuickAccessWidgetComponent,
+    HomePinnedShortcutsWidgetComponent,
+    HomeNotificationsSummaryWidgetComponent,
     ThemeStudioDashboardComponent,
     ThemeStudioResourceComponent,
     ThemeManagerDashboardComponent,
@@ -130,6 +154,8 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     ActionPinConfigDialogComponent,
     ActionPinRunnerDialogComponent,
     SystemDiagnosticsComponent,
+    HealthObservatoryComponent,
+    AdminLimitsResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
     ClassRegistryInspectorComponent,
@@ -145,9 +171,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     AdminMonitoringComponent,
     QueryBrowserResourceComponent,
     DashboardBrowserResourceComponent,
-    DashboardShareDialogComponent,
     DashboardsCategoriesResourceComponent,
-    DashboardEditorComponent,
     // API Keys
     APIKeysResourceComponent,
     APIKeyCreateDialogComponent,
@@ -205,12 +229,24 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJMetricComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    SystemHealthWidgetComponent,
     ContainerDirectivesModule,
     SharedGenericModule,
     RecordProcessStudioComponent,
     RecordProcessHistoryComponent,
     CodeEditorModule,
-    ExplorerSettingsModule,
+    UserSettingsModule,
+    DashboardEditorModule,
     EntityRelationshipDiagramModule,
     QueryViewerModule,
     DashboardViewerModule,
@@ -231,11 +267,17 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     BulkOperationsRunHistoryComponent,
     EntityAdminDashboardComponent,
     HomeDashboardComponent,
+    HomeQuickAccessWidgetComponent,
+    HomePinnedShortcutsWidgetComponent,
+    HomeNotificationsSummaryWidgetComponent,
     ThemeStudioDashboardComponent,
     ThemeStudioResourceComponent,
     ThemeManagerDashboardComponent,
     ThemeManagerResourceComponent,
     SystemDiagnosticsComponent,
+    SystemHealthWidgetComponent,
+    HealthObservatoryComponent,
+    AdminLimitsResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
     ClassRegistryInspectorComponent,
@@ -251,9 +293,8 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     AdminMonitoringComponent,
     QueryBrowserResourceComponent,
     DashboardBrowserResourceComponent,
-    DashboardShareDialogComponent,
     DashboardsCategoriesResourceComponent,
-    DashboardEditorComponent,
+    DashboardEditorModule,
     APIKeysResourceComponent,
     APIKeyCreateDialogComponent,
     APIKeyEditPanelComponent,
@@ -274,7 +315,17 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     SharedPipesModule
   ]
 })
-export class CoreDashboardsModule { }
+export class CoreDashboardsModule {
+  constructor() {
+    LoadSystemHealthWidget();
+  }
+}
+
+export {
+  SystemHealthWidgetComponent,
+  SYSTEM_HEALTH_WIDGET_CLASS,
+  LoadSystemHealthWidget
+};
 
 // Re-export types needed by consumers via subpath import
 export type { ShareDialogResult } from './DashboardBrowser/dashboard-share-dialog.component';
@@ -286,3 +337,10 @@ export * from './DashboardEditor/dashboard-editor.types';
 // Re-export HomeApplication so it's reachable from this subpath for lazy loading.
 // The @RegisterClass decorator fires on import, registering it with ClassFactory.
 export { HomeApplication } from './Home/home-application';
+
+/** Retains all compiled Angular Core Home default widgets from tree-shaking. */
+export function LoadHomeDefaultWidgets(): void {
+  LoadHomeQuickAccessWidget();
+  LoadHomePinnedShortcutsWidget();
+  LoadHomeNotificationsSummaryWidget();
+}

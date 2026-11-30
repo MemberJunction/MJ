@@ -33,6 +33,9 @@ export function CarryAdditionalContext(rebuilt: AppContextSnapshot, surfaceConte
  */
 function reportsForTab(reporter: AgentContextReporter, component: AgentContextReporter): boolean {
   if (reporter === component) return true;
+  if (typeof reporter?.getTabId !== 'function' || typeof component?.getTabId !== 'function') {
+    return false;
+  }
   const tabId = reporter.getTabId();
   return tabId !== '' && tabId === component.getTabId();
 }

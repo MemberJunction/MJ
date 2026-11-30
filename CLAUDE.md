@@ -3,11 +3,7 @@ Don't say "You're absolutely right" each time I correct you. Mix it up, that's s
 
 # MemberJunction Development Guide
 
-<!-- This file is deliberately small. Anthropic's guidance is ~200 lines per CLAUDE.md: longer
-     files consume context AND reduce adherence. Detailed guidance lives in path-scoped rules,
-     nested CLAUDE.md files, and skills — all of which load on demand. See the routing table
-     below. `npm run check:claude-md` enforces the budget and proves nothing was lost.
-     Before adding anything here, read "Where new guidance goes" at the bottom. -->
+<!-- Kept <18 KB; details live in .claude/rules/, nested CLAUDE.md, and skills. Checked by npm run check:claude-md. -->
 
 Everything below is either **unrecoverable if violated** (so it must survive `/compact`) or **true
 on every task regardless of what you're touching**. Everything else loads on demand — see
@@ -19,45 +15,28 @@ on every task regardless of what you're touching**. Everything else loads on dem
 
 ### 1. SAFE COMMITS & PR WORKFLOW
 - **PR & branch tasks**: When asked to create, fix, or update a PR/branch, commit and push your changes to that branch
+- **Changeset required**: Every PR touching `packages/`, migrations, or `metadata/` needs a `.changeset/<slug>.md` ([rules](.claude/rules/changesets.md)); run `npm run check:changeset`
 - **Shared checkouts**: When not asked for a PR or commit, ask before running `git commit`
 - **Stage explicitly**: Use `git add <file>` for your task's files — **NEVER `git add -A`/`.`** or commit unrelated WIP
 - **NEVER commit or push directly to `next` or `main`**
 
 ### 2. NO DESTRUCTIVE GIT OPERATIONS WITHOUT EXPLICIT APPROVAL
-- **NEVER run `git checkout -- <file>` or `git restore <file>`** to discard changes without the user explicitly approving — even in bypass/auto-approve permission mode
-- **NEVER run `git reset --hard`** without explicit approval
-- These commands destroy uncommitted work (staged and unstaged) and cannot be undone
-- If you need to undo YOUR changes to a file, use `git diff` to identify only your changes and reverse them with targeted `Edit` calls — this preserves the user's other in-progress work
-- **NEVER update title/description of merged PRs** without explicit approval each time
-- Always ask before modifying any historical git data
+- **NEVER run `git checkout -- <file>`, `git restore <file>`, or `git reset --hard`** without explicit user approval — even in bypass/auto-approve mode (destroys uncommitted work).
+- To undo YOUR changes to a file, inspect `git diff` and reverse them with targeted `Edit` calls, preserving other WIP.
+- **NEVER update title/description of merged PRs** or modify historical git data without explicit approval.
 
 ### 3. FEATURE BRANCHES MUST TRACK SAME-NAMED REMOTE BRANCHES
 
-**Why this matters**: if a feature branch tracks `origin/next` instead of `origin/<its-own-name>`, `git push` sends commits **directly to `next`**, bypassing PR review and potentially breaking the main branch for everyone.
+If a feature branch tracks `origin/next` instead of `origin/<its-own-name>`, `git push` writes **directly to `next`**, bypassing PR review.
 
 ```bash
-# ✅ CORRECT — create branch and push with upstream tracking to the same-named remote
-git checkout -b my-feature-branch
-git push -u origin my-feature-branch
-
-# ❌ WRONG — a branch created from next tracks origin/next by default. DANGEROUS.
-git checkout next
-git checkout -b my-feature-branch
+# ✅ CORRECT — tracks same-named remote
+git checkout -b my-feature-branch && git push -u origin my-feature-branch
+# ❌ WRONG — created from next, tracks origin/next by default
+git checkout next && git checkout -b my-feature-branch
 ```
 
-**Before every push**, verify tracking:
-```bash
-git branch -vv
-# * my-feature [origin/my-feature]  ✅ tracks same name
-# * my-feature [origin/next]        ❌ tracks next — fix before pushing
-```
-
-Fix incorrect tracking with:
-```bash
-git branch --set-upstream-to=origin/my-feature-branch my-feature-branch
-```
-
-**This is a non-negotiable safety requirement.**
+**Before every push**, verify `git branch -vv` shows `[origin/<same-name>]` (not `[origin/next]`). Fix with `git branch --set-upstream-to=origin/<branch> <branch>`. **Non-negotiable.**
 
 ### 4. START WORK ON A FEATURE BRANCH
 Before starting a new line of work, check the current branch. It must be (a) separate from the remote default branch and (b) named for the work being requested. If not, **ask first**, then cut and switch to one.
@@ -74,12 +53,13 @@ cd packages/PackageName && pnpm test
 ```
 If tests fail because of your change, **update them**. If they fail for other reasons, **fix them**. Never leave broken tests behind. Never assume tests still pass after changing signatures, names, return values, or behavior.
 
-**Integration tests** — the deterministic tier must be run headless and pass:
+**Integration tests** — local integration testing **ALWAYS** requires running **BOTH** suites headless (PR CI runs only the `$0` deterministic gate; local dev/agent runs must also exercise live LLM calls with MJAPI up and `AI_VENDOR_API_KEY__*` extracted into `.env` + `packages/MJAPI/.env` via script without reading/printing secret values):
 ```bash
 pnpm run test:integration    # = MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic"
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"
 pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bundle while iterating
 ```
-Unit tests passing is **not sufficient** — the integration tier catches the seams between packages that unit tests mock away. Run it after migrations + CodeGen. Details, authoring rules, and the client-first transport doctrine: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
+Unit tests passing is **not sufficient** — integration tests catch package seams that unit tests mock away. Run after migrations + CodeGen. Details: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
 
 **Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. A hook runs both before `git push` / `gh pr create`.
 
@@ -136,10 +116,11 @@ Guidance is **loaded on demand**, so it costs nothing until it's relevant. This 
 | Rule | Loads for | Covers |
 |---|---|---|
 | [`data-access.md`](.claude/rules/data-access.md) | `**/*.ts` | `RunView`/`RunViews` (`AlternateBaseView`), `ResultType`/`Fields`, `BaseEntity` Save/Delete error handling, entity metadata lookup (`EntityByName`), per-provider `Metadata` scoping, caching + `BaseEngine`/`BaseEngineRegistry`, keyset pagination, `UserInfoEngine` preferences |
-| [`typescript-style.md`](.claude/rules/typescript-style.md) | `**/*.ts` | No `any`, no `.Get()`/`.Set()`, derive field types from the entity, no cross-package re-exports, `BaseSingleton`, no dynamic `import()`, naming conventions, functional decomposition, OOD |
-| [`design-tokens.md`](.claude/rules/design-tokens.md) | `**/*.scss`, `**/*.css` | No hardcoded colors, the semantic token catalog, hex→token mappings, `color-mix()`, the CI gates |
-| [`testing.md`](.claude/rules/testing.md) | `**/*.test.ts`, `**/__tests__/**` | Vitest conventions, test structure, the scaffold script, fixing test drift, CI integration |
-| [`changesets.md`](.claude/rules/changesets.md) | `.changeset/**` | Bump levels — `minor` is reserved for migration/metadata branches, everything else `patch`; why the `fixed` group makes one stray `minor` repo-wide; which packages to list (every owner of a changed file — it decides changelogs, not semver); the `check:changeset` self-check |
+| [`typescript-style.md`](.claude/rules/typescript-style.md) | `**/*.ts` | No `any`, no `.Get()`/`.Set()`, derive field types from the entity, no cross-package re-exports, `BaseSingleton`, no dynamic `import()`, no arbitrary caps / unexplained static numeric literals, naming conventions, functional decomposition, OOD |
+| [`design-tokens.md`](.claude/rules/design-tokens.md) | `**/*.scss`, `**/*.css` | No hardcoded colors, semantic token catalog, hex→token mappings, `color-mix()`, CI gates |
+| [`field-security.md`](.claude/rules/field-security.md) | `packages/{Actions,AI,MJServer,Angular,MJCore,…}/**` | Field-level security when handing entity data onward — principal rule, `contextUser` identity, user-keyed caches |
+| [`testing.md`](.claude/rules/testing.md) | `**/*.test.ts`, `**/__tests__/**` | Vitest conventions, test structure, scaffold script, fixing test drift, CI integration |
+| [`changesets.md`](.claude/rules/changesets.md) | `.changeset/**` | Bump levels (`minor` reserved for migration/metadata branches, else `patch`), why `fixed` makes one stray `minor` repo-wide, listing every owner of a changed file, `check:changeset` |
 
 ### Nested `CLAUDE.md` — load when you read a file in that tree
 
@@ -170,11 +151,11 @@ Cross-cutting "read this before you build that" guides, categorized. **Consult t
 
 ### Skills — load only when invoked
 
-`debug-build-failures` (package won't build / Turbo / circular deps), `playwright-cli` (browser automation + the MJ dev-server loop), `scaffold-mj-dashboard` (new Explorer dashboard), `bootstrap-clean-db` (build a DB from scratch on a private name — clean-room verification, or just a database no other agent is using).
+`debug-build-failures`, `playwright-cli`, `scaffold-mj-dashboard`, `bootstrap-clean-db`, `mj-field-security`, `analyze-diagnostic-bundle`, `author-regression-test`, `regression-replay-pr` (descriptions auto-load at session start).
 
 ### Project-wide standards
 
-- **[Publish-Then-No-Breaking-Changes Policy](packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md)** — within a published OpenApp major version, only additive schema changes are allowed. Consult before authoring any migration that modifies an existing schema. (Adopted 2026-04-29, prospective from each app's next published version.)
+- **[Publish-Then-No-Breaking-Changes Policy](packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md)** — within a published OpenApp major version, only additive schema changes are allowed. Consult before authoring any migration that modifies an existing schema.
 - **[Full Autonomy Development](claude-full-auto.md)** — for sandboxed/air-gapped machines only. **Not for regular development machines.**
 
 ### Local CI mirrors
@@ -202,16 +183,14 @@ npm run check:codegen-tail # new-table migrations ship their generated entity (a
 
 ## Where new guidance goes
 
-Before adding anything to this file, route it:
+Keep `CLAUDE.md` and [`AGENTS.md`](AGENTS.md) routing tables in lockstep (`npm run check:claude-md` enforces routing parity and byte budgets). Route new guidance before adding it here:
 
-1. **Is it unrecoverable if violated?** (destroys work, bypasses review, ships a breaking change) → here, so it survives `/compact`.
-2. **Is it true on literally every task?** → here.
-3. **Does it apply to a file type?** (`.ts`, `.scss`) → a path-scoped rule in `.claude/rules/`.
-4. **Does it apply to a directory/subsystem?** → that subtree's `CLAUDE.md`.
-5. **Is it a multi-step procedure?** → a skill in `.claude/skills/`.
-6. **Does an enforcement script already exist?** → a hook, not prose.
-7. **Is it "read this before building X"?** → a guide, indexed in [`guides/README.md`](guides/README.md).
+1. **Unrecoverable if violated?** (destroys work, bypasses review, ships a breaking change) → both root files, so it survives `/compact`.
+2. **True on literally every task?** → both root files.
+3. **Applies to a file type?** (`.ts`, `.scss`) → `.claude/rules/` + listed in both routing tables.
+4. **Applies to a directory/subsystem?** → that subtree's `CLAUDE.md` + listed in both routing tables.
+5. **Multi-step procedure?** → `.claude/skills/` (exposed to non-Claude agents via `.agents/skills.json`).
+6. **Enforcement script exists?** → a hook, not prose.
+7. **"Read this before building X"?** → `guides/`, indexed in [`guides/README.md`](guides/README.md).
 
-Anything reaching step 3 or beyond **does not belong in this file**. The 30-second test from
-Anthropic's own guidance: *"Would removing this line cause Claude to make mistakes?"* — and then:
-*"on every task, or only when touching a particular kind of file?"* The second answer routes it out.
+Anything at step 3+ **does not belong here**. Ask: *"Would removing this cause mistakes on every task, or only when touching specific files?"* The second answer routes it out.

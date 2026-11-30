@@ -9,11 +9,11 @@ import { BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRol
          EmbeddingInputType,
          ApplyEmbeddingInputPrefix} from "@memberjunction/ai";
 import { SummarizeResult } from "@memberjunction/ai";
-import { AIModelConfiguration } from "@memberjunction/ai";
+import { AIModelConfiguration, DecisionCalibrationEntry, PlattCalibration } from "@memberjunction/ai";
 import { ClassifyResult } from "@memberjunction/ai";
 import { ChatResult } from "@memberjunction/ai";
 import { BaseEntity, BaseEntityEvent, BaseEngineRegistry, LogError, LogWarning, Metadata, UserInfo, IMetadataProvider, IStartupSink, RegisterForStartup, SharedLoad } from "@memberjunction/core";
-import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, ToEpochMs, UUIDsEqual } from "@memberjunction/global";
+import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
 import { createHash } from "crypto";
 import { ImportFromHost } from "@memberjunction/dynamic-packages";
 import { MJAIActionEntity, MJActionEntity,
@@ -24,20 +24,31 @@ import { MJAIActionEntity, MJActionEntity,
          MJAIAgentTypeEntity, MJAIAgentRequestTypeEntity, MJAIVendorEntity, MJAIModelVendorEntity, MJAIModelTypeEntity,
          MJAIModelCostEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity,
          MJAIConfigurationEntity, MJAIConfigurationParamEntity, MJAIAgentStepEntity,
-         MJAIAgentStepPathEntity, MJAIAgentRelationshipEntity, MJAIAgentPermissionEntity,
+         MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentRelationshipEntity, MJAIAgentPermissionEntity,
          MJAIAgentDataSourceEntity, MJAIAgentConfigurationEntity, MJAIAgentExampleEntity,
          MJAICredentialBindingEntity, MJAIModalityEntity, MJAIAgentModalityEntity,
          MJAIModelModalityEntity, MJAIClientToolDefinitionEntity,
          MJAIAgentClientToolEntity, MJAIAgentCategoryEntity, IsInjectableNoteStatus,
          MJAISkillEntity, MJAISkillActionEntity, MJAISkillSubAgentEntity, MJAIAgentSkillEntity, MJAISkillPermissionEntity,
          MJAIPersonaEntity, MJAIPersonaVendorEntity, MJAIModelPersonaEntity, MJAIAgentPersonaEntity } from "@memberjunction/core-entities";
-import { AIEngineBase, ResolvedModelPersona, ResolvedAgentPersona, EffectiveAgentPersona, EffectiveAgentPermissions, AgentStorageAccountResolution, AgentStorageAccountSource, UserRunnableAgentSummary } from "@memberjunction/ai-engine-base";
+import {
+    AIEngineBase,
+    ResolvedModelPersona,
+    ResolvedAgentPersona,
+    EffectiveAgentPersona,
+    EffectiveAgentPermissions,
+    EffectiveAgentProperties,
+    StackedAdditionalInstruction,
+    AgentStorageAccountResolution,
+    AgentStorageAccountSource,
+    UserRunnableAgentSummary
+} from "@memberjunction/ai-engine-base";
 export type { AgentStorageAccountResolution, AgentStorageAccountSource, UserRunnableAgentSummary } from "@memberjunction/ai-engine-base";
 import { ReadStoredVector, SimpleVectorService, VectorInputEntry } from "@memberjunction/ai-vectors-memory";
 import { NoteEmbeddingMetadata, NoteMatchResult } from "./types/NoteMatchResult";
 import { ExampleEmbeddingMetadata, ExampleMatchResult } from "./types/ExampleMatchResult";
 import { ActionEngineBase } from "@memberjunction/actions-base";
-import { MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptCategoryEntityExtended } from "@memberjunction/ai-core-plus";
+import { MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptCategoryEntityExtended, type DecisionAnsweringModel, type DecisionCalibrationKey } from "@memberjunction/ai-core-plus";
 
 
 /**
@@ -160,6 +171,8 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         'mj: ai agent types',
         'mj: ai agent configurations',
         'mj: ai agent permissions',
+        'mj: ai agent personas',
+        'mj: ai agent skills',
     ]);
 
     /**
@@ -258,6 +271,8 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public get Agents(): MJAIAgentEntityExtended[] { return this.Base.Agents; }
     public get AgentRelationships(): MJAIAgentRelationshipEntity[] { return this.Base.AgentRelationships; }
     public get AgentTypes(): MJAIAgentTypeEntity[] { return this.Base.AgentTypes; }
+    public get AgentStepTypes(): MJAIAgentStepTypeEntity[] { return this.Base.AgentStepTypes; }
+    public GetAgentStepTypeByName(name: string): MJAIAgentStepTypeEntity | undefined { return this.Base.GetAgentStepTypeByName(name); }
     public get AgentRequestTypes(): MJAIAgentRequestTypeEntity[] { return this.Base.AgentRequestTypes; }
     public get AgentCategories(): MJAIAgentCategoryEntity[] { return this.Base.AgentCategories; }
     public get AgentActions(): MJAIAgentActionEntity[] { return this.Base.AgentActions; }
@@ -272,6 +287,8 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public GetAutoActivatableSkillsForAgent(agent: MJAIAgentEntityExtended, user?: UserInfo): MJAISkillEntity[] { return this.Base.GetAutoActivatableSkillsForAgent(agent, user); }
     public GetSkillActionIDs(skillID: string): string[] { return this.Base.GetSkillActionIDs(skillID); }
     public GetSkillExposedActionIDs(skillID: string): string[] { return this.Base.GetSkillExposedActionIDs(skillID); }
+    public GetSkillBriefingActionIDs(skillID: string): string[] { return this.Base.GetSkillBriefingActionIDs(skillID); }
+    public GetBriefingActionsForAgent(agent: MJAIAgentEntityExtended, user?: UserInfo): Array<{ skill: MJAISkillEntity; actionID: string }> { return this.Base.GetBriefingActionsForAgent(agent, user); }
     public GetSkillSubAgentIDs(skillID: string): string[] { return this.Base.GetSkillSubAgentIDs(skillID); }
     public get AgentConfigurations(): MJAIAgentConfigurationEntity[] { return this.Base.AgentConfigurations; }
     public get AgentNoteTypes(): MJAIAgentNoteTypeEntity[] { return this.Base.AgentNoteTypes; }
@@ -362,6 +379,30 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         return this.Base.GetEffectiveModelConfiguration(modelID, vendorModelVendorID);
     }
 
+    /**
+     * Every Platt calibration declared for a decision model. See
+     * {@link AIEngineBase.GetDecisionCalibrations}.
+     */
+    public GetDecisionCalibrations(modelName: string): readonly DecisionCalibrationEntry[] {
+        return this.Base.GetDecisionCalibrations(modelName);
+    }
+
+    /**
+     * The calibration fitted for this use and question on the exact model that answered, or null. See
+     * {@link AIEngineBase.FindDecisionCalibration}.
+     */
+    public FindDecisionCalibration(key: DecisionCalibrationKey, answeredBy: DecisionAnsweringModel): PlattCalibration | null {
+        return this.Base.FindDecisionCalibration(key, answeredBy);
+    }
+
+    /**
+     * A raw probability calibrated for the model that answered, or null. See
+     * {@link AIEngineBase.CalibrateDecisionProbability}.
+     */
+    public CalibrateDecisionProbability(key: DecisionCalibrationKey, probability: number, answeredBy: DecisionAnsweringModel): number | null {
+        return this.Base.CalibrateDecisionProbability(key, probability, answeredBy);
+    }
+
     // Modality helper methods - delegated from AIEngineBase
     public GetModalityByName(name: string): MJAIModalityEntity | undefined {
         return this.Base.GetModalityByName(name);
@@ -403,9 +444,62 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     }
     public ResolveAgentPersona(
         agentId: string,
-        options?: { modelId?: string; vendorId?: string; modalityName?: string }
+        options?: { modelId?: string; vendorId?: string; modalityName?: string; preferredPersonaId?: string | null }
     ): EffectiveAgentPersona | null {
         return this.Base.ResolveAgentPersona(agentId, options);
+    }
+
+    // Prototype inheritance, 2x2 RBAC, and user-scoped resolution delegates from AIEngineBase
+    public GetAgentInheritanceChain(agentId: string): MJAIAgentEntityExtended[] {
+        return typeof this.Base.GetAgentInheritanceChain === 'function'
+            ? this.Base.GetAgentInheritanceChain(agentId)
+            : [];
+    }
+    public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
+        return this.Base.GetRootAgent(agentId);
+    }
+    public ResolveEffectiveAgentProperties(agentOrId: string | MJAIAgentEntityExtended): EffectiveAgentProperties {
+        return this.Base.ResolveEffectiveAgentProperties(agentOrId);
+    }
+    public GetEffectiveAgentPrompts(
+        agentId: string,
+        status: MJAIAgentPromptEntity['Status'] = 'Active'
+    ): MJAIAgentPromptEntity[] {
+        return this.Base.GetEffectiveAgentPrompts(agentId, status);
+    }
+    public GetEffectiveAgentActions(agentId: string): MJAIAgentActionEntity[] {
+        return this.Base.GetEffectiveAgentActions(agentId);
+    }
+
+    /**
+     * Resolves effective `MJAIAgentRelationshipEntity` rows across `BaseAgentID` inheritance.
+     */
+    public GetEffectiveAgentRelationships(
+        agentID: string,
+        relationshipStatus?: MJAIAgentRelationshipEntity['Status']
+    ): MJAIAgentRelationshipEntity[] {
+        return this.Base.GetEffectiveAgentRelationships(agentID, relationshipStatus);
+    }
+    public GetStackedAdditionalInstructions(agentId: string): StackedAdditionalInstruction[] {
+        return this.Base.GetStackedAdditionalInstructions(agentId);
+    }
+    public CanUserViewAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserViewAgentSync(agent, user);
+    }
+    public CanUserRunAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserRunAgentSync(agent, user);
+    }
+    public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
+        return this.Base.GetInstantiableAgents(user);
+    }
+    public GetUserDerivedAgents(user: UserInfo | undefined, rootOrBaseAgentId?: string): MJAIAgentEntityExtended[] {
+        return this.Base.GetUserDerivedAgents(user, rootOrBaseAgentId);
+    }
+    public ResolveAgentForUser(nameOrId: string, user: UserInfo | undefined): MJAIAgentEntityExtended | undefined {
+        return this.Base.ResolveAgentForUser(nameOrId, user);
+    }
+    public ResolvePrimaryUserAgentInstance(rootAgentIdOrName: string, userId: string): MJAIAgentEntityExtended | undefined {
+        return this.Base.ResolvePrimaryUserAgentInstance(rootAgentIdOrName, userId);
     }
 
     // Delegate AIEngineBase public methods
@@ -1344,6 +1438,20 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     // ========================================================================
 
     /**
+     * Checks whether `service` holds at least one candidate matching `filter` before running
+     * an embedding model call. Fails open (`true`) for minimal test doubles that omit `HasMatching`.
+     */
+    private hasMatchingVectorCandidate<TMetadata>(
+        service: SimpleVectorService<TMetadata>,
+        filter: (metadata: TMetadata) => boolean
+    ): boolean {
+        if (typeof service.HasMatching === 'function') {
+            return service.HasMatching(filter);
+        }
+        return true;
+    }
+
+    /**
      * Find notes similar to query text using semantic search.
      * Falls back to returning notes from cache if vector service is unavailable.
      */
@@ -1366,13 +1474,16 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             throw new Error('queryText cannot be empty');
         }
 
+        const composedFilter = this.composeNoteFilters(agentId, userId, companyId, additionalFilter);
+        if (!this.hasMatchingVectorCandidate(this._noteVectorService, composedFilter)) {
+            return [];
+        }
+
         const queryEmbedding = await this.EmbedTextLocal(queryText, { inputType: 'query' });
         if (!queryEmbedding || !queryEmbedding.result || queryEmbedding.result.vector.length === 0) {
             LogError('FindSimilarAgentNotes: Failed to generate embedding for query text. Falling back to cached notes.');
             return this.fallbackGetNotesFromCache(agentId, userId, companyId, topK, additionalFilter);
         }
-
-        const composedFilter = this.composeNoteFilters(agentId, userId, companyId, additionalFilter);
 
         // Async: on a server the scan runs off the event loop (worker pool / native backend)
         const results = await this._noteVectorService.FindNearestAsync(
@@ -1411,8 +1522,17 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         companyId?: string,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): ((metadata: NoteEmbeddingMetadata) => boolean) {
+        const ancestorIds =
+            agentId && typeof this?.GetAgentInheritanceChain === 'function'
+                ? this.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
+                : [];
         const baseFilter = (metadata: NoteEmbeddingMetadata): boolean => {
-            if (agentId && metadata.agentId && !UUIDsEqual(metadata.agentId, agentId)) return false;
+            if (agentId && metadata.agentId) {
+                const isDirect = UUIDsEqual(metadata.agentId, agentId);
+                const isInheritedOrgNote =
+                    !metadata.userId && ancestorIds.some(aid => UUIDsEqual(metadata.agentId, aid));
+                if (!isDirect && !isInheritedOrgNote) return false;
+            }
             if (userId && metadata.userId && !UUIDsEqual(metadata.userId, userId)) return false;
             if (companyId && metadata.companyId && !UUIDsEqual(metadata.companyId, companyId)) return false;
             return true;
@@ -1436,9 +1556,19 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         topK: number = 5,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): NoteMatchResult[] {
+        const ancestorIdSet = new UUIDSet(
+            agentId && typeof this?.GetAgentInheritanceChain === 'function'
+                ? this.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
+                : []
+        );
         const notes = this.AgentNotes.filter(n => {
             if (!IsInjectableNoteStatus(n.Status)) return false;
-            if (agentId && !UUIDsEqual(n.AgentID, agentId) && n.AgentID !== null) return false;
+            if (agentId && n.AgentID !== null) {
+                const isDirect = UUIDsEqual(n.AgentID, agentId);
+                const isInheritedOrgNote =
+                    n.UserID === null && ancestorIdSet.Has(n.AgentID);
+                if (!isDirect && !isInheritedOrgNote) return false;
+            }
             if (userId && !UUIDsEqual(n.UserID, userId) && n.UserID !== null) return false;
             if (companyId && !UUIDsEqual(n.CompanyID, companyId) && n.CompanyID !== null) return false;
             if (additionalFilter && !additionalFilter(this.packageNoteMetadata(n))) return false;
@@ -1480,13 +1610,16 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             throw new Error('queryText cannot be empty');
         }
 
+        const composedFilter = this.composeExampleFilters(agentId, userId, companyId, additionalFilter);
+        if (!this.hasMatchingVectorCandidate(this._exampleVectorService, composedFilter)) {
+            return [];
+        }
+
         const queryEmbedding = await this.EmbedTextLocal(queryText, { inputType: 'query' });
         if (!queryEmbedding || !queryEmbedding.result || queryEmbedding.result.vector.length === 0) {
             LogError('FindSimilarAgentExamples: Failed to generate embedding for query text. Falling back to cached examples.');
             return this.fallbackGetExamplesFromCache(agentId, userId, companyId, topK, additionalFilter);
         }
-
-        const composedFilter = this.composeExampleFilters(agentId, userId, companyId, additionalFilter);
 
         const results = await this._exampleVectorService.FindNearestAsync(
             queryEmbedding.result.vector,
