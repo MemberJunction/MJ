@@ -13,8 +13,8 @@
  * rows read back in a different order give the same fingerprint.
  */
 import { AuthorizationEvaluator, CONTEXT_TOKEN_CONTRACT_VERSION } from '@memberjunction/core';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { ComputeContentHashAsync, NormalizeUUID, OrdinalCompare, UUIDsEqual } from '@memberjunction/global';
+import type { IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
+import { ComputeContentHashAsync, EscapeSQLString, NormalizeUUID, OrdinalCompare, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJComponentEntity,
     MJDashboardEntity,
@@ -24,6 +24,7 @@ import type {
     MJUserViewEntity
 } from '../generated/entity_subclasses';
 import { QueryEngine } from '../engines/QueryEngine';
+import { CanonFingerprintRecording } from '../graph/canon-members/CanonFingerprintRecording';
 
 /**
  * Where a record's approval stands.
@@ -193,16 +194,62 @@ export function QueryDefinitionRowsFromEngine(queryID: string): QueryDefinitionR
     };
 }
 
+/** Options for {@link GetQueryApprovalStateAsync}. */
+export interface QueryApprovalStateOptions {
+    /** Provider used to record a missing D55 fingerprint and re-read the stored approval state. */
+    Provider?: IMetadataProvider;
+    /**
+     * When true (used by the server-side `RequireApproved` run gate) and an `Approved` query has
+     * no fingerprint on record, invokes and awaits server-side fingerprint recording and re-reads
+     * the stored approval before comparing.
+     */
+    RecordMissingFingerprint?: boolean;
+    /** User context passed to the authoritative stored-approval read after recording. */
+    ContextUser?: UserInfo;
+}
+
+function isRunViewProvider(provider: unknown): provider is IRunViewProvider {
+    return provider != null && typeof provider === 'object' && typeof Reflect.get(provider, 'RunView') === 'function';
+}
+
 /**
  * Where a query's approval stands. The child rows default to the `QueryEngine`'s, the ones a run
  * executes.
  */
 export async function GetQueryApprovalStateAsync(
     query: QueryDefinitionFields & Pick<MJQueryEntity, 'ID' | 'Status' | 'ApprovedFingerprint'>,
-    rows?: QueryDefinitionRows
+    rows?: QueryDefinitionRows,
+    options?: QueryApprovalStateOptions,
 ): Promise<ApprovalState> {
+    let stored: StoredApproval = { Status: query.Status, ApprovedFingerprint: query.ApprovedFingerprint };
+    if (options?.RecordMissingFingerprint && query.Status === 'Approved' && IsApprovedFingerprintMissing(query.ApprovedFingerprint) && query.ID) {
+        await CanonFingerprintRecording.Instance.RecordMissingFingerprintAsync('MJ: Queries', query.ID, options.Provider);
+        if (isRunViewProvider(options.Provider)) {
+            try {
+                const read = await options.Provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null }>(
+                    {
+                        EntityName: 'MJ: Queries',
+                        ExtraFilter: `ID='${EscapeSQLString(query.ID)}'`,
+                        Fields: ['Status', 'ApprovedFingerprint'],
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    options.ContextUser,
+                );
+                if (!read.Success || !read.Results?.length) {
+                    return 'Stale';
+                }
+                stored = {
+                    Status: read.Results[0].Status ?? null,
+                    ApprovedFingerprint: read.Results[0].ApprovedFingerprint ?? null,
+                };
+            } catch {
+                return 'Stale';
+            }
+        }
+    }
     const fingerprint = await ComputeQueryFingerprintAsync(query, rows ?? QueryDefinitionRowsFromEngine(query.ID));
-    return ApprovalStateOf(query, fingerprint);
+    return ApprovalStateOf(stored, fingerprint);
 }
 
 /** Where a user view's approval stands. */

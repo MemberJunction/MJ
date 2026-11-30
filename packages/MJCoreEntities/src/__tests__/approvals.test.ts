@@ -27,10 +27,13 @@ import {
     GetDashboardApprovalStateAsync,
     GetQueryApprovalStateAsync,
     GetUserViewApprovalStateAsync,
+    MarkFingerprintRecordedAfterApproval,
     APPROVE_QUERIES_AUTHORIZATION,
     UserCanApproveQueries,
 } from '../custom/approvals';
-import { AuthorizationInfo, AuthorizationRoleInfo, Metadata, UserInfo } from '@memberjunction/core';
+import { BaseCanonFingerprintRecorder, CanonFingerprintRecording, type CanonFingerprintRecordRequest } from '../graph/canon-members/CanonFingerprintRecording';
+import { AuthorizationInfo, AuthorizationRoleInfo, Metadata, UserInfo, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import type { QueryDefinitionRows } from '../custom/approvals';
 
 const PG = '4C4B5D2E-0000-4000-8000-000000000001';
@@ -223,5 +226,83 @@ describe('UserCanApproveQueries', () => {
     it('finds the authorization whatever its casing', () => {
         const lower = new AuthorizationInfo({ ID: GRANT_ID, Name: 'queries: approve', ParentID: null, IsActive: true });
         expect(UserCanApproveQueries(user([DEVELOPER]), { Authorizations: [lower] })).toBe(true);
+    });
+});
+
+describe('GetQueryApprovalStateAsync with RecordMissingFingerprint (Finding 63)', () => {
+    beforeEach(() => {
+        CanonFingerprintRecording.Instance.Reset();
+    });
+
+    it('records missing fingerprint via server recorder, awaits it, reloads stored approval, and evaluates Current or Stale', async () => {
+        const storedFingerprint = await ComputeQueryFingerprintAsync(D1, ROWS);
+        let dbFingerprint: string | null = null;
+        let recorderFinished = false;
+
+        class TestRecorder extends BaseCanonFingerprintRecorder {
+            public override async RecordMissingFingerprint(_request: CanonFingerprintRecordRequest): Promise<boolean> {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                dbFingerprint = MarkFingerprintRecordedAfterApproval(storedFingerprint);
+                recorderFinished = true;
+                return true;
+            }
+        }
+        MJGlobal.Instance.ClassFactory.Register(BaseCanonFingerprintRecorder, TestRecorder);
+
+        const mockProvider = {
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ Status: 'Approved', ApprovedFingerprint: dbFingerprint }],
+                ErrorMessage: '',
+            })),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const unedited = await GetQueryApprovalStateAsync(
+            { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+            ROWS,
+            { Provider: mockProvider, RecordMissingFingerprint: true },
+        );
+        expect(recorderFinished).toBe(true);
+        expect(unedited).toBe('Current');
+
+        const edited = await GetQueryApprovalStateAsync(
+            { ...D1, SQL: `${D1.SQL} AND 1=1`, Status: 'Approved', ApprovedFingerprint: null },
+            ROWS,
+            { Provider: mockProvider, RecordMissingFingerprint: true },
+        );
+        expect(edited).toBe('Stale');
+    });
+
+    it('fails closed (Stale) when no recorder writes a fingerprint or the reload fails', async () => {
+        const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockResolvedValue(false);
+        try {
+            const failProvider = {
+                RunView: vi.fn(async () => ({ Success: false, Results: [], ErrorMessage: 'db down' })),
+            } as unknown as IMetadataProvider & IRunViewProvider;
+            expect(
+                await GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: failProvider, RecordMissingFingerprint: true },
+                ),
+            ).toBe('Stale');
+
+            const nullProvider = {
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: [{ Status: 'Approved', ApprovedFingerprint: null }],
+                    ErrorMessage: '',
+                })),
+            } as unknown as IMetadataProvider & IRunViewProvider;
+            expect(
+                await GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: nullProvider, RecordMissingFingerprint: true },
+                ),
+            ).toBe('Stale');
+        } finally {
+            spy.mockRestore();
+        }
     });
 });
