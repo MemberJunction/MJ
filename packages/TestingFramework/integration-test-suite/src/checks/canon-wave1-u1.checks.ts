@@ -16,7 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RunView } from '@memberjunction/core';
+import { CompositeKey, RunQuery, RunView, UserInfo, UserRoleInfo, type IRunQueryProvider } from '@memberjunction/core';
 import {
     BaseCanonMemberAdapter,
     CanonFingerprintRecording,
@@ -30,13 +30,16 @@ import {
     MJActionEntity,
     MJComponentEntity,
     MJDashboardEntity,
+    MJEntityPermissionEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
     MJGraphEntity,
     MJQueryCategoryEntity,
     MJQueryEntity,
+    MJRoleEntity,
     MJUserViewEntity,
     QueryEngine,
+    UserCanApproveQueries,
     type CanonMemberEvaluation,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
@@ -60,6 +63,77 @@ class TestCoreOverrideAttemptAdapter extends BaseCanonMemberAdapter {
 interface SqlExecProvider {
     PlatformKey?: string;
     ExecuteSQL?<T>(query: string): Promise<T[]>;
+}
+
+function isRunQueryProvider(provider: object): provider is IRunQueryProvider {
+    return typeof Reflect.get(provider, 'RunQuery') === 'function';
+}
+
+async function resolveOrdinaryQueryEditorAsync(
+    ctx: IntegrationCheckContext,
+    suffix: string,
+    cleanups: CleanupFn[],
+): Promise<UserInfo> {
+    const queryEntityInfo = ctx.Provider.EntityByName('MJ: Queries');
+    Assert(queryEntityInfo != null, 'MJ: Queries entity metadata required');
+    const buildCandidate = (roleId: string): UserInfo =>
+        new UserInfo(ctx.Provider, {
+            ID: ctx.User.ID,
+            Name: ctx.User.Name,
+            Email: ctx.User.Email,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [new UserRoleInfo({ UserID: ctx.User.ID, RoleID: roleId })],
+        });
+
+    const roles = [...ctx.Provider.Roles].sort((a, b) => {
+        const aIsUi = a.Name?.trim().toLowerCase() === 'ui' ? 0 : 1;
+        const bIsUi = b.Name?.trim().toLowerCase() === 'ui' ? 0 : 1;
+        return aIsUi - bIsUi;
+    });
+    for (const role of roles) {
+        const candidate = buildCandidate(role.ID);
+        if (queryEntityInfo!.GetUserPermisions(candidate)?.CanUpdate === true && !UserCanApproveQueries(candidate, ctx.Provider)) {
+            return candidate;
+        }
+    }
+
+    const tempRole = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
+    tempRole.NewRecord();
+    tempRole.Name = `CW1 U1 QueryEditor ${suffix}`;
+    tempRole.Description = `Temporary non-approver editor role for U1.5 ${FIXTURE_TAG}`;
+    Assert(await tempRole.Save(), `Failed creating throwaway ordinary editor role: ${tempRole.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        await deleteRecordChangesForRecord(ctx, 'MJ: Roles', tempRole.ID);
+        await tempRole.Delete();
+        await ctx.Provider.Refresh();
+    });
+
+    const tempPerm = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
+    tempPerm.NewRecord();
+    tempPerm.EntityID = queryEntityInfo!.ID;
+    tempPerm.RoleID = tempRole.ID;
+    tempPerm.CanCreate = false;
+    tempPerm.CanRead = true;
+    tempPerm.CanUpdate = true;
+    tempPerm.CanDelete = false;
+    tempPerm.Type = 'Allow';
+    Assert(await tempPerm.Save(), `Failed creating throwaway query Update permission: ${tempPerm.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        await deleteRecordChangesForRecord(ctx, 'MJ: Entity Permissions', tempPerm.ID);
+        await tempPerm.Delete();
+        await ctx.Provider.Refresh();
+    });
+
+    await ctx.Provider.Refresh();
+    const refreshedQueryEntity = ctx.Provider.EntityByName('MJ: Queries');
+    Assert(refreshedQueryEntity != null, 'MJ: Queries entity metadata required after Refresh');
+    const candidate = buildCandidate(tempRole.ID);
+    Assert(
+        refreshedQueryEntity!.GetUserPermisions(candidate)?.CanUpdate === true && !UserCanApproveQueries(candidate, ctx.Provider),
+        'Temporary ordinary role must grant Update on MJ: Queries without Queries: Approve',
+    );
+    return candidate;
 }
 
 type CleanupFn = () => Promise<void | boolean>;
@@ -718,17 +792,26 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 AssertEqual(recorded.Status, 'Approved', 'D55: recording must not change the status');
                 const history = await rv.RunView<{ ChangesJSON: string | null }>({
                     EntityName: 'MJ: Record Changes',
-                    ExtraFilter: `EntityID = '${queryEntityInfo!.ID}' AND RecordID IN ('${EscapeSQLString(query.ID)}', 'ID|${EscapeSQLString(query.ID)}')`,
+                    ExtraFilter: `EntityID = '${queryEntityInfo!.ID}' AND LOWER(RecordID) IN ('${EscapeSQLString(query.ID.toLowerCase())}', 'id|${EscapeSQLString(query.ID.toLowerCase())}')`,
                     OrderBy: 'ChangedAt DESC',
                     MaxRows: 1,
                     Fields: ['ChangesJSON'],
                     ResultType: 'simple',
                 }, ctx.User);
-                if (history.Success && history.Results.length > 0 && history.Results[0].ChangesJSON) {
-                    const latest = history.Results[0].ChangesJSON;
-                    Assert(latest.includes('ApprovedFingerprint'), 'D55: the latest history entry must be the fingerprint write');
-                    Assert(!latest.includes('"ApprovedAt"') && !latest.includes('"ApprovedByUserID"') && !latest.includes('"Status"'), 'D55: the fingerprint write must not appear in the history as a new approval');
+                Assert(history.Success, `D55: reading MJ: Record Changes failed: ${history.ErrorMessage}`);
+                Assert(history.Results.length > 0, 'D55: fingerprint recording must produce an MJ: Record Changes row');
+                const rawChanges = history.Results[0].ChangesJSON;
+                Assert(typeof rawChanges === 'string' && rawChanges.trim().length > 0, 'D55: latest MJ: Record Changes row must carry ChangesJSON');
+                interface RecordChangeFieldEntry {
+                    oldValue?: string | number | boolean | null;
+                    newValue?: string | number | boolean | null;
                 }
+                const changes = JSON.parse(rawChanges!) as Record<string, RecordChangeFieldEntry>;
+                Assert('ApprovedFingerprint' in changes, 'D55: the latest history entry must record ApprovedFingerprint');
+                Assert(
+                    !('ApprovedAt' in changes) && !('ApprovedByUserID' in changes) && !('Status' in changes),
+                    'D55: the fingerprint write must not appear in the history as a new approval',
+                );
 
                 // 3. From now on an edit makes it stale (hidden under 'Hide'), and re-approval returns it.
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
@@ -744,6 +827,168 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 Assert(await recorded.Save(FixtureQuerySaveOptions()), `Re-approval save failed: ${recorded.LatestResult?.CompleteMessage}`);
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 AssertEqual(await queryStateInContext(), 'Approved', 'D55: re-approval must return the query to CanonContext');
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await CanonFingerprintRecording.Instance.WhenIdle();
+                await runCleanups(cleanups, failed);
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.U1_5`,
+        Name: 'U1.5: Findings 62 & 63 — pre-edit fingerprint recording on ordinary-user edit before evaluation, and approved-query run gate recording',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const suffix = randomUUID().slice(0, 8);
+            const conceptToken = `CanonU1F62Term_${suffix}`;
+            let failed = false;
+            try {
+                const canonGraphName = CanonGraphEngine.Instance.ResolvePrimaryCanonGraphName();
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                const primaryGraph = GraphEngine.Instance.GetGraph(canonGraphName);
+                Assert(primaryGraph != null && primaryGraph.StaleMemberPolicy === 'Hide', `Primary Canon graph '${canonGraphName}' must exist with StaleMemberPolicy='Hide'`);
+
+                const [conceptTypesRes, edgeTypesRes] = await rv.RunViews<{ ID: string }>([
+                    { EntityName: 'MJ: Graph Concept Types', ExtraFilter: `Name = 'Term'`, Fields: ['ID'], ResultType: 'simple' },
+                    { EntityName: 'MJ: Graph Edge Types', ExtraFilter: `Name = 'Measures'`, Fields: ['ID'], ResultType: 'simple' },
+                ], ctx.User);
+                Assert(conceptTypesRes.Success && conceptTypesRes.Results.length > 0, 'Seeded Term ConceptType required');
+                Assert(edgeTypesRes.Success && edgeTypesRes.Results.length > 0, 'Seeded Measures EdgeType required');
+
+                const queryEntityInfo = ctx.Provider.EntityByName('MJ: Queries');
+                const conceptEntityInfo = ctx.Provider.EntityByName('MJ: Graph Concepts');
+                Assert(queryEntityInfo != null && conceptEntityInfo != null, 'Queries and Graph Concepts metadata required');
+                const runQueryProvider = ctx.Provider;
+                if (!isRunQueryProvider(runQueryProvider)) {
+                    throw new Error('ctx.Provider must implement RunQuery');
+                }
+                const rq = new RunQuery(runQueryProvider);
+
+                const p = ctx.Provider as IntegrationCheckContext['Provider'] & SqlExecProvider;
+                Assert(typeof p.ExecuteSQL === 'function', 'Finding 62/63 fixture needs a SQL-capable provider');
+                const isPg = p.PlatformKey === 'postgresql';
+                const schema = ctx.Schema || '__mj';
+                const queryTable = isPg ? `"${schema}"."Query"` : `[${schema}].[Query]`;
+                const fpColumn = isPg ? '"ApprovedFingerprint"' : '[ApprovedFingerprint]';
+                const idColumn = isPg ? '"ID"' : '[ID]';
+
+                const categoryId = await resolveQueryCategoryId(ctx, suffix, cleanups);
+                const ordinaryUser = await resolveOrdinaryQueryEditorAsync(ctx, suffix, cleanups);
+
+                // Finding 62: Approved query with no fingerprint edited by an ordinary user BEFORE any Canon evaluation -> leaves CanonContext.
+                const q62 = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                q62.NewRecord();
+                q62.Name = `CW1 U1 F62 Query ${suffix} ${FIXTURE_TAG}`;
+                q62.CategoryID = categoryId;
+                q62.SQL = `SELECT 1 AS HealthCheck -- u1-f62-${suffix}-v1`;
+                q62.Status = 'Approved';
+                Assert(await q62.Save(FixtureQuerySaveOptions()), `F62 approved query save failed: ${q62.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q62.ID);
+                    await q62.Delete(FixtureQuerySaveOptions());
+                });
+                await p.ExecuteSQL!(`UPDATE ${queryTable} SET ${fpColumn} = NULL WHERE ${idColumn} = '${EscapeSQLString(q62.ID)}'`);
+
+                const concept62 = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                concept62.NewRecord();
+                concept62.GraphID = primaryGraph!.ID;
+                concept62.ConceptTypeID = conceptTypesRes.Results[0].ID;
+                concept62.Name = conceptToken;
+                concept62.Description = `Wave 1 Finding 62 test concept ${suffix}`;
+                concept62.Status = 'Approved';
+                concept62.Origin = 'Declared';
+                Assert(await concept62.Save(), `Failed saving F62 concept: ${concept62.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Concepts', concept62.ID);
+                    await concept62.Delete();
+                });
+
+                const edge62 = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                edge62.NewRecord();
+                edge62.GraphID = primaryGraph!.ID;
+                edge62.EdgeTypeID = edgeTypesRes.Results[0].ID;
+                edge62.SourceEntityID = queryEntityInfo!.ID;
+                edge62.SourceRecordID = q62.ID;
+                edge62.TargetEntityID = conceptEntityInfo!.ID;
+                edge62.TargetRecordID = concept62.ID;
+                edge62.Status = 'Approved';
+                edge62.Origin = 'Declared';
+                edge62.Weight = 0.95;
+                Assert(await edge62.Save(), `Failed saving F62 edge: ${edge62.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', edge62.ID);
+                    await edge62.Delete();
+                });
+
+                CanonFingerprintRecording.Instance.Reset();
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                // Edit as an ordinary user BEFORE any CanonContext evaluation runs.
+                const q62AsOrdinary = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ordinaryUser);
+                Assert(await q62AsOrdinary.InnerLoad(CompositeKey.FromID(q62.ID)), 'Failed loading F62 query as ordinary user');
+                Assert(q62AsOrdinary.ApprovedFingerprint == null, 'Fixture: F62 query must start with no ApprovedFingerprint');
+                q62AsOrdinary.SQL = `SELECT 2 AS HealthCheck -- u1-f62-${suffix}-v2`;
+                Assert(await q62AsOrdinary.Save(FixtureQuerySaveOptions()), `F62 ordinary-user edit failed: ${q62AsOrdinary.LatestResult?.CompleteMessage}`);
+                Assert(
+                    IsFingerprintRecordedAfterApproval(q62AsOrdinary.ApprovedFingerprint),
+                    `Finding 62: ordinary-user edit must record pre-edit stored fingerprint before saving (got ${q62AsOrdinary.ApprovedFingerprint})`,
+                );
+
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                const contextAfterOrdinaryEdit = await CanonGraphEngine.Instance.CanonContext(
+                    conceptToken,
+                    { GraphName: canonGraphName, Depth: 2 },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                Assert(
+                    !contextAfterOrdinaryEdit.Nodes.some((n) => n.EntityName === 'MJ: Queries' && UUIDsEqual(n.RecordID, q62.ID)),
+                    'Finding 62: pre-evaluation ordinary-user edit on unrecorded Approved query must make it Stale and leave CanonContext',
+                );
+
+                // Finding 63: Approved query with no fingerprint runs under RequireApproved (server records & awaits), then is refused after edit.
+                const q63 = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                q63.NewRecord();
+                q63.Name = `CW1 U1 F63 Query ${suffix} ${FIXTURE_TAG}`;
+                q63.CategoryID = categoryId;
+                q63.SQL = `SELECT 1 AS ProbeVal -- u1-f63-${suffix}-v1`;
+                q63.Status = 'Approved';
+                Assert(await q63.Save(FixtureQuerySaveOptions()), `F63 approved query save failed: ${q63.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q63.ID);
+                    await q63.Delete(FixtureQuerySaveOptions());
+                });
+                await p.ExecuteSQL!(`UPDATE ${queryTable} SET ${fpColumn} = NULL WHERE ${idColumn} = '${EscapeSQLString(q63.ID)}'`);
+
+                CanonFingerprintRecording.Instance.Reset();
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const uneditedRun = await rq.RunQuery({ QueryID: q63.ID, RequireApproved: true }, ctx.User);
+                Assert(uneditedRun.Success, `Finding 63: unedited seeded approved query with no fingerprint must run under RequireApproved: ${uneditedRun.ErrorMessage}`);
+
+                const reloaded63 = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                Assert(await reloaded63.InnerLoad(CompositeKey.FromID(q63.ID)), 'Failed reloading F63 query after run');
+                Assert(
+                    IsFingerprintRecordedAfterApproval(reloaded63.ApprovedFingerprint),
+                    `Finding 63: run gate must record marked fingerprint on server (got ${reloaded63.ApprovedFingerprint})`,
+                );
+
+                reloaded63.SQL = `SELECT 2 AS ProbeVal -- u1-f63-${suffix}-v2`;
+                Assert(await reloaded63.Save(FixtureQuerySaveOptions()), `F63 post-run edit failed: ${reloaded63.LatestResult?.CompleteMessage}`);
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const postEditRun = await rq.RunQuery({ QueryID: q63.ID, RequireApproved: true }, ctx.User);
+                AssertEqual(postEditRun.Success, false, 'Finding 63: edited query must be refused under RequireApproved');
+                Assert(
+                    postEditRun.ErrorMessage.includes('not approved in its current form'),
+                    `Finding 63: expected stale approval refusal — got: ${postEditRun.ErrorMessage}`,
+                );
             } catch (err) {
                 failed = true;
                 throw err;

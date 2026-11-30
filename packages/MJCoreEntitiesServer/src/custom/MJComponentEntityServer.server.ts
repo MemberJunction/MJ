@@ -10,7 +10,7 @@ import { ComputeComponentFingerprintAsync, MJComponentEntityExtended } from "@me
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
 import { FormScopeRefusalResult } from "./FormScopeGuard";
 import { ComponentGuardRefusal, type GuardedComponentRow } from "./FormComponentGuard";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 
 /**
  * Server-side `MJ: Components` entity.
@@ -76,8 +76,31 @@ export class MJComponentEntityServer extends MJComponentEntityExtended  {
      * @returns false when the save was refused (the reason is in `LatestResult`)
      */
     private async applyApprovalAsync(options?: EntitySaveOptions): Promise<boolean> {
+        type StoredComponentApproval = StoredApprovalRow & {
+            Specification?: string | null;
+            Version?: string | null;
+        };
         try {
-            if (!options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'ApprovalStatus', this.ApprovalStatus)) {
+            const approving =
+                !options?.ReplayOnly &&
+                await ApplyApprovalRulesAsync<StoredComponentApproval>(
+                    this,
+                    'ApprovalStatus',
+                    this.ApprovalStatus,
+                    undefined,
+                    {
+                        StoredFields: ['Specification', 'Version'],
+                        HasDefinitionChange: (stored) =>
+                            (this.Specification ?? '') !== (stored.Specification ?? '') ||
+                            (this.Version ?? '') !== (stored.Version ?? ''),
+                        ComputeStoredFingerprint: (stored) =>
+                            ComputeComponentFingerprintAsync({
+                                Specification: stored.Specification ?? '',
+                                Version: stored.Version ?? '',
+                            }),
+                    },
+                );
+            if (approving) {
                 this.ApprovedFingerprint = await ComputeComponentFingerprintAsync(this);
             }
             return true;

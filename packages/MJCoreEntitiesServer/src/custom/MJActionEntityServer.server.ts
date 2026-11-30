@@ -185,6 +185,8 @@ export class MJActionEntityServer extends MJActionEntityExtended {
                 RuntimeActionConfiguration: oldRuntimeConfig,
             });
         if (!newIsCodeBearing && !storedIsCodeBearing) {
+            this.CodeApprovedByUserID = null;
+            this.CodeApprovedAt = null;
             return;
         }
 
