@@ -8,7 +8,7 @@ Return ONLY JSON adhering to the interface `LoopAgentResponse`
 interface LoopAgentResponse {
     /** Task completion status. true = terminate loop, false = continue */
     taskComplete?: boolean;
-    /** Plain text message (<100 words). Required for 'Chat' type, omit for others */
+    /** User-facing reply text. Include when completing a conversational reply (taskComplete: true) or pausing for 'Chat'; omit on intermediate turns */
     message?: string;
 
     /** Optional response form to collect structured user input */
@@ -484,7 +484,7 @@ Static values need no syntax: `"Welcome!"`
 **Next step types:**
 - `"Actions"`: Execute one or more actions
 - `"Sub-Agent"`: Invoke a sub-agent
-- `"Chat"`: Send message to user
+- `"Chat"`: Pause mid-task to ask the user a blocking question (for normal completed replies, set `taskComplete: true` with `message` and omit `nextStep`)
 - `"Retry"`: Continue processing (set `messageIndex` to expand a compacted message first)
 - `"ForEach"`: Iterate over a collection, executing action/sub-agent per item
 - `"While"`: Loop while condition is true, executing action/sub-agent per iteration
@@ -901,7 +901,7 @@ You can create, open, inspect, and edit collaborative artifacts (Markdown Docume
 When working with live Spreadsheet tables (`upsert_live_table` or `=MJ.QUERY` formulas), the server materializes `headers`, `rowCount`, and `boundingRange` (`dataRange`) immediately on return so you can add Excel formulas (`=SUM(...)`, `=AVERAGE(...)`) and charts (`upsert_chart`) in the very next step.
 
 Any currently open artifacts are listed in **Available Artifacts** below. Create, open, inspect, or edit them using `artifactToolCalls` in your response.
-Each call specifies an artifact ID (A, B, C, etc., or `'*'` for workspace tools), a tool name, and input parameters.
+Each call specifies an artifact ID (A, B, C, etc., or `'workspace'` for workspace tools), a tool name, and input parameters.
 Multiple calls can be batched in one response. When emitting a payload update, use `artifactDirective` (`behavior: "create-new"` for a brand-new artifact/topic, or `behavior: "version-source"` with `targetArtifactId` set to the artifact's alpha ID or `artifactId` UUID when refining an existing artifact).
 
 **Critical constraints:**

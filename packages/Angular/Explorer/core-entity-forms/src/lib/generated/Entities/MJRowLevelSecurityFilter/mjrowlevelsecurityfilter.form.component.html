@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="filterDefinition"
         SectionName="Filter Definition"
-        Icon="fa fa-filter"
+        Icon="fa-solid fa-filter"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -44,11 +44,29 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="PlatformVariants"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -80,7 +98,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityPermissionsDeleteRLSFilterID"
         SectionName="Entity Permissions"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -105,7 +123,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityPermissionsReadRLSFilterID"
         SectionName="Entity Permissions (Read Filter ID)"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -130,7 +148,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityPermissionsCreateRLSFilterID"
         SectionName="Entity Permissions (Create Filter ID)"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -155,7 +173,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityPermissionsUpdateRLSFilterID"
         SectionName="Entity Permissions (Update Filter ID)"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -180,7 +198,7 @@
     <mj-collapsible-panel
         SectionKey="mJAPIKeyScopes"
         SectionName="API Key Scopes"
-        Icon="fa fa-key"
+        Icon="fa-solid fa-key"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -205,7 +223,7 @@
     <mj-collapsible-panel
         SectionKey="mJAPIApplicationScopes"
         SectionName="API Application Scopes"
-        Icon="fa fa-lock"
+        Icon="fa-solid fa-lock"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

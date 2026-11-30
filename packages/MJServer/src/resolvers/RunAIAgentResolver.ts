@@ -3,8 +3,27 @@ import { AppContext, UserPayload } from '../types.js';
 import { DatabaseProviderBase, LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider, ServerOperationScopeManager } from '@memberjunction/core';
 import { MJConversationDetailEntity, MJConversationDetailEntityExtended, MJConversationDetailAttachmentEntity, MJConversationDetailArtifactEntity, MJArtifactVersionEntity, MJAIAgentRequestEntity, ArtifactMetadataEngine, ArtifactPermissionEngine, ConversationEngine } from '@memberjunction/core-entities';
 import { RouteArtifact } from './artifact-routing.js';
-import { AgentRunner, ArtifactToolManager, CanAgentOwnSubAgentConsults, LoadOpenSubAgentConsults, HostAllowedAgentIDs } from '@memberjunction/ai-agents';
-import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, ExecuteAgentResult, ConversationUtility, AttachmentData, ContinuationAnnouncementText, BuildTaskGraphStartDebug } from '@memberjunction/ai-core-plus';
+import {
+    AgentRunner,
+    ArtifactToolManager,
+    CanAgentOwnSubAgentConsults,
+    DecisionDiscoveryCatalog,
+    DecisionDiscoveryRunnableAgents,
+    HostAllowedAgentIDs,
+    KeepHostAllowedAgents,
+    LoadOpenSubAgentConsults,
+} from '@memberjunction/ai-agents';
+import {
+    AttachmentData,
+    ContinuationAnnouncementText,
+    ConversationUtility,
+    EDGE_PRE_DISCOVERY_DATA_KEY,
+    ExecuteAgentResult,
+    MJAIAgentEntityExtended,
+    MJAIAgentRunEntityExtended,
+    SanitizeEdgePreDiscoveryHint,
+    BuildTaskGraphStartDebug,
+} from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { ChatMessage, ChatMessageContent } from '@memberjunction/ai';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -15,6 +34,9 @@ import { StatusUpdateOwnerID } from '../generic/PushStatusResolver.js';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolveWidgetGuestRunContext, ElevateUserPayload } from '../realtimeWidget/widgetGuestElevation.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { AuthorizeConversationTurn } from '../realtimeSessions/sessionAccess.js';
 import { IsTrustedAgentRunCaller } from './agent-run-data-guard.js';
 import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
@@ -288,6 +310,34 @@ export class RunAIAgentResolver extends ResolverBase {
     }
 
     /**
+     * Strips or sanitizes untrusted `EdgePreDiscoveryHint` entries from incoming GraphQL `data`
+     * against the user's server-verified runnable & directly-discoverable agents (and optional
+     * host allow-list) so forged or unauthorized agent IDs never propagate past the resolver.
+     */
+    private async sanitizeEdgePreDiscoveryInData(
+        parsedData: Record<string, unknown> | undefined,
+        runningAgentId: string,
+        currentUser: UserInfo
+    ): Promise<Record<string, unknown> | undefined> {
+        if (!parsedData || !(EDGE_PRE_DISCOVERY_DATA_KEY in parsedData)) {
+            return parsedData;
+        }
+        const runnable = await DecisionDiscoveryRunnableAgents(AIEngine.Instance.Agents, currentUser);
+        const catalog = KeepHostAllowedAgents(
+            DecisionDiscoveryCatalog(runnable, runningAgentId),
+            HostAllowedAgentIDs(parsedData)
+        );
+        const sanitized = SanitizeEdgePreDiscoveryHint(parsedData[EDGE_PRE_DISCOVERY_DATA_KEY], catalog);
+        const nextData: Record<string, unknown> = { ...parsedData };
+        if (sanitized) {
+            nextData[EDGE_PRE_DISCOVERY_DATA_KEY] = sanitized;
+        } else {
+            delete nextData[EDGE_PRE_DISCOVERY_DATA_KEY];
+        }
+        return nextData;
+    }
+
+    /**
      * Internal method that handles the core AI agent execution logic.
      * This method is called by both the regular and system user resolvers.
      * @private
@@ -345,6 +395,7 @@ export class RunAIAgentResolver extends ResolverBase {
         const agentRunRef = runRef ?? { current: null as MJAIAgentRunEntityExtended | null };
         // The publisher owns every status message, including the failure completion the catch below sends.
         const statusPublisher = new AgentRunStatusPublisher(pubSub, userPayload, sessionId, conversationDetailId);
+        let currentPublisher = statusPublisher;
 
         try {
             LogStatus(`=== RUNNING AI AGENT FOR ID: ${agentId} ===`);
@@ -359,7 +410,7 @@ export class RunAIAgentResolver extends ResolverBase {
             const userMessage = this.extractUserMessage(parsedMessages);
 
             // Parse data contexts
-            const parsedData = this.parseJsonInput(data, 'data');
+            const rawParsedData = this.parseJsonInput(data, 'data');
             const parsedTemplateData = this.parseJsonInput(templateData, 'templateData');
 
             // Get and validate current user
@@ -371,6 +422,10 @@ export class RunAIAgentResolver extends ResolverBase {
             // Validate agent
             const agentEntity = await this.validateAgent(agentId, currentUser);
 
+            // Server remains guard of truth: strip/sanitize any untrusted client EdgePreDiscoveryHint
+            // at the GraphQL ingress boundary before passing data into AgentRunner / BaseAgent.
+            const parsedData = await this.sanitizeEdgePreDiscoveryInData(rawParsedData, agentEntity.ID, currentUser);
+
             // Create AI agent runner with the per-request isolated provider so all agent DB operations
             // (AIAgentRun, AIAgentRunSteps, AIAgentRequests, AIPromptRuns) never share the global
             // singleton's transaction state with concurrent requests (e.g. conversation deletes).
@@ -381,7 +436,6 @@ export class RunAIAgentResolver extends ResolverBase {
             // The publisher owns every status message. The resolver still copies the run into
             // agentRunRef, including noise steps, for the fire-and-forget liveness pulse.
             const sourcePublisher = statusPublisher;
-            let currentPublisher = sourcePublisher;
 
             // A widget- or guest-hosted run must not get a handoffChain unless the host also passes an
             // allow-list under trusted run data.
@@ -595,6 +649,11 @@ export class RunAIAgentResolver extends ResolverBase {
                 executionTimeMs: executionTime,
                 result: JSON.stringify(errorResult)
             };
+        } finally {
+            currentPublisher.Dispose();
+            if (currentPublisher !== statusPublisher) {
+                statusPublisher.Dispose();
+            }
         }
     }
 
@@ -718,6 +777,8 @@ export class RunAIAgentResolver extends ResolverBase {
      * Public mutation for regular users to run AI agents with authentication.
      * Supports fire-and-forget mode to avoid Azure proxy timeouts on long-running agent executions.
      */
+    @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async RunAIAgent(
         @Arg('agentId') agentId: string,
@@ -745,6 +806,7 @@ export class RunAIAgentResolver extends ResolverBase {
         /** JSON `{ paused?: boolean }` — start-paused for a Flow agent that submits a graph. */
         @Arg('taskGraphDebug', { nullable: true }) taskGraphDebug?: string
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RunAIAgent');
         // Check API key scope authorization for agent execution
         await this.CheckAPIKeyScopeAuthorization('agent:execute', agentId, userPayload);
 
@@ -883,8 +945,8 @@ export class RunAIAgentResolver extends ResolverBase {
         conversationId: string,
         conversationDetailId: string,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         try {
             // Get agent info for notification message
@@ -932,19 +994,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 if (result.deliveryChannels.sms) channels.push('SMS');
                 const channelList = channels.length > 0 ? channels.join(', ') : 'None';
                 LogStatus(`📬 Notification sent via ${channelList} (ID: ${result.inAppNotificationId})`);
-
-                // Publish real-time notification event so client updates immediately
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: result.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} completed your request`,
-                    message: message,
-                    conversationId: conversationId
-                }), userPayload);
-
-                LogStatus(`📡 Published notification event to client`);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge when the MJ: User Notifications
+                // entity is created — no duplicate single-tab publish needed here.
             } else if (!result.success) {
                 LogError(`Notification failed: ${result.errors?.join(', ')}`);
             }
@@ -1079,8 +1131,8 @@ export class RunAIAgentResolver extends ResolverBase {
     private async sendFeedbackRequestNotification(
         result: ExecuteAgentResult,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         if (!result.feedbackRequestId) {
             return;
@@ -1111,16 +1163,8 @@ export class RunAIAgentResolver extends ResolverBase {
 
             if (notifResult.success && notifResult.inAppNotificationId) {
                 LogStatus(`📬 Feedback request notification sent (ID: ${notifResult.inAppNotificationId})`);
-
-                // Publish real-time notification event
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: notifResult.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} needs your input`,
-                    message: truncatedMessage
-                }), userPayload);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge on notification creation.
             } else if (!notifResult.success) {
                 LogError(`Feedback request notification failed: ${notifResult.errors?.join(', ')}`);
             }
@@ -1148,6 +1192,7 @@ export class RunAIAgentResolver extends ResolverBase {
      * @param agentId - The agent to execute
      * @param maxHistoryMessages - Maximum number of history messages to include (default: 20)
      */
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async RunAIAgentFromConversationDetail(
         @Arg('userMessageId') userMessageId: string,
@@ -1184,6 +1229,7 @@ export class RunAIAgentResolver extends ResolverBase {
          *  Checked to be a branch of the conversation whose path holds `userMessageId`. */
         @Arg('replyBranchId', { nullable: true }) replyBranchId?: string
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RunAIAgentFromConversationDetail');
         const p = GetReadWriteProvider(providers);
         const currentUser = this.GetUserFromPayload(userPayload);
 
@@ -1205,6 +1251,16 @@ export class RunAIAgentResolver extends ResolverBase {
         // visitor's session is refused before any elevated work happens. The reply row is written
         // as the guest too, never as the elevated principal, which owns no guest's conversation.
         const widgetElevation = await ResolveWidgetGuestRunContext(userPayload, p);
+        // Every OTHER scope-limited session (resource-scoped magic links, anonymous guests without a
+        // resolvable widget) is refused: its RLS scope does not bound which agent runs or what the
+        // agent does, so only the pinned-agent widget path above may dispatch for a guest. The refusal
+        // returns this resolver's own { success: false } shape rather than throwing the decorator's
+        // AuthorizationError, so a refused guest sees the same result as any other failed run.
+        if (!widgetElevation && IsScopeLimitedPrincipal(currentUser) && !userPayload.isSystemUser) {
+            const errorMessage = 'RunAIAgentFromConversationDetail is not available to scope-limited sessions';
+            LogStatus(`[Auth] Refused RunAIAgentFromConversationDetail for a scope-limited session (user ${currentUser.ID}).`);
+            return { success: false, errorMessage, result: JSON.stringify({ success: false, errorMessage }) };
+        }
         const effectiveAgentId = widgetElevation ? widgetElevation.PinnedAgentId : agentId;
         // Check API key scope authorization for agent execution against the resolved agent id.
         await this.CheckAPIKeyScopeAuthorization('agent:execute', effectiveAgentId, userPayload);
@@ -1469,6 +1525,8 @@ export class RunAIAgentResolver extends ResolverBase {
      * Updates the request record with the response and optionally spawns a
      * new agent run to resume execution with the human's input.
      */
+    @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async RespondToAgentRequest(
         @Arg('requestId') requestId: string,
@@ -1478,6 +1536,7 @@ export class RunAIAgentResolver extends ResolverBase {
         @Arg('responseData', { nullable: true }) responseData?: string,
         @Arg('resumeAgent', { nullable: true }) resumeAgent?: boolean
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RespondToAgentRequest');
         const startTime = Date.now();
         try {
             const currentUser = this.GetUserFromPayload(userPayload);
@@ -1548,6 +1607,8 @@ export class RunAIAgentResolver extends ResolverBase {
      * Reassign an agent request to a different user.
      * Updates RequestForUserID and sends a notification to the new assignee.
      */
+    @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async ReassignAgentRequest(
         @Arg('requestId') requestId: string,
@@ -1555,6 +1616,7 @@ export class RunAIAgentResolver extends ResolverBase {
         @Ctx() { userPayload, providers }: AppContext,
         @Arg('note', { nullable: true }) note?: string
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'ReassignAgentRequest');
         const startTime = Date.now();
         try {
             const currentUser = this.GetUserFromPayload(userPayload);

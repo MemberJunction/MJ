@@ -109,16 +109,18 @@ describe('BuildHostPage', () => {
         expect(html).toContain('&quot;&gt;&lt;script&gt;');
     });
 
-    it('loads React before ReactDOM, which captures it at execution time', () => {
+    it('loads React 19 before ReactDOM 19 through P7 host-resolved paths', () => {
         const html = BuildHostPage([]);
-        const react = html.indexOf('react@18.2.0/umd/react.production');
-        const reactDom = html.indexOf('react-dom@18.2.0/umd/react-dom.production');
+        const react = html.indexOf('react/19.1.0/umd/react.production');
+        const reactDom = html.indexOf('react-dom/19.1.0/umd/react-dom.production');
         expect(react).toBeGreaterThan(-1);
         expect(reactDom).toBeGreaterThan(react);
     });
 
-    it('loads the MemberJunction runtime, so the component is compiled by the same code as everywhere else', () => {
-        expect(BuildHostPage([])).toContain('@memberjunction/react-runtime');
+    it('loads the MemberJunction runtime through the P7 host asset base without unpkg.com', () => {
+        const html = BuildHostPage([]);
+        expect(html).toContain('mj-react-runtime/6.3.0-edge.2/runtime.umd.js');
+        expect(html).not.toContain('unpkg.com');
     });
 
     it('emits a syntactically valid script', () => {
@@ -153,6 +155,7 @@ describe('the bridge and the page agree', () => {
         // error nobody can trace back here.
         const declared = new Set<BridgeMethod>([
             'rv.RunView', 'rv.RunViews', 'rq.RunQuery', 'md.Entities',
+            'ops.Execute', 'widget.InvokeAction',
             'ai.ExecutePrompt', 'ai.EmbedText', 'ml.listModels', 'ml.score',
             'search.Search', 'search.PreviewSearch',
         ]);

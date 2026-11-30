@@ -12,9 +12,17 @@
  * complete MJ Explorer experience.
  */
 
+// Explicit CSS cascade layer order ensuring Explorer resets never collide with @layer primitives
+@layer reset, tokens, primitives, components, utilities;
+
 // Design tokens (must be first - provides CSS custom properties)
 @import '@memberjunction/ng-shared-generic/dist/lib/tokens';
 @import './styles/md3-theme';
+// MJ UI Primitives tokens & primitive styles bundled from @memberjunction/ui-primitives-core
+// (omitting .css lets Sass inline styles/tokens.css and styles/primitives.css under the @layer cascade
+// without requiring consuming apps like MJExplorer to declare @memberjunction/ui-primitives-core directly)
+@import './styles/ui-primitives/tokens';
+@import './styles/ui-primitives/primitives';
 
 // Global reset
 [hidden] { display: none !important; }
@@ -22,6 +30,11 @@
 // Core style imports
 @import './styles/variables';
 @import './styles/typography';
+
+// Import Font Awesome Free 6.7.2 icons bundled from explorer-app's npm dependency
+// (omitting the .css extension lets Sass inline the stylesheet and Angular CLI rebase
+// ../webfonts/* relative to dist/styles/fontawesome/css/ without any MJExplorer package.json edit)
+@import './styles/fontawesome/css/all.min';
 
 // Import dhtmlx-gantt CSS for Gantt chart components
 @import 'dhtmlx-gantt/codebase/dhtmlxgantt.css';
@@ -53,6 +66,7 @@
 @import '@memberjunction/ng-ui-components/dist/lib/input/chip';
 // Tab chrome shared by mj-tabstrip and the draft/workspace tab strip — one look, two packages.
 @import '@memberjunction/ng-ui-components/dist/lib/tabs/tabs';
+@import '@memberjunction/ng-ui-components/dist/lib/card-grid/card-grid';
 
 .link-text {
     cursor: pointer;

@@ -78,7 +78,7 @@
               @if (viewMode === 'grid') {
                 <div class="agents-grid">
                   @for (agent of filteredAgents; track agent.ID) {
-                    <div class="agent-card" [class.expanded]="expandedAgentId === agent.ID">
+                    <mj-card class="agent-card" Level="elevated" Elevation="sm" Padding="none" Gap="none" [class.expanded]="expandedAgentId === agent.ID">
                       <!-- Card Header -->
                       <div class="card-header" (click)="toggleAgentExpansion(agent.ID)">
                         <div class="agent-info">
@@ -97,10 +97,17 @@
                                 {{ getAgentTypeName(agent) }}
                               </span>
                               @if (agent.Status) {
-                                <span class="meta-item" [class]="'status-' + agent.Status.toLowerCase()">
-                                  <i class="fa-solid fa-circle" style="font-size: 8px;"></i>
+                                <mj-badge
+                                  class="meta-item"
+                                  [class.status-active]="agent.Status === 'Active'"
+                                  [class.status-inactive]="agent.Status !== 'Active'"
+                                  [Tone]="agent.Status === 'Active' ? 'success' : 'neutral'"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill
+                                  Dot>
                                   {{ agent.Status }}
-                                </span>
+                                </mj-badge>
                               }
                             </div>
                           </div>
@@ -132,9 +139,9 @@
                                 <span class="stat-label">Context Compression</span>
                                 <span class="stat-value">
                                   @if (agent.EnableContextCompression) {
-                                    <i class="fa-solid fa-check" style="color: #28a745;"></i> Enabled
+                                    <mj-badge Tone="success" Variant="subtle" Size="xs" Pill>Enabled</mj-badge>
                                   } @else {
-                                    <i class="fa-solid fa-times" style="color: #dc3545;"></i> Disabled
+                                    <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>Disabled</mj-badge>
                                   }
                                 </span>
                               </div>
@@ -167,7 +174,7 @@
                           </button>
                         }
                       </div>
-                    </div>
+                    </mj-card>
                   }
                 </div>
               }
@@ -364,9 +371,9 @@
               <span class="detail-label">Context Compression</span>
               <span class="detail-value">
                 @if (selectedAgent.EnableContextCompression) {
-                  <i class="fa-solid fa-check" style="color: #10b981;"></i> Enabled
+                  <i class="fa-solid fa-check" style="color: var(--mj-status-success);"></i> Enabled
                 } @else {
-                  <i class="fa-solid fa-times" style="color: #ef4444;"></i> Disabled
+                  <i class="fa-solid fa-times" style="color: var(--mj-status-error);"></i> Disabled
                 }
               </span>
             </div>
@@ -374,9 +381,9 @@
               <span class="detail-label">Exposed as Action</span>
               <span class="detail-value">
                 @if (selectedAgent.ExposeAsAction) {
-                  <i class="fa-solid fa-check" style="color: #10b981;"></i> Yes
+                  <i class="fa-solid fa-check" style="color: var(--mj-status-success);"></i> Yes
                 } @else {
-                  <i class="fa-solid fa-times" style="color: #ef4444;"></i> No
+                  <i class="fa-solid fa-times" style="color: var(--mj-status-error);"></i> No
                 }
               </span>
             </div>

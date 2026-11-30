@@ -8,7 +8,7 @@
  *   <mj-explorer-app></mj-explorer-app>
  */
 
-import { Component, OnInit, OnDestroy, Inject, Input, Optional, ViewEncapsulation, ChangeDetectorRef, ViewContainerRef, ComponentRef, Type, EnvironmentInjector, ContentChildren, QueryList, TemplateRef, viewChild } from '@angular/core';
+import { Component, OnInit, OnDestroy, Inject, Input, Optional, ViewEncapsulation, ChangeDetectorRef, ViewContainerRef, ComponentRef, Type, EnvironmentInjector, ContentChildren, QueryList, TemplateRef, viewChild, inject } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { Router, NavigationEnd } from '@angular/router';
 import { Subject } from 'rxjs';
@@ -27,8 +27,8 @@ import { LoginDesignTokens, LoginThemeTokens, type LoginBlock, type LoginDesign,
 import { WorkspaceInitializerService } from '@memberjunction/ng-workspace-initializer';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT } from '@memberjunction/ng-bootstrap/types';
 import { ValidateExplorerEnvironment } from './environment-validation';
-import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent } from '@memberjunction/ng-explorer-core';
-import { NavigationService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
+import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, HandlePushNotificationToastClick } from '@memberjunction/ng-explorer-core';
+import { NavigationService, SharedService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -400,6 +400,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private destroy$ = new Subject<void>();
+  private readonly sharedService = inject(SharedService, { optional: true });
 
   constructor(
     private router: Router,
@@ -564,6 +565,19 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           const isViewingConvo = this.bridge.ActiveConversationID$.value === convoId
             && (this.bridge.OverlayActive$.value || this.IsChatRoute);
           return isViewingConvo;
+        };
+
+        // Navigate directly to the notification's target when the user clicks a live push toast
+        this.notifications.OnPushNotificationClick = (statusObj: Record<string, unknown>) => {
+          if (!this.sharedService) {
+            return;
+          }
+          void HandlePushNotificationToastClick(statusObj, {
+            SharedService: this.sharedService,
+            NavigationService: this.navigationService,
+            AppManager: this.appManager,
+            Provider: this.ProviderToUse,
+          });
         };
 
         // Start server connectivity monitoring
@@ -855,8 +869,18 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     this.navigationService.OpenNavItemByName('Conversations', params, chatApp?.ID);
   }
 
-  /** Handle app/nav-item navigation requests emitted from the floating chat overlay */
-  public async OnOverlayNavigationRequested(event: { navItemName: string; appName?: string; queryParams?: Record<string, string> }): Promise<void> {
+  /** Handle artifact and app/nav-item navigation requests emitted from the floating chat overlay */
+  public async OnOverlayNavigationRequested(event: {
+    navItemName: string;
+    appName?: string;
+    queryParams?: Record<string, string>;
+    ArtifactID?: string;
+    ArtifactName?: string;
+  }): Promise<void> {
+    if (event.ArtifactID) {
+      this.navigationService.OpenArtifact(event.ArtifactID, event.ArtifactName);
+      return;
+    }
     const normalize = (v: string | null | undefined): string =>
       String(v ?? '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
     const apps = this.ProviderToUse?.Applications || [];

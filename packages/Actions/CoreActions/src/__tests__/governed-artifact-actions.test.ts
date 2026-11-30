@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { MJArtifactTypeEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays } from '@memberjunction/global';
 import { GovernedArtifactService } from '@memberjunction/ai-agents';
 import { CreateGovernedArtifactAction } from '../custom/artifacts/create-governed-artifact.action';
@@ -347,5 +348,262 @@ describe('Governed Artifact CoreActions', () => {
                 input: { sheetName: 'Summary', range: 'A1:C5' },
             }),
         );
+    });
+
+    it('CreateGovernedArtifactAction forwards InitialOperations (including JSON-stringified input) and falls back to Untitled Artifact when Title is omitted', async () => {
+        const createSpy = vi.spyOn(GovernedArtifactService.Instance, 'CreateGovernedArtifact').mockResolvedValue({
+            success: true,
+            artifactId: 'art-init-1',
+            versionId: 'ver-init-1',
+            versionNumber: 1,
+            name: 'Untitled Artifact',
+            typeName: 'Excel Spreadsheet',
+            driverClass: 'SpreadsheetArtifactViewerPlugin',
+            results: [{ tool: 'write_cells', success: true, result: { updated: 1 } }],
+        });
+
+        const action = new CreateGovernedArtifactAction();
+        const params: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-1', Name: 'Create Governed Artifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'ArtifactType', Type: 'Input', Value: 'Excel Spreadsheet' },
+                {
+                    Name: 'InitialOperations',
+                    Type: 'Input',
+                    Value: JSON.stringify([{ tool: 'write_cells', input: '{"cells":[{"r":0,"c":0,"v":"Region"}]}' }]),
+                },
+            ],
+        };
+        (params as { Provider?: IMetadataProvider }).Provider = provider;
+
+        const res = await action.Run(params);
+        expect(res.Success).toBe(true);
+        expect(createSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: 'Untitled Artifact',
+                artifactType: 'Excel Spreadsheet',
+                initialOperations: [{ tool: 'write_cells', input: { cells: [{ r: 0, c: 0, v: 'Region' }] } }],
+            }),
+        );
+        expect(params.Params.find((p) => p.Name === 'Results')?.Value).toEqual([
+            { tool: 'write_cells', success: true, result: { updated: 1 } },
+        ]);
+    });
+
+    it('MutateGovernedArtifactAction parses JSON-stringified rec.input in Operations[] and gives specific errors on malformed inputs', async () => {
+        const mutateSpy = vi.spyOn(GovernedArtifactService.Instance, 'MutateGovernedArtifact').mockResolvedValue({
+            success: true,
+            artifactId: 'art-mut-1',
+            versionId: 'ver-mut-2',
+            versionNumber: 2,
+            results: [{ tool: 'write_cells', success: true, result: { count: 1 } }],
+        });
+
+        const action = new MutateGovernedArtifactAction();
+
+        // 1. JSON-stringified rec.input inside Operations[]
+        const okParams: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-2', Name: 'Mutate Governed Artifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'ArtifactID', Type: 'Input', Value: 'art-mut-1' },
+                {
+                    Name: 'Operations',
+                    Type: 'Input',
+                    Value: [{ tool: 'write_cells', input: '{"cells":[{"address":"A1","value":42}]}' }],
+                },
+            ],
+        };
+        (okParams as { Provider?: IMetadataProvider }).Provider = provider;
+        const okRes = await action.Run(okParams);
+        expect(okRes.Success).toBe(true);
+        expect(mutateSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                operations: [{ tool: 'write_cells', input: { cells: [{ address: 'A1', value: 42 }] } }],
+            }),
+        );
+
+        // 2. Operations[0] missing tool field
+        const missingToolInOpParams: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-2', Name: 'Mutate Governed Artifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'ArtifactID', Type: 'Input', Value: 'art-mut-1' },
+                { Name: 'Operations', Type: 'Input', Value: [{ input: { cells: [] } }] },
+            ],
+        };
+        (missingToolInOpParams as { Provider?: IMetadataProvider }).Provider = provider;
+        const badOpRes = await action.Run(missingToolInOpParams);
+        expect(badOpRes.Success).toBe(false);
+        expect(badOpRes.Message).toContain("Operations[0] is missing required string field 'tool'");
+
+        // 3. Input passed without Tool
+        const inputWithoutToolParams: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-2', Name: 'Mutate Governed Artifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'ArtifactID', Type: 'Input', Value: 'art-mut-1' },
+                { Name: 'Input', Type: 'Input', Value: { cells: [{ address: 'A1', value: 1 }] } },
+            ],
+        };
+        (inputWithoutToolParams as { Provider?: IMetadataProvider }).Provider = provider;
+        const badInputRes = await action.Run(inputWithoutToolParams);
+        expect(badInputRes.Success).toBe(false);
+        expect(badInputRes.Message).toContain("Tool parameter is required when invoking a single tool with Input");
+    });
+
+    it('B7a: RefreshAndSnapshotArtifactAction unconditionally rejects FreezeRefreshedBlocks when invoked by an agent (even with UserConfirmedFreezeSecurityWarning=true)', async () => {
+        const refreshSpy = vi.spyOn(GovernedArtifactService.Instance, 'RefreshAndSnapshotArtifact');
+        const action = new RefreshAndSnapshotArtifactAction();
+        const params: RunActionParams = {
+            ContextUser: user,
+            Context: { AgentRunID: 'run-agent-1' },
+            Action: { ID: 'a-3', Name: '__RefreshAndSnapshotArtifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'ArtifactID', Type: 'Input', Value: 'art-100' },
+                { Name: 'FreezeRefreshedBlocks', Type: 'Input', Value: true },
+                { Name: 'UserConfirmedFreezeSecurityWarning', Type: 'Input', Value: true },
+            ],
+        };
+        (params as { Provider?: IMetadataProvider }).Provider = provider;
+        const res = await action.Run(params);
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
+        expect(refreshSpy).not.toHaveBeenCalled();
+
+        // S-a: Also reject FreezeRefreshedBlocks when agent attribution is absent (MCP / RuntimeActionBridge)
+        const unattributedParams: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-3', Name: '__RefreshAndSnapshotArtifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'ArtifactID', Type: 'Input', Value: 'art-100' },
+                { Name: 'FreezeRefreshedBlocks', Type: 'Input', Value: true },
+                { Name: 'UserConfirmedFreezeSecurityWarning', Type: 'Input', Value: true },
+            ],
+        };
+        (unattributedParams as { Provider?: IMetadataProvider }).Provider = provider;
+        const unattributedRes = await action.Run(unattributedParams);
+        expect(unattributedRes.Success).toBe(false);
+        expect(unattributedRes.ResultCode).toBe('PERMISSION_DENIED');
+        expect(refreshSpy).not.toHaveBeenCalled();
+    });
+
+    it('ListWorkspaceArtifactsAction projects plain DTOs and never throws on circular Socket references in typeEntity or prototype provider', async () => {
+        // Reproduce the exact SQL Server tedious Socket circular graph: Socket._readableState.pipes[0] -> Socket
+        class MockReadableState {
+            public pipes: MockSocket[] = [];
+        }
+        class MockSocket {
+            public _readableState = new MockReadableState();
+            constructor() {
+                this._readableState.pipes.push(this);
+            }
+        }
+        class MockSQLProvider {
+            public PoolSocket = new MockSocket();
+        }
+        class MockArtifactTypeEntity {
+            public ID = 'type-md-1';
+            public Name = 'Markdown Document';
+            public DriverClass = 'MarkdownArtifactViewerPlugin';
+            public _Provider: MockSQLProvider;
+            constructor(providerWithSocket: MockSQLProvider) {
+                this._Provider = providerWithSocket;
+            }
+        }
+        const sharedProviderWithSocket = new MockSQLProvider();
+        // Attach a circular Socket reference onto the prototype chain as well as the instance property
+        Object.defineProperty(MockArtifactTypeEntity.prototype, 'ProviderToUse', {
+            value: sharedProviderWithSocket,
+            enumerable: true,
+            configurable: true,
+        });
+        const liveTypeEntity = new MockArtifactTypeEntity(sharedProviderWithSocket);
+
+        // Sanity check: raw JSON.stringify on the live entity MUST reproduce the circular Socket crash
+        expect(() => JSON.stringify(liveTypeEntity)).toThrow(/circular/i);
+
+        vi.spyOn(GovernedArtifactService.Instance, 'ListWorkspaceArtifacts').mockResolvedValue({
+            success: true,
+            artifacts: [
+                {
+                    artifactId: 'D2222222-2222-4222-8222-222222222011',
+                    versionId: 'D3333333-3333-4333-8333-333333333011',
+                    versionNumber: 1,
+                    name: 'Acme Q4 Executive Summary',
+                    typeName: 'Markdown Document',
+                    typeEntity: liveTypeEntity as object as MJArtifactTypeEntity,
+                    driverClass: 'MarkdownArtifactViewerPlugin',
+                    canEdit: true,
+                    sections: ['Executive Summary'],
+                    embeddedCharts: [
+                        {
+                            ArtifactID: 'D2222222-2222-4222-8222-222222222011',
+                            ArtifactName: 'Acme Q4 Executive Summary',
+                            VersionNumber: 1,
+                            WorksheetName: 'Summary',
+                            ChartID: 'chart-1',
+                            ChartTitle: 'Deflection Trend',
+                            RangeAddress: 'A1:B10',
+                        },
+                    ],
+                    summaryPreview: '# Acme Q4 Executive Summary',
+                },
+            ],
+        });
+
+        const listAction = new ListWorkspaceArtifactsAction();
+        const listParams: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-4', Name: 'List Workspace Artifacts' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'Search', Type: 'Input', Value: 'Acme' },
+                { Name: 'MaxResults', Type: 'Input', Value: 100 },
+            ],
+        };
+        (listParams as { Provider?: IMetadataProvider }).Provider = provider;
+
+        const listRes = await listAction.Run(listParams);
+        expect(listRes.Success).toBe(true);
+        expect(listRes.ResultCode).toBe('SUCCESS');
+
+        // Full result, params, and GraphQL CopyScalarsAndArrays projection must serialize without throwing
+        expect(() => JSON.stringify(listRes)).not.toThrow();
+        expect(() => JSON.stringify(listParams.Params)).not.toThrow();
+        expect(() => projectOutputsLikeActionResolver(listParams.Params)).not.toThrow();
+
+        const artifactsParam = listParams.Params.find((p) => p.Name === 'Artifacts');
+        expect(Array.isArray(artifactsParam?.Value)).toBe(true);
+        const projectedList = artifactsParam?.Value as Array<Record<string, string | number | boolean | object | undefined>>;
+        expect(projectedList).toHaveLength(1);
+        expect(projectedList[0].constructor).toBe(Object);
+        expect(projectedList[0]).not.toHaveProperty('typeEntity');
+        expect(projectedList[0]).toMatchObject({
+            artifactId: 'D2222222-2222-4222-8222-222222222011',
+            versionId: 'D3333333-3333-4333-8333-333333333011',
+            versionNumber: 1,
+            name: 'Acme Q4 Executive Summary',
+            typeName: 'Markdown Document',
+            driverClass: 'MarkdownArtifactViewerPlugin',
+            canEdit: true,
+            sections: ['Executive Summary'],
+            summaryPreview: '# Acme Q4 Executive Summary',
+        });
+
+        const parsedMessage = JSON.parse(listRes.Message ?? '{}') as {
+            count: number;
+            artifacts: Array<Record<string, string | number | boolean | object | undefined>>;
+        };
+        expect(parsedMessage.count).toBe(1);
+        expect(parsedMessage.artifacts).toHaveLength(1);
+        expect(parsedMessage.artifacts[0]).not.toHaveProperty('typeEntity');
     });
 });

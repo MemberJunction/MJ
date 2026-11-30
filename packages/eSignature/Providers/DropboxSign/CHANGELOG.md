@@ -1,5 +1,27 @@
 # @memberjunction/esignature-dropboxsign
 
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- Updated dependencies [d635ec5]
+- Updated dependencies [d498eb9]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/esignature@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Patch Changes
+
+- Updated dependencies [2d938cf]
+- Updated dependencies [2b4969f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [ce32cbf]
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/esignature@6.3.0-edge.1
+
 ## 6.3.0-edge.0
 
 ### Patch Changes

@@ -158,6 +158,27 @@ export function QuoteConstraintNames(sql: string): string {
 }
 
 /**
+ * Make SQL Server default-constraint drops idempotent on PostgreSQL.
+ *
+ * PostgreSQL migrations define column defaults inline (`"Col" VARCHAR(20) NOT NULL DEFAULT 'X'`)
+ * or via `ALTER COLUMN ... SET DEFAULT ...` without creating named `DF_*` constraint objects.
+ * Rewriting `DROP CONSTRAINT "DF_..."` to `DROP CONSTRAINT IF EXISTS "DF_..."` prevents
+ * `constraint "DF_..." of relation "..." does not exist` failures while still dropping any
+ * explicitly named constraint if one exists.
+ */
+export function MakeDropDefaultConstraintIdempotent(sql: string): string {
+  return TransformCodeOnly(sql, (code) =>
+    code.replace(
+      /\bDROP\s+CONSTRAINT\s+(?!IF\s+EXISTS\b)("?DF_[\w$]+"?)/gi,
+      (_match, name: string) => {
+        const quoted = name.startsWith('"') ? name : `"${name}"`;
+        return `DROP CONSTRAINT IF EXISTS ${quoted}`;
+      }
+    )
+  );
+}
+
+/**
  * Emit a DO-block that drops every overload of a function in a given schema.
  *
  * PG dispatches functions by `(name, ordered-arg-type-list)`. `CREATE OR
@@ -431,6 +452,21 @@ function buildDateDiffExpr(e: string, s: string, extractExpr: string, useTimesta
     .replace(/\$S/g, s);
 }
 
+/**
+ * DATEDIFF(day, s, e): T-SQL counts the midnight boundaries crossed, which is what PostgreSQL's
+ * `date - date` gives, as an integer. DATE and TIMESTAMP operands involve no time zone. A
+ * TIMESTAMPTZ operand (most MJ date columns) is cast to a date in the session's time zone, so the
+ * count depends on it: `2026-11-01 23:00Z` to `2026-11-02 01:00Z` gives 1 in a UTC session and 0
+ * in Asia/Tokyo; it matches T-SQL on UTC values only when the session is in UTC. The old
+ * `EXTRACT(DAY FROM (e::TIMESTAMPTZ - s::TIMESTAMPTZ))` lost a day across a daylight-saving change
+ * in the session's zone and truncated part days (23:00 → 01:00 gave 0, T-SQL gives 1), issue #5920.
+ * TIME expressions have no date part and keep the interval form.
+ */
+function dateDiffDays(e: string, s: string, useTimestamp: boolean): string {
+  if (!useTimestamp) return buildDateDiffExpr(e, s, `EXTRACT(DAY FROM ($E - $S))`, false);
+  return `((${e})::date - (${s})::date)`;
+}
+
 function convertDateDiff(sql: string): string {
   const pattern = /\bDATEDIFF\s*\(/gi;
   let result = '';
@@ -453,7 +489,7 @@ function convertDateDiff(sql: string): string {
     let replacement: string;
     switch (unitLower) {
       case 'day': case 'dd': case 'd':
-        replacement = buildDateDiffExpr(e, s, `EXTRACT(DAY FROM ($E - $S))`, useTimestamp); break;
+        replacement = dateDiffDays(e, s, useTimestamp); break;
       case 'hour': case 'hh':
         replacement = buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S)) / 3600`, useTimestamp); break;
       case 'minute': case 'mi': case 'n':
@@ -465,7 +501,7 @@ function convertDateDiff(sql: string): string {
       case 'month': case 'mm': case 'm':
         replacement = buildDateDiffExpr(e, s, `(EXTRACT(YEAR FROM AGE($E, $S)) * 12 + EXTRACT(MONTH FROM AGE($E, $S)))`, useTimestamp); break;
       default:
-        replacement = buildDateDiffExpr(e, s, `EXTRACT(DAY FROM ($E - $S))`, useTimestamp); break;
+        replacement = dateDiffDays(e, s, useTimestamp); break;
     }
     result += sql.slice(lastIdx, match.index) + replacement;
     lastIdx = parsed.endIdx;
@@ -816,15 +852,28 @@ export function ConvertTopToLimit(sql: string): string {
     const before = sql.slice(0, r.start);
     const after = sql.slice(r.end);
 
-    // Find end of this SELECT statement (semicolon, closing paren at depth 0, or end)
+    // Find end of this SELECT statement (semicolon, closing paren at depth 0,
+    // statement/control-flow boundary on a new line at depth 0, or end)
     let depth = 0;
     let endPos = after.length;
+    const isProtected = (absPos: number): boolean =>
+      protectedRanges.some(pr => absPos >= pr.start && absPos < pr.end);
     for (let j = 0; j < after.length; j++) {
+      if (isProtected(r.end + j)) continue;
       if (after[j] === '(') depth++;
       else if (after[j] === ')') {
         if (depth === 0) { endPos = j; break; }
         depth--;
-      } else if (after[j] === ';' && depth === 0) { endPos = j; break; }
+      } else if (after[j] === ';' && depth === 0) {
+        endPos = j;
+        break;
+      } else if (after[j] === '\n' && depth === 0) {
+        const nextLine = after.slice(j + 1).replace(/^[ \t]+/, '');
+        if (/^(?:ELSE|ELSIF|END|IF|RETURN|UPDATE|INSERT|DELETE|SET|DECLARE|BEGIN|COMMIT|ROLLBACK|EXEC|PERFORM|RAISE)\b/i.test(nextLine)) {
+          endPos = j;
+          break;
+        }
+      }
     }
 
     const selectBody = after.slice(0, endPos);
@@ -883,11 +932,198 @@ export function convertCastTypes(sql: string): string {
   return ConvertCastTypes(sql);
 }
 
+/** Text of `sql` with string-literal contents and comments blanked to spaces, so offsets match `sql`. */
+function maskNonCode(sql: string): string {
+  return segmentSQL(sql).map((seg) => {
+    if (seg.type === 'code') return seg.text;
+    if (seg.type === 'comment') return seg.text.replace(/[^\n]/g, ' ');
+    return seg.text.length >= 2 ? `'${' '.repeat(seg.text.length - 2)}'` : seg.text;
+  }).join('');
+}
+
+/** UUID text, as T-SQL's TRY_CONVERT(UNIQUEIDENTIFIER, …) accepts it. */
+const UUID_TEXT_PATTERN = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+
+/** Integer TRY_CONVERT targets and the PostgreSQL type each casts to. */
+const TRY_CONVERT_INTEGER_TYPES: Record<string, string> = {
+  INT: 'INTEGER', INTEGER: 'INTEGER', BIGINT: 'BIGINT', SMALLINT: 'SMALLINT', TINYINT: 'SMALLINT',
+};
+
+/**
+ * Convert T-SQL `TRY_CONVERT(type, x[, style])`, which returns NULL where a cast would fail.
+ * PostgreSQL has no such function, so each supported target becomes a guarded cast:
+ * - uniqueidentifier → `CASE WHEN (x)::text ~* '<uuid pattern>' THEN (x)::uuid END`
+ * - int / integer / bigint / smallint / tinyint → `CASE WHEN btrim((x)::text) ~ '^[+-]?[0-9]+$' THEN (x)::<type> END`
+ * Any other target is left as written; {@link HasTryConvert} finds it so the caller can report a
+ * gap. Before, the call reached PostgreSQL as `"TRY_CONVERT"(UUID, x)` (issue #5799).
+ */
+export function ConvertTryConvert(sql: string): string {
+  const masked = maskNonCode(sql);
+  const pattern = /\bTRY_CONVERT\s*\(/gi;
+  let result = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(masked)) !== null) {
+    const openIdx = match.index + match[0].length - 1;
+    const close = FindMatchingParen(masked, openIdx);
+    if (close < 0) break;
+    const args = splitTopLevelCommas(sql.slice(openIdx + 1, close)).map((a) => a.trim());
+    const target = (args[0] ?? '').toUpperCase().replace(/\s+/g, '');
+    const x = args[1];
+    let replacement: string | null = null;
+    if (x && (target === 'UNIQUEIDENTIFIER' || target === 'UUID')) {
+      replacement = `CASE WHEN (${x})::text ~* '${UUID_TEXT_PATTERN}' THEN (${x})::uuid END`;
+    } else if (x && TRY_CONVERT_INTEGER_TYPES[target]) {
+      replacement = `CASE WHEN btrim((${x})::text) ~ '^[+-]?[0-9]+$' THEN (${x})::${TRY_CONVERT_INTEGER_TYPES[target]} END`;
+    }
+    if (replacement === null) continue;
+    result += sql.slice(lastIdx, match.index) + replacement;
+    lastIdx = close + 1;
+    pattern.lastIndex = lastIdx;
+  }
+  return result + sql.slice(lastIdx);
+}
+
+/** Whether code (not a literal or comment) in `sql` still calls TRY_CONVERT, quoted or not. */
+export function HasTryConvert(sql: string): boolean {
+  return /(?<![\w.])"?TRY_CONVERT"?\s*\(/i.test(maskNonCode(sql));
+}
+
+/**
+ * Add `RECURSIVE` to a `WITH` whose CTE list holds a CTE that reads itself (`FROM name` or
+ * `JOIN name` inside its own body). PostgreSQL rejects a self-reference without it, where T-SQL
+ * needs no keyword (issue #5799). A `WITH` that is not a CTE list (`WITH (NOLOCK)`, `WITH CHECK`)
+ * and one that already says RECURSIVE are left alone.
+ */
+export function AddRecursiveToSelfReferencingCtes(sql: string): string {
+  const masked = maskNonCode(sql);
+  const inserts: number[] = [];
+  const withPattern = /\bWITH\s+(?!RECURSIVE\b)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = withPattern.exec(masked)) !== null) {
+    if (cteListReadsItself(masked, match.index + match[0].length)) inserts.push(match.index + 4);
+  }
+  let result = sql;
+  for (const at of inserts.reverse()) result = `${result.slice(0, at)} RECURSIVE${result.slice(at)}`;
+  return result;
+}
+
+/** Parse the CTE list starting at `from` in masked SQL; true when one CTE's body names itself. */
+function cteListReadsItself(masked: string, from: number): boolean {
+  let pos = from;
+  for (;;) {
+    const head = masked.slice(pos).match(/^\s*"?(\w+)"?\s*/);
+    if (!head) return false;
+    const name = head[1];
+    pos += head[0].length;
+    if (masked[pos] === '(') {
+      const colsEnd = FindMatchingParen(masked, pos);
+      if (colsEnd < 0) return false;
+      pos = colsEnd + 1;
+    }
+    const as = masked.slice(pos).match(/^\s*AS\s*\(/i);
+    if (!as) return false;
+    const open = pos + as[0].length - 1;
+    const close = FindMatchingParen(masked, open);
+    if (close < 0) return false;
+    const body = masked.slice(open + 1, close);
+    if (new RegExp(`\\b(?:FROM|JOIN)\\s+"?${EscapeRegExp(name)}"?(?![\\w"])`, 'i').test(body)) return true;
+    const comma = masked.slice(close + 1).match(/^\s*,/);
+    if (!comma) return false;
+    pos = close + 1 + comma[0].length;
+  }
+}
+
+/**
+ * Keep SQL Server NULL semantics on converted unique constraints and indexes (#5194): SQL Server
+ * treats NULLs as equal in a unique index, PostgreSQL does not unless `NULLS NOT DISTINCT` (PG 15+).
+ * - `UNIQUE (cols)` constraints (table-level or `ALTER TABLE … ADD`) → `UNIQUE NULLS NOT DISTINCT (cols)`
+ * - `CREATE UNIQUE INDEX … ON t (cols)` → `… ON t (cols) NULLS NOT DISTINCT`
+ * Code only; text inside literals and comments is untouched, and a statement that already says
+ * NULLS [NOT] DISTINCT is left alone.
+ */
+export function AddNullsNotDistinct(sql: string): string {
+  return TransformCodeOnly(sql, (code) => {
+    if (/\bNULLS\s+(?:NOT\s+)?DISTINCT\b/i.test(code)) return code;
+    if (/^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(code)) {
+      return code.replace(/(\bON\s+\S+?\s*\([^)]*\))/i, '$1 NULLS NOT DISTINCT');
+    }
+    return code.replace(/\bUNIQUE\s*\(/gi, 'UNIQUE NULLS NOT DISTINCT (');
+  });
+}
+
+/** HASHBYTES algorithms with a PostgreSQL builtin; others are left for a person (pgcrypto). */
+const HASHBYTES_FUNCTIONS: Record<string, (arg: string) => string> = {
+  SHA2_256: (arg) => `sha256(convert_to(${arg}, 'UTF8'))`,
+  SHA2_512: (arg) => `sha512(convert_to(${arg}, 'UTF8'))`,
+  MD5: (arg) => `decode(md5(${arg}), 'hex')`,
+};
+
+/**
+ * Rewrite every call `NAME(…)` in the code of `sql` (outside literals and comments) through
+ * `rewrite`, innermost-last. `rewrite` returns null to leave a call unchanged.
+ */
+function rewriteCalls(sql: string, name: string, rewrite: (args: string[]) => string | null): string {
+  const masked = maskNonCode(sql);
+  const re = new RegExp(`\\b${name}\\s*\\(`, 'gi');
+  const hits: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked)) !== null) hits.push(m.index);
+  let out = sql;
+  for (const start of hits.reverse()) {
+    const open = out.indexOf('(', start);
+    const parsed = parseBalancedArgs(out, open);
+    if (!parsed) continue;
+    const replacement = rewrite(parsed.args);
+    if (replacement !== null) out = out.slice(0, start) + replacement + out.slice(parsed.endIdx);
+  }
+  return out;
+}
+
+/**
+ * T-SQL `HASHBYTES('SHA2_256' | 'SHA2_512' | 'MD5', x)` → PostgreSQL `sha256 | sha512(convert_to(x,
+ * 'UTF8'))` / `decode(md5(x), 'hex')` (#6538 item 3). Other algorithms are left unchanged.
+ */
+export function ConvertHashBytes(sql: string): string {
+  return rewriteCalls(sql, 'HASHBYTES', (args) => {
+    if (args.length !== 2) return null;
+    const alg = args[0].replace(/^N?'|'$/g, '').toUpperCase();
+    const fn = HASHBYTES_FUNCTIONS[alg];
+    return fn ? fn(args[1]) : null;
+  });
+}
+
+/** True when a CONVERT argument is a binary value: a HASHBYTES call or a VARBINARY/BINARY cast. */
+function isBinaryArgument(arg: string): boolean {
+  return /^HASHBYTES\s*\(/i.test(arg) || /^CAST\s*\([\s\S]*\bAS\s+"?(?:VAR)?BINARY"?\b/i.test(arg);
+}
+
+/**
+ * T-SQL `CONVERT(VARCHAR(n), <binary>, 1|2)` → `CAST(upper(encode(<binary>, 'hex')) AS VARCHAR(n))`,
+ * `0x`-prefixed for style 1 (#6538 item 3). The generic CONVERT rewrite drops the style, which turns
+ * a hex rendering into PostgreSQL's raw bytea text. Other styles on a binary value are left as they
+ * are for the gap scan to report.
+ */
+export function ConvertBinaryStyleConvert(sql: string): string {
+  return rewriteCalls(sql, 'CONVERT', (args) => {
+    if (args.length !== 3 || !isBinaryArgument(args[1])) return null;
+    const style = args[2].trim();
+    if (style !== '1' && style !== '2') return null;
+    const hex = `upper(encode(${ConvertHashBytes(args[1])}, 'hex'))`;
+    const value = style === '1' ? `'0x' || ${hex}` : hex;
+    return `CAST(${value} AS ${mapInlineType(args[0].trim())})`;
+  });
+}
+
 /**
  * Convert T-SQL CONVERT(type, expr[, style]) → CAST(expr AS mapped_type).
- * Drops the optional style parameter.
+ * Drops the optional style parameter, except for a binary value with style 1 or 2
+ * ({@link ConvertBinaryStyleConvert}). TRY_CONVERT is converted first ({@link ConvertTryConvert}).
  */
 export function ConvertConvertFunction(sql: string): string {
+  sql = ConvertTryConvert(sql);
+  sql = ConvertBinaryStyleConvert(sql);
+  sql = ConvertHashBytes(sql);
   // 3-arg: CONVERT(type, expr, style)
   sql = sql.replace(
     /\bCONVERT\s*\(\s*(\w+(?:\s*\([^)]*\))?)\s*,\s*([^,)]+)\s*,\s*[^)]+\)/gi,
@@ -930,16 +1166,27 @@ function mapInlineType(tsqlType: string): string {
  * That bug silently corrupted ISO codes in v5.25 Metadata_Sync and
  * caused spCreateStateProvince to hit UQ_StateProvince_ISO3166_2.
  *
- * Fix: only strip N' in contexts where a string literal *starts* — i.e.
- * after a non-quote boundary character (whitespace, punctuation, paren,
- * operator, comma, equals, start of line). This leaves N' inside a
- * string alone.
+ * Fix: only strip an N that sits in code directly before a string literal opens,
+ * after a boundary character (whitespace, punctuation, paren, operator, comma,
+ * equals, start of input). The scan walks code / string / comment segments, so
+ * text inside a literal is never touched — including an escaped `N''x''` inside
+ * a stored query, which a plain regex read as a prefix (issue #5838).
  */
 export function RemoveNPrefix(sql: string): string {
-  // Anchors: start of string, or after one of the "string-start" context chars.
-  // Whitespace, comma, paren, comparison operators, brackets, semicolon.
-  return sql.replace(/(^|[\s(,=<>!+\-*\/[;])N'/g, "$1'");
+  let result = '';
+  for (const seg of segmentSQL(sql)) {
+    // A literal right after another literal leaves `result` ending in a quote, which the
+    // pattern cannot match, so no separate check for the previous segment is needed.
+    if (seg.type === 'string' && N_PREFIX_BEFORE_LITERAL.test(result)) {
+      result = result.slice(0, -1);
+    }
+    result += seg.text;
+  }
+  return result;
 }
+
+/** A code tail ending in the `N` of a unicode-literal prefix: boundary (or start), then `N`. */
+const N_PREFIX_BEFORE_LITERAL = /(?:^|[\s(,=<>!+\-*\/[;])N$/;
 
 /** @deprecated Use {@link RemoveNPrefix}. */
 export function removeNPrefix(sql: string): string {
@@ -1168,34 +1415,163 @@ function splitArgs(body: string): string[] {
 }
 
 /**
+ * Parse a T-SQL JSON path literal such as `'$.a.b'`, `N'$.a.b'`, `'strict $.a.b'`,
+ * `'lax $.items[0].name'`, or `'$'` into its mode and PostgreSQL path segments.
+ * Returns `null` when the argument is not a supported string literal path.
+ */
+function parseJsonPathLiteral(pathLit: string): { strict: boolean; segments: string[] } | null {
+  const pm = pathLit.trim().match(/^N?'(.*)'$/s);
+  if (!pm) return null;
+  let body = pm[1].trim();
+  let strict = false;
+  if (/^strict\s+/i.test(body)) {
+    strict = true;
+    body = body.replace(/^strict\s+/i, '');
+  } else if (/^lax\s+/i.test(body)) {
+    body = body.replace(/^lax\s+/i, '');
+  }
+  if (!body.startsWith('$')) return null;
+  const rest = body.slice(1);
+  if (rest.length === 0) {
+    return { strict, segments: [] };
+  }
+  // Support dotted keys (`$.a.b`) and bracketed array indices (`$.items[0].name`).
+  const segments: string[] = [];
+  const tokenRe = /\.([^.[\]]+)|\[(\d+)\]/g;
+  let consumed = 0;
+  let tm: RegExpExecArray | null;
+  while ((tm = tokenRe.exec(rest)) !== null) {
+    if (tm.index !== consumed) return null;
+    segments.push(tm[1] ?? tm[2]);
+    consumed = tm.index + tm[0].length;
+  }
+  if (consumed !== rest.length) return null;
+  return { strict, segments };
+}
+
+/** Format a PostgreSQL `text[]` path literal like `'{scope,searchScopeAccess}'`. */
+function formatPgJsonPathArray(segments: string[]): string {
+  const escaped = segments.map(s => s.replace(/'/g, "''"));
+  return `'{${escaped.join(',')}}'`;
+}
+
+/**
+ * Convert the 3rd (`newValue`) argument of T-SQL `JSON_MODIFY(target, path, newValue)`
+ * into a PostgreSQL `jsonb` expression suitable for `jsonb_set(...)`.
+ */
+function formatJsonModifyValue(rawValue: string): string {
+  const trimmed = rawValue.trim();
+  // Already a jsonb expression (e.g. produced by nested JSON_QUERY('...') -> ('...')::jsonb)
+  if (/::jsonb\s*$/i.test(trimmed)) {
+    return trimmed;
+  }
+  // String literal (with optional T-SQL N prefix if called standalone before RemoveNPrefix)
+  const strMatch = trimmed.match(/^N?('(?:''|[^'])*')$/s);
+  if (strMatch) {
+    return `to_jsonb(${strMatch[1]}::text)`;
+  }
+  // Numeric or boolean literal, or typed SQL expression
+  return `to_jsonb(${trimmed})`;
+}
+
+/** Returns true when character index `pos` falls inside a single-quoted SQL string literal. */
+function isInsideSqlString(sql: string, pos: number): boolean {
+  let inStr = false;
+  for (let i = 0; i < pos; i++) {
+    if (sql[i] === "'") {
+      if (inStr && sql[i + 1] === "'") {
+        i++;
+      } else {
+        inStr = !inStr;
+      }
+    }
+  }
+  return inStr;
+}
+
+/**
  * Convert SQL Server JSON functions to PostgreSQL equivalents:
- *   JSON_VALUE(expr, '$.a.b')  →  (expr)::jsonb #>> '{a,b}'   (->> for a single segment)
- *   ISJSON(expr) = 1           →  (expr) IS JSON
- *   ISJSON(expr) = 0           →  (expr) IS NOT JSON
- *   ISJSON(expr)               →  (expr) IS JSON
+ *   JSON_MODIFY(expr, '$.a.b', val)  →  jsonb_set((expr)::jsonb, '{a,b}', to_jsonb(val), true)::text
+ *   JSON_MODIFY(expr, '$.a.b', NULL) →  ((expr)::jsonb #- '{a,b}')::text   (lax mode deletes key)
+ *   JSON_QUERY(expr)                 →  (expr)::jsonb
+ *   JSON_QUERY(expr, '$.a.b')        →  (expr)::jsonb #> '{a,b}'   (-> for a single segment)
+ *   JSON_VALUE(expr, '$.a.b')        →  (expr)::jsonb #>> '{a,b}'  (->> for a single segment)
+ *   ISJSON(expr) = 1                 →  (expr) IS JSON
+ *   ISJSON(expr) = 0                 →  (expr) IS NOT JSON
+ *   ISJSON(expr)                     →  (expr) IS JSON
  * Accepts both bare (`JSON_VALUE(...)`) and already-quoted (`"JSON_VALUE"(...)`) forms,
- * so it is order-independent relative to identifier quoting. PG 16+ provides the IS JSON
- * predicate; JSON_VALUE's `$.`-rooted path is rewritten to jsonb path-extraction operators.
+ * so it is order-independent relative to identifier quoting, and handles arbitrarily nested
+ * calls (e.g., `JSON_MODIFY(CASE WHEN JSON_QUERY(...) IS NULL THEN JSON_MODIFY(..., JSON_QUERY('{}')) ...)`).
+ * PG 16+ provides the IS JSON predicate; `jsonb_set` results are cast to `::text` so they stay
+ * type-compatible with `TEXT` columns and `CASE ... ELSE col END` expressions.
  */
 export function ConvertJsonFunctions(sql: string): string {
+  sql = convertNamedJsonCall(sql, 'JSON_MODIFY', (args, after) => {
+    if (args.length !== 3) return null;
+    const targetExpr = ConvertJsonFunctions(args[0]);
+    const parsedPath = parseJsonPathLiteral(args[1]);
+    if (!parsedPath) return null;
+    const convertedValue = ConvertJsonFunctions(args[2]).trim();
+    if (parsedPath.segments.length === 0) {
+      if (convertedValue.toUpperCase() === 'NULL') {
+        return { replacement: parsedPath.strict ? `'null'::jsonb::text` : 'NULL', consume: 0, after };
+      }
+      return { replacement: `(${formatJsonModifyValue(convertedValue)})::text`, consume: 0, after };
+    }
+    const pgPath = formatPgJsonPathArray(parsedPath.segments);
+    if (convertedValue.toUpperCase() === 'NULL') {
+      if (parsedPath.strict) {
+        return {
+          replacement: `jsonb_set((${targetExpr})::jsonb, ${pgPath}, 'null'::jsonb, true)::text`,
+          consume: 0,
+          after,
+        };
+      }
+      return {
+        replacement: `((${targetExpr})::jsonb #- ${pgPath})::text`,
+        consume: 0,
+        after,
+      };
+    }
+    const valJsonb = formatJsonModifyValue(convertedValue);
+    return {
+      replacement: `jsonb_set((${targetExpr})::jsonb, ${pgPath}, ${valJsonb}, true)::text`,
+      consume: 0,
+      after,
+    };
+  });
+
+  sql = convertNamedJsonCall(sql, 'JSON_QUERY', (args, after) => {
+    if (args.length < 1 || args.length > 2) return null;
+    const expr = ConvertJsonFunctions(args[0]).trim().replace(/^N('(?:''|[^'])*')$/s, '$1');
+    if (args.length === 1) {
+      return { replacement: `(${expr})::jsonb`, consume: 0, after };
+    }
+    const parsedPath = parseJsonPathLiteral(args[1]);
+    if (!parsedPath) return null;
+    if (parsedPath.segments.length === 0) {
+      return { replacement: `(${expr})::jsonb`, consume: 0, after };
+    }
+    const replacement = parsedPath.segments.length === 1
+      ? `(${expr})::jsonb -> '${parsedPath.segments[0].replace(/'/g, "''")}'`
+      : `(${expr})::jsonb #> ${formatPgJsonPathArray(parsedPath.segments)}`;
+    return { replacement, consume: 0, after };
+  });
+
   sql = convertNamedJsonCall(sql, 'JSON_VALUE', (args, after) => {
     if (args.length < 2) return null;
-    const expr = args[0];
-    const pathLit = args[1].trim();
-    const pm = pathLit.match(/^'(.*)'$/s);
-    if (!pm) return null;
-    // Strip leading '$.' / '$' and split into segments.
-    const segs = pm[1].replace(/^\$\.?/, '').split('.').filter(s => s.length > 0);
-    if (segs.length === 0) return null;
-    const replacement = segs.length === 1
-      ? `(${expr})::jsonb ->> '${segs[0]}'`
-      : `(${expr})::jsonb #>> '{${segs.join(',')}}'`;
+    const expr = ConvertJsonFunctions(args[0]);
+    const parsedPath = parseJsonPathLiteral(args[1]);
+    if (!parsedPath || parsedPath.segments.length === 0) return null;
+    const replacement = parsedPath.segments.length === 1
+      ? `(${expr})::jsonb ->> '${parsedPath.segments[0].replace(/'/g, "''")}'`
+      : `(${expr})::jsonb #>> ${formatPgJsonPathArray(parsedPath.segments)}`;
     return { replacement, consume: 0, after };
   });
 
   sql = convertNamedJsonCall(sql, 'ISJSON', (args, after) => {
     if (args.length < 1) return null;
-    const expr = args[0];
+    const expr = ConvertJsonFunctions(args[0]);
     // Look for a trailing `= 1` / `= 0` comparison to fold into IS [NOT] JSON.
     const cmp = after.match(/^\s*=\s*([01])(?![\w.])/);
     if (cmp) {
@@ -1223,13 +1599,17 @@ function convertNamedJsonCall(
   name: string,
   build: (args: string[], after: string) => { replacement: string; consume: number; after: string } | null,
 ): string {
-  const callRe = new RegExp(`"?${name}"?\\s*\\(`, 'gi');
+  const callRe = new RegExp(`(?<!\\w)"?${name}"?\\s*\\(`, 'gi');
   let result = sql;
   let searchFrom = 0;
   while (true) {
     callRe.lastIndex = searchFrom;
     const m = callRe.exec(result);
     if (!m) break;
+    if (isInsideSqlString(result, m.index)) {
+      searchFrom = m.index + m[0].length;
+      continue;
+    }
     const openParen = result.indexOf('(', m.index);
     const close = matchParen(result, openParen);
     if (close < 0) { searchFrom = m.index + m[0].length; continue; }
@@ -1628,4 +2008,71 @@ export function ConvertInRoutineSchema(sql: string, convert: (coreSchemaSql: str
 export function NeedsHandAuthoring(kind: string, reason: string, sql: string): string {
   const commented = sql.trim().split('\n').map((l) => `-- ${l}`).join('\n');
   return `${GAP_MARKER_NEEDS_HAND_AUTHORING}: ${kind} — ${reason}\n${commented}\n`;
+}
+
+/**
+ * Add `ON TRUE` after a `LEFT JOIN LATERAL (...)` that has no join condition — PostgreSQL requires
+ * one, T-SQL's `OUTER APPLY` has none. Line-based: tracks paren depth from the LATERAL keyword to the
+ * line that closes it, then inserts `ON TRUE` unless the next line already starts with `ON`.
+ *
+ * Only a LEFT join gets one. This logic used to live in ViewRule and fired on any LATERAL, which put
+ * `ON TRUE` after `CROSS JOIN LATERAL` too — a PostgreSQL syntax error (`syntax error at or near "on"`).
+ *
+ * @param sql - SQL whose `APPLY` clauses have already been rewritten to `LATERAL`.
+ * @returns The SQL with each unconditioned LATERAL join given `ON TRUE`.
+ */
+export function AddLateralOnTrue(sql: string): string {
+  const lines = sql.split('\n');
+  const result: string[] = [];
+  let lateralDepth = 0;
+  let inLateral = false;
+  const needsOnAfter = (i: number): boolean => !(i + 1 < lines.length ? lines[i + 1].trim().toUpperCase() : '').startsWith('ON ');
+
+  for (let i = 0; i < lines.length; i++) {
+    result.push(lines[i]);
+
+    // Detect LEFT JOIN LATERAL block start
+    if (/\bLEFT\s+(?:OUTER\s+)?JOIN\s+LATERAL\b/i.test(lines[i]) && !inLateral) {
+      const rest = lines[i].slice(lines[i].search(/\bLATERAL\b/i));
+      const openCount = [...rest].filter((ch) => ch === '(').length;
+      const closeCount = [...rest].filter((ch) => ch === ')').length;
+      if (openCount > closeCount) {
+        // Multi-line LATERAL: opening paren not closed on this line
+        inLateral = true;
+        lateralDepth = openCount - closeCount;
+      } else if (openCount > 0 && openCount === closeCount && needsOnAfter(i)) {
+        // Single-line LATERAL: fully closed on this line
+        result.push('    ON TRUE');
+      }
+      continue;
+    }
+
+    // Track multi-line LATERAL depth
+    if (inLateral) {
+      for (const ch of lines[i]) {
+        if (ch === '(') lateralDepth++;
+        else if (ch === ')') lateralDepth--;
+      }
+      if (lateralDepth <= 0) {
+        inLateral = false;
+        if (needsOnAfter(i)) result.push('    ON TRUE');
+      }
+    }
+  }
+  return result.join('\n');
+}
+
+/**
+ * Rewrite T-SQL `OUTER APPLY` / `CROSS APPLY` to PostgreSQL LATERAL joins: `OUTER APPLY (...) x`
+ * becomes `LEFT JOIN LATERAL (...) x ON TRUE`, and `CROSS APPLY` becomes `CROSS JOIN LATERAL`.
+ *
+ * @param sql - T-SQL text (views, inline table-valued function bodies).
+ * @returns The rewritten SQL.
+ */
+export function ConvertApplyToLateral(sql: string): string {
+  if (!/\b(?:OUTER|CROSS)\s+APPLY\b/i.test(sql)) return sql;
+  const rewritten = sql
+    .replace(/\bCROSS\s+APPLY\b/gi, 'CROSS JOIN LATERAL')
+    .replace(/\bOUTER\s+APPLY\b/gi, 'LEFT JOIN LATERAL');
+  return AddLateralOnTrue(rewritten);
 }

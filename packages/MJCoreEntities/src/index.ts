@@ -19,7 +19,12 @@ export * from './custom/ConversationWriteAccess';
 export * from './custom/ConversationForkAccess';
 export * from './custom/AnchoredConversationSecurity';
 export * from './custom/ArtifactPermissionDelegate';
+// MJ Docs Unification Phase 0 — Slice 3 exports (PromoteNoteToArtifact)
+export * from './custom/PromoteNoteToArtifact';
+// MJ Docs Unification Phase 0 — Slice 4 exports (batch delegate helpers exported from ArtifactPermissionDelegate)
+export * from './custom/DocumentDesignPresets';
 export * from './custom/DocumentLiveBlockEngine';
+export * from './custom/ArtifactLockValidation';
 export * from './custom/SlideDeckEngine';
 export * from './custom/SpreadsheetEngine';
 export * from './custom/ArtifactPreviewSnapshot';
@@ -51,6 +56,7 @@ export * from './engines/UserViewEngine';
 export * from './engines/FileStorageEngine';
 export * from './engines/MCPEngine';
 export * from './engines/QueryEngine';
+export * from './custom/typedQuery';
 export * from './engines/conversations';
 export * from './engines/knowledgeHubMetadata';
 export * from './engines/InstanceConfigEngine';

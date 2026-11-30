@@ -2489,12 +2489,9 @@ export class AIPromptRunner extends BaseModelRunner {
       if (effectiveResponseFormat) {
         chatParams.responseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
 
-        if (prompt.ModelSpecificResponseFormat) {
-          try {
-            chatParams.modelSpecificResponseFormat = JSON.parse(prompt.ModelSpecificResponseFormat);
-          } catch (e) {
-            console.warn(`AIPromptRunner: failed to parse ModelSpecificResponseFormat on prompt ${prompt.Name}; ignoring`, e);
-          }
+        const effectiveModelSpecificFormat = this.resolveModelSpecificResponseFormat(prompt, params.modelSelectionPrompt);
+        if (effectiveModelSpecificFormat !== undefined) {
+          chatParams.modelSpecificResponseFormat = effectiveModelSpecificFormat;
         }
       } else {
         // if response format is not set or set to Any (prompt or override), stay silent
@@ -3057,6 +3054,33 @@ export class AIPromptRunner extends BaseModelRunner {
     const override = additionalParameters?.responseFormat as string | undefined;
     const effective = override ?? promptResponseFormat ?? undefined;
     return effective && effective !== 'Any' ? effective : undefined;
+  }
+
+  /**
+   * Parses `ModelSpecificResponseFormat` from the executing prompt, falling back to
+   * `modelSelectionPrompt.ModelSpecificResponseFormat` when the main prompt leaves it unset.
+   * Called only when `effectiveResponseFormat` is active (e.g. `JSON` or `ModelSpecific` on the
+   * executing prompt or via a scoped override). This preserves provider-specific parameters
+   * (such as Gemini `thinkingConfig`) authored on an agent's own prompt when `BaseAgent` executes
+   * a shared system prompt with `ModelSelectionMode === 'Agent'`. Note: for providers that read
+   * `modelSpecificResponseFormat` as a `response_format` schema under `ModelSpecific` (e.g. Azure,
+   * Groq, Fireworks), the selection prompt's value also applies when the executing prompt omits it.
+   */
+  private resolveModelSpecificResponseFormat(
+    prompt: MJAIPromptEntityExtended,
+    modelSelectionPrompt?: MJAIPromptEntityExtended
+  ): unknown {
+    const rawFormat = prompt.ModelSpecificResponseFormat || modelSelectionPrompt?.ModelSpecificResponseFormat;
+    if (!rawFormat) {
+      return undefined;
+    }
+    try {
+      return JSON.parse(rawFormat);
+    } catch (e) {
+      const sourceName = prompt.ModelSpecificResponseFormat ? prompt.Name : (modelSelectionPrompt?.Name ?? prompt.Name);
+      console.warn(`AIPromptRunner: failed to parse ModelSpecificResponseFormat on prompt ${sourceName}; ignoring`, e);
+      return undefined;
+    }
   }
 
   /**
@@ -4493,14 +4517,19 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = rawResult;
       
       // Also set error message when we have to fall back to raw result. A turn that answered with tool calls has
-      // nothing else to parse: its empty text is the expected result, not a parse failure.
+      // nothing else to parse: its empty text is the expected result, not a parse failure. Likewise, when the model
+      // call itself failed or was cancelled, preserve the model error instead of misreporting it as a parse error.
       const answeredWithToolCalls = (modelResult.data?.choices?.[0]?.message?.toolCalls?.length ?? 0) > 0;
       if (!promptRun.ErrorMessage && !answeredWithToolCalls) {
-        const validationErrors = parsedResult.validationResult?.Errors;
-        if (validationErrors && validationErrors.length > 0) {
-          promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+        if (!modelResult.success) {
+          promptRun.ErrorMessage = modelResult.errorMessage || 'Model execution failed';
         } else {
-          promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
+          const validationErrors = parsedResult.validationResult?.Errors;
+          if (validationErrors && validationErrors.length > 0) {
+            promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+          } else {
+            promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
+          }
         }
       }
     } else if (typeof parsedResult.result === 'string') {

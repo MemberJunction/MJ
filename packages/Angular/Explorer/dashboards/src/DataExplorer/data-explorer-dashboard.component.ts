@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, Output, EventEmitter, OnChanges, SimpleChanges, HostListener, ElementRef, ViewChild, NgZone, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, Output, EventEmitter, HostListener, ElementRef, ViewChild, NgZone, inject } from '@angular/core';
 
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
@@ -15,7 +15,7 @@ import { MJApplicationEntityEntity, ResourceData, UserInfoEngine } from '@member
 import {
   CreateLiveSheetHelperForProvider,
   type LiveSheetToolResult,
-} from '../shared/live-sheet-client-tool.helper';
+} from '@memberjunction/ng-artifacts';
 import {
   RecordSelectedEvent,
   RecordOpenedEvent,
@@ -69,10 +69,12 @@ const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
   ]
 })
 @RegisterClass(BaseDashboard, 'DataExplorer')
-export class DataExplorerDashboardComponent extends BaseDashboard implements OnInit, OnDestroy, OnChanges, AfterViewInit {
+export class DataExplorerDashboardComponent extends BaseDashboard implements OnInit, OnDestroy, AfterViewInit {
   protected override destroy$ = new Subject<void>();
   private metadata = this.ProviderToUse;
   private appManager = inject(ApplicationManager);
+  private inputsInitialized = false;
+  private _entityFilter: DataExplorerFilter | null = null;
 
   /** Reference to the filter input for keyboard shortcuts */
   @ViewChild('filterInput') FilterInputRef: ElementRef<HTMLInputElement> | undefined;
@@ -102,7 +104,16 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * Optional filter to constrain which entities are shown in the explorer.
    * Can filter by applicationId, schemaNames, or explicit entityNames.
    */
-  @Input() EntityFilter: DataExplorerFilter | null = null;
+  @Input() set EntityFilter(value: DataExplorerFilter | null) {
+    const prev = this._entityFilter;
+    this._entityFilter = value;
+    if (this.inputsInitialized && value !== prev) {
+      void this.applyUpdatedEntityFilter();
+    }
+  }
+  get EntityFilter(): DataExplorerFilter | null {
+    return this._entityFilter;
+  }
 
   /** @deprecated Use {@link EntityFilter}. */
   @Input() set entityFilter(value: DataExplorerFilter | null) {
@@ -373,6 +384,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   // Timer that refreshes the pre-computed relative-time labels on recentRecords (see refreshRecentRecordTimes / NG0100 note)
   private recentTimeRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  /** Set in ngOnDestroy so async setup in ngOnInit cannot start timers after tab teardown. */
+  private isDestroyed = false;
 
   // Favorite records from User Favorites (non-entity favorites)
   public FavoriteRecords: FavoriteRecord[] = [];
@@ -829,6 +842,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   async ngOnInit(): Promise<void> {
+    this.inputsInitialized = true;
     super.ngOnInit();
     // Wired before the async setup below, so a delete during a slow load isn't missed.
     this.listenForRecordDeletes();
@@ -868,6 +882,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       await this.applyUrlState(urlState);
     } else if (this.DeepLink) {
       await this.applyDeepLink(this.DeepLink);
+    }
+
+    if (this.isDestroyed) {
+      return;
     }
 
     // Subscribe to state changes
@@ -945,6 +963,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // field + running detectChanges here (rather than calling a Date.now()-based method from the
     // template binding) is what prevents the ExpressionChangedAfterItHasBeenCheckedError (NG0100).
     const startTimer = () => {
+      if (this.isDestroyed) {
+        return;
+      }
       this.recentTimeRefreshTimer = setInterval(() => {
         if (this.RecentRecords.length > 0 && this.refreshRecentRecordTimes()) {
           if (this.ngZone) {
@@ -955,10 +976,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
         }
       }, 30000);
     };
-    if (this.ngZone) {
-      this.ngZone.runOutsideAngular(startTimer);
-    } else {
-      startTimer();
+    if (!this.isDestroyed) {
+      if (this.ngZone) {
+        this.ngZone.runOutsideAngular(startTimer);
+      } else {
+        startTimer();
+      }
     }
 
     // Subscribe to favorite records changes
@@ -1438,6 +1461,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
             tableTitle: { type: 'string', description: 'Optional live table title' },
             maxRows: { type: 'number', description: 'Optional row limit' },
             anchorCell: { type: 'string', description: 'Optional top-left cell (defaults to A1)' },
+            existingArtifactId: {
+              type: 'string',
+              description: 'Optional existing Excel Spreadsheet artifact ID to append onto instead of creating a new artifact',
+            },
           },
         },
         async (params) => this.toolCreateLiveSheetFromView(params),
@@ -2033,6 +2060,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   override ngOnDestroy(): void {
+    this.isDestroyed = true;
     if (this.recentTimeRefreshTimer !== null) {
       clearInterval(this.recentTimeRefreshTimer);
       this.recentTimeRefreshTimer = null;
@@ -2042,14 +2070,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     super.ngOnDestroy();
   }
 
-  async ngOnChanges(changes: SimpleChanges): Promise<void> {
-    // Re-apply filter when entityFilter changes
-    if (changes['entityFilter'] && !changes['entityFilter'].firstChange) {
-      // Update context for new filter (loads context-specific state)
-      await this.StateService.setContext(this.EntityFilter);
-      this.State = this.StateService.CurrentState;
-      await this.loadEntities();
-    }
+  private async applyUpdatedEntityFilter(): Promise<void> {
+    await this.StateService.setContext(this.EntityFilter);
+    this.State = this.StateService.CurrentState;
+    await this.loadEntities();
   }
 
   protected initDashboard(): void {

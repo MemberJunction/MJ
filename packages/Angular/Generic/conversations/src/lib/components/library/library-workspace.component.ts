@@ -11,9 +11,11 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { CompositeKey, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IRunViewProvider, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
 import {
   ArtifactMetadataEngine,
+  ArtifactPermissionEngine,
+  CONVERSATIONS_RESOURCE_TYPE_ID,
   FileStorageEngineBase,
   MJArtifactEntity,
   MJArtifactPermissionEntity,
@@ -22,14 +24,14 @@ import {
   MJCollectionArtifactEntity,
   MJCollectionEntity,
   MJCollectionPermissionEntity,
+  MJConversationEntity,
   MJEnvironmentEntityExtended,
+  MJResourcePermissionEntity,
   ParseArtifactVersionConfiguration,
   ResolveArtifactTypeThumbnailPolicy,
-  ResolveGuestShareLinkOperation,
-  type ResolveGuestShareLinkOutput,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
 import {
   ArtifactIconService,
@@ -64,6 +66,8 @@ import {
   LibraryListStyle,
   LibraryNavigatorSection,
   LibraryOwnershipFilter,
+  LibrarySharedEntry,
+  LibrarySharedPermissionLevel,
   LibrarySurfaceMode,
   LibraryUnifiedLayout,
   LibraryUnifiedScope,
@@ -92,8 +96,42 @@ interface CollectionArtifactLinkRow {
 
 type ArtifactPermissionSummaryRow = Pick<
   MJArtifactPermissionEntity,
-  'ID' | 'ArtifactID' | 'UserID' | 'CanRead' | 'CanEdit' | 'CanShare' | 'CanDelete'
+  | 'ID'
+  | 'ArtifactID'
+  | 'UserID'
+  | 'User'
+  | 'SharedByUserID'
+  | 'SharedByUser'
+  | 'CanRead'
+  | 'CanEdit'
+  | 'CanShare'
+  | 'CanDelete'
+  | '__mj_CreatedAt'
 >;
+
+interface ConversationShareSummaryRow {
+  ID: string;
+  ResourceRecordID: string;
+  Type: MJResourcePermissionEntity['Type'];
+  RoleID: string | null;
+  UserID: string | null;
+  PermissionLevel: MJResourcePermissionEntity['PermissionLevel'];
+  SharedByUserID: string | null;
+  SharedByUser: string | null;
+  User: string | null;
+  Role: string | null;
+  __mj_CreatedAt: Date | string;
+}
+
+interface SharedConversationRow {
+  ID: string;
+  Name: string | null;
+  Description: string | null;
+  UserID: string | null;
+  User: string | null;
+  ParentID: string | null;
+  __mj_UpdatedAt: Date | string;
+}
 
 interface EnvironmentScopedArtifactIdRow {
   ID: string;
@@ -144,10 +182,14 @@ const ARTIFACT_PERMISSION_SUMMARY_FIELDS: string[] = [
   'ID',
   'ArtifactID',
   'UserID',
+  'User',
+  'SharedByUserID',
+  'SharedByUser',
   'CanRead',
   'CanEdit',
   'CanShare',
   'CanDelete',
+  '__mj_CreatedAt',
 ];
 
 export interface LibraryExternalRouteParams {
@@ -161,7 +203,6 @@ export interface LibraryExternalRouteParams {
   version?: string | number | null;
   canvas?: string | boolean | null;
   q?: string | null;
-  guestToken?: string | null;
 }
 
 @Component({
@@ -220,6 +261,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public LoadedArtifactCount = 0;
   public TotalArtifactCount = 0;
   public AllItems: LibraryItemSummary[] = [];
+  public SharedWithMeEntries: LibrarySharedEntry[] = [];
+  public SharedByMeEntries: LibrarySharedEntry[] = [];
   public CollectionTree: LibraryCollectionNode[] = [];
   public FlatCollections: LibraryCollectionNode[] = [];
   public ConnectedDrives: LibraryDriveSummary[] = [];
@@ -261,11 +304,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   @ViewChild('splitViewerPanel') public SplitViewerPanel?: ArtifactViewerPanelComponent;
 
   // Frozen-only External Guest Share Link state (§6.3)
-  public ActiveGuestToken: string | null = null;
-  public IsGuestShareLoading = false;
-  public GuestShareLoadError: string | null = null;
-  public ActiveGuestShareSnapshot: ResolveGuestShareLinkOutput | null = null;
-  public GuestShareVersionEntity: MJArtifactVersionEntity | null = null;
   public IsDriveSyncing = false;
 
   public readonly SurfaceToggleOptions: ViewToggleOption[] = [
@@ -310,6 +348,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   private collectionPermByColId = new Map<string, CollectionPermission>();
   private collectionLinksByCollectionAndVersion = new Map<string, string>();
+  private collectionLinksByCollectionAndArtifact = new Map<string, string[]>();
+  private engineReadableArtifactIds = new Set<string>();
+  private offPageActiveItem: LibraryItemSummary | null = null;
+  private offPageArtifactRequestSeq = 0;
   private pendingExternalParams: LibraryExternalRouteParams | null = null;
   private preferredSurfaceMode: LibrarySurfaceMode = 'hub';
   private ownedArtifactOffset = 0;
@@ -344,7 +386,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.applyRouteParamsInternal(this.pendingExternalParams);
       this.pendingExternalParams = null;
     }
-    void this.ReloadWorkspaceData();
+    queueMicrotask(() => {
+      if (!this.isDestroyed) {
+        void this.ReloadWorkspaceData();
+      }
+    });
   }
 
   public ngOnDestroy(): void {
@@ -401,6 +447,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         badge: this.SharedWithMeCount || null,
       },
       {
+        key: 'shared-by-me',
+        label: 'Shared by Me',
+        icon: 'fa-solid fa-paper-plane',
+        badge: this.SharedByMeCount || null,
+      },
+      {
         key: 'drives',
         label: 'Connected Drives',
         icon: 'fa-solid fa-cloud',
@@ -417,7 +469,28 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public get SharedWithMeCount(): number {
-    return this.AllItems.filter((i) => i.IsSharedWithMe).length;
+    const entries = this.SharedWithMeEntries ?? [];
+    return entries.length > 0
+      ? entries.length
+      : (this.AllItems ?? []).filter((i) => i.IsSharedWithMe).length;
+  }
+
+  public get SharedByMeCount(): number {
+    return (this.SharedByMeEntries ?? []).length;
+  }
+
+  public get FilteredSharedWithMeEntries(): LibrarySharedEntry[] {
+    return this.filterSharedEntries(this.SharedWithMeEntries ?? []);
+  }
+
+  public get FilteredSharedByMeEntries(): LibrarySharedEntry[] {
+    return this.filterSharedEntries(this.SharedByMeEntries ?? []);
+  }
+
+  public get ActiveSharedEntries(): LibrarySharedEntry[] {
+    return this.UnifiedScope === 'shared-by-me'
+      ? this.FilteredSharedByMeEntries
+      : this.FilteredSharedWithMeEntries;
   }
 
   public get StarredCount(): number {
@@ -457,7 +530,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public get ActiveItem(): LibraryItemSummary | null {
     if (!this.ActiveArtifactId) return null;
-    return this.AllItems.find((i) => UUIDsEqual(i.Id, this.ActiveArtifactId)) ?? null;
+    const loaded = this.AllItems.find((i) => UUIDsEqual(i.Id, this.ActiveArtifactId)) ?? null;
+    if (loaded) return loaded;
+    if (this.offPageActiveItem && UUIDsEqual(this.offPageActiveItem.Id, this.ActiveArtifactId)) {
+      return this.offPageActiveItem;
+    }
+    return null;
   }
 
   public get UnifiedScope(): LibraryUnifiedScope {
@@ -473,10 +551,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     if (this.SurfaceMode === 'navigator') {
       if (this.NavigatorSection === 'shared') return 'shared';
+      if (this.NavigatorSection === 'shared-by-me') return 'shared-by-me';
       if (this.NavigatorSection === 'starred') return 'starred';
       return 'home';
     }
     if (this.HubTab === 'shared') return 'shared';
+    if (this.HubTab === 'shared-by-me') return 'shared-by-me';
     return 'home';
   }
 
@@ -492,6 +572,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       segments.push({ Label: 'All Items', Scope: 'all' });
     } else if (scope === 'shared') {
       segments.push({ Label: 'Shared with Me', Scope: 'shared' });
+    } else if (scope === 'shared-by-me') {
+      segments.push({ Label: 'Shared by Me', Scope: 'shared-by-me' });
     } else if (scope === 'starred') {
       segments.push({ Label: 'Starred', Scope: 'starred' });
     } else if (scope === 'collection') {
@@ -517,6 +599,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       return this.SelectedDrive?.AccountName || 'Connected Drives';
     }
     if (scope === 'shared') return 'Shared with Me';
+    if (scope === 'shared-by-me') return 'Shared by Me';
     if (scope === 'starred') return 'Starred Items';
     if (scope === 'all') return 'All Items';
     return 'Library Home';
@@ -531,7 +614,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       return `${this.SelectedDrive.ProviderName} · Dynamic remote browsing`;
     }
     if (scope === 'shared') {
-      return 'Documents, spreadsheets, slides, and collections shared with you';
+      return 'Conversations, side threads, and artifacts shared with you';
+    }
+    if (scope === 'shared-by-me') {
+      return 'Conversations and artifacts you have shared with teammates';
     }
     if (scope === 'starred') {
       return 'Pinned items for instant access';
@@ -607,6 +693,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     if (this.NavigatorSection === 'collections') return 'Collections';
     if (this.NavigatorSection === 'shared') return 'Shared with Me';
+    if (this.NavigatorSection === 'shared-by-me') return 'Shared by Me';
     if (this.NavigatorSection === 'starred') return 'Starred Items';
     return 'All Library Items';
   }
@@ -623,6 +710,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     if (this.NavigatorSection === 'shared') {
       return 'Documents, spreadsheets, slides, and collections shared with you';
+    }
+    if (this.NavigatorSection === 'shared-by-me') {
+      return 'Conversations and artifacts you have shared with teammates';
     }
     if (this.NavigatorSection === 'starred') {
       return 'Pinned items for instant access';
@@ -664,7 +754,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public SwitchHubTab(tabKey: string): void {
-    const valid: LibraryHubTab[] = ['overview', 'collections', 'all', 'shared', 'drives'];
+    const valid: LibraryHubTab[] = ['overview', 'collections', 'all', 'shared', 'shared-by-me', 'drives'];
     const tab = (valid.includes(tabKey as LibraryHubTab) ? tabKey : 'overview') as LibraryHubTab;
     this.HubTab = tab;
     this.IsFullCanvasOpen = false;
@@ -676,7 +766,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.cdr.detectChanges();
   }
 
-  public SelectNavigatorView(section: 'all' | 'collections' | 'shared' | 'starred'): void {
+  public SelectNavigatorView(section: 'all' | 'collections' | 'shared' | 'shared-by-me' | 'starred'): void {
     this.SurfaceMode = 'navigator';
     this.NavigatorSection = section;
     this.SelectedCollectionId = null;
@@ -694,6 +784,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.DriveFolderPrefix = '';
     this.IsFullCanvasOpen = false;
     this.expandAncestorsOf(collectionId);
+    void this.resolveSelectedCollectionAncestryPermissions(collectionId);
     this.emitWorkspaceState();
     this.cdr.detectChanges();
   }
@@ -703,6 +794,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (this.UnifiedLayout !== 'split') {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.offPageActiveItem = null;
     }
     if (scope === 'collection') {
       const targetId = collectionId ?? this.SelectedCollectionId;
@@ -715,6 +807,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.SelectedDriveId = null;
       this.DriveFolderPrefix = '';
       this.expandAncestorsOf(targetId);
+      void this.resolveSelectedCollectionAncestryPermissions(targetId);
     } else if (scope === 'drive') {
       this.HubTab = 'drives';
       this.NavigatorSection = 'drive';
@@ -729,6 +822,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       if (scope === 'shared') {
         this.HubTab = 'shared';
         this.NavigatorSection = 'shared';
+      } else if (scope === 'shared-by-me') {
+        this.HubTab = 'shared-by-me';
+        this.NavigatorSection = 'shared-by-me';
       } else if (scope === 'starred') {
         this.HubTab = 'all';
         this.NavigatorSection = 'starred';
@@ -742,6 +838,111 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     this.emitWorkspaceState();
     this.cdr.detectChanges();
+  }
+
+  /** Opens a shared conversation (or `ParentID` side thread) or shared artifact from the Library sharing view. */
+  public OpenSharedEntry(entry: LibrarySharedEntry, event?: Event): void {
+    if (event) {
+      event.stopPropagation();
+    }
+    if (entry.ItemKind === 'conversation') {
+      this.HostNavigate.emit({
+        Kind: 'conversation',
+        ConversationId: entry.ResourceId,
+      });
+      return;
+    }
+    this.OpenArtifactStudio(entry.ResourceId);
+  }
+
+  /**
+   * Revokes a permission record granted by the current user (`Shared by Me` view) and immediately
+   * removes the revoked entry from the view. Conversation shares enforce owner-only revocation.
+   */
+  public async RevokeSharedEntry(entry: LibrarySharedEntry, event?: Event): Promise<boolean> {
+    if (event) {
+      event.stopPropagation();
+    }
+    if (!entry.CanRevoke || !entry.PermissionRecordId || entry.IsRevoking) {
+      return false;
+    }
+
+    const user = this.EffectiveUser;
+    const md = this.ProviderToUse;
+    entry.IsRevoking = true;
+    this.notifyViewCheck();
+
+    try {
+      const entityName =
+        entry.ItemKind === 'conversation' ? 'MJ: Resource Permissions' : 'MJ: Artifact Permissions';
+      const perm = await md.GetEntityObject<MJResourcePermissionEntity | MJArtifactPermissionEntity>(
+        entityName,
+        user,
+      );
+      const loaded = await perm.Load(entry.PermissionRecordId);
+      if (!loaded) {
+        this.SharedByMeEntries = this.SharedByMeEntries.filter((e) => e.Id !== entry.Id);
+        this.notifications.CreateSimpleNotification(
+          'Share record was already removed or cannot be accessed.',
+          'info',
+          3500,
+        );
+        return false;
+      }
+
+      const deleted = await perm.Delete();
+      if (!deleted) {
+        const msg =
+          perm.LatestResult?.CompleteMessage ||
+          perm.LatestResult?.Message ||
+          `Failed to revoke access for "${entry.Title}".`;
+        this.notifications.CreateSimpleNotification(msg, 'error', 4000);
+        return false;
+      }
+
+      this.SharedByMeEntries = this.SharedByMeEntries.filter((e) => e.Id !== entry.Id);
+      this.notifications.CreateSimpleNotification(
+        `Revoked ${entry.RecipientName}'s access to "${entry.Title}".`,
+        'success',
+        3000,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to revoke share permission.';
+      this.notifications.CreateSimpleNotification(msg, 'error', 4000);
+      return false;
+    } finally {
+      entry.IsRevoking = false;
+      this.emitWorkspaceState();
+      this.notifyViewCheck();
+    }
+  }
+
+  /** Formats a share grant date concisely for `Shared with Me` and `Shared by Me` rows/cards. */
+  public FormatShareDate(value: Date | string | null | undefined): string {
+    if (!value) return 'Unknown date';
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Unknown date';
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  private filterSharedEntries(entries: LibrarySharedEntry[]): LibrarySharedEntry[] {
+    const q = this.SearchQuery.trim().toLowerCase();
+    return entries.filter((entry) => {
+      if (this.CategoryFilter !== 'all' && entry.ItemKind === 'conversation') {
+        return false;
+      }
+      if (!q) return true;
+      const itemLabel = entry.ItemKind === 'conversation' ? 'conversation' : 'artifact';
+      return (
+        entry.Title.toLowerCase().includes(q) ||
+        entry.Description.toLowerCase().includes(q) ||
+        entry.SharerName.toLowerCase().includes(q) ||
+        entry.RecipientName.toLowerCase().includes(q) ||
+        entry.PermissionLevel.toLowerCase().includes(q) ||
+        itemLabel.includes(q)
+      );
+    });
   }
 
   public SetUnifiedLayout(layout: LibraryUnifiedLayout): void {
@@ -805,6 +1006,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   ): void {
     this.ActiveArtifactId = artifactId;
     this.ActiveVersionNumber = options?.versionNumber;
+    this.offPageActiveItem = null;
 
     const openInFullCanvas = options?.forceNavigatorSplit
       ? false
@@ -824,6 +1026,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       }
     }
 
+    if (!this.AllItems.some((i) => UUIDsEqual(i.Id, artifactId))) {
+      void this.hydrateActiveArtifactIfMissing(artifactId);
+    }
+
     this.emitWorkspaceState();
     this.cdr.detectChanges();
   }
@@ -833,6 +1039,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (this.FullCanvasOriginMode === 'hub') {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.offPageActiveItem = null;
     }
     this.SurfaceMode = this.FullCanvasOriginMode;
     this.emitWorkspaceState();
@@ -1124,33 +1331,82 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public async RemoveItemFromCurrentCollection(item: LibraryItemSummary, event?: MouseEvent): Promise<void> {
     event?.stopPropagation();
-    if (!this.SelectedCollectionId || !item.LatestVersionId) return;
-    const key = `${NormalizeUUID(this.SelectedCollectionId)}:${NormalizeUUID(item.LatestVersionId)}`;
-    const linkId = this.collectionLinksByCollectionAndVersion.get(key);
-    if (!linkId) return;
+    if (!this.SelectedCollectionId) return;
+    const normCol = NormalizeUUID(this.SelectedCollectionId);
+    const normArt = NormalizeUUID(item.Id);
 
-    try {
-      const entity = await this.ProviderToUse.GetEntityObject<MJCollectionArtifactEntity>(
-        'MJ: Collection Artifacts',
+    const linkIds = new Set<string>(
+      this.collectionLinksByCollectionAndArtifact?.get(`${normCol}:${normArt}`) ?? [],
+    );
+    if (item.LatestVersionId) {
+      const latestKey = `${normCol}:${NormalizeUUID(item.LatestVersionId)}`;
+      const latestLink = this.collectionLinksByCollectionAndVersion.get(latestKey);
+      if (latestLink) {
+        linkIds.add(latestLink);
+      }
+    }
+
+    // Fallback DB lookup when the item was linked under an earlier version (v1) after v2+ was created
+    if (linkIds.size === 0 && this.EffectiveUser) {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const verRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ArtifactID='${EscapeSQLString(item.Id)}'`,
+          Fields: ['ID'],
+          IgnoreMaxRows: true,
+          ResultType: 'simple',
+        },
         this.EffectiveUser,
       );
-      const loaded = await entity.Load(linkId);
-      if (!loaded) {
-        this.notifications.CreateSimpleNotification(
-          entity.LatestResult?.Message || `Could not locate "${item.Name}" link in collection.`,
-          'error',
-          4000,
+      const versionIds = (verRes.Success ? verRes.Results ?? [] : [])
+        .map((r) => r.ID)
+        .filter((id): id is string => Boolean(id));
+      if (versionIds.length > 0) {
+        const linkRes = await rv.RunView<{ ID: string }>(
+          {
+            EntityName: 'MJ: Collection Artifacts',
+            ExtraFilter: `CollectionID='${EscapeSQLString(this.SelectedCollectionId)}' AND ArtifactVersionID IN (${this.sqlUuidInList(versionIds)})`,
+            Fields: ['ID'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          },
+          this.EffectiveUser,
         );
-        return;
+        for (const row of linkRes.Success ? linkRes.Results ?? [] : []) {
+          if (row.ID) {
+            linkIds.add(row.ID);
+          }
+        }
       }
-      const deleted = await entity.Delete();
-      if (!deleted) {
-        this.notifications.CreateSimpleNotification(
-          entity.LatestResult?.Message || `Failed to remove "${item.Name}" from collection.`,
-          'error',
-          4000,
+    }
+
+    if (linkIds.size === 0) return;
+
+    try {
+      for (const linkId of linkIds) {
+        const entity = await this.ProviderToUse.GetEntityObject<MJCollectionArtifactEntity>(
+          'MJ: Collection Artifacts',
+          this.EffectiveUser,
         );
-        return;
+        const loaded = await entity.Load(linkId);
+        if (!loaded) {
+          this.notifications.CreateSimpleNotification(
+            entity.LatestResult?.Message || `Could not locate "${item.Name}" link in collection.`,
+            'error',
+            4000,
+          );
+          return;
+        }
+        const deleted = await entity.Delete();
+        if (!deleted) {
+          this.notifications.CreateSimpleNotification(
+            entity.LatestResult?.Message || `Failed to remove "${item.Name}" from collection.`,
+            'error',
+            4000,
+          );
+          return;
+        }
       }
       this.notifications.CreateSimpleNotification(
         `Removed "${item.Name}" from collection`,
@@ -1375,70 +1631,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
-  public ExitGuestShareView(): void {
-    this.ActiveGuestToken = null;
-    this.ActiveGuestShareSnapshot = null;
-    this.GuestShareVersionEntity = null;
-    this.GuestShareLoadError = null;
-    this.IsGuestShareLoading = false;
-    this.emitWorkspaceState();
-    this.cdr.detectChanges();
-  }
-
-  private async loadGuestShareSnapshot(token: string): Promise<void> {
-    const cleanToken = token.trim();
-    if (!cleanToken) {
-      this.ExitGuestShareView();
-      return;
-    }
-    this.IsGuestShareLoading = true;
-    this.GuestShareLoadError = null;
-    this.ActiveGuestShareSnapshot = null;
-    this.GuestShareVersionEntity = null;
-    this.cdr.detectChanges();
-
-    try {
-      const op = new ResolveGuestShareLinkOperation();
-      const res = await op.Execute(
-        { Token: cleanToken },
-        { provider: this.ProviderToUse ?? GraphQLDataProvider.Instance },
-      );
-      if (!res.Success || !res.Output?.Valid) {
-        this.GuestShareLoadError =
-          res.Output?.Reason ||
-          res.ErrorMessage ||
-          'This guest link is invalid, expired, or revoked.';
-        return;
-      }
-
-      const snapshot = res.Output;
-      const syntheticVersion = await this.ProviderToUse.GetEntityObject<MJArtifactVersionEntity>(
-        'MJ: Artifact Versions',
-        this.EffectiveUser,
-      );
-      if (snapshot.VersionID) {
-        syntheticVersion.ID = snapshot.VersionID;
-      }
-      if (snapshot.ArtifactID) {
-        syntheticVersion.ArtifactID = snapshot.ArtifactID;
-      }
-      syntheticVersion.VersionNumber = snapshot.VersionNumber ?? 1;
-      syntheticVersion.Name = snapshot.Title ?? 'Shared Artifact Snapshot';
-      syntheticVersion.ContentMode = 'Text';
-      syntheticVersion.Content = snapshot.Content ?? '';
-      syntheticVersion.Configuration = snapshot.Configuration ?? null;
-
-      this.ActiveGuestShareSnapshot = snapshot;
-      this.GuestShareVersionEntity = syntheticVersion;
-    } catch (err) {
-      this.GuestShareLoadError =
-        err instanceof Error ? err.message : 'Failed to load external guest snapshot.';
-    } finally {
-      this.IsGuestShareLoading = false;
-      this.cdr.detectChanges();
-    }
-  }
-
   public OnViewerNavigateToLink(event: {
     type: 'conversation' | 'collection';
     id: string;
@@ -1506,6 +1698,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         return;
       }
 
+      await this.loadEngineReadableArtifactIds(user);
+      if (this.isReloadStale(generation)) {
+        return;
+      }
+
       this.hydrateWorkspaceViewModels({
         user,
         artifactTypes,
@@ -1521,6 +1718,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         const pending = this.pendingExternalParams;
         this.pendingExternalParams = null;
         this.applyRouteParamsInternal(pending);
+      }
+
+      if (this.ActiveArtifactId && !this.AllItems.some((i) => UUIDsEqual(i.Id, this.ActiveArtifactId))) {
+        void this.hydrateActiveArtifactIfMissing(this.ActiveArtifactId);
+      } else {
+        this.offPageActiveItem = null;
       }
 
       const hasRemainingPermissionPages = initial.remainingPermOffsets.length > 0;
@@ -1545,6 +1748,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           checkedDirectSharedNormIds: initial.checkedDirectSharedNormIds,
         });
       }
+
+      await this.loadSharingEntries(rv, user, generation);
     } catch (err) {
       if (!this.isReloadStale(generation)) {
         this.LoadError = err instanceof Error ? err.message : 'Failed to load Library items.';
@@ -1736,6 +1941,370 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   private isReloadStale(generation: number): boolean {
     return Boolean(this.isDestroyed) || generation !== this.reloadGeneration;
+  }
+
+  private toShareDate(primary: Date | string | null | undefined, fallback?: Date | string | null): Date {
+    const raw = primary ?? fallback;
+    if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+      return raw;
+    }
+    if (typeof raw === 'string' && raw.length > 0) {
+      const parsed = new Date(raw);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed;
+      }
+    }
+    return new Date(0);
+  }
+
+  private toShareLevel(raw: MJResourcePermissionEntity['PermissionLevel'] | boolean | null | undefined): LibrarySharedPermissionLevel {
+    if (raw === true || raw === 'Edit' || raw === 'Owner') {
+      return 'Edit';
+    }
+    return 'View';
+  }
+
+  /**
+   * Builds baseline `Shared with Me` artifact entries from hydrated Library items and
+   * `MJ: Artifact Permissions` rows, preserving any conversation entries already loaded.
+   */
+  private syncArtifactSharedWithMeEntries(artifactPerms: ReadonlyArray<ArtifactPermissionSummaryRow>): void {
+    const permByArtId = new Map<string, ArtifactPermissionSummaryRow>();
+    for (const ap of artifactPerms) {
+      if (ap.CanRead) {
+        permByArtId.set(NormalizeUUID(ap.ArtifactID), ap);
+      }
+    }
+    const currentUser = this.EffectiveUser;
+    const recipientName = currentUser?.Name || 'You';
+    const artifactEntries: LibrarySharedEntry[] = this.AllItems
+      .filter((item) => item.IsSharedWithMe)
+      .map((item) => {
+        const perm = permByArtId.get(NormalizeUUID(item.Id));
+        return {
+          Id: perm ? `art-in:${perm.ID}` : `art-in-col:${item.Id}`,
+          ItemKind: 'artifact',
+          ResourceId: item.Id,
+          Title: item.Name,
+          Description: item.Description || item.TypeName,
+          Icon: item.Icon,
+          SharerName: perm?.SharedByUser || item.OwnerName || 'Shared user',
+          RecipientName: recipientName,
+          ShareDate: this.toShareDate(perm?.__mj_CreatedAt, item.UpdatedAt),
+          PermissionLevel: perm ? this.toShareLevel(perm.CanEdit) : this.toShareLevel(item.CanEdit),
+          IsSideThread: false,
+          ParentConversationId: null,
+          PermissionRecordId: perm?.ID ?? null,
+          CanRevoke: false,
+        };
+      });
+
+    const existingConversations = (this.SharedWithMeEntries ?? []).filter(
+      (e) => e.ItemKind === 'conversation',
+    );
+    this.SharedWithMeEntries = [...artifactEntries, ...existingConversations].sort(
+      (a, b) => b.ShareDate.getTime() - a.ShareDate.getTime(),
+    );
+    this.SharedByMeEntries ??= [];
+  }
+
+  /**
+   * Loads both `Shared with Me` conversations (including explicitly shared `ParentID` side threads)
+   * and `Shared by Me` permissions across conversations and artifacts.
+   */
+  private async loadSharingEntries(rv: RunView, user: UserInfo, generation: number): Promise<void> {
+    const safeUserId = EscapeSQLString(user.ID);
+    const safeEnvId = EscapeSQLString(this.EffectiveEnvironmentId);
+    const safeConvTypeId = EscapeSQLString(CONVERSATIONS_RESOURCE_TYPE_ID);
+    this.SharedWithMeEntries ??= [];
+    this.SharedByMeEntries ??= [];
+    const baseArtifactSharedWithMe = this.SharedWithMeEntries.filter((e) => e.ItemKind === 'artifact');
+
+    try {
+      const results = await rv.RunViews(
+        [
+          {
+            EntityName: 'MJ: Resource Permissions',
+            ExtraFilter: `ResourceTypeID='${safeConvTypeId}' AND Status='Approved' AND UserID='${safeUserId}'`,
+            Fields: [
+              'ID',
+              'ResourceRecordID',
+              'Type',
+              'RoleID',
+              'UserID',
+              'PermissionLevel',
+              'SharedByUserID',
+              'SharedByUser',
+              'User',
+              'Role',
+              '__mj_CreatedAt',
+            ],
+            OrderBy: '__mj_CreatedAt DESC',
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Resource Permissions',
+            ExtraFilter: `ResourceTypeID='${safeConvTypeId}' AND Status='Approved' AND SharedByUserID='${safeUserId}'`,
+            Fields: [
+              'ID',
+              'ResourceRecordID',
+              'Type',
+              'RoleID',
+              'UserID',
+              'PermissionLevel',
+              'SharedByUserID',
+              'SharedByUser',
+              'User',
+              'Role',
+              '__mj_CreatedAt',
+            ],
+            OrderBy: '__mj_CreatedAt DESC',
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Artifact Permissions',
+            ExtraFilter: `SharedByUserID='${safeUserId}' AND CanRead=1`,
+            Fields: ARTIFACT_PERMISSION_SUMMARY_FIELDS,
+            OrderBy: '__mj_CreatedAt DESC',
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: `UserID='${safeUserId}' AND (IsArchived IS NULL OR IsArchived=0)`,
+            Fields: ['ID', 'Name', 'Description', 'UserID', 'User', 'ParentID', '__mj_UpdatedAt'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          },
+        ],
+        user,
+      );
+
+      if (this.isReloadStale(generation) || !Array.isArray(results)) {
+        return;
+      }
+
+      const convInPerms =
+        results[0]?.Success ? ((results[0].Results ?? []) as ConversationShareSummaryRow[]) : [];
+      const convOutByGrantorPerms =
+        results[1]?.Success ? ((results[1].Results ?? []) as ConversationShareSummaryRow[]) : [];
+      const artOutPerms =
+        results[2]?.Success ? ((results[2].Results ?? []) as ArtifactPermissionSummaryRow[]) : [];
+      const ownedConversations =
+        results[3]?.Success ? ((results[3].Results ?? []) as SharedConversationRow[]) : [];
+
+      const ownedConvByNormId = new Map<string, SharedConversationRow>();
+      for (const conv of ownedConversations) {
+        ownedConvByNormId.set(NormalizeUUID(conv.ID), conv);
+      }
+
+      // Also check permissions on owned conversations (covers grants where SharedByUserID was omitted)
+      let convOutAllPerms = [...convOutByGrantorPerms];
+      if (ownedConversations.length > 0) {
+        const ownedConvIdFilter = this.sqlUuidInList(ownedConversations.map((c) => c.ID));
+        const extraPermRes = await rv.RunView<ConversationShareSummaryRow>(
+          {
+            EntityName: 'MJ: Resource Permissions',
+            ExtraFilter: `ResourceTypeID='${safeConvTypeId}' AND Status='Approved' AND ResourceRecordID IN (${ownedConvIdFilter})`,
+            Fields: [
+              'ID',
+              'ResourceRecordID',
+              'Type',
+              'RoleID',
+              'UserID',
+              'PermissionLevel',
+              'SharedByUserID',
+              'SharedByUser',
+              'User',
+              'Role',
+              '__mj_CreatedAt',
+            ],
+            OrderBy: '__mj_CreatedAt DESC',
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          },
+          user,
+        );
+        if (extraPermRes?.Success && Array.isArray(extraPermRes.Results)) {
+          const seenPermIds = new Set(convOutAllPerms.map((p) => NormalizeUUID(p.ID)));
+          for (const row of extraPermRes.Results) {
+            const key = NormalizeUUID(row.ID);
+            if (!seenPermIds.has(key)) {
+              seenPermIds.add(key);
+              convOutAllPerms.push(row);
+            }
+          }
+        }
+      }
+
+      if (this.isReloadStale(generation)) {
+        return;
+      }
+
+      const neededConvIds = this.uniqueIds([
+        ...convInPerms.map((p) => p.ResourceRecordID),
+        ...convOutAllPerms.map((p) => p.ResourceRecordID),
+      ]).filter((id) => !ownedConvByNormId.has(NormalizeUUID(id)));
+
+      const allItemByNormId = new Map<string, LibraryItemSummary>();
+      for (const item of this.AllItems) {
+        allItemByNormId.set(NormalizeUUID(item.Id), item);
+      }
+      const missingArtifactIds = this.uniqueIds(artOutPerms.map((p) => p.ArtifactID)).filter(
+        (id) => !allItemByNormId.has(NormalizeUUID(id)),
+      );
+
+      const hydrateQueries: RunViewParams[] = [];
+      const convQueryIndices: number[] = [];
+      const artQueryIndices: number[] = [];
+      for (const chunk of this.chunkIds(neededConvIds)) {
+        convQueryIndices.push(hydrateQueries.length);
+        hydrateQueries.push({
+          EntityName: 'MJ: Conversations',
+          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+          Fields: ['ID', 'Name', 'Description', 'UserID', 'User', 'ParentID', '__mj_UpdatedAt'],
+          IgnoreMaxRows: true,
+          ResultType: 'simple',
+        });
+      }
+      for (const chunk of this.chunkIds(missingArtifactIds)) {
+        artQueryIndices.push(hydrateQueries.length);
+        hydrateQueries.push({
+          EntityName: 'MJ: Artifacts',
+          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+          Fields: ['ID', 'Name', 'Description', 'TypeID', 'Type', 'UserID', 'User', '__mj_UpdatedAt'],
+          IgnoreMaxRows: true,
+          ResultType: 'simple',
+        });
+      }
+
+      const hydrateResults =
+        hydrateQueries.length > 0 ? await rv.RunViews(hydrateQueries, user) : [];
+      if (this.isReloadStale(generation)) {
+        return;
+      }
+
+      const convByNormId = new Map<string, SharedConversationRow>(ownedConvByNormId);
+      for (const idx of convQueryIndices) {
+        const res = hydrateResults[idx];
+        if (res?.Success && Array.isArray(res.Results)) {
+          for (const conv of res.Results as SharedConversationRow[]) {
+            convByNormId.set(NormalizeUUID(conv.ID), conv);
+          }
+        }
+      }
+
+      const fetchedArtByNormId = new Map<
+        string,
+        Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'Type' | 'UserID' | '__mj_UpdatedAt'>
+      >();
+      for (const idx of artQueryIndices) {
+        const res = hydrateResults[idx];
+        if (res?.Success && Array.isArray(res.Results)) {
+          for (const art of res.Results as Array<
+            Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'Type' | 'UserID' | '__mj_UpdatedAt'>
+          >) {
+            fetchedArtByNormId.set(NormalizeUUID(art.ID), art);
+          }
+        }
+      }
+
+      const sharedWithMeConversations: LibrarySharedEntry[] = [];
+      for (const perm of convInPerms) {
+        const conv = convByNormId.get(NormalizeUUID(perm.ResourceRecordID));
+        if (!conv) continue;
+        if (conv.UserID && UUIDsEqual(conv.UserID, user.ID)) continue;
+        const isSideThread = Boolean(conv.ParentID);
+        sharedWithMeConversations.push({
+          Id: `conv-in:${perm.ID}`,
+          ItemKind: 'conversation',
+          ResourceId: conv.ID,
+          Title: conv.Name || 'Shared Conversation',
+          Description: conv.Description || (isSideThread ? 'Shared side thread' : 'Shared conversation'),
+          Icon: isSideThread ? 'fa-solid fa-code-branch' : 'fa-solid fa-comments',
+          SharerName: perm.SharedByUser || conv.User || 'Owner',
+          RecipientName: user.Name || 'You',
+          ShareDate: this.toShareDate(perm.__mj_CreatedAt, conv.__mj_UpdatedAt),
+          PermissionLevel: this.toShareLevel(perm.PermissionLevel),
+          IsSideThread: isSideThread,
+          ParentConversationId: conv.ParentID ?? null,
+          PermissionRecordId: perm.ID,
+          CanRevoke: false,
+        });
+      }
+
+      const sharedByMeEntries: LibrarySharedEntry[] = [];
+      for (const perm of convOutAllPerms) {
+        if (perm.UserID && UUIDsEqual(perm.UserID, user.ID)) continue;
+        const conv = convByNormId.get(NormalizeUUID(perm.ResourceRecordID));
+        if (!conv) continue;
+        const isOwner = Boolean(conv.UserID && UUIDsEqual(conv.UserID, user.ID));
+        if (!isOwner) continue;
+        const isSideThread = Boolean(conv.ParentID);
+        sharedByMeEntries.push({
+          Id: `conv-out:${perm.ID}`,
+          ItemKind: 'conversation',
+          ResourceId: conv.ID,
+          Title: conv.Name || 'Shared Conversation',
+          Description: conv.Description || (isSideThread ? 'Shared side thread' : 'Conversation share'),
+          Icon: isSideThread ? 'fa-solid fa-code-branch' : 'fa-solid fa-comments',
+          SharerName: user.Name || 'You',
+          RecipientName: perm.User || perm.Role || 'Recipient',
+          ShareDate: this.toShareDate(perm.__mj_CreatedAt, conv.__mj_UpdatedAt),
+          PermissionLevel: this.toShareLevel(perm.PermissionLevel),
+          IsSideThread: isSideThread,
+          ParentConversationId: conv.ParentID ?? null,
+          PermissionRecordId: perm.ID,
+          CanRevoke: true,
+        });
+      }
+
+      for (const ap of artOutPerms) {
+        if (ap.UserID && UUIDsEqual(ap.UserID, user.ID)) continue;
+        const normArt = NormalizeUUID(ap.ArtifactID);
+        const itemSummary = allItemByNormId.get(normArt);
+        const rawArt = fetchedArtByNormId.get(normArt);
+        if (!itemSummary && !rawArt) continue;
+        const canRevoke =
+          Boolean(itemSummary?.IsOwnedByCurrentUser) ||
+          Boolean(rawArt?.UserID && UUIDsEqual(rawArt.UserID, user.ID)) ||
+          Boolean(ap.SharedByUserID && UUIDsEqual(ap.SharedByUserID, user.ID));
+        sharedByMeEntries.push({
+          Id: `art-out:${ap.ID}`,
+          ItemKind: 'artifact',
+          ResourceId: ap.ArtifactID,
+          Title: itemSummary?.Name || rawArt?.Name || 'Shared Artifact',
+          Description:
+            itemSummary?.Description ||
+            rawArt?.Description ||
+            itemSummary?.TypeName ||
+            rawArt?.Type ||
+            'Artifact share',
+          Icon: itemSummary?.Icon || 'fa-solid fa-file-lines',
+          SharerName: user.Name || 'You',
+          RecipientName: ap.User || 'Recipient',
+          ShareDate: this.toShareDate(ap.__mj_CreatedAt, itemSummary?.UpdatedAt ?? rawArt?.__mj_UpdatedAt),
+          PermissionLevel: this.toShareLevel(ap.CanEdit),
+          IsSideThread: false,
+          ParentConversationId: null,
+          PermissionRecordId: ap.ID,
+          CanRevoke: canRevoke,
+        });
+      }
+
+      this.SharedWithMeEntries = [...baseArtifactSharedWithMe, ...sharedWithMeConversations].sort(
+        (a, b) => b.ShareDate.getTime() - a.ShareDate.getTime(),
+      );
+      this.SharedByMeEntries = sharedByMeEntries.sort(
+        (a, b) => b.ShareDate.getTime() - a.ShareDate.getTime(),
+      );
+      this.emitWorkspaceState();
+      this.notifyViewCheck();
+    } catch {
+      // Optional sharing feed query failure keeps baseline artifact entries without blocking Library
+    }
   }
 
   private notifyViewCheck(): void {
@@ -1970,9 +2539,70 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       }
     }
 
-    const allCollections = this.dedupeEntitiesById([...ownedCollections, ...sharedCollections]);
+    let allCollections = this.dedupeEntitiesById([...ownedCollections, ...sharedCollections]);
+    let combinedCollectionLinks = [...rawCollectionLinks];
+
+    // Walk descendant child collections whose ParentID belongs to an accessible ancestor collection
+    if (accessibleColIds.length > 0) {
+      const seenDescendantColNorms = new Set(allCollections.map((c) => NormalizeUUID(c.ID)));
+      let frontier = this.uniqueIds(allCollections.map((c) => c.ID));
+      const newlyDiscoveredColIds: string[] = [];
+      for (let depth = 0; depth < 16 && frontier.length > 0; depth++) {
+        const childQueries: RunViewParams[] = [];
+        for (const chunk of this.chunkIds(frontier)) {
+          childQueries.push({
+            EntityName: 'MJ: Collections',
+            ExtraFilter: `${envFilter} AND ParentID IN (${this.sqlUuidInList(chunk)})`,
+            OrderBy: 'Name ASC',
+            IgnoreMaxRows: true,
+            ResultType: 'entity_object',
+          });
+        }
+        const childResults = childQueries.length > 0 ? await rv.RunViews(childQueries, user) : [];
+        const nextFrontier: string[] = [];
+        for (const res of childResults) {
+          if (!res?.Success || !res.Results) continue;
+          for (const col of res.Results as MJCollectionEntity[]) {
+            if (!col.EnvironmentID || NormalizeUUID(col.EnvironmentID) === targetEnvNorm) {
+              const norm = NormalizeUUID(col.ID);
+              if (!seenDescendantColNorms.has(norm)) {
+                seenDescendantColNorms.add(norm);
+                allCollections = this.dedupeEntitiesById([...allCollections, col]);
+                newlyDiscoveredColIds.push(col.ID);
+                nextFrontier.push(col.ID);
+              }
+            }
+          }
+        }
+        frontier = nextFrontier;
+      }
+
+      if (newlyDiscoveredColIds.length > 0) {
+        const extraLinkQueries: RunViewParams[] = [];
+        for (const chunk of this.chunkIds(newlyDiscoveredColIds)) {
+          extraLinkQueries.push({
+            EntityName: 'MJ: Collection Artifacts',
+            ExtraFilter: `CollectionID IN (${this.sqlUuidInList(chunk)})`,
+            Fields: ['ID', 'CollectionID', 'ArtifactVersionID', 'Sequence'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+          });
+        }
+        const extraLinkResults = await rv.RunViews(extraLinkQueries, user);
+        for (const res of extraLinkResults) {
+          if (res?.Success && res.Results) {
+            combinedCollectionLinks.push(...(res.Results as CollectionArtifactLinkRow[]));
+          }
+        }
+      }
+    }
+
     const envColNormIds = new Set(allCollections.map((c) => NormalizeUUID(c.ID)));
-    const collectionLinks = rawCollectionLinks.filter((l) => envColNormIds.has(NormalizeUUID(l.CollectionID)));
+    const collectionLinks = combinedCollectionLinks.filter((l) => envColNormIds.has(NormalizeUUID(l.CollectionID)));
+    const expandedAccessibleColIds = this.uniqueIds([
+      ...accessibleColIds,
+      ...allCollections.map((c) => c.ID),
+    ]);
 
     let allArtifacts = this.dedupeEntitiesById([...ownedArtifacts, ...directSharedArtifacts]);
     const immediateVersions: VersionSummaryRow[] = [];
@@ -1983,7 +2613,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     let allVersions: VersionSummaryRow[] = this.dedupeEntitiesById(immediateVersions);
 
-    if (accessibleColIds.length > 0) {
+    if (expandedAccessibleColIds.length > 0) {
       const knownArtIds = allArtifacts.map((a) => a.ID);
       const knownArtNormSet = new Set(knownArtIds.map((id) => NormalizeUUID(id)));
       const linkedVersionIds = this.uniqueIds(collectionLinks.map((l) => l.ArtifactVersionID));
@@ -2400,36 +3030,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   /**
-   * Builds per-chunk version summary queries (`VersionNumber = 1` + exact single latest version
-   * per artifact via `ROW_NUMBER() OVER (PARTITION BY [ArtifactID] ORDER BY [VersionNumber] DESC) = 1`)
-   * so an artifact with thousands of historical versions never crowds out other artifacts on the page.
+   * Builds portable per-chunk version summary queries ordered newest-first per artifact so callers
+   * group and pick the latest version across any database provider without vendor-specific SQL.
    */
   private buildScopedArtifactVersionQueries(artifactIds: ReadonlyArray<string>): RunViewParams[] {
     const queries: RunViewParams[] = [];
-    const verEntity = this.ProviderToUse.EntityByName('MJ: Artifact Versions');
-    const schemaName = verEntity?.SchemaName || '__mj';
-    const baseView = verEntity?.BaseView || 'vwArtifactVersions';
-
     for (const chunk of this.chunkIds(artifactIds)) {
       const inList = this.sqlUuidInList(chunk);
       queries.push({
         EntityName: 'MJ: Artifact Versions',
-        ExtraFilter: `ArtifactID IN (${inList}) AND VersionNumber = 1`,
+        ExtraFilter: `ArtifactID IN (${inList})`,
         Fields: VERSION_SUMMARY_FIELDS,
-        IgnoreMaxRows: true,
-        ResultType: 'simple',
-      });
-      queries.push({
-        EntityName: 'MJ: Artifact Versions',
-        ExtraFilter:
-          `ArtifactID IN (${inList}) AND [ID] IN (` +
-          `SELECT [ID] FROM (` +
-          `SELECT [ID], ROW_NUMBER() OVER (PARTITION BY [ArtifactID] ORDER BY [VersionNumber] DESC) AS [__rn] ` +
-          `FROM [${schemaName}].[${baseView}] ` +
-          `WHERE [ArtifactID] IN (${inList})` +
-          `) AS [__latest_ver] WHERE [__latest_ver].[__rn] = 1` +
-          `)`,
-        Fields: VERSION_SUMMARY_FIELDS,
+        OrderBy: 'ArtifactID ASC, VersionNumber DESC',
         IgnoreMaxRows: true,
         ResultType: 'simple',
       });
@@ -2529,7 +3141,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       typeById.set(NormalizeUUID(t.ID), t);
     }
 
-    // Index collection permissions for current user
+    // Index direct collection permissions & propagate ParentID ancestry inheritance
     this.collectionPermByColId.clear();
     const rawColPermById = new Map<string, MJCollectionPermissionEntity>();
     for (const cp of data.collectionPerms) {
@@ -2550,11 +3162,45 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       });
     }
 
-    // Filter readable collections
+    const colEntityByNormId = new Map<string, MJCollectionEntity>();
+    for (const col of data.collections) {
+      colEntityByNormId.set(NormalizeUUID(col.ID), col);
+    }
+
+    const effectiveColGrants = new Map<
+      string,
+      { CanRead: boolean; CanEdit: boolean; CanShare: boolean; CanDelete: boolean }
+    >();
+    for (const col of data.collections) {
+      const grants = { CanRead: false, CanEdit: false, CanShare: false, CanDelete: false };
+      let cursor: MJCollectionEntity | undefined = col;
+      const visited = new Set<string>();
+      for (let depth = 0; depth < 16 && cursor; depth++) {
+        const normCur = NormalizeUUID(cursor.ID);
+        if (visited.has(normCur)) break;
+        visited.add(normCur);
+        if (!cursor.OwnerID || UUIDsEqual(cursor.OwnerID, data.user.ID)) {
+          grants.CanRead = true;
+          grants.CanEdit = true;
+          grants.CanShare = true;
+          grants.CanDelete = true;
+          break;
+        }
+        const directCp = rawColPermById.get(normCur);
+        if (directCp) {
+          if (directCp.CanRead) grants.CanRead = true;
+          if (directCp.CanEdit) grants.CanEdit = true;
+          if (directCp.CanShare) grants.CanShare = true;
+          if (directCp.CanDelete) grants.CanDelete = true;
+        }
+        cursor = cursor.ParentID ? colEntityByNormId.get(NormalizeUUID(cursor.ParentID)) : undefined;
+      }
+      effectiveColGrants.set(NormalizeUUID(col.ID), grants);
+    }
+
+    // Filter readable collections (direct OR inherited via ParentID ancestry)
     const readableCollections = data.collections.filter((col) => {
-      if (!col.OwnerID || UUIDsEqual(col.OwnerID, data.user.ID)) return true;
-      const perm = rawColPermById.get(NormalizeUUID(col.ID));
-      return perm?.CanRead === true;
+      return effectiveColGrants.get(NormalizeUUID(col.ID))?.CanRead === true;
     });
 
     const readableColById = new Map<string, MJCollectionEntity>();
@@ -2573,8 +3219,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       versionsByArtifact.set(normArt, arr);
     }
 
-    // Map collection links
+    // Map collection links (both by version and by artifact so v2+ removal stays reliable)
+    this.collectionLinksByCollectionAndVersion ??= new Map<string, string>();
     this.collectionLinksByCollectionAndVersion.clear();
+    this.collectionLinksByCollectionAndArtifact ??= new Map<string, string[]>();
+    this.collectionLinksByCollectionAndArtifact.clear();
+    this.engineReadableArtifactIds ??= new Set<string>();
     const collectionsForArtifact = new Map<string, Set<string>>();
     const directArtifactsPerCollection = new Map<string, Set<string>>();
 
@@ -2586,6 +3236,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       if (!readableColById.has(normCol)) continue;
       const normArt = artifactIdByVersionId.get(normVer);
       if (!normArt) continue;
+
+      const artKey = `${normCol}:${normArt}`;
+      const existingLinks = this.collectionLinksByCollectionAndArtifact.get(artKey) ?? [];
+      if (!new UUIDSet(existingLinks).Has(link.ID)) {
+        existingLinks.push(link.ID);
+      }
+      this.collectionLinksByCollectionAndArtifact.set(artKey, existingLinks);
 
       const cols = collectionsForArtifact.get(normArt) ?? new Set<string>();
       cols.add(normCol);
@@ -2615,21 +3272,20 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       let colCanShare = false;
       let colCanDelete = false;
       for (const cid of linkedColNormIds) {
-        const colEntity = readableColById.get(cid);
-        if (colEntity && UUIDsEqual(colEntity.OwnerID, data.user.ID)) {
-          colCanRead = true;
-          colCanEdit = true;
-          colCanShare = true;
-          colCanDelete = true;
+        const grants = effectiveColGrants.get(cid);
+        if (grants) {
+          if (grants.CanRead) colCanRead = true;
+          if (grants.CanEdit) colCanEdit = true;
+          if (grants.CanShare) colCanShare = true;
+          if (grants.CanDelete) colCanDelete = true;
         }
-        const cp = rawColPermById.get(cid);
-        if (cp?.CanRead) colCanRead = true;
-        if (cp?.CanEdit) colCanEdit = true;
-        if (cp?.CanShare) colCanShare = true;
-        if (cp?.CanDelete) colCanDelete = true;
       }
 
-      const canRead = isOwner || directPerm?.CanRead === true || colCanRead;
+      const canRead =
+        isOwner ||
+        directPerm?.CanRead === true ||
+        colCanRead ||
+        this.engineReadableArtifactIds.has(normArt);
       if (!canRead) continue;
 
       const typeEntity = typeById.get(NormalizeUUID(art.TypeID));
@@ -2689,7 +3345,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       });
     }
 
-    this.AllItems = items;
+      this.AllItems = items;
+    this.syncArtifactSharedWithMeEntries(data.artifactPerms);
 
     // Build Collection tree
     const nodesByNormId = new Map<string, LibraryCollectionNode>();
@@ -2697,6 +3354,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       const normCol = NormalizeUUID(col.ID);
       const isColOwner = !col.OwnerID || UUIDsEqual(col.OwnerID, data.user.ID);
       const cp = rawColPermById.get(normCol);
+      const colGrants = effectiveColGrants.get(normCol);
       const directCount = directArtifactsPerCollection.get(normCol)?.size ?? 0;
 
       nodesByNormId.set(normCol, {
@@ -2710,9 +3368,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         OwnerName: col.Owner || (isColOwner ? 'You' : 'Shared'),
         DirectItemCount: directCount,
         TotalItemCount: directCount,
-        CanEdit: isColOwner || cp?.CanEdit === true,
-        CanShare: isColOwner || cp?.CanShare === true,
-        CanDelete: isColOwner || cp?.CanDelete === true,
+        CanEdit: colGrants?.CanEdit === true || isColOwner || cp?.CanEdit === true,
+        CanShare: colGrants?.CanShare === true || isColOwner || cp?.CanShare === true,
+        CanDelete: colGrants?.CanDelete === true || isColOwner || cp?.CanDelete === true,
         Children: [],
         Entity: col,
       });
@@ -2824,7 +3482,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.SurfaceMode = fallbackMode;
     }
 
-    if (params.tab && ['overview', 'collections', 'all', 'shared', 'drives'].includes(params.tab)) {
+    if (params.tab && ['overview', 'collections', 'all', 'shared', 'shared-by-me', 'drives'].includes(params.tab)) {
       this.HubTab = params.tab as LibraryHubTab;
     } else {
       this.HubTab = fallbackHubTab;
@@ -2832,7 +3490,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
     if (
       params.section &&
-      ['all', 'collections', 'shared', 'starred', 'collection', 'drive'].includes(params.section)
+      ['all', 'collections', 'shared', 'shared-by-me', 'starred', 'collection', 'drive'].includes(params.section)
     ) {
       this.NavigatorSection = params.section as LibraryNavigatorSection;
     } else if (params.mode !== 'hub') {
@@ -2845,8 +3503,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       (!params.section || params.section === 'collection')
     ) {
       this.SelectedCollectionId = params.collectionId;
-      this.NavigatorSection = 'collection';
+      if (this.SurfaceMode !== 'hub' || params.section === 'collection') {
+        this.NavigatorSection = 'collection';
+      }
       this.expandAncestorsOf(params.collectionId);
+      void this.resolveSelectedCollectionAncestryPermissions(params.collectionId);
     } else if (!params.section || params.section !== 'collection') {
       this.SelectedCollectionId = null;
     }
@@ -2878,30 +3539,27 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           : undefined;
       this.IsFullCanvasOpen =
         params.canvas === '1' || params.canvas === 'true' || params.canvas === true || this.SurfaceMode === 'hub';
+      if (!this.AllItems.some((i) => UUIDsEqual(i.Id, params.artifactId!))) {
+        void this.hydrateActiveArtifactIfMissing(params.artifactId);
+      }
     } else {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.offPageActiveItem = null;
       this.IsFullCanvasOpen = false;
-      if (params.mode !== 'navigator' && this.SurfaceMode === 'navigator') {
+      const explicitHub = params.mode === 'hub';
+      if (
+        explicitHub ||
+        (!params.mode && this.InitialMode !== 'navigator' && this.SurfaceMode === 'navigator')
+      ) {
         this.SurfaceMode = 'hub';
       }
-    }
-
-    const nextGuestToken = params.guestToken?.trim() || null;
-    if (nextGuestToken && nextGuestToken !== this.ActiveGuestToken) {
-      this.ActiveGuestToken = nextGuestToken;
-      void this.loadGuestShareSnapshot(nextGuestToken);
-    } else if (!nextGuestToken && this.ActiveGuestToken) {
-      this.ActiveGuestToken = null;
-      this.ActiveGuestShareSnapshot = null;
-      this.GuestShareVersionEntity = null;
-      this.GuestShareLoadError = null;
     }
   }
 
   private restoreUserPreferences(): void {
     const mode = UserInfoEngine.Instance.GetSetting(SETTING_SURFACE_MODE);
-    if (mode === 'hub' || mode === 'navigator') {
+    if ((mode === 'hub' || mode === 'navigator') && !this.InitialMode) {
       this.preferredSurfaceMode = mode;
       // Only keep Navigator/Split active on startup if an artifact is already open
       this.SurfaceMode = mode === 'navigator' && !this.ActiveArtifactId ? 'hub' : mode;
@@ -2947,6 +3605,192 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   private saveSettingSafe(key: string, value: string): void {
     UserInfoEngine.Instance.SetSettingDebounced(key, value);
+  }
+
+  private async loadEngineReadableArtifactIds(user: UserInfo): Promise<void> {
+    this.engineReadableArtifactIds ??= new Set<string>();
+    this.engineReadableArtifactIds.clear();
+    const engine = ArtifactPermissionEngine.Instance;
+    const rvProvider = this.ProviderToUse as Partial<IRunViewProvider> | null | undefined;
+    if (
+      typeof engine?.BuildReadableArtifactIdSet !== 'function' ||
+      typeof rvProvider?.RunView !== 'function'
+    ) {
+      return;
+    }
+    try {
+      const readableSet = await engine.BuildReadableArtifactIdSet(this.ProviderToUse, user);
+      for (const id of readableSet) {
+        if (id) {
+          this.engineReadableArtifactIds.add(NormalizeUUID(id));
+        }
+      }
+    } catch {
+      // Partial test providers without full permission tables cleanly keep engineReadableArtifactIds empty
+    }
+  }
+
+  private async resolveSelectedCollectionAncestryPermissions(collectionId: string): Promise<void> {
+    const engine = ArtifactPermissionEngine.Instance;
+    const user = this.EffectiveUser;
+    if (!collectionId || !user || typeof engine?.ResolveCollectionAncestryPermissions !== 'function') {
+      return;
+    }
+    try {
+      const resolved = await engine.ResolveCollectionAncestryPermissions(
+        this.ProviderToUse,
+        collectionId,
+        user,
+      );
+      if (this.isDestroyed || !UUIDsEqual(this.SelectedCollectionId, collectionId)) {
+        return;
+      }
+      const normCol = NormalizeUUID(collectionId);
+      const existingPerm = this.collectionPermByColId.get(normCol);
+      if (resolved.CanRead) {
+        this.collectionPermByColId.set(normCol, {
+          id: existingPerm?.id ?? '',
+          collectionId,
+          userId: user.ID,
+          userName: existingPerm?.userName ?? user.Name ?? '',
+          canRead: resolved.CanRead,
+          canEdit: existingPerm?.canEdit || resolved.CanEdit,
+          canShare: existingPerm?.canShare || resolved.CanShare,
+          canDelete: existingPerm?.canDelete || resolved.CanDelete,
+          sharedByUserId: existingPerm?.sharedByUserId ?? null,
+          sharedByUserName: existingPerm?.sharedByUserName ?? null,
+          sharedAt: existingPerm?.sharedAt ?? new Date(),
+        });
+      }
+      const node = this.FlatCollections.find((c) => UUIDsEqual(c.Id, collectionId));
+      if (node) {
+        const nextEdit = node.CanEdit || resolved.CanEdit;
+        const nextShare = node.CanShare || resolved.CanShare;
+        const nextDelete = node.CanDelete || resolved.CanDelete;
+        if (node.CanEdit !== nextEdit || node.CanShare !== nextShare || node.CanDelete !== nextDelete) {
+          node.CanEdit = nextEdit;
+          node.CanShare = nextShare;
+          node.CanDelete = nextDelete;
+          this.notifyViewCheck();
+        }
+      }
+    } catch {
+      // Graceful fallback when running with mock metadata providers
+    }
+  }
+
+  private async hydrateActiveArtifactIfMissing(artifactId: string): Promise<void> {
+    const targetId = artifactId.trim();
+    const user = this.EffectiveUser;
+    if (!targetId || !user) return;
+    if (this.AllItems.some((i) => UUIDsEqual(i.Id, targetId))) {
+      this.offPageActiveItem = null;
+      return;
+    }
+
+    const reqSeq = ++this.offPageArtifactRequestSeq;
+    const md = this.ProviderToUse;
+    try {
+      const [perms, artifact, verRes] = await Promise.all([
+        typeof ArtifactPermissionEngine.Instance?.ResolvePermissions === 'function'
+          ? ArtifactPermissionEngine.Instance.ResolvePermissions(md, targetId, user).catch(() => ({
+              CanRead: false,
+              CanEdit: false,
+              CanShare: false,
+              CanDelete: false,
+            }))
+          : Promise.resolve({ CanRead: false, CanEdit: false, CanShare: false, CanDelete: false }),
+        md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', user).then(async (e) =>
+          (await e.Load(targetId)) ? e : null,
+        ),
+        RunView.FromMetadataProvider(md).RunView<VersionSummaryRow>(
+          {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ArtifactID='${EscapeSQLString(targetId)}'`,
+            Fields: VERSION_SUMMARY_FIELDS,
+            OrderBy: 'VersionNumber DESC',
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          user,
+        ),
+      ]);
+
+      if (
+        this.isDestroyed ||
+        reqSeq !== this.offPageArtifactRequestSeq ||
+        !UUIDsEqual(this.ActiveArtifactId, targetId) ||
+        !artifact
+      ) {
+        return;
+      }
+
+      const isOwner = UUIDsEqual(artifact.UserID, user.ID);
+      const canRead = isOwner || perms.CanRead === true;
+      if (!canRead) {
+        return;
+      }
+
+      const latest = verRes.Success && verRes.Results && verRes.Results.length > 0 ? verRes.Results[0] : null;
+      const allTypes = ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+      const typeEntity = allTypes.find((t) => UUIDsEqual(t.ID, artifact.TypeID));
+      const driverClass = typeEntity?.DriverClass ?? '';
+      const typeName = artifact.Type || typeEntity?.Name || 'Artifact';
+      const categoryInfo = this.classifyArtifactCategory(
+        driverClass,
+        typeName,
+        latest?.ContentMode ?? 'Text',
+      );
+      const parsedConfig = ParseArtifactVersionConfiguration(latest?.Configuration);
+      const thumbPolicy = ResolveArtifactTypeThumbnailPolicy(
+        typeEntity ?? typeName,
+        allTypes,
+        driverClass,
+      );
+      const allowPreview = thumbPolicy.Enabled && thumbPolicy.Mode === 'Rendered';
+
+      this.offPageActiveItem = {
+        Id: artifact.ID,
+        Name: artifact.Name,
+        Description: artifact.Description || latest?.Description || '',
+        TypeId: artifact.TypeID,
+        TypeName: typeName,
+        DriverClass: driverClass,
+        Icon: this.iconService.GetArtifactIcon(artifact),
+        Category: categoryInfo.Category,
+        CategoryBadge: categoryInfo.Badge,
+        LatestVersionId: latest?.ID ?? null,
+        LatestVersionNumber: latest?.VersionNumber ?? 1,
+        VersionCount: Math.max(latest?.VersionNumber ?? 1, 1),
+        ContentMode: latest?.ContentMode ?? 'Text',
+        MimeType: latest?.MimeType ?? typeEntity?.ContentType ?? null,
+        FileName: latest?.FileName ?? null,
+        ContentSnippet: artifact.Description || latest?.Description || typeEntity?.Description || '',
+        PreviewSnapshot: allowPreview ? parsedConfig?.previewSnapshot ?? null : null,
+        ThumbnailDataUrl: allowPreview ? parsedConfig?.thumbnailDataUrl ?? null : null,
+        ThumbnailPolicyMode: thumbPolicy.Mode,
+        UpdatedAt:
+          artifact.__mj_UpdatedAt instanceof Date
+            ? artifact.__mj_UpdatedAt
+            : new Date(artifact.__mj_UpdatedAt),
+        OwnerUserId: artifact.UserID,
+        OwnerName: artifact.User || (isOwner ? 'You' : 'Shared'),
+        IsOwnedByCurrentUser: isOwner,
+        IsSharedWithMe: !isOwner,
+        IsStarred: this.StarredArtifactIds.has(NormalizeUUID(artifact.ID)),
+        CanEdit: isOwner || perms.CanEdit === true,
+        CanShare: isOwner || perms.CanShare === true,
+        CanDelete: isOwner || perms.CanDelete === true,
+        CollectionIds: [],
+        CollectionNames: [],
+        ArtifactEntity: artifact,
+      };
+
+      this.emitWorkspaceState();
+      this.notifyViewCheck();
+    } catch {
+      // Fall back cleanly if the off-page artifact is inaccessible or provider does not support GetEntityObject
+    }
   }
 
   private emitWorkspaceState(): void {

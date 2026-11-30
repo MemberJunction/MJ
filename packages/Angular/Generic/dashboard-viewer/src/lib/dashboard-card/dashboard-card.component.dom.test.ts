@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { RenderComponentFixture, Query, QueryAll, Text, Click, Capture } from '@memberjunction/ng-test-utils';
 import type { MJDashboardEntity } from '@memberjunction/core-entities';
+import { MJBadgeComponent, MJCardComponent } from '@memberjunction/ui-primitives-core/angular';
 import { DashboardCardComponent } from './dashboard-card.component';
 import { DashboardLayoutPreviewComponent } from '../layout-preview/dashboard-layout-preview.component';
 import { DashboardLayoutPreviewNodeComponent } from '../layout-preview/dashboard-layout-preview-node.component';
@@ -47,6 +48,7 @@ const dashboard = (values: Partial<Pick<MJDashboardEntity, 'Type' | 'Thumbnail' 
 
 const render = (inputs: Record<string, unknown> = {}) =>
   RenderComponentFixture(DashboardCardComponent, {
+    imports: [MJCardComponent, MJBadgeComponent],
     declarations: [DashboardCardComponent, DashboardLayoutPreviewComponent, DashboardLayoutPreviewNodeComponent],
     inputs: { Dashboard: DASH, IsFavorite: false, CategoryPath: 'Sales › Pipeline', ...inputs },
   });

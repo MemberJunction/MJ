@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="jobDetails"
         SectionName="Job Details"
-        Icon="fa fa-tasks"
+        Icon="fa-solid fa-tasks"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -50,7 +50,7 @@
     <mj-collapsible-panel
         SectionKey="timingQueue"
         SectionName="Timing & Queue"
-        Icon="fa fa-clock"
+        Icon="fa-solid fa-clock"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -84,7 +84,7 @@
     <mj-collapsible-panel
         SectionKey="outcomeStatus"
         SectionName="Outcome & Status"
-        Icon="fa fa-flag"
+        Icon="fa-solid fa-flag"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -118,7 +118,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -150,7 +150,7 @@
     <mj-collapsible-panel
         SectionKey="mJProcessRuns"
         SectionName="Process Runs"
-        Icon="fa fa-tasks"
+        Icon="fa-solid fa-tasks"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -175,7 +175,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRuns"
         SectionName="AI Agent Runs"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -200,7 +200,7 @@
     <mj-collapsible-panel
         SectionKey="mJCompanyIntegrationRuns"
         SectionName="Company Integration Runs"
-        Icon="fa fa-briefcase"
+        Icon="fa-solid fa-briefcase"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -215,6 +215,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJCompanyIntegrationRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Scoring Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLScoringRuns"
+        SectionName="ML Scoring Runs"
+        Icon="fa-solid fa-cogs"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLScoringRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Scoring Runs','ScheduledJobRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Scoring Runs','ScheduledJobRunID')"
+                [AllowLoad]="IsSectionExpanded('mJMLScoringRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLScoringRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Monitoring Results Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLMonitoringResults"
+        SectionName="ML Monitoring Results"
+        Icon="fa-solid fa-chart-line"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLMonitoringResults')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Monitoring Results','ScheduledJobRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Monitoring Results','ScheduledJobRunID')"
+                [AllowLoad]="IsSectionExpanded('mJMLMonitoringResults')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLMonitoringResults', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

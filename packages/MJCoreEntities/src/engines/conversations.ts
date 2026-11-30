@@ -57,6 +57,7 @@ export const CONVERSATION_TYPE_CODES = {
     ROUTINE: 'ROUTINE',
     MEETING_ROOM: 'MEETING_ROOM',
     COMMENT: 'COMMENT',
+    AGENT_CHANNEL: 'AGENT_CHANNEL',
 } as const;
 
 export type BuiltInConversationTypeCode =
@@ -72,6 +73,7 @@ export const BUILT_IN_CONVERSATION_TYPE_IDS: Readonly<Record<BuiltInConversation
     ROUTINE: '18D12ABA-BE8C-4087-B440-835B6D077DD7',
     MEETING_ROOM: '2E9EF85D-D18A-4B8E-B6AB-F65C7F91A926',
     COMMENT: '17E6A105-AE51-43A2-9D56-290BC8D1D6BB',
+    AGENT_CHANNEL: '09E7A069-DB29-4329-BB29-4DF8CB998D94',
 };
 
 const BUILT_IN_CONVERSATION_TYPE_NAMES: Readonly<Record<string, BuiltInConversationTypeCode>> = {
@@ -81,6 +83,8 @@ const BUILT_IN_CONVERSATION_TYPE_NAMES: Readonly<Record<string, BuiltInConversat
     'meeting room': 'MEETING_ROOM',
     meeting_room: 'MEETING_ROOM',
     comment: 'COMMENT',
+    'agent channel': 'AGENT_CHANNEL',
+    agent_channel: 'AGENT_CHANNEL',
 };
 
 /**
@@ -922,6 +926,50 @@ export interface UserAvatarInfo {
 }
 
 /**
+ * Structural shape of a single parsed message citation, assignment-compatible with
+ * `MessageCitation` in `@memberjunction/ai-core-plus` (which depends on this package
+ * and therefore cannot be imported here without creating a package cycle).
+ */
+export interface CachedMessageCitation {
+    Index: number;
+    Kind: 'record' | 'url' | 'artifact';
+    EntityName?: string;
+    RecordID?: string;
+    Keys?: Record<string, string | number>;
+    DisplayName: string;
+    Url?: string;
+    ArtifactID?: string;
+    RawToken: string;
+}
+
+/**
+ * Structural shape of a single citation occurrence in a message, assignment-compatible
+ * with `MessageCitationOccurrence` in `@memberjunction/ai-core-plus`.
+ */
+export interface CachedMessageCitationOccurrence {
+    StartIndex: number;
+    EndIndex: number;
+    Syntax: 'wiki' | 'mention';
+    RawToken: string;
+    Citation: CachedMessageCitation;
+}
+
+/**
+ * Structural shape of parsed citation metadata, assignment-compatible with
+ * `ParsedCitationsResult` in `@memberjunction/ai-core-plus`.
+ */
+export interface CachedParsedCitationsResult {
+    Citations: CachedMessageCitation[];
+    Occurrences: CachedMessageCitationOccurrence[];
+}
+
+/** Memoized citation parse entry paired with the exact raw message string it was derived from. */
+export interface CachedMessageCitationsEntry {
+    RawText: string;
+    Parsed: CachedParsedCitationsResult;
+}
+
+/**
  * Cached data for a single conversation's details (messages) and peripheral data.
  * Populated by the efficient GetConversationComplete query in one round-trip.
  */
@@ -938,6 +986,8 @@ export interface ConversationDetailCache {
     RatingsByDetailId: Map<string, RatingJSON[]>;
     /** Parsed artifacts keyed by conversation detail ID */
     ArtifactsByDetailId: Map<string, ArtifactJSON[]>;
+    /** Memoized parsed inline citations keyed by normalized conversation detail ID */
+    CitationsByDetailId?: Map<string, CachedMessageCitationsEntry>;
     /** Timestamp of when this cache entry was populated */
     LoadedAt: Date;
     /**
@@ -1390,6 +1440,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     /** Detail cache keyed by normalized conversation ID */
     private _detailCache = new Map<string, ConversationDetailCache>();
 
+    /**
+     * Automatic-GC citation memoization cache keyed by `MJConversationDetailEntity` instance.
+     * Avoids arbitrary size caps while guaranteeing O(1) hits across Angular CD cycles.
+     */
+    private _detailCitationWeakCache = new WeakMap<object, CachedMessageCitationsEntry>();
+
     /** Track the environment ID used for the last load */
     private _lastEnvironmentId: string | null = null;
 
@@ -1447,16 +1503,21 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
-     * True when the user may grant others access to the conversation: they own it,
-     * or hold an Owner-level grant on it. Mirrors the server's share gate in
-     * `MJResourcePermissionEntityExtended`, so the UI never offers a share the save
-     * would refuse.
+     * True when this conversation has an explicit `MJ: Resource Permissions` share record
+     * granting the current user access (distinct from implicit folder inheritance).
+     */
+    public IsConversationExplicitlyShared(conversationId: string): boolean {
+        return this._explicitSharedConversationIds.has(NormalizeUUID(conversationId));
+    }
+
+    /**
+     * True only when the user owns the conversation (`conversation.UserID === userId`).
+     * Mirrors the server's owner-only sharing gate in `MJResourcePermissionEntityServer`:
+     * non-owner recipients—even with an `'Owner'`-level grant—cannot reshare or revoke
+     * shares on a conversation (including private `ParentID` side threads).
      */
     public CanShareConversation(conversation: MJConversationEntity, userId: string): boolean {
-        if (conversation.UserID && UUIDsEqual(conversation.UserID, userId)) {
-            return true;
-        }
-        return this.GetSharedByInfo(conversation.ID)?.Level === 'Owner';
+        return Boolean(conversation?.UserID && userId && UUIDsEqual(conversation.UserID, userId));
     }
 
     /**
@@ -1662,7 +1723,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         environmentId: string,
         contextUser: UserInfo,
         forceRefresh: boolean = false,
-        options?: { includeApplicationScoped?: boolean; includeAnchored?: boolean; includeRecordLinked?: boolean }
+        options?: {
+            includeApplicationScoped?: boolean;
+            includeAnchored?: boolean;
+            includeRecordLinked?: boolean;
+            includeAgentChannels?: boolean;
+        }
     ): Promise<void> {
         // Skip if already loaded for this environment (unless forcing)
         if (!forceRefresh && this._lastEnvironmentId === environmentId && this._conversations$.value.length > 0) {
@@ -1858,6 +1924,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 continue;
             }
             if (
+                !conv.ParentID &&
                 conv.ProjectID &&
                 IsInheritingFolderAccess(conv) &&
                 sharedProjectIdSet.has(NormalizeUUID(conv.ProjectID))
@@ -1903,7 +1970,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     public async GetVisibleConversationsFilter(
         environmentId: string,
         contextUser: UserInfo,
-        options?: { includeApplicationScoped?: boolean; includeAnchored?: boolean; includeRecordLinked?: boolean }
+        options?: {
+            includeApplicationScoped?: boolean;
+            includeAnchored?: boolean;
+            includeRecordLinked?: boolean;
+            includeAgentChannels?: boolean;
+        }
     ): Promise<string> {
         const sharedPermissions = await this.getSharedConversationPermissions(contextUser);
         const sharedProjectIds = this.getSharedProjectIds(environmentId);
@@ -2134,11 +2206,26 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         return ResourcePermissionEngine.Instance.GetUserAvailableResources(contextUser, CONVERSATIONS_RESOURCE_TYPE_ID);
     }
 
+    private isAgentChannelTypeId(typeId: string | null | undefined): boolean {
+        if (!typeId) {
+            return false;
+        }
+        const agentChannelTypeId =
+            this.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.AGENT_CHANNEL) ??
+            BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL;
+        return UUIDsEqual(typeId, agentChannelTypeId);
+    }
+
     private buildVisibleConversationsFilter(
         environmentId: string,
         userId: string,
         sharedConversationIds: string[],
-        options?: { includeApplicationScoped?: boolean; includeAnchored?: boolean; includeRecordLinked?: boolean },
+        options?: {
+            includeApplicationScoped?: boolean;
+            includeAnchored?: boolean;
+            includeRecordLinked?: boolean;
+            includeAgentChannels?: boolean;
+        },
         sharedProjectIds: string[] = []
     ): string {
         const ownershipClause = `UserID='${userId}'`;
@@ -2148,7 +2235,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 : '';
         const sharedFolderClause =
             sharedProjectIds.length > 0
-                ? ` OR (ProjectID IN (${sharedProjectIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
+                ? ` OR (ParentID IS NULL AND ProjectID IN (${sharedProjectIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
                 : '';
         // The main chat view shows Global and Both. App-scoped conversations live inside
         // their owning Application's embedded surface.
@@ -2165,7 +2252,15 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const recordLinkedClause = options?.includeRecordLinked
             ? ''
             : ` AND LinkedEntityID IS NULL`;
-        return `EnvironmentID='${environmentId}' AND (${ownershipClause}${sharedClause}${sharedFolderClause}) AND (IsArchived IS NULL OR IsArchived=0)${scopeClause}${anchorClause}${recordLinkedClause}`;
+        // Agent-to-agent coordination channels live in My Agents -> Agent Channels rather than
+        // the human Chat sidebar list unless explicitly requested.
+        const agentChannelTypeId =
+            this.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.AGENT_CHANNEL) ??
+            BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL;
+        const agentChannelClause = options?.includeAgentChannels
+            ? ''
+            : ` AND (TypeID IS NULL OR TypeID <> '${EscapeSQLString(agentChannelTypeId)}')`;
+        return `EnvironmentID='${environmentId}' AND (${ownershipClause}${sharedClause}${sharedFolderClause}) AND (IsArchived IS NULL OR IsArchived=0)${scopeClause}${anchorClause}${recordLinkedClause}${agentChannelClause}`;
     }
 
     /**
@@ -2663,6 +2758,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             conversation.ApplicationScope !== 'Application' &&
             conversation.AnchorType == null &&
             conversation.LinkedEntityID == null &&
+            !this.isAgentChannelTypeId(conversation.TypeID) &&
             !this.GetConversation(conversation.ID)
         ) {
             const updated = [conversation, ...this._conversations$.value];
@@ -3242,7 +3338,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         if (
             conversation.ApplicationScope === 'Application' ||
             conversation.AnchorType != null ||
-            conversation.LinkedEntityID != null
+            conversation.LinkedEntityID != null ||
+            this.isAgentChannelTypeId(conversation.TypeID)
         ) {
             return conversation;
         }
@@ -3253,6 +3350,31 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
 
         this._conversations$.next([conversation, ...this._conversations$.value]);
+        return conversation;
+    }
+
+    /**
+     * Verifies current server readability for a conversation deep link by performing a fresh
+     * single-row `Load(id)`. Unlike {@link EnsureConversationLoaded}, this never trusts a
+     * stale client cache entry for non-owned conversations; if access was revoked server-side,
+     * the cached entry is evicted and `null` is returned so the UI denies access cleanly.
+     */
+    public async VerifyConversationAccess(
+        id: string,
+        contextUser: UserInfo
+    ): Promise<MJConversationEntity | null> {
+        const md = this.ProviderToUse;
+        const conversation = await md.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
+        const loaded = await conversation.Load(id);
+        if (!loaded) {
+            const existing = this.GetConversation(id);
+            if (existing) {
+                this._conversations$.next(
+                    this._conversations$.value.filter((c) => !UUIDsEqual(c.ID, id))
+                );
+            }
+            return null;
+        }
         return conversation;
     }
 
@@ -4062,21 +4184,46 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             return emptyWindowPeripherals();
         }
 
-        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const md = this.ProviderToUse;
+        const rv = RunView.FromMetadataProvider(md);
         const byDetail = detailIdInFilter(detailIds);
-        const [runsResult, ratingsResult, junctionsResult] = await rv.RunViews<
-            MJAIAgentRunEntity | MJConversationDetailRatingEntityType | MJConversationDetailArtifactEntityType
-        >([
+        const entities = md.Entities;
+        const canReadRatings = Array.isArray(entities) && entities.length > 0
+            ? Boolean(
+                entities
+                    .find(e => e.Name === 'MJ: Conversation Detail Ratings')
+                    ?.GetUserPermisions(contextUser)?.CanRead
+            )
+            : true;
+
+        const views: Array<{
+            EntityName: string;
+            ExtraFilter: string;
+            OrderBy?: string;
+            ResultType: 'entity_object' | 'simple';
+        }> = [
             { EntityName: 'MJ: AI Agent Runs', ExtraFilter: byDetail, ResultType: 'entity_object' },
-            { EntityName: 'MJ: Conversation Detail Ratings', ExtraFilter: byDetail, ResultType: 'simple' },
-            // Direction='Output' mirrors GetConversationComplete — input artifacts aren't shown.
-            {
-                EntityName: 'MJ: Conversation Detail Artifacts',
-                ExtraFilter: `${byDetail} AND Direction='Output'`,
-                OrderBy: '__mj_CreatedAt ASC',
-                ResultType: 'simple'
-            }
-        ], contextUser);
+        ];
+        const ratingsIndex = canReadRatings ? views.length : -1;
+        if (canReadRatings) {
+            views.push({ EntityName: 'MJ: Conversation Detail Ratings', ExtraFilter: byDetail, ResultType: 'simple' });
+        }
+        const junctionsIndex = views.length;
+        // Direction='Output' mirrors GetConversationComplete — input artifacts aren't shown.
+        views.push({
+            EntityName: 'MJ: Conversation Detail Artifacts',
+            ExtraFilter: `${byDetail} AND Direction='Output'`,
+            OrderBy: '__mj_CreatedAt ASC',
+            ResultType: 'simple'
+        });
+
+        const results = await rv.RunViews<
+            MJAIAgentRunEntity | MJConversationDetailRatingEntityType | MJConversationDetailArtifactEntityType
+        >(views, contextUser);
+
+        const runsResult = results[0];
+        const ratingsResult = ratingsIndex >= 0 ? results[ratingsIndex] : undefined;
+        const junctionsResult = results[junctionsIndex];
 
         const runs = (runsResult?.Success ? runsResult.Results : []) as MJAIAgentRunEntity[];
         const ratings = (ratingsResult?.Success ? ratingsResult.Results : []) as MJConversationDetailRatingEntityType[];
@@ -4728,9 +4875,101 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
+     * Client-safe query descriptor loading `MJ: Conversation Details.ID` values visible in `scope`,
+     * optionally narrowed to `candidateDetailIds`. Runs directly against `MJ: Conversation Details`
+     * so server `PostRunView` security hooks apply and `ClientClauseScreen` never rejects a base-view subquery.
+     */
+    public static BuildScopedDetailIdsQuery(
+        scope: ConversationScope,
+        candidateDetailIds?: ReadonlyArray<string>
+    ): RunViewParams {
+        let filter = ConversationEngine.ScopeFilter(scope);
+        if (candidateDetailIds && candidateDetailIds.length > 0) {
+            const uniqueEscaped = [...new Set(candidateDetailIds.map((id) => id.trim()).filter(Boolean))]
+                .map((id) => `'${EscapeSQLString(id)}'`);
+            if (uniqueEscaped.length > 0) {
+                filter = `(${filter}) AND [ID] IN (${uniqueEscaped.join(',')})`;
+            }
+        }
+        return {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: filter,
+            Fields: ['ID'],
+            ResultType: 'simple',
+            IgnoreMaxRows: true
+        };
+    }
+
+    /**
+     * Loads lowercased `MJ: Conversation Details.ID` values visible in `scope` via `RunView`, returning
+     * `null` if the read fails so callers can fail closed. Avoids emitting `[__mj].[vwConversationDetails]`
+     * subqueries from GraphQL client filters.
+     */
+    public static async LoadScopedDetailIds(
+        scope: ConversationScope,
+        provider: IMetadataProvider,
+        contextUser?: UserInfo,
+        candidateDetailIds?: ReadonlyArray<string>
+    ): Promise<Set<string> | null> {
+        if (candidateDetailIds) {
+            const unique = candidateDetailIds.map((id) => id.trim()).filter(Boolean);
+            if (unique.length === 0) {
+                return new Set<string>();
+            }
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ ID: string }>(
+            ConversationEngine.BuildScopedDetailIdsQuery(scope, candidateDetailIds),
+            contextUser
+        );
+        if (!res?.Success || !Array.isArray(res.Results)) {
+            return null;
+        }
+        const ids = new Set<string>();
+        for (const row of res.Results) {
+            const id = typeof row.ID === 'string' ? row.ID.trim().toLowerCase() : '';
+            if (id) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Filters artifact versions to those visible in `scope` (`{@link ArtifactVersionScopeFilter}` semantics):
+     * keeps versions linked in any direction to a detail in `scopedDetailIds`, plus versions that have
+     * no `MJ: Conversation Detail Artifacts` link at all.
+     */
+    public static FilterArtifactVersionsByScope<T extends { ID: string }>(
+        versions: readonly T[],
+        links: ReadonlyArray<{ ConversationDetailID?: string | null; ArtifactVersionID?: string | null }>,
+        scopedDetailIds: ReadonlySet<string>
+    ): T[] {
+        const allLinkedVersionIds = new Set<string>();
+        const scopedLinkedVersionIds = new Set<string>();
+        for (const link of links) {
+            const versionId = typeof link.ArtifactVersionID === 'string' ? link.ArtifactVersionID.trim().toLowerCase() : '';
+            if (!versionId) continue;
+            allLinkedVersionIds.add(versionId);
+            const detailId = typeof link.ConversationDetailID === 'string' ? link.ConversationDetailID.trim().toLowerCase() : '';
+            if (detailId && scopedDetailIds.has(detailId)) {
+                scopedLinkedVersionIds.add(versionId);
+            }
+        }
+        return versions.filter((v) => {
+            const id = typeof v.ID === 'string' ? v.ID.trim().toLowerCase() : '';
+            return id ? (!allLinkedVersionIds.has(id) || scopedLinkedVersionIds.has(id)) : false;
+        });
+    }
+
+    /**
      * Filter over MJ: Artifact Versions for the versions of one artifact visible in scope: versions
      * linked (in any direction) from a message on the path, and versions with no conversation link
      * at all.
+     *
+     * Note: server/internal callers only — GraphQL clients must use {@link BuildScopedDetailIdsQuery} +
+     * {@link FilterArtifactVersionsByScope} because `ClientClauseScreen` blocks `[__mj].[vwConversationDetails]`
+     * subqueries in client-supplied `ExtraFilter`s.
      */
     public static ArtifactVersionScopeFilter(scope: ConversationScope, artifactId: string): string {
         const path = ConversationEngine.ScopeFilter(scope);
@@ -5284,6 +5523,86 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     // ========================================================================
+    // CITATION MEMOIZATION CACHE (ZERO RUNVIEW CALLS)
+    // ========================================================================
+
+    /**
+     * Returns memoized parsed citations for a conversation detail row without issuing any
+     * `RunView` or network calls.
+     *
+     * Uses a two-tier lifecycle-safe cache with zero arbitrary size caps:
+     * 1. A `WeakMap` keyed by the `MJConversationDetailEntity` instance — O(1) hit across
+     *    Angular change-detection cycles with automatic GC when unreferenced.
+     * 2. When the detail belongs to a conversation currently cached in `_detailCache`, a
+     *    per-conversation `CitationsByDetailId` map keyed by normalized `detail.ID` — O(1) hit
+     *    across Overlay ↔ Full Chat Workspace switches even when a fresh entity instance is
+     *    hydrated for the same row, automatically evicted on `InvalidateConversation`,
+     *    `ClearCache`, or detail save/delete events.
+     */
+    public GetOrComputeMessageCitations<T extends CachedParsedCitationsResult>(
+        detail: Pick<MJConversationDetailEntity, 'ID' | 'ConversationID'> | null | undefined,
+        messageText: string,
+        parseFn: (text: string) => T
+    ): T {
+        const text = messageText ?? '';
+        if (detail && typeof detail === 'object') {
+            const weakHit = this._detailCitationWeakCache.get(detail);
+            if (weakHit && weakHit.RawText === text) {
+                return weakHit.Parsed as T;
+            }
+        }
+
+        const convKey = detail?.ConversationID ? NormalizeUUID(detail.ConversationID) : null;
+        const detailKey = detail?.ID ? NormalizeUUID(detail.ID) : null;
+        const cachedConv = convKey ? this._detailCache.get(convKey) : undefined;
+        if (cachedConv && detailKey) {
+            const detailHit = cachedConv.CitationsByDetailId?.get(detailKey);
+            if (detailHit && detailHit.RawText === text) {
+                if (detail && typeof detail === 'object') {
+                    this._detailCitationWeakCache.set(detail, detailHit);
+                }
+                return detailHit.Parsed as T;
+            }
+        }
+
+        const parsed = parseFn(text);
+        const entry: CachedMessageCitationsEntry = {
+            RawText: text,
+            Parsed: parsed,
+        };
+
+        if (detail && typeof detail === 'object') {
+            this._detailCitationWeakCache.set(detail, entry);
+        }
+        if (cachedConv && detailKey) {
+            if (!cachedConv.CitationsByDetailId) {
+                cachedConv.CitationsByDetailId = new Map<string, CachedMessageCitationsEntry>();
+            }
+            cachedConv.CitationsByDetailId.set(detailKey, entry);
+        }
+
+        return parsed;
+    }
+
+    /**
+     * Evicts any memoized citation parse entry for a specific conversation detail row.
+     */
+    public InvalidateMessageCitations(
+        detail: Pick<MJConversationDetailEntity, 'ID' | 'ConversationID'> | null | undefined
+    ): void {
+        if (!detail) {
+            return;
+        }
+        if (typeof detail === 'object') {
+            this._detailCitationWeakCache.delete(detail);
+        }
+        if (detail.ConversationID && detail.ID) {
+            const cachedConv = this._detailCache.get(NormalizeUUID(detail.ConversationID));
+            cachedConv?.CitationsByDetailId?.delete(NormalizeUUID(detail.ID));
+        }
+    }
+
+    // ========================================================================
     // CACHE MANAGEMENT
     // ========================================================================
 
@@ -5305,6 +5624,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         this._conversations$.next([]);
         this._projects$.next([]);
         this._detailCache.clear();
+        this._detailCitationWeakCache = new WeakMap<object, CachedMessageCitationsEntry>();
         this._sharedByByConversationId.clear();
         this._explicitSharedConversationIds.clear();
         this._lastEnvironmentId = null;
@@ -5641,6 +5961,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 const scope = data['ApplicationScope'] as string | undefined;
                 const anchorType = data['AnchorType'] as string | null | undefined;
                 const linkedEntityId = data['LinkedEntityID'] as string | null | undefined;
+                const typeId =
+                    (data['TypeID'] as string | null | undefined) ??
+                    (event.baseEntity as MJConversationEntity | null)?.TypeID ??
+                    null;
                 const environmentId = data['EnvironmentID'] as string | undefined;
                 const isArchived = data['IsArchived'] === true;
                 const inLoadedEnvironment =
@@ -5650,6 +5974,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                     scope !== 'Application' &&
                     anchorType == null &&
                     linkedEntityId == null &&
+                    !this.isAgentChannelTypeId(typeId) &&
                     !isArchived &&
                     inLoadedEnvironment
                 ) {
@@ -5684,9 +6009,15 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const cached = this._detailCache.get(key);
         if (!cached) return true;
 
+        const detailKey = NormalizeUUID(id);
         if (action === 'save') {
+            cached.CitationsByDetailId?.delete(detailKey);
+            if (entity) {
+                this._detailCitationWeakCache.delete(entity);
+            }
             const existingIdx = cached.Details.findIndex(d => UUIDsEqual(d.ID, id));
             if (existingIdx >= 0) {
+                this._detailCitationWeakCache.delete(cached.Details[existingIdx]);
                 // For local events, use the entity directly; for remote, update fields in place
                 if (entity) {
                     cached.Details[existingIdx] = entity;
@@ -5705,6 +6036,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         } else if (action === 'delete') {
             cached.Details = cached.Details.filter(d => !UUIDsEqual(d.ID, id));
             cached.AgentRunsByDetailId.delete(id);
+            cached.CitationsByDetailId?.delete(detailKey);
         }
 
         return true;
