@@ -39,8 +39,8 @@
           @if (GearMenuOpen) {
             <div class="ps-gear-menu"
                  [class.ps-gear-menu--fixed]="GearMenuFixedStyle !== null"
-                 [style.top]="GearMenuFixedStyle?.top ?? null"
-                 [style.right]="GearMenuFixedStyle?.right ?? null"
+                 [style.top]="GearMenuFixedStyle?.Top ?? null"
+                 [style.right]="GearMenuFixedStyle?.Right ?? null"
                  role="menu"
                  aria-label="Pinned widget options"
                  (click)="$event.stopPropagation()">

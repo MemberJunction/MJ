@@ -64,8 +64,8 @@ export interface HomePinnedShortcutSummary {
 
 /** Fixed-position coordinates anchoring the gear dropdown menu outside card overflow bounds. */
 export interface GearMenuPositionStyle {
-    top: string;
-    right: string;
+    Top: string;
+    Right: string;
 }
 
 /**
@@ -461,8 +461,8 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         const rightInset = Math.max(GEAR_MENU_VIEWPORT_MARGIN_PX, viewportW - rect.right);
 
         return {
-            top: `${Math.round(rawTop)}px`,
-            right: `${Math.round(rightInset)}px`,
+            Top: `${Math.round(rawTop)}px`,
+            Right: `${Math.round(rightInset)}px`,
         };
     }
 
