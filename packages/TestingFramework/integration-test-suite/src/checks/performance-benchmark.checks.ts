@@ -81,6 +81,8 @@ import {
     PayloadManager,
 } from '@memberjunction/ai-agents';
 import { DeterministicBenchmarkPromptParams } from './deterministic-agent-run-data';
+import { CreatePB17MockL2 } from './pb17-mock-l2';
+import { PurgeBenchmarkRunTree, type BenchmarkPurgeOps, type BenchmarkPurgeStep } from './benchmark-run-purge';
 import {
     CalibrateEdgeLogitToConfidence,
     IsEdgePreDiscoveryHintConfident,
@@ -1947,78 +1949,8 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             const fx = requireFixture();
 
             // 1. Wave 4.4: TwoTierCacheStorageProvider L1 frozen CoW + ApplyRunViewRowDelta
-            const l2Store = new Map<string, string>();
-            const l2HashStore = new Map<string, Map<string, string>>();
-            const fullKey = (k: string, cat?: string): string => `${cat ?? 'default'}:${k}`;
-            const mockL2 = {
-                SharesReferences: false,
-                SupportsCrossProcessPersistence: true,
-                SharedAcrossProcesses: true,
-                OnCacheChanged: (): (() => void) => () => {},
-                OnReconciliationRequired: (): (() => void) => () => {},
-                GetItem: async <T = unknown>(k: string, cat?: string): Promise<T | null> => {
-                    const fk = fullKey(k, cat);
-                    const h = l2HashStore.get(fk);
-                    if (h) {
-                        const rows: unknown[] = [];
-                        for (const v of h.values()) {
-                            rows.push(JSON.parse(v));
-                        }
-                        return { results: rows, rowCount: rows.length, maxUpdatedAt: '2026-01-01T00:00:00.000Z' } as unknown as T;
-                    }
-                    const raw = l2Store.get(fk);
-                    return raw ? (JSON.parse(raw) as T) : null;
-                },
-                GetItems: async <T = unknown>(keys: string[], cat?: string): Promise<Map<string, T | null>> => {
-                    const out = new Map<string, T | null>();
-                    for (const k of keys) {
-                        const val = await mockL2.GetItem<T>(k, cat);
-                        out.set(k, val);
-                    }
-                    return out;
-                },
-                SetItem: async <T>(k: string, val: T, cat?: string): Promise<void> => {
-                    l2Store.set(fullKey(k, cat), JSON.stringify(val));
-                },
-                Remove: async (k: string, cat?: string): Promise<void> => {
-                    l2Store.delete(fullKey(k, cat));
-                    l2HashStore.delete(fullKey(k, cat));
-                },
-                ClearCategory: async (cat: string): Promise<void> => {
-                    const prefix = `${cat}:`;
-                    for (const k of [...l2Store.keys()]) {
-                        if (k.startsWith(prefix)) l2Store.delete(k);
-                    }
-                },
-                ClearCategoryChecked: async (): Promise<{ Ok: boolean }> => ({ Ok: true }),
-                GetCategoryKeys: async (cat: string): Promise<string[]> => {
-                    const prefix = `${cat}:`;
-                    return [...l2Store.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
-                },
-                GetIndexGroupKeys: async (): Promise<string[]> => [],
-                WithKeyLock: async <T>(_lockKey: string, fn: () => Promise<T>): Promise<T> => fn(),
-                ApplyRunViewRowDelta: async (fp: string, rawDeltaJson: string): Promise<boolean> => {
-                    const fk = fullKey(fp, 'RunViewCache');
-                    let h = l2HashStore.get(fk);
-                    if (!h) {
-                        h = new Map<string, string>();
-                        l2HashStore.set(fk, h);
-                    }
-                    const delta = JSON.parse(rawDeltaJson) as {
-                        upsertedRows: Array<Record<string, unknown>>;
-                        deletedPrimaryKeys: Array<Record<string, unknown>>;
-                    };
-                    for (const r of delta.upsertedRows) {
-                        h.set(String(r.ID), JSON.stringify(r));
-                    }
-                    for (const d of delta.deletedPrimaryKeys) {
-                        h.delete(String(d.ID));
-                    }
-                    return true;
-                },
-            };
-
-            const twoTier = new TwoTierCacheStorageProvider(mockL2 as unknown as RedisLocalStorageProvider);
+            const mockL2 = CreatePB17MockL2();
+            const twoTier = new TwoTierCacheStorageProvider(mockL2 as RedisLocalStorageProvider);
             const lcm = new BenchLocalCacheManager();
             await lcm.Initialize(twoTier, { maxSizeBytes: 64 * 1024 * 1024 });
 
@@ -3917,40 +3849,25 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             }
         }
 
-        const visitedPurgeRuns = new Set<string>();
-        const purgeRunTree = async (runId: string): Promise<void> => {
-            const norm = runId.toUpperCase();
-            if (visitedPurgeRuns.has(norm)) {
-                return;
-            }
-            visitedPurgeRuns.add(norm);
-            const rv = RunView.FromMetadataProvider(ctx.Provider);
-            const stepsRes = await rv.RunView<{ ID: string; StepNumber: number; StepType: string; TargetLogID: string | null }>(
-                {
-                    EntityName: 'MJ: AI Agent Run Steps',
-                    ExtraFilter: `AgentRunID='${EscapeSQLString(runId)}'`,
-                    Fields: ['ID', 'StepNumber', 'StepType', 'TargetLogID'],
-                    OrderBy: 'StepNumber DESC',
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                ctx.User
-            );
-            const steps = stepsRes.Success ? stepsRes.Results : [];
-            for (const s of steps) {
-                if (s.StepType === 'Sub-Agent' && s.TargetLogID) {
-                    await purgeRunTree(s.TargetLogID);
-                }
-            }
-            const promptIds = steps
-                .filter((s) => (s.StepType === 'Prompt' || s.StepType === 'Compaction' || s.StepType === 'Tool') && s.TargetLogID)
-                .map((s) => s.TargetLogID!);
-            for (const s of steps) {
-                await DeleteById('MJ: AI Agent Run Steps', s.ID, ctx.Provider, ctx.User);
-            }
-            if (promptIds.length > 0) {
-                const quoted = promptIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-                const existingPrompts = await rv.RunView<{ ID: string }>(
+        const purgeRv = RunView.FromMetadataProvider(ctx.Provider);
+        const purgeOps: BenchmarkPurgeOps = {
+            ReadSteps: async (runId) => {
+                const res = await purgeRv.RunView<BenchmarkPurgeStep>(
+                    {
+                        EntityName: 'MJ: AI Agent Run Steps',
+                        ExtraFilter: `AgentRunID='${EscapeSQLString(runId)}'`,
+                        Fields: ['ID', 'StepType', 'TargetLogID'],
+                        OrderBy: 'StepNumber DESC',
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    ctx.User
+                );
+                return res.Success ? res.Results : [];
+            },
+            ReadExistingPromptRunIds: async (ids) => {
+                const quoted = ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                const res = await purgeRv.RunView<{ ID: string }>(
                     {
                         EntityName: 'MJ: AI Prompt Runs',
                         ExtraFilter: `ID IN (${quoted})`,
@@ -3960,12 +3877,12 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
                     },
                     ctx.User
                 );
-                for (const pr of existingPrompts.Success ? existingPrompts.Results : []) {
-                    await DeleteById('MJ: AI Prompt Runs', pr.ID, ctx.Provider, ctx.User);
-                }
-            }
-            await DeleteById('MJ: AI Agent Runs', runId, ctx.Provider, ctx.User);
+                return res.Success ? res.Results.map((r) => r.ID) : [];
+            },
+            Delete: (entity, id) => DeleteById(entity, id, ctx.Provider, ctx.User),
         };
+        const visitedPurgeRuns = new Set<string>();
+        const purgeRunTree = (runId: string): Promise<void> => PurgeBenchmarkRunTree(runId, purgeOps, visitedPurgeRuns);
 
         for (const runId of fx.RunIdsToPurge) {
             try {
