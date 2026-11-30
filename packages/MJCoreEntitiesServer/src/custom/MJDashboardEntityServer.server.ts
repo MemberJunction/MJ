@@ -62,6 +62,6 @@ export class MJDashboardEntityServer extends MJDashboardEntityExtended {
      * {@link Save}, which keep every client-sent fingerprint out.
      */
     public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
-        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeDashboardFingerprintAsync(this), () => super.Save());
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeDashboardFingerprintAsync(this), (writeOptions) => super.Save(writeOptions));
     }
 }

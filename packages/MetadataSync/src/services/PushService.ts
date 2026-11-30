@@ -406,12 +406,6 @@ export class PushService {
   }
 
   async Push(options: PushOptions, callbacks?: PushCallbacks): Promise<PushResult> {
-    // A metadata push is seeded content under D55, not an edit: run it as the explicit server
-    // operation the approval code checks, so pre-edit fingerprint recording is skipped for it.
-    return RunAsMetadataPush(() => this.pushAsMetadataPush(options, callbacks));
-  }
-
-  private async pushAsMetadataPush(options: PushOptions, callbacks?: PushCallbacks): Promise<PushResult> {
     this.warnings = [];
     this.changeDetails = [];
     // Warnings the engine raises while resolving lookups belong in this push's result envelope,
@@ -2015,7 +2009,9 @@ export class PushService {
       const saveOptions = new EntitySaveOptions();
       if (alwaysPush) saveOptions.IgnoreDirtyState = true;
       if (entityConfig?.push?.skipGeoCoding) saveOptions.SkipGeoCoding = true;
-      saveResult = await entity.Save(saveOptions);
+      // A metadata push writes seeded content under D55, not an edit: each save runs inside the explicit
+      // server operation the approval code checks, so the pre-edit fingerprint recording is skipped for it.
+      saveResult = await RunAsMetadataPush(() => entity.Save(saveOptions));
     } catch (saveError: any) {
       // Helper to log to both console and callbacks
       const logError = (msg: string) => {
@@ -2493,7 +2489,8 @@ export class PushService {
 
     // Delete the record
     try {
-      const deleteResult = await existingEntity.Delete();
+      // A pushed delete is seeded content too (D55): inside the metadata-push operation.
+      const deleteResult = await RunAsMetadataPush(() => existingEntity.Delete());
       
       if (!deleteResult) {
         // A row already gone (removed by an earlier delete's cascade) is the intended end state

@@ -91,10 +91,10 @@ export class MJQueryParameterEntityServer extends MJQueryParameterEntity {
         if (!this.IsSaved) {
             return RecordParentFingerprintsBeforeChildEditAsync([this.QueryID], this.ProviderToUse, this.ContextCurrentUser);
         }
-        // The parent's own save writes its rows and stamps last; no per-row read is needed then.
-        if (this.QueryID && MJQueryEntityServer.IsSaveInProgress(this.QueryID)) {
-            return PARENT_RECORDING_NOT_NEEDED;
-        }
+        // Finding 74: the stored row is always read, so which parent this row belonged to never comes
+        // from the object alone. A parent whose own save is running in THIS call chain (its extraction
+        // writing this row) is skipped inside RecordParentFingerprintsBeforeChildEditAsync, for the
+        // stored QueryID and the new one separately.
         const stored = await this.readStoredDefinitionAsync();
         if (!stored) {
             return { Needed: true, Done: false, Reason: `the stored query parameter row ${this.ID} could not be read` };
@@ -119,13 +119,10 @@ export class MJQueryParameterEntityServer extends MJQueryParameterEntity {
 
     /**
      * The query whose definition a delete changes: the stored row's, not a value set on this object.
-     * `null` when it cannot be read, which refuses the delete. While the parent's own save runs
-     * (extraction deleting rows it replaces) the row's query is taken as is.
+     * `null` when it cannot be read, which refuses the delete. Always read (Finding 74): a `QueryID`
+     * set on the object never decides it, not even while that query's save runs.
      */
     private async resolveQueryIDForDeleteAsync(): Promise<string | null> {
-        if (this.QueryID && MJQueryEntityServer.IsSaveInProgress(this.QueryID)) {
-            return this.QueryID;
-        }
         const stored = await this.readStoredDefinitionAsync();
         return stored?.QueryID ?? null;
     }

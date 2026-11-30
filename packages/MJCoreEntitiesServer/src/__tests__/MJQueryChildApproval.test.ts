@@ -63,14 +63,16 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     return { ...actual, RegisterClass: () => <T>(target: T) => target };
 });
 
-vi.mock('../custom/MJQueryEntityServer.server', () => {
+vi.mock('../custom/MJQueryEntityServer.server', async () => {
+    // The real call-chain marker (Finding 74): only work inside RunAsQueryParentSave sees a save in progress.
+    const chain = await vi.importActual<typeof import('../custom/queryParentSaveChain')>('../custom/queryParentSaveChain');
     /** The parent query: loads from `db`, and records its fingerprint the way the server class does. */
     class MockMJQueryEntityServer {
         public ID = 'q-parent-1';
         public LatestResult: { Success: boolean; CompleteMessage: string } | null = null;
 
-        public static IsSaveInProgress(): boolean {
-            return db.saveInProgress;
+        public static IsSaveInProgress(queryID: string): boolean {
+            return db.saveInProgress || chain.IsQueryParentSaveInChain(queryID);
         }
 
         public async Load(id: string): Promise<boolean> {
@@ -227,6 +229,7 @@ import { MJQueryEntityServer } from '../custom/MJQueryEntityServer.server';
 import { MJQuerySQLEntityServer } from '../custom/MJQuerySQLEntityServer.server';
 import { MJQueryParameterEntityServer } from '../custom/MJQueryParameterEntityServer.server';
 import { RunAsMetadataPush } from '../custom/seededMetadataPush';
+import { IsQueryParentSaveInChain, RunAsQueryParentSave } from '../custom/queryParentSaveChain';
 
 const systemUser = new UserInfo(null, { ID: 'sys-1', Name: 'Sys', Email: 'sys@example.com', Type: 'Owner' });
 const editor = new UserInfo(null, { ID: 'editor-1', Name: 'Editor', Email: 'editor@example.com', Type: 'User' });
@@ -456,14 +459,71 @@ describe('Finding 70: a child edit is refused when the parent fingerprint was ne
         expect(eventLog[0]).toMatch(/^record-parent-fp:/);
     });
 
-    it('needs no recording, and so refuses nothing, while the parent query\'s own save is in progress', async () => {
-        db.saveInProgress = true;
+    it('needs no recording, and so refuses nothing, for a row the parent query\'s own save writes (stored and new parent both in that save)', async () => {
         db.failQueryStatusRead = true;
         const param = storedParameter();
         param.IsRequired = true;
-        expect(await param.Save()).toBe(true);
+        expect(await RunAsQueryParentSave('q-parent-1', () => param.Save())).toBe(true);
         expect(db.queryStatusReads).toHaveLength(0);
-        expect(db.childReadUserIDs).toHaveLength(0);
+        // The stored row is read even then (Finding 74): which parent it belonged to never comes from the object.
+        expect(db.childReadUserIDs).toEqual([systemUser.ID]);
+    });
+});
+
+describe('Finding 74: the parent-save marker rides the save\'s own call chain and never trusts the object\'s QueryID', () => {
+    /** A parent save held open (a held promise, not a timer) until `release` is called. */
+    function holdParentSave(queryID: string): { release: () => void; done: Promise<boolean> } {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        const done = RunAsQueryParentSave(queryID, async () => {
+            await held;
+            return IsQueryParentSaveInChain(queryID);
+        });
+        return { release, done };
+    }
+
+    it('another request\'s parameter edit, made while the same query is being saved, records the parent first', async () => {
+        const parentSave = holdParentSave('q-parent-1');
+        // Request 2, outside the parent save's call chain, while that save is held open.
+        expect(IsQueryParentSaveInChain('q-parent-1')).toBe(false);
+        const param = storedParameter();
+        param.IsRequired = true;
+        expect(await param.Save()).toBe(true);
+        expect(eventLog[0]).toMatch(/^record-parent-fp:/);
+        expect(eventLog.indexOf('child-save')).toBeGreaterThan(0);
+        expect(ApprovalStateOf({ Status: 'Approved', ApprovedFingerprint: db.queryApprovedFingerprint }, await currentQueryFingerprint())).toBe('Stale');
+        parentSave.release();
+        // The held save itself saw its own marker the whole time.
+        expect(await parentSave.done).toBe(true);
+    });
+
+    it('another request\'s dialect delete, made while the same query is being saved, records the parent first', async () => {
+        const parentSave = holdParentSave('q-parent-1');
+        const sqlRow = new MJQuerySQLEntityServer(dummyEntityInfo, null);
+        sqlRow.ID = 'sql-1';
+        sqlRow.QueryID = 'q-parent-1';
+        sqlRow.ContextCurrentUser = editor;
+        expect(await sqlRow.Delete()).toBe(true);
+        expect(eventLog[0]).toMatch(/^record-parent-fp:/);
+        parentSave.release();
+        await parentSave.done;
+    });
+
+    it('a row moved INTO a query being saved still records the query it came from (the stored QueryID)', async () => {
+        const param = storedParameter();
+        param.QueryID = 'q-other';
+        expect(await RunAsQueryParentSave('q-other', () => param.Save())).toBe(true);
+        expect(db.queryStatusReads.some((r) => r.Filter.includes('q-parent-1'))).toBe(true);
+        expect(db.queryStatusReads.some((r) => r.Filter.includes('q-other'))).toBe(false);
+        expect(eventLog[0]).toMatch(/^record-parent-fp:/);
+    });
+
+    it('a delete whose object names a query being saved still records the stored row\'s query', async () => {
+        const param = storedParameter();
+        param.QueryID = 'q-other';
+        expect(await RunAsQueryParentSave('q-other', () => param.Delete())).toBe(true);
+        expect(db.queryStatusReads.some((r) => r.Filter.includes('q-parent-1'))).toBe(true);
+        expect(eventLog[0]).toMatch(/^record-parent-fp:/);
     });
 });
 

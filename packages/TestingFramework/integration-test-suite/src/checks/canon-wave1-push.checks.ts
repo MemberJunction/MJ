@@ -16,21 +16,29 @@
  *    - C, no fingerprint: the same change by an agent's generic update (`Update Record`, run as
  *      server work started inside a client request). Treated as the client's: recorded, `Stale`.
  *    - D, already fingerprinted: the same push leaves it `Stale`. The ruling does not touch it.
+ *  - CWP2 (Finding 74), against a real database: the D55 recording write is conditional. An
+ *    evaluation that read "no fingerprint" and then computes while a client's child edit records the
+ *    pre-edit fingerprint (interleaved deterministically inside the computation) has its write refused
+ *    by the provider's locked concurrency check; the recorded pre-edit fingerprint stays. Positive
+ *    control: with nothing recorded meanwhile, the same write goes through.
  *
  * Every row is a throwaway fixture tagged `(mj-integration-test — safe to delete)` and deleted in
- * reverse order; the scratch push tree is removed.
+ * reverse order, with the record-change rows of the queries, edges, concept and the parameter rows
+ * it edited; the scratch push tree is removed.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CompositeKey, RunView, ServerOperationScopeManager } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager } from '@memberjunction/core';
 import {
+    CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
     CanonFingerprintRecording,
     CanonGraphEngine,
     GetQueryApprovalStateAsync,
     GraphEngine,
     IsFingerprintRecordedAfterApproval,
+    MarkFingerprintRecordedAfterApproval,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
     MJQueryCategoryEntity,
@@ -39,6 +47,7 @@ import {
     QueryEngine,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { RecordMissingApprovedFingerprintAsync } from '@memberjunction/core-entities-server';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
 import type { ActionParam } from '@memberjunction/actions-base';
@@ -123,8 +132,8 @@ async function resolveQueryCategoryId(ctx: IntegrationCheckContext, suffix: stri
     category.Name = `CWP Category ${suffix} ${FIXTURE_TAG}`;
     Assert(await category.Save(), `Failed creating a throwaway Query Category: ${category.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
-        await deleteRecordChangesForRecord(ctx, 'MJ: Query Categories', category.ID);
         await category.Delete();
+        await deleteRecordChangesForRecord(ctx, 'MJ: Query Categories', category.ID);
     });
     return category.ID;
 }
@@ -188,12 +197,18 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                 concept.Origin = 'Declared';
                 Assert(await concept.Save(), `Failed saving the concept: ${concept.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => {
-                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Concepts', concept.ID);
                     await concept.Delete();
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Graph Concepts', concept.ID);
                 });
 
                 /** An Approved query with a `Region` parameter, linked to the concept, its fingerprint cleared unless `keepFingerprint`. */
                 const createApprovedQuery = async (label: string, keepFingerprint: boolean): Promise<{ Query: MJQueryEntity; ParameterID: string; IsRequired: boolean }> => {
+                    // Registered first so it runs last: deleting the query deletes its parameter rows,
+                    // which writes their own record-change rows.
+                    let parameterID: string | null = null;
+                    cleanups.push(async () => {
+                        if (parameterID) await deleteRecordChangesForRecord(ctx, 'MJ: Query Parameters', parameterID);
+                    });
                     const q = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
                     q.NewRecord();
                     q.Name = `CWP ${label} Query ${suffix} ${FIXTURE_TAG}`;
@@ -202,8 +217,8 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                     q.Status = 'Approved';
                     Assert(await q.Save(FixtureQuerySaveOptions()), `${label} approved query save failed: ${q.LatestResult?.CompleteMessage}`);
                     cleanups.push(async () => {
-                        await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q.ID);
                         await q.Delete(FixtureQuerySaveOptions());
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q.ID);
                     });
                     if (!keepFingerprint) {
                         await clearApprovedFingerprint(ctx, q.ID);
@@ -221,8 +236,8 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                     e.Weight = 0.95;
                     Assert(await e.Save(), `Failed saving the ${label} edge: ${e.LatestResult?.CompleteMessage}`);
                     cleanups.push(async () => {
-                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', e.ID);
                         await e.Delete();
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Graph Edges', e.ID);
                     });
                     const params = await rv.RunView<{ ID: string; IsRequired: boolean }>({
                         EntityName: 'MJ: Query Parameters',
@@ -231,6 +246,7 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                         ResultType: 'simple',
                     }, ctx.User);
                     Assert(params.Success && params.Results.length === 1, `${label} fixture: extraction must create the Region parameter row (${params.ErrorMessage})`);
+                    parameterID = params.Results[0].ID;
                     const stored = await loadStoredQuery(ctx, q.ID);
                     Assert(stored.Status === 'Approved', `${label} fixture: the query must be Approved`);
                     Assert(keepFingerprint ? stored.ApprovedFingerprint != null : stored.ApprovedFingerprint == null, `${label} fixture: fingerprint on record must be ${keepFingerprint ? 'present' : 'absent'}`);
@@ -241,7 +257,9 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                 const client = await createApprovedQuery('B', false);
                 const agent = await createApprovedQuery('C', false);
                 const fingerprinted = await createApprovedQuery('D', true);
-                const fingerprintBeforeD = (await loadStoredQuery(ctx, fingerprinted.Query.ID)).ApprovedFingerprint;
+                const storedD = await loadStoredQuery(ctx, fingerprinted.Query.ID);
+                const fingerprintBeforeD = storedD.ApprovedFingerprint;
+                AssertEqual(await GetQueryApprovalStateAsync(storedD), 'Current', 'Fixture: D must be current (its fingerprint matches) before the push');
 
                 // No Canon evaluation happens before the edits: evaluating records an unrecorded fingerprint (D55).
                 // A and D: a real metadata push flips the parameter's IsRequired.
@@ -317,6 +335,75 @@ export const CanonWave1PushChecks: NamedCheck[] = [
                 await runCleanups(cleanups, failed);
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.CWP2`,
+        Name: 'CWP2: Finding 74 — the D55 recording write never replaces a fingerprint recorded after the evaluation read the row (locked concurrency check on the database), with a positive control',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            const suffix = randomUUID().slice(0, 8);
+            let failed = false;
+            try {
+                const categoryId = await resolveQueryCategoryId(ctx, suffix, cleanups);
+                const q = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                q.NewRecord();
+                q.Name = `CWP2 Query ${suffix} ${FIXTURE_TAG}`;
+                q.CategoryID = categoryId;
+                q.SQL = `SELECT 1 AS HealthCheck -- cwp2-${suffix}`;
+                q.Status = 'Approved';
+                Assert(await q.Save(FixtureQuerySaveOptions()), `CWP2 approved query save failed: ${q.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await q.Delete(FixtureQuerySaveOptions());
+                    await deleteRecordChangesForRecord(ctx, 'MJ: Queries', q.ID);
+                });
+                const setStoredFingerprint = async (value: string | null): Promise<void> => {
+                    const literal = value === null ? 'NULL' : `'${EscapeSQLString(value)}'`;
+                    await sqlProvider(ctx).ExecuteSQL(
+                        `UPDATE ${tableName(ctx, 'Query')} SET ${quoteIdent(ctx, 'ApprovedFingerprint')} = ${literal} WHERE ${quoteIdent(ctx, 'ID')} = '${EscapeSQLString(q.ID)}'`,
+                    );
+                };
+                /** Runs the real D55 recording on a freshly loaded row; `duringCompute` runs after its read, inside the computation. */
+                const record = async (duringCompute: () => Promise<void>): Promise<boolean> => {
+                    const loaded = await loadStoredQuery(ctx, q.ID);
+                    Assert(loaded.ApprovedFingerprint == null && loaded.Status === 'Approved', 'CWP2 fixture: the query must be Approved with no fingerprint on record');
+                    return ServerOperationScopeManager.Instance.RunWithAuthority(
+                        { operationKey: CANON_RECORD_APPROVED_FINGERPRINT_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: Queries'], userId: ctx.User.ID },
+                        () => RecordMissingApprovedFingerprintAsync(
+                            loaded,
+                            'Status',
+                            async () => {
+                                await duringCompute();
+                                return 'cwp2-definition';
+                            },
+                            // The row write the server class makes (its base save), with the options the recording passes.
+                            (writeOptions) => BaseEntity.prototype.Save.call(loaded, writeOptions),
+                        ),
+                    );
+                };
+
+                // 1. Interleaved: after the evaluation read "no fingerprint", a child edit records the pre-edit one.
+                await setStoredFingerprint(null);
+                const childRecorded = MarkFingerprintRecordedAfterApproval(`cwp2-pre-edit-${suffix}`);
+                const wroteOver = await record(() => setStoredFingerprint(childRecorded));
+                AssertEqual(wroteOver, false, 'Finding 74: the recording write must be refused when a fingerprint was recorded after its read');
+                AssertEqual((await loadStoredQuery(ctx, q.ID)).ApprovedFingerprint, childRecorded, 'Finding 74: the fingerprint the child edit recorded must stay on record');
+
+                // 2. Positive control: nothing recorded meanwhile, the same write goes through.
+                await setStoredFingerprint(null);
+                const wrote = await record(async () => undefined);
+                AssertEqual(wrote, true, 'CWP2 positive control: with nothing recorded meanwhile, the recording write must succeed');
+                AssertEqual(
+                    (await loadStoredQuery(ctx, q.ID)).ApprovedFingerprint,
+                    MarkFingerprintRecordedAfterApproval('cwp2-definition'),
+                    'CWP2 positive control: the recorded fingerprint must be the one computed',
+                );
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await runCleanups(cleanups, failed);
             }
         },
     },

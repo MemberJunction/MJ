@@ -27,7 +27,8 @@ import {
     QUERY_VALIDATION_SQL_REFUSAL,
     UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDsEqual } from "@memberjunction/global";
+import { IsQueryParentSaveInChain, RunAsQueryParentSave } from "./queryParentSaveChain";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -77,12 +78,6 @@ function IsExtractionProvider(provider: unknown): provider is ExtractionProvider
     return typeof Reflect.get(provider, 'RunView') === 'function' && typeof Reflect.get(provider, 'GetEntityObject') === 'function';
 }
 
-/**
- * Queries whose save is running in this process, by ID, counting nested saves (a re-extraction can
- * run inside another save). A dialect row written during its query's save leaves the fingerprint to
- * that save, which stamps last; see {@link MJQueryEntityServer.IsSaveInProgress}.
- */
-const savesInProgress = new UUIDMap<number>();
 
 /** Whether and how a save extracts. */
 interface ExtractionPlan {
@@ -219,24 +214,18 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         // the save reaches applies the approval rules and extracts; doing it here too would write the
         // child rows twice, the second time from the client.
         if (this.savesOverNetwork) return super.Save(options);
-        const id = this.ID;
-        savesInProgress.Set(id, (savesInProgress.Get(id) ?? 0) + 1);
-        try {
-            return await this.saveOnServerAsync(options);
-        } finally {
-            const remaining = (savesInProgress.Get(id) ?? 1) - 1;
-            if (remaining > 0) savesInProgress.Set(id, remaining);
-            else savesInProgress.Delete(id);
-        }
+        // Finding 74: the marker rides this save's own call chain (see queryParentSaveChain.ts).
+        return RunAsQueryParentSave(this.ID, () => this.saveOnServerAsync(options));
     }
 
     /**
-     * Whether a save of this query is running in this process. Its dialect and parameter rows are
-     * written during that save, before it stamps the fingerprints, so a row saved then needs no
-     * stamp of its own.
+     * Whether a save of this query is running in the current async call chain: the caller is that
+     * save's own work (its extraction writing the dialect and parameter rows, before it stamps the
+     * fingerprints), so a row saved then needs no stamp of its own. False for every other request,
+     * even while the same query is being saved there (Finding 74).
      */
     public static IsSaveInProgress(queryID: string): boolean {
-        return savesInProgress.Has(queryID);
+        return IsQueryParentSaveInChain(queryID);
     }
 
     /**
@@ -260,7 +249,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this,
             'Status',
             async () => ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync()),
-            () => super.Save(),
+            (writeOptions) => super.Save(writeOptions),
         );
     }
 

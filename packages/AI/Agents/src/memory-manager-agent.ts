@@ -2806,8 +2806,7 @@ export class MemoryManagerAgent extends BaseAgent {
         contextUser: UserInfo
     ): Promise<'flagged' | 'resolved' | 'skipped'> {
         if (this.shouldFlagContradiction(noteA, noteB)) {
-            await this.flagContradictionPair(noteA, noteB, llmResult, md, contextUser);
-            return 'flagged';
+            return (await this.flagContradictionPair(noteA, noteB, llmResult, md, contextUser)) ? 'flagged' : 'skipped';
         }
 
         const { revokeNoteId: revokeId, keepNoteId: keepId } = llmResult;
@@ -2832,8 +2831,8 @@ export class MemoryManagerAgent extends BaseAgent {
         });
         if (retirement.Outcome === 'ApprovedCanonical') {
             // A conflict with an approved rule is the case a person most needs to see: flag the pair.
-            await this.flagContradictionPair(noteA, noteB, llmResult, md, contextUser);
-            return 'flagged';
+            // 'flagged' only when both notes were actually flagged (each failure is logged).
+            return (await this.flagContradictionPair(noteA, noteB, llmResult, md, contextUser)) ? 'flagged' : 'skipped';
         }
         if (retirement.Outcome !== 'Retired') return 'skipped';
 
@@ -2864,14 +2863,20 @@ export class MemoryManagerAgent extends BaseAgent {
         llmResult: { keepNoteId?: string; revokeNoteId?: string; reason: string },
         md: IMetadataProvider,
         contextUser: UserInfo
-    ): Promise<void> {
+    ): Promise<boolean> {
         const flagComment = `[Contradiction flagged: conflicts with note ${llmResult.revokeNoteId && UUIDsEqual(noteA.ID, llmResult.revokeNoteId) ? llmResult.keepNoteId : llmResult.revokeNoteId}. ${llmResult.reason}]`;
-        await Promise.all([noteA, noteB].map(async (flagNote) => {
+        const flagged = await Promise.all([noteA, noteB].map(async (flagNote) => {
             const noteToFlag = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-            if (await noteToFlag.Load(flagNote.ID)) {
-                noteToFlag.Comments = `${noteToFlag.Comments || ''} ${flagComment}`.trim();
-                await noteToFlag.Save();
+            if (!(await noteToFlag.Load(flagNote.ID))) {
+                LogError(`Memory Manager: could not load note ${flagNote.ID} to flag a contradiction`);
+                return false;
             }
+            noteToFlag.Comments = `${noteToFlag.Comments || ''} ${flagComment}`.trim();
+            if (!(await noteToFlag.Save())) {
+                LogError(`Memory Manager: could not flag a contradiction on note ${flagNote.ID}: ${noteToFlag.LatestResult?.CompleteMessage ?? 'save returned false'}`);
+                return false;
+            }
+            return true;
         }));
         if (this._verbose) {
             const bothHighImportance = (noteA.ImportanceScore || 0) >= CONTRADICTION_CONFIG.highImportanceThreshold &&
@@ -2880,6 +2885,7 @@ export class MemoryManagerAgent extends BaseAgent {
             const reason = bothHighImportance ? 'both high-importance' : hasCanonical ? 'approved canonical note present' : 'Protected tier present';
             LogStatus(`Memory Manager: Contradiction flagged (${reason}): "${noteA.Note?.substring(0, 40)}..." vs "${noteB.Note?.substring(0, 40)}..."`);
         }
+        return flagged.every(Boolean);
     }
 
     /**

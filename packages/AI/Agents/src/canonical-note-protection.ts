@@ -6,7 +6,7 @@
  *
  * {@link RetireAgentNoteAsync} is the ONLY code in this package that moves a note to `Archived` or
  * `Revoked`. It loads the row itself and checks the loaded row with the adapter, so no caller can
- * retire a note on the strength of a cached or stale copy. `canonical-note-retirement-guard.test.ts`
+ * retire a note on the strength of a cached or stale copy. `__tests__/canonical-note-retirement.test.ts`
  * scans the package source and fails if any other code assigns one of those statuses to a note.
  */
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';

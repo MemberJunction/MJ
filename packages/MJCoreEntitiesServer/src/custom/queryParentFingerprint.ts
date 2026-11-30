@@ -9,7 +9,7 @@
  * "nothing to do" because a read failed.
  */
 import { LogError, ProviderType, ServerOperationScopeManager } from '@memberjunction/core';
-import type { IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
+import type { IEntityDataProvider, IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import { CANON_RECORD_APPROVED_FINGERPRINT_OPERATION, IsApprovedFingerprintMissing } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import { MJQueryEntityServer } from './MJQueryEntityServer.server';
@@ -50,8 +50,8 @@ export function QueryChildEditRefusal(recording: ParentFingerprintRecording): Er
 /** The provider shape recording needs: view reads and entity objects. */
 type RecordingProvider = IMetadataProvider & IRunViewProvider;
 
-function isRecordingProvider(provider: unknown): provider is RecordingProvider {
-    if (provider === null || typeof provider !== 'object') return false;
+function isRecordingProvider(provider: IEntityDataProvider | null | undefined): provider is IEntityDataProvider & RecordingProvider {
+    if (!provider) return false;
     return typeof Reflect.get(provider, 'RunView') === 'function' && typeof Reflect.get(provider, 'GetEntityObject') === 'function';
 }
 
@@ -76,7 +76,7 @@ function messageOf(e: unknown): string {
  */
 export async function RecordParentFingerprintsBeforeChildEditAsync(
     queryIDs: ReadonlyArray<string | null | undefined>,
-    provider: unknown,
+    provider: IEntityDataProvider | null | undefined,
     fallbackUser?: UserInfo,
 ): Promise<ParentFingerprintRecording> {
     if (IsMetadataPushInProgress()) {
@@ -86,7 +86,10 @@ export async function RecordParentFingerprintsBeforeChildEditAsync(
     if (pending.length === 0) {
         return NOT_NEEDED;
     }
-    const providerType = provider !== null && typeof provider === 'object' ? Reflect.get(provider, 'ProviderType') : undefined;
+    // Not a refusal path, and not "could not tell": over a Network provider this process does not
+    // write the row. The save goes to the server, whose own server class runs this same check (and
+    // refuses there) before anything is written.
+    const providerType = provider ? Reflect.get(provider, 'ProviderType') : undefined;
     if (providerType === ProviderType.Network) {
         return NOT_NEEDED;
     }

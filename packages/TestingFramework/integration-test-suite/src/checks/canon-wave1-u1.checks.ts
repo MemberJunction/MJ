@@ -1007,6 +1007,11 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                     !queryInContext(contextAfterOrdinaryEdit.Nodes, q62.ID),
                     'Finding 62: pre-evaluation ordinary-user edit on unrecorded Approved query must make it Stale and leave CanonContext',
                 );
+                // Finding 75: that evaluation started recording q70's fingerprint in the background (D55).
+                // Wait for it to finish, then clear q70's fingerprint again, so the parameter edit below
+                // starts from "none on record" whatever the timing.
+                await CanonFingerprintRecording.Instance.WhenIdle();
+                await p.ExecuteSQL!(`UPDATE ${queryTable} SET ${fpColumn} = NULL WHERE ${idColumn} = '${EscapeSQLString(q70.ID)}'`);
 
                 // Finding 70: with the fingerprint cleared, an ordinary user changes a parameter's IsRequired.
                 // The parent's stored definition is recorded (marked) before the parameter row is written, so

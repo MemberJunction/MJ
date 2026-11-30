@@ -8,7 +8,7 @@
  * caller passes an {@link ApproverRule} that narrows it (queries need the `Queries: Approve`
  * authorization).
  */
-import { BaseEntity, BaseEntityResult, ServerOperationScopeManager } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntitySaveOptions, ServerOperationScopeManager } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsMetadataPushInProgress } from './seededMetadataPush';
@@ -135,7 +135,13 @@ export async function ApplyApprovalRulesAsync<TStored extends StoredApprovalRow 
  * (a client save never reaches it). The stored row is read again first, so an item approved since, or
  * recorded by another evaluation, is left alone. The approver and the approval time are not touched,
  * so the write is not a new approval. `computeFingerprint` works from the record's stored definition;
- * `writeRow` writes the row without the server class's own approval rules.
+ * `writeRow` writes the row without the server class's own approval rules, with the options given.
+ *
+ * Finding 74: the write is conditional. Between the read and the write, a client's child edit can
+ * record the pre-edit fingerprint and then change the definition this computation reads. The save
+ * therefore runs the provider's locked concurrency check against a baseline of "no fingerprint"
+ * (`RecordedFingerprintWriteOptions`): it reads the stored `ApprovedFingerprint` under the save's own
+ * row lock and refuses the write when one is on record by then, so a recorded value is never replaced.
  *
  * @returns true when the fingerprint was written
  */
@@ -143,7 +149,7 @@ export async function RecordMissingApprovedFingerprintAsync(
     record: BaseEntity & ApprovalColumns,
     statusField: ApprovalStatusField,
     computeFingerprint: () => Promise<string>,
-    writeRow: () => Promise<boolean>,
+    writeRow: (options: EntitySaveOptions) => Promise<boolean>,
 ): Promise<boolean> {
     if (!record.IsSaved || record.Dirty) {
         return false;
@@ -157,7 +163,20 @@ export async function RecordMissingApprovedFingerprintAsync(
         return false;
     }
     record.ApprovedFingerprint = MarkFingerprintRecordedAfterApproval(await computeFingerprint());
-    return writeRow();
+    return writeRow(RecordedFingerprintWriteOptions());
+}
+
+/**
+ * Save options for the D55 recording write (Finding 74): the provider's locked concurrency check in
+ * `'enforce'` mode, with the baseline that no fingerprint is on record. The save reads the stored
+ * `ApprovedFingerprint` under its own row lock and is refused when a fingerprint was recorded after
+ * this recording read the row.
+ */
+export function RecordedFingerprintWriteOptions(): EntitySaveOptions {
+    const options = new EntitySaveOptions();
+    options.ConcurrencyCheck = 'enforce';
+    options.ConcurrencyBaseline = { ApprovedFingerprint: null };
+    return options;
 }
 
 /** A failed save (or delete) result for an operation refused before anything was written. */

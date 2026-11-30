@@ -116,7 +116,7 @@ export class MJComponentEntityServer extends MJComponentEntityExtended  {
      * embeddings and approval rules in {@link Save}.
      */
     public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
-        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeComponentFingerprintAsync(this), () => super.Save());
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeComponentFingerprintAsync(this), (writeOptions) => super.Save(writeOptions));
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
