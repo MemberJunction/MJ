@@ -5045,6 +5045,9 @@ importers:
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.2
         version: link:../../../Templates/base-types
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.2
+        version: link:../../../UI/primitives-core
       '@types/d3':
         specifier: ^7.4.3
         version: 7.4.3

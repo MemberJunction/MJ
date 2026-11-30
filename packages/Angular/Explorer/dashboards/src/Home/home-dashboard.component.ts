@@ -31,6 +31,7 @@ import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, Name
 import {
   AddHomeCardGridWidget,
   ApplyHomeCardGridOverride,
+  ApplyHomeCardGridReorderOrder,
   BuildDefaultHomeCardGridConfig,
   BuildDefaultHomeDashboardConfig,
   BuildHomeWidgetCatalogItems,
@@ -424,6 +425,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** True when per-user Card Grid overrides exist in `HomeApp.CardGridUserOverlay`. */
   public get HasCardGridUserOverrides(): boolean {
     return HasHomeCardGridOverrides(this.HomeCardGridOverrides);
+  }
+
+  /** Base placements currently hidden by the user so Widget Gallery can offer 1-click restore. */
+  public get HiddenCustomizablePlacements(): HomeCustomizablePlacement[] {
+    return this.CustomizableCardGridPlacements.filter(p => p.Hidden);
   }
 
   /** Effective role UUIDs used for single-winning-base Card Grid layout resolution. */
@@ -1486,7 +1492,48 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Handles panel remove/configure interactions bubbled from `<mj-dashboard-viewer>` in Card Grid mode. */
+  /** Applies Montessori direct-manipulation drag-and-drop reorder from `<mj-dashboard-viewer>`. */
+  public OnCardGridPlacementReordered(event: { placementId: string; targetIndex: number; orderedIds: string[] }): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ApplyHomeCardGridReorderOrder(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      event.orderedIds,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Applies Montessori direct-manipulation edge drag resize from `<mj-dashboard-viewer>`. */
+  public OnCardGridPlacementResized(event: { placementId: string; colSpan: number }): void {
+    this.ResizeCardGridPlacement(event.placementId, event.colSpan);
+  }
+
+  /** Starts dragging a widget from the Widget Gallery onto the Montessori canvas. */
+  public OnCatalogWidgetDragStart(event: DragEvent, widget: WidgetDiscoveryMetadata): void {
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'copy';
+      event.dataTransfer.setData('application/x-mj-widget-id', widget.WidgetId);
+      event.dataTransfer.setData('text/plain', widget.Title);
+    }
+  }
+
+  /** Adds a widget dropped directly from the Widget Gallery onto the Montessori canvas. */
+  public OnCardGridWidgetDropped(event: { widgetId: string; targetIndex: number }): void {
+    const match = this.DiscoveredHomeWidgets.find(w => w.WidgetId === event.widgetId);
+    if (!match) return;
+    this.AddWidgetFromCatalog(match);
+  }
+
+  /** Handles panel remove/configure and custom widget actions bubbled from `<mj-dashboard-viewer>` in Card Grid mode. */
   public OnHomeCardGridPanelInteraction(event: PanelInteractionEvent): void {
     const action = event.payload?.['action'];
     if (action === 'remove-part-requested' && event.panelId) {
@@ -1504,6 +1551,31 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.IsCardGridCustomizing = true;
       this.refreshCustomizablePlacements();
       this.cdr.markForCheck();
+      return;
+    }
+    if (action === 'AddPinRequested') {
+      void this.OpenAddPinPanel();
+      return;
+    }
+    if (action === 'OpenDashboardsRequested') {
+      if (this.PinnedDashboards.length > 0) {
+        this.OnSwitcherPick(this.PinnedDashboards[0].ID);
+      } else {
+        void EnsureDashboardsApp(this.appManager).then(app => {
+          if (app) {
+            void this.navigationService.SwitchToApp(app.ID);
+          }
+        });
+      }
+      return;
+    }
+    if (action === 'OpenPin') {
+      const values = event.payload?.['values'] as Record<string, string | number | boolean | null> | undefined;
+      const pinId = typeof values?.['pinId'] === 'string' ? values['pinId'] : null;
+      const pin = pinId ? this.PinnedItems.find(p => p.Id === pinId) : null;
+      if (pin) {
+        this.OnPinClick(pin);
+      }
     }
   }
 
@@ -2066,19 +2138,21 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     const config = pin.Configuration;
     switch (resourceType) {
       case 'User Views': {
-        if (config['isDynamic']) {
-          const entityName = (config['Entity'] || config['entity']) as string | undefined;
-          if (!entityName) {
-            console.warn('[Pin Click] Dynamic view pin missing Entity', config);
-            return false;
-          }
+        const viewId = typeof config['viewId'] === 'string' && config['viewId'].trim() ? config['viewId'].trim() : null;
+        if (!config['isDynamic'] && viewId) {
+          this.navigationService.OpenView(viewId, pin.DisplayName);
+          return true;
+        }
+        const entityName = (config['Entity'] || config['entity']) as string | undefined;
+        if (entityName) {
           this.navigationService.OpenDynamicView(entityName, config['extraFilter'] as string | undefined);
           return true;
         }
-        const viewId = config['viewId'] as string;
-        if (!viewId) return false;
-        this.navigationService.OpenView(viewId, pin.DisplayName);
-        return true;
+        console.warn(
+          config['isDynamic'] ? '[Pin Click] Dynamic view pin missing Entity' : '[Pin Click] View pin missing viewId and Entity',
+          config,
+        );
+        return false;
       }
       case 'Queries': {
         const queryId = config['queryId'] as string;

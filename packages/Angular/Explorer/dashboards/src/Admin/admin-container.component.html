@@ -20,7 +20,7 @@
             (ItemClicked)="OnNavItemClicked($event)">
         </mj-left-nav>
         <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
-            <mj-surface class="admin-content-surface" Level="base" Padding="none" Radius="none">
+            <mj-surface class="admin-content-surface" Level="bare" [Frameless]="true" Padding="none">
                 <ng-container #contentHost></ng-container>
             </mj-surface>
         </mj-left-nav-content>

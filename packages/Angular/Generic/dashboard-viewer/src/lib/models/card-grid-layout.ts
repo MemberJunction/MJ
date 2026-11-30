@@ -86,6 +86,8 @@ export interface CardGridPlacement {
     order: number;
     /** When true, user overrides cannot move, resize, hide, or reconfigure this placement. */
     locked?: boolean;
+    /** When true, renders without outer card border/shadow/header in view mode so widgets blend seamlessly into the page. */
+    frameless?: boolean;
     /** Placement configuration (props, input mappings, settings). */
     config?: CardGridPlacementConfig;
     /** Target surface (`'dashboard'` by default). */
@@ -191,6 +193,8 @@ export interface CardGridLayoutConfig {
     gapPx?: number;
     /** Default widget host surface (defaults to `'dashboard'`). */
     surface?: WidgetSurface;
+    /** When true, placements default to frameless chrome in view mode (blending seamlessly with page canvas). */
+    frameless?: boolean;
     /** Global / organization-wide fallback base layout. */
     globalLayout?: CardGridBaseLayout;
     /** Convenience shorthand for a global base layout when `globalLayout` is omitted. */
@@ -225,6 +229,8 @@ export interface ResolvedCardGridPlacement {
     rowSpan: number;
     order: number;
     locked: boolean;
+    /** True when the card blends seamlessly with no outer frame/header in view mode (lifts into a tactile card in Customize mode). */
+    frameless: boolean;
     config?: CardGridPlacementConfig;
     surface: WidgetSurface;
     /** True when an unlocked placement received at least one applied user override field. */
@@ -289,6 +295,7 @@ export function ResolveLayeredCardGridLayout(
     const winningBase: CardGridBaseLayout = winningRole ?? config.globalLayout ?? { placements: config.placements ?? [] };
     const columns = normalizePositiveInt(winningBase.columns, defaultColumns);
     const gapPx = normalizeNonNegativeInt(winningBase.gapPx, defaultGap);
+    const defaultFrameless = config.frameless === true;
     const overrides = options.userOverrides ?? config.userOverrides ?? null;
 
     const ignoredLockedOverrides: string[] = [];
@@ -303,7 +310,7 @@ export function ResolveLayeredCardGridLayout(
             if (override) {
                 ignoredLockedOverrides.push(basePlacement.placementId);
             }
-            resolved.push(toResolvedPlacement(basePlacement, columns, defaultSurface, false));
+            resolved.push(toResolvedPlacement(basePlacement, columns, defaultSurface, false, defaultFrameless));
             continue;
         }
 
@@ -311,7 +318,7 @@ export function ResolveLayeredCardGridLayout(
             continue;
         }
 
-        resolved.push(applyUnlockedOverride(basePlacement, override, columns, defaultSurface));
+        resolved.push(applyUnlockedOverride(basePlacement, override, columns, defaultSurface, defaultFrameless));
     }
 
     const seenAddedIds = new Set<string>();
@@ -330,7 +337,7 @@ export function ResolveLayeredCardGridLayout(
             placementId: cleanId,
             locked: false,
         };
-        resolved.push(applyUnlockedOverride(unlockedAdded, override, columns, defaultSurface));
+        resolved.push(applyUnlockedOverride(unlockedAdded, override, columns, defaultSurface, false));
     }
 
     resolved.sort((a, b) => a.order - b.order || OrdinalCompare(a.placementId, b.placementId));
@@ -600,6 +607,7 @@ function toResolvedPlacement(
     columns: number,
     defaultSurface: WidgetSurface,
     hasUserOverride: boolean,
+    defaultFrameless = false,
 ): ResolvedCardGridPlacement {
     return {
         placementId: placement.placementId,
@@ -610,6 +618,7 @@ function toResolvedPlacement(
         rowSpan: Math.max(1, Math.floor(placement.rowSpan || DEFAULT_CARD_GRID_ROW_SPAN)),
         order: Number.isFinite(placement.order) ? placement.order : 0,
         locked: placement.locked === true,
+        frameless: placement.frameless ?? defaultFrameless,
         config: placement.config ? { ...placement.config } : undefined,
         surface: placement.surface ?? defaultSurface,
         hasUserOverride,
@@ -621,9 +630,10 @@ function applyUnlockedOverride(
     override: CardGridUserPlacementOverride | undefined,
     columns: number,
     defaultSurface: WidgetSurface,
+    defaultFrameless = false,
 ): ResolvedCardGridPlacement {
     if (!override) {
-        return toResolvedPlacement(base, columns, defaultSurface, false);
+        return toResolvedPlacement(base, columns, defaultSurface, false, defaultFrameless);
     }
 
     const colSpan = override.colSpan !== undefined
@@ -644,6 +654,10 @@ function applyUnlockedOverride(
         || override.order !== undefined
         || override.config !== undefined;
 
+    // A frameless base card that the user resized below full width gracefully adopts card chrome so side-by-side cards stay visually structured
+    const baseFrameless = base.frameless ?? defaultFrameless;
+    const frameless = baseFrameless && colSpan >= columns;
+
     return {
         placementId: base.placementId,
         widgetRef: { ...base.widgetRef },
@@ -653,6 +667,7 @@ function applyUnlockedOverride(
         rowSpan,
         order,
         locked: false,
+        frameless,
         config,
         surface: base.surface ?? defaultSurface,
         hasUserOverride,
@@ -1251,4 +1266,122 @@ export async function ClearCardGridUserOverrides(
     const overridesDeleted = key ? await store.DeleteSetting(key) : true;
     const statesCleaned = await CleanupPlacementsUserState(placementIdsToCleanup, dashboardId, provider, store);
     return overridesDeleted && statesCleaned;
+}
+
+// ========================================
+// Montessori Direct-Manipulation Helpers
+// ========================================
+
+/** Standard 12-column resize snap widths (1/3, 1/2, 2/3, Full). */
+export const CARD_GRID_RESIZE_SNAP_SPANS: readonly number[] = [4, 6, 8, 12];
+
+/**
+ * Returns valid snap column spans for the given grid column count.
+ */
+export function GetCardGridResizeSnapSpans(columns: number = DEFAULT_CARD_GRID_COLUMNS): readonly number[] {
+    const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
+    if (safeCols === 12) {
+        return CARD_GRID_RESIZE_SNAP_SPANS;
+    }
+    const candidates = [
+        Math.max(1, Math.round(safeCols / 3)),
+        Math.max(1, Math.round(safeCols / 2)),
+        Math.max(1, Math.round((safeCols * 2) / 3)),
+        safeCols,
+    ];
+    return [...new Set(candidates)].sort((a, b) => a - b);
+}
+
+/**
+ * Snaps a normalized width ratio (`0..1+`) from a live pointer drag to the nearest
+ * tactile column span (`4`, `6`, `8`, `12` on a 12-column grid).
+ */
+export function SnapColSpanFromRatio(ratio: number, columns: number = DEFAULT_CARD_GRID_COLUMNS): number {
+    const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
+    const snaps = GetCardGridResizeSnapSpans(safeCols);
+    const clampedRatio = Number.isFinite(ratio) ? Math.min(Math.max(ratio, 0), 1) : 1;
+    const targetCols = clampedRatio * safeCols;
+    let best = snaps[snaps.length - 1];
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const span of snaps) {
+        const dist = Math.abs(targetCols - span);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = span;
+        }
+    }
+    return best;
+}
+
+/**
+ * Steps a placement's `colSpan` one snap stop narrower (`-1`) or wider (`+1`) for keyboard resize accessibility.
+ */
+export function StepColSpanPreset(
+    currentColSpan: number,
+    direction: -1 | 1,
+    columns: number = DEFAULT_CARD_GRID_COLUMNS,
+): number {
+    const snaps = GetCardGridResizeSnapSpans(columns);
+    let idx = snaps.findIndex(s => s >= currentColSpan);
+    if (idx < 0) idx = snaps.length - 1;
+    const nextIdx = Math.min(Math.max(idx + direction, 0), snaps.length - 1);
+    return snaps[nextIdx];
+}
+
+/**
+ * Human-readable fraction label for a snapped column span (`1/3`, `1/2`, `2/3`, `Full`).
+ */
+export function FormatColSpanLabel(colSpan: number, columns: number = DEFAULT_CARD_GRID_COLUMNS): string {
+    const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
+    if (colSpan >= safeCols) return 'Full';
+    const ratio = colSpan / safeCols;
+    if (Math.abs(ratio - 1 / 3) < 0.06) return '1/3';
+    if (Math.abs(ratio - 0.5) < 0.06) return '1/2';
+    if (Math.abs(ratio - 2 / 3) < 0.06) return '2/3';
+    return `${colSpan}/${safeCols}`;
+}
+
+/**
+ * Pure helper computing the next placement ID sequence after dragging `draggedId` onto `targetIndex`.
+ */
+export function ComputeReorderedPlacementIds(
+    orderedIds: readonly string[],
+    draggedId: string,
+    targetIndex: number,
+): string[] {
+    const currentIndex = orderedIds.indexOf(draggedId);
+    if (currentIndex < 0) return [...orderedIds];
+    const next = [...orderedIds];
+    next.splice(currentIndex, 1);
+    const boundedTarget = Math.min(Math.max(Math.floor(targetIndex), 0), next.length);
+    next.splice(boundedTarget, 0, draggedId);
+    return next;
+}
+
+/**
+ * Applies an explicit ordered sequence of visible placement IDs to `CardGridUserOverrides`,
+ * preserving locked base placements untouched.
+ */
+export function ApplyCardGridReorderOrder(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    orderedIds: readonly string[],
+    userRoleIds?: readonly string[],
+): { Overrides: CardGridUserOverrides; Applied: boolean } {
+    let working = cloneUserOverrides(currentOverrides);
+    let anyApplied = false;
+    for (let i = 0; i < orderedIds.length; i++) {
+        const placementId = orderedIds[i];
+        const res = ApplyCardGridPlacementOverride(
+            config,
+            working,
+            { placementId, order: i + 1 },
+            userRoleIds,
+        );
+        if (res.Applied) {
+            working = res.Overrides;
+            anyApplied = true;
+        }
+    }
+    return { Overrides: working, Applied: anyApplied };
 }

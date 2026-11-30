@@ -748,7 +748,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (84 classes)
+// @memberjunction/ng-core-entity-forms (85 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -791,6 +791,7 @@ import {
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1555,6 +1556,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1612,7 +1614,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 741;
+export const CLASS_REGISTRATIONS_COUNT = 742;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

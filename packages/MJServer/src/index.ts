@@ -83,6 +83,7 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
+import { RegisterUserNotificationPushBridge } from './generic/UserNotificationPushBridge.js';
 import { StartOrphanedConversationDetailReconciler } from './generic/OrphanedConversationDetailReconciler.js';
 import {
   HANDOFF_OFFER_FANOUT_CHANNEL,
@@ -1264,6 +1265,12 @@ const setupComplete$ = new ReplaySubject(1);
     activePubSub = clusterBridge.Engine;
   }
   PubSubManager.Instance.SetPubSubEngine(activePubSub);
+
+  // Server-wide real-time push for newly created `MJ: User Notifications` records: publishes
+  // `type: 'notification', action: 'create'` onto `PUSH_STATUS_UPDATES` with `sessionId: '*'`
+  // and `ownerUserId: notification.UserID`, reaching every open tab of the recipient user
+  // across cluster replicas while StatusUpdatesFilter strictly isolates by authenticated user.
+  RegisterUserNotificationPushBridge();
 
   // Wire the ClientToolRequestManager so BaseAgent can publish client tool requests
   // via the same PubSub infrastructure used for pipeline progress and cache invalidation.
@@ -2867,6 +2874,18 @@ export { CommsTrackingEventBuffer } from './rest/CommsTrackingEventBuffer.js';
 export type { CommsTrackingEventBufferOptions } from './rest/CommsTrackingEventBuffer.js';
 
 export * from './generic/RedisClusterPubSubEngine.js';
+export {
+  USER_NOTIFICATIONS_ENTITY_NAME,
+  DEFAULT_TOAST_PREVIEW_MAX_LENGTH,
+  BuildNotificationToastPreview,
+  BuildUserNotificationPushPayload,
+  PublishUserNotificationCreated,
+  RegisterUserNotificationPushBridge,
+  type UserNotificationPushSource,
+  type UserNotificationPushPayload,
+  type BuiltUserNotificationPush,
+  type UserNotificationPushBridgeHandle,
+} from './generic/UserNotificationPushBridge.js';
 export { WrapSharedCacheWithL1 } from './sharedCache.js';
 export {
   BeginServerWakeStartupGuard,

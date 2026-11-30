@@ -84,4 +84,11 @@ describe('ComputeCardProps', () => {
     expect(custom.CssVars['--_mj-card-explicit-gap']).toBe('var(--mj-space-3)');
     expect(custom.CssVars['--_mj-card-explicit-radius']).toBe('var(--mj-radius-pill)');
   });
+
+  it('supports bare level and Frameless mode', () => {
+    const bare = ComputeCardProps({ Level: 'bare', Frameless: true });
+    expect(bare.SafeLevel).toBe('bare');
+    expect(bare.Classes).toContain('mj-card-bare');
+    expect(bare.Classes).toContain('mj-card-frameless');
+  });
 });
