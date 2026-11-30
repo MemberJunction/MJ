@@ -95,56 +95,149 @@
     <!-- Golden Layout will render panels here -->
   </div>
 
-  <!-- Card Grid Container (opt-in Card Grid layout mode) -->
+  <!-- Card Grid Container (opt-in Card Grid layout mode with Montessori direct manipulation) -->
   @if (IsCardGridMode && ResolvedCardGrid) {
-    <div class="card-grid-container"
+    <div #cardGridContainer
+         class="card-grid-container"
+         [class.card-grid-container--customizing]="IsEditing"
+         [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
          [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
-         [style.gap.px]="ResolvedCardGrid.GapPx">
+         [style.gap.px]="ResolvedCardGrid.GapPx"
+         (dragover)="OnCanvasDragOver($event)"
+         (dragleave)="OnCanvasDragLeave($event)"
+         (drop)="OnCanvasDrop($event)">
       @for (placement of ResolvedCardGrid.Placements; track placement.placementId) {
         <div class="card-grid-item"
              [class.card-grid-item--locked]="placement.locked"
+             [class.card-grid-item--frameless]="placement.frameless && !IsEditing"
+             [class.card-grid-item--customizing]="IsEditing && !placement.locked"
+             [class.card-grid-item--dragging]="DraggingPlacementId === placement.placementId"
+             [class.card-grid-item--drop-before]="DropTargetPlacementId === placement.placementId && DropTargetPosition === 'before'"
+             [class.card-grid-item--drop-after]="DropTargetPlacementId === placement.placementId && DropTargetPosition === 'after'"
+             [class.card-grid-item--resizing]="ResizingPlacementId === placement.placementId"
              [attr.data-placement-id]="placement.placementId"
-             [style.grid-column]="'span ' + placement.colSpan"
+             [attr.data-col-span]="EffectiveCardColSpan(placement)"
+             [style.grid-column]="'span ' + EffectiveCardColSpan(placement)"
              [style.grid-row]="'span ' + placement.rowSpan">
-          @if (config?.settings?.showHeaders !== false) {
+
+          <!-- Montessori tactile Customize overlay chrome (lifts card gently on canvas) -->
+          @if (IsEditing) {
+            <div class="card-grid-montessori-bar"
+                 [class.card-grid-montessori-bar--locked]="placement.locked"
+                 (pointerdown)="OnCardDragPointerDown($event, placement)"
+                 (pointermove)="OnCardDragPointerMove($event)"
+                 (pointerup)="OnCardDragPointerUp($event)"
+                 (pointercancel)="OnCardDragPointerUp($event)">
+              <div class="card-grid-montessori-pill">
+                @if (placement.locked) {
+                  <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                } @else {
+                  <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
+                }
+                <span class="card-grid-montessori-title">
+                  {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}
+                </span>
+                <span class="card-grid-width-badge">
+                  {{ FormatPlacementWidth(EffectiveCardColSpan(placement)) }}
+                </span>
+              </div>
+              @if (!placement.locked) {
+                <button
+                  type="button"
+                  class="card-grid-remove-pill"
+                  [attr.aria-label]="'Remove ' + (placement.title || placement.placementId)"
+                  title="Hide or remove card"
+                  (click)="OnRemoveCardGridPlacement(placement.placementId); $event.stopPropagation()">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              }
+            </div>
+          } @else if (!placement.frameless && config?.settings?.showHeaders !== false) {
             <div class="card-grid-item__header">
               <div class="card-grid-item__title">
                 @if (placement.icon) {
-                  <i [class]="placement.icon"></i>
+                  <i [class]="placement.icon" aria-hidden="true"></i>
                 }
                 <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}</span>
               </div>
               <div class="card-grid-item__meta">
                 @if (placement.locked) {
                   <span class="card-grid-item__lock" title="Locked placement">
-                    <i class="fa-solid fa-lock"></i>
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
                   </span>
-                }
-                @if (IsEditing && !placement.locked) {
-                  <button
-                    type="button"
-                    class="card-grid-action-btn"
-                    title="Edit widget"
-                    (click)="OnConfigureCardGridPlacement(placement.placementId)">
-                    <i class="fa-solid fa-sliders"></i>
-                  </button>
-                  <button
-                    type="button"
-                    class="card-grid-action-btn"
-                    title="Remove widget"
-                    (click)="OnRemoveCardGridPlacement(placement.placementId)">
-                    <i class="fa-solid fa-trash"></i>
-                  </button>
                 }
               </div>
             </div>
           }
+
           <div class="card-grid-item__body">
             <ng-container #cardGridSlot></ng-container>
           </div>
+
+          <!-- Montessori direct drag-to-resize edge & corner handle (snaps 1/3, 1/2, 2/3, Full) -->
+          @if (IsEditing && !placement.locked) {
+            @if (ResizingPlacementId === placement.placementId && ResizingPreviewColSpan !== null) {
+              <div class="card-grid-resize-ghost" aria-live="polite">
+                <span class="card-grid-resize-ghost-badge">
+                  {{ FormatPlacementWidth(ResizingPreviewColSpan) }} width
+                </span>
+              </div>
+            }
+            <div class="card-grid-resize-handle"
+                 role="slider"
+                 tabindex="0"
+                 data-resize-handle="true"
+                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width'"
+                 [attr.aria-valuemin]="4"
+                 [attr.aria-valuemax]="ResolvedCardGrid.Columns"
+                 [attr.aria-valuenow]="EffectiveCardColSpan(placement)"
+                 [attr.aria-valuetext]="FormatPlacementWidth(EffectiveCardColSpan(placement)) + ' width'"
+                 title="Drag to resize width (or use Left/Right arrows)"
+                 (pointerdown)="OnCardResizePointerDown($event, placement)"
+                 (pointermove)="OnCardResizePointerMove($event)"
+                 (pointerup)="OnCardResizePointerUp($event)"
+                 (pointercancel)="OnCardResizePointerUp($event)"
+                 (keydown)="OnCardResizeKeydown($event, placement)">
+              <span class="card-grid-resize-pill"></span>
+            </div>
+          }
         </div>
       }
     </div>
+
+    <!-- Minimal floating glass customization bar (+ Add Widget · Reset · Done) -->
+    @if (IsEditing && ShowCardGridFloatingBar) {
+      <div class="card-grid-floating-bar" role="toolbar" aria-label="Dashboard customization controls">
+        <button
+          type="button"
+          class="floating-bar-btn floating-bar-btn--accent"
+          [class.is-active]="CardGridCatalogOpen"
+          [attr.aria-expanded]="CardGridCatalogOpen"
+          (click)="OnFloatingAddWidgetClick()">
+          <i [class]="CardGridCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+          <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Widget' }}</span>
+        </button>
+        @if (EffectiveHasCardGridOverrides || CardGridHiddenCount > 0) {
+          <span class="floating-bar-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="floating-bar-btn floating-bar-btn--ghost"
+            title="Restore default layout"
+            (click)="OnFloatingResetClick()">
+            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+            <span>Reset</span>
+          </button>
+        }
+        <span class="floating-bar-divider" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="floating-bar-btn floating-bar-btn--done"
+          (click)="OnFloatingDoneClick()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          <span>Done</span>
+        </button>
+      </div>
+    }
   }
 
   <!-- Empty State: Add part shows in edit mode, and in view mode to a user who can edit -->

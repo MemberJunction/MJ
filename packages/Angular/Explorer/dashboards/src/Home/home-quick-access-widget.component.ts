@@ -22,8 +22,8 @@ import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { HOME_QUICK_ACCESS_WIDGET_CLASS, StripMarkdownPreview } from './home-layered-layout';
 
-/** Default maximum number of accessible apps rendered in the Quick Access card before overflow. */
-const DEFAULT_MAX_QUICK_ACCESS_APPS = 8; // Keeps the 6-col Home card scannable without vertical bloat
+/** Default maximum number of accessible apps rendered in the Quick Access grid before overflow. */
+const DEFAULT_MAX_QUICK_ACCESS_APPS = 24; // Renders full classic Quiet Home My applications grid
 
 /** Default maximum number of recent items rendered in the Quick Access card. */
 const DEFAULT_MAX_QUICK_ACCESS_RECENTS = 5; // Matches HomeDashboardComponent's 5-item recent cap
@@ -107,7 +107,7 @@ export class HomeQuickAccessWidgetComponent extends BaseDashboardPart {
         {
             Title: 'Quick Access',
             Description: 'Launch accessible applications and jump back to recently opened items.',
-            Icon: 'fa-solid fa-grid-2',
+            Icon: 'fa-solid fa-table-cells-large',
             SupportedSurfaces: ['home', 'dashboard'],
             DefaultSizeClass: 'lg',
             DefaultColSpan: 6, // Half of the 12-column Core Home grid
@@ -164,6 +164,11 @@ export class HomeQuickAccessWidgetComponent extends BaseDashboardPart {
     public get EffectiveShowRecents(): boolean {
         const setting = this.WidgetHostProps?.userSettings?.['showRecents'];
         if (typeof setting === 'boolean') return setting;
+        const raw = this.Panel?.config?.['props'];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const propVal = (raw as Record<string, JsonObject | string | number | boolean | null>)['showRecents'];
+            if (typeof propVal === 'boolean') return propVal;
+        }
         return this.ShowRecents;
     }
 

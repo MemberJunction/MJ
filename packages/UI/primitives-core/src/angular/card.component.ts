@@ -91,6 +91,7 @@ export class MJCardComponent {
   public readonly Selected = input(false, { transform: booleanAttribute });
   public readonly Hovered = input(false, { transform: booleanAttribute });
   public readonly Disabled = input(false, { transform: booleanAttribute });
+  public readonly Frameless = input(false, { transform: booleanAttribute });
   public readonly Padding = input<string>('md');
   public readonly Gap = input<string>('md');
   public readonly Radius = input<string>('surface');
@@ -109,6 +110,7 @@ export class MJCardComponent {
       Selected: this.Selected(),
       Hovered: this.Hovered(),
       Disabled: this.Disabled(),
+      Frameless: this.Frameless(),
       Padding: this.Padding(),
       Gap: this.Gap(),
       Radius: this.Radius(),

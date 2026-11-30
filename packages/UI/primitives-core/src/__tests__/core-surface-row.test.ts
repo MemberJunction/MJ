@@ -108,6 +108,13 @@ describe('ComputeSurfaceProps', () => {
     expect(ComputeSurfaceProps({ Padding: 'lg' }).CssVars['--_mj-surface-explicit-padding']).toBe('var(--mj-space-6)');
     expect(ComputeSurfaceProps({ Padding: '8' }).CssVars['--_mj-surface-explicit-padding']).toBe('var(--mj-space-8)');
   });
+
+  it('supports bare level and Frameless mode', () => {
+    const bare = ComputeSurfaceProps({ Level: 'bare', Frameless: true });
+    expect(bare.SafeLevel).toBe('bare');
+    expect(bare.Classes).toContain('mj-surface-bare');
+    expect(bare.Classes).toContain('mj-surface-frameless');
+  });
 });
 
 describe('ComputeRowProps', () => {

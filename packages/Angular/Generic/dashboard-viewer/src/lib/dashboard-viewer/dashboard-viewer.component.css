@@ -141,20 +141,33 @@
 }
 
 /* ========================================
-   Card Grid Layout Mode
+   Card Grid Layout Mode & Montessori Direct Manipulation
    ======================================== */
 
 .card-grid-container {
     flex: 1;
     display: grid;
-    grid-auto-rows: minmax(140px, auto);
+    grid-auto-rows: auto;
     align-content: start;
     overflow: auto;
-    padding: var(--mj-space-4);
+    padding: var(--mj-card-grid-padding, var(--mj-space-4));
     min-height: 0;
+    transition: padding var(--mj-transition-fast);
+}
+
+.card-grid-container--customizing {
+    padding-bottom: 92px;
+}
+
+.card-grid-container--widget-drag-over {
+    outline: 2px dashed color-mix(in srgb, var(--mj-brand-primary) 55%, transparent);
+    outline-offset: -6px;
+    border-radius: var(--mj-radius-lg);
+    background: color-mix(in srgb, var(--mj-brand-primary) 4%, transparent);
 }
 
 .card-grid-item {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -164,10 +177,305 @@
     border-radius: var(--mj-radius-lg);
     box-shadow: var(--mj-shadow-sm);
     overflow: hidden;
+    transition:
+        transform 180ms cubic-bezier(0.2, 0, 0, 1),
+        box-shadow 180ms cubic-bezier(0.2, 0, 0, 1),
+        border-color 180ms cubic-bezier(0.2, 0, 0, 1),
+        opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Frameless view mode: zero box chrome so default Home/form widgets look 100% native */
+.card-grid-item--frameless {
+    background: transparent;
+    border-color: transparent;
+    border-width: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+}
+
+.card-grid-item--frameless > .card-grid-item__body {
+    overflow: visible;
 }
 
 .card-grid-item--locked {
     border-color: var(--mj-border-strong);
+}
+
+/* Montessori Customize mode: cards gently lift off the canvas with subtle halo */
+.card-grid-item--customizing {
+    background: var(--mj-bg-surface);
+    border: 1.5px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+    border-radius: 14px;
+    box-shadow:
+        0 8px 24px -6px color-mix(in srgb, var(--mj-brand-primary) 12%, rgba(0, 0, 0, 0.10)),
+        0 2px 6px -2px rgba(0, 0, 0, 0.05);
+    overflow: visible;
+    padding: 12px 14px 14px;
+}
+
+.card-grid-item--customizing:hover {
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 55%, var(--mj-border-default));
+    box-shadow:
+        0 12px 28px -6px color-mix(in srgb, var(--mj-brand-primary) 16%, rgba(0, 0, 0, 0.14)),
+        0 3px 8px -2px rgba(0, 0, 0, 0.06);
+}
+
+.card-grid-item--dragging {
+    opacity: 0.52;
+    transform: scale(0.985);
+    border-style: dashed;
+    border-color: var(--mj-brand-primary);
+    cursor: grabbing;
+}
+
+.card-grid-item--drop-before {
+    box-shadow:
+        inset 0 3px 0 0 var(--mj-brand-primary),
+        0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.card-grid-item--drop-after {
+    box-shadow:
+        inset 0 -3px 0 0 var(--mj-brand-primary),
+        0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.card-grid-item--resizing {
+    border-color: var(--mj-brand-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+}
+
+.card-grid-montessori-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 4px 4px 6px;
+    border-bottom: 1px solid var(--mj-border-subtle);
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+}
+
+.card-grid-montessori-bar:active {
+    cursor: grabbing;
+}
+
+.card-grid-montessori-bar--locked {
+    cursor: default;
+}
+
+.card-grid-montessori-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mj-text-secondary);
+}
+
+.card-grid-grip-icon {
+    color: var(--mj-text-muted);
+    font-size: 12px;
+}
+
+.card-grid-montessori-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--mj-text-primary);
+}
+
+.card-grid-width-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+}
+
+.card-grid-remove-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.card-grid-remove-pill:hover {
+    background: var(--mj-status-error-bg);
+    border-color: var(--mj-status-error-border);
+    color: var(--mj-status-error-text);
+    transform: scale(1.06);
+}
+
+.card-grid-remove-pill:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+/* Tactile right-edge drag-to-resize handle */
+.card-grid-resize-handle {
+    position: absolute;
+    top: 44px;
+    right: -7px;
+    bottom: 12px;
+    width: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ew-resize;
+    touch-action: none;
+    z-index: 6;
+}
+
+.card-grid-resize-pill {
+    width: 4px;
+    height: 36px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 45%, var(--mj-border-strong));
+    transition: background-color 140ms ease, height 140ms ease, width 140ms ease;
+}
+
+.card-grid-resize-handle:hover .card-grid-resize-pill,
+.card-grid-resize-handle:focus-visible .card-grid-resize-pill,
+.card-grid-item--resizing .card-grid-resize-pill {
+    width: 6px;
+    height: 52px;
+    background: var(--mj-brand-primary);
+}
+
+.card-grid-resize-handle:focus-visible {
+    outline: none;
+}
+
+.card-grid-resize-handle:focus-visible .card-grid-resize-pill {
+    box-shadow: var(--mj-focus-ring);
+}
+
+/* Live translucent ghost preview during drag-resize */
+.card-grid-resize-ghost {
+    position: absolute;
+    inset: 0;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
+    border: 2px dashed var(--mj-brand-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 5;
+}
+
+.card-grid-resize-ghost-badge {
+    padding: 5px 12px;
+    border-radius: 9999px;
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: var(--mj-shadow-md);
+}
+
+/* Minimal floating glass customization bar (+ Add Widget · Reset · Done) */
+.card-grid-floating-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 900;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--mj-bg-surface) 88%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid color-mix(in srgb, var(--mj-border-strong) 70%, transparent);
+    box-shadow:
+        0 12px 32px -6px rgba(0, 0, 0, 0.22),
+        0 4px 10px -2px rgba(0, 0, 0, 0.10);
+}
+
+.floating-bar-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--mj-border-default);
+}
+
+.floating-bar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mj-text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.floating-bar-btn:hover {
+    background: var(--mj-bg-surface-hover);
+}
+
+.floating-bar-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+.floating-bar-btn--accent {
+    color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+}
+
+.floating-bar-btn--accent:hover,
+.floating-bar-btn--accent.is-active {
+    background: color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.floating-bar-btn--ghost {
+    color: var(--mj-text-secondary);
+}
+
+.floating-bar-btn--done {
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+}
+
+.floating-bar-btn--done:hover {
+    background: var(--mj-brand-primary-hover);
+}
+
+@media (pointer: coarse) {
+    .card-grid-resize-handle {
+        width: 44px;
+        right: -12px;
+    }
+
+    .card-grid-remove-pill {
+        width: 36px;
+        height: 36px;
+    }
 }
 
 .card-grid-item__header {

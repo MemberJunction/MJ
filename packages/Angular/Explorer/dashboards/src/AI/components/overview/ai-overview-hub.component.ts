@@ -50,7 +50,7 @@ interface NavigationCard {
       </div>
 
       <!-- Quick Stats Strip -->
-      <mj-surface class="stats-strip" Level="base" Padding="md" Radius="surface" aria-label="AI platform summary metrics">
+      <mj-surface class="stats-strip" Level="bare" [Frameless]="true" Padding="none" aria-label="AI platform summary metrics">
         <mj-stat-tile
           class="overview-stat-tile"
           Label="Active Agents"

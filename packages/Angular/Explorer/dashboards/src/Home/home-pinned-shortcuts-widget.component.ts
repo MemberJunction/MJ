@@ -8,7 +8,7 @@ import {
     inject,
 } from '@angular/core';
 import { CompositeKey } from '@memberjunction/core';
-import { DashboardEngine } from '@memberjunction/core-entities';
+import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
@@ -17,14 +17,17 @@ import {
     BuildWidgetDiscoveryFromCompiledClass,
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
-import { HomeAppPinnedItem, HomeAppPinService, NavigationService } from '@memberjunction/ng-shared';
+import { ActionPinConfiguration, HomeAppPinnedItem, HomeAppPinService, NavigationService } from '@memberjunction/ng-shared';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { HOME_PINNED_SHORTCUTS_WIDGET_CLASS, StripMarkdownPreview } from './home-layered-layout';
 import { DashboardIdOfPin, FindDashboard, ResolvePinResourceType } from './home-pinned-dashboards';
 
-/** Default maximum number of pinned shortcut tiles displayed inside the Home summary widget. */
-const DEFAULT_MAX_SHORTCUTS = 8; // Keeps the 6-col Home card balanced beside Quick Access
+/** Default maximum number of pinned shortcut tiles displayed inside the Home Pinned section. */
+const DEFAULT_MAX_SHORTCUTS = 24; // Shows full classic Quiet Home pin grid without artificial truncation
+
+/** User setting key shared with classic Home for collapsing/expanding the Pinned section. */
+const PINNED_COLLAPSED_SETTING = 'HomeApp.PinnedCollapsed';
 
 /** View model for one pinned shortcut rendered inside {@link HomePinnedShortcutsWidgetComponent}. */
 export interface HomePinnedShortcutSummary {
@@ -34,12 +37,15 @@ export interface HomePinnedShortcutSummary {
     KindLabel: string;
     GroupName: string | null;
     Icon: string;
+    Thumbnail: string | null;
+    AccentColor: string;
     Pin: HomeAppPinnedItem;
 }
 
 /**
- * Compiled Angular default widget for Core Home rendering pinned shortcuts and pinned dashboards
- * summary with instant first paint and zero React or BizApps dependencies (P13).
+ * Compiled Angular default widget for Core Home rendering the classic Quiet Home collapsible
+ * Pinned grid (thumbnail/icon tiles with Open/Run hover overlay) with instant first paint and
+ * zero React or BizApps dependencies (P13).
  */
 @RegisterClass(BaseDashboardPart, HOME_PINNED_SHORTCUTS_WIDGET_CLASS)
 @Component({
@@ -53,13 +59,13 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         HOME_PINNED_SHORTCUTS_WIDGET_CLASS,
         {
-            Title: 'Pinned Shortcuts',
-            Description: 'Summary of pinned dashboards, views, queries, and app shortcuts.',
+            Title: 'Pinned',
+            Description: 'Pinned dashboards, views, queries, actions, and app shortcuts.',
             Icon: 'fa-solid fa-thumbtack',
             SupportedSurfaces: ['home', 'dashboard'],
-            DefaultSizeClass: 'lg',
-            DefaultColSpan: 6, // Half of the 12-column Core Home grid
-            DefaultRowSpan: 2, // Matches Quick Access height
+            DefaultSizeClass: 'wide',
+            DefaultColSpan: 12, // Full-width Quiet Home section by default
+            DefaultRowSpan: 1,
             Properties: [
                 {
                     name: 'maxItems',
@@ -94,6 +100,7 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public TotalPinCount = 0;
     public DashboardPinCount = 0;
     public GroupCount = 0;
+    public PinnedExpanded = true;
 
     private rawPins: HomeAppPinnedItem[] = [];
     private selectedFilterKind: 'all' | 'dashboards' | 'other' = 'all';
@@ -115,6 +122,13 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     }
 
     protected override initialize(): void {
+        try {
+            const collapsed = UserInfoEngine.Instance?.GetSetting(PINNED_COLLAPSED_SETTING);
+            this.PinnedExpanded = collapsed !== 'true';
+        } catch {
+            this.PinnedExpanded = true;
+        }
+
         if (this.pinService?.Pins$) {
             this.pinService.Pins$
                 .pipe(takeUntil(this.destroy$))
@@ -145,6 +159,16 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.rebuildShortcuts();
     }
 
+    public OnPinnedExpandedChange(expanded: boolean): void {
+        this.PinnedExpanded = expanded;
+        try {
+            UserInfoEngine.Instance?.SetSettingDebounced(PINNED_COLLAPSED_SETTING, expanded ? 'false' : 'true');
+        } catch {
+            // Non-fatal when settings store is unavailable in unit tests
+        }
+        this.cdr.markForCheck();
+    }
+
     public SetFilterKind(kind: 'all' | 'dashboards' | 'other'): void {
         this.selectedFilterKind = kind;
         const nextSettings: JsonObject = {
@@ -166,10 +190,19 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.EmitPartEvent('AddPinRequested', {});
     }
 
+    public RequestOpenDashboards(): void {
+        this.EmitPartEvent('OpenDashboardsRequested', {});
+    }
+
     public OnShortcutClick(shortcut: HomePinnedShortcutSummary): void {
         const pin = shortcut.Pin;
         const resourceType = shortcut.ResourceType;
         const config = pin.Configuration;
+
+        if (resourceType === 'Actions') {
+            this.EmitPartEvent('OpenPin', { pinId: pin.Id });
+            return;
+        }
 
         if (resourceType === 'Dashboards') {
             const dashboardId = DashboardIdOfPin(pin);
@@ -212,17 +245,25 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         }
 
         if (resourceType === 'User Views') {
-            if (config['isDynamic']) {
-                const entityName = readString(config['Entity']) ?? readString(config['entity']);
-                if (entityName) {
-                    this.navigationService?.OpenDynamicView(entityName, readString(config['extraFilter']) ?? undefined);
+            const viewId = readString(config['viewId']);
+            if (!config['isDynamic'] && viewId) {
+                if (this.navigationService) {
+                    this.navigationService.OpenView(viewId, shortcut.DisplayName);
+                } else {
+                    this.EmitPartEvent('OpenPin', { pinId: pin.Id });
                 }
                 return;
             }
-            const viewId = readString(config['viewId']);
-            if (viewId) {
-                this.navigationService?.OpenView(viewId, shortcut.DisplayName);
+            const entityName = readString(config['Entity']) ?? readString(config['entity']);
+            if (entityName) {
+                if (this.navigationService) {
+                    this.navigationService.OpenDynamicView(entityName, readString(config['extraFilter']) ?? undefined);
+                } else {
+                    this.EmitPartEvent('OpenPin', { pinId: pin.Id });
+                }
+                return;
             }
+            this.EmitPartEvent('OpenPin', { pinId: pin.Id });
             return;
         }
 
@@ -238,7 +279,10 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
             if (app && this.navigationService) {
                 void this.navigationService.SwitchToApp(app.ID, navItemName ?? undefined);
             }
+            return;
         }
+
+        this.EmitPartEvent('OpenPin', { pinId: pin.Id });
     }
 
     private rebuildShortcuts(): void {
@@ -257,6 +301,7 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
             const dashId = DashboardIdOfPin(pin);
             const matchedDash = dashId ? FindDashboard(dashboards, dashId) : null;
             const displayName = StripMarkdownPreview(matchedDash?.Name || pin.DisplayName || 'Shortcut');
+            const actionCfg = pin.Configuration as unknown as Partial<ActionPinConfiguration>;
 
             return {
                 Id: pin.Id,
@@ -265,6 +310,8 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
                 KindLabel: formatResourceKindLabel(resourceType, pin),
                 GroupName: pin.Group?.trim() || null,
                 Icon: pin.Icon || resolveDefaultPinIcon(resourceType),
+                Thumbnail: pin.Thumbnail || null,
+                AccentColor: actionCfg?.accentColor || pin.Color || 'var(--mj-brand-primary)',
                 Pin: pin,
             };
         });
