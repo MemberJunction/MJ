@@ -128,13 +128,12 @@
              [class.card-grid-item--frameless]="placement.frameless && !IsEditing"
              [class.card-grid-item--customizing]="IsEditing && CanMutateCardGridPlacement(placement)"
              [class.card-grid-item--dragging]="DraggingPlacementId === placement.placementId"
-             [class.card-grid-item--drop-before]="DropTargetPlacementId === placement.placementId && DropTargetPosition === 'before'"
-             [class.card-grid-item--drop-after]="DropTargetPlacementId === placement.placementId && DropTargetPosition === 'after'"
              [class.card-grid-item--resizing]="ResizingPlacementId === placement.placementId"
              [attr.data-placement-id]="placement.placementId"
              [attr.data-layer-origin]="placement.layerOrigin"
              [attr.data-col-span]="EffectiveCardColSpan(placement)"
              [attr.data-row-span]="EffectiveCardRowSpan(placement)"
+             [style.order]="GetPreviewOrderIndex(placement.placementId, idx)"
              [style.grid-column]="'span ' + EffectiveCardColSpan(placement)"
              [style.grid-row]="'span ' + EffectiveCardRowSpan(placement)">
 
@@ -215,6 +214,19 @@
           <div class="card-grid-item__body">
             <ng-container #cardGridSlot></ng-container>
           </div>
+
+          <!-- Single live WYSIWYG drop blueprint overlay inside the dragged card's own moving grid cell -->
+          @if (DraggingPlacementId === placement.placementId) {
+            <div class="card-grid-drop-blueprint" data-drop-blueprint="true" aria-hidden="true">
+              <div class="card-grid-drop-blueprint__pill">
+                <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                <span>Drop here</span>
+                <span class="card-grid-drop-blueprint__size">
+                  {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement)) }}
+                </span>
+              </div>
+            </div>
+          }
 
           <!-- Direct 2D drag-to-resize handles (width right edge, height bottom edge, 2D bottom-right corner) -->
           @if (IsEditing && CanMutateCardGridPlacement(placement)) {

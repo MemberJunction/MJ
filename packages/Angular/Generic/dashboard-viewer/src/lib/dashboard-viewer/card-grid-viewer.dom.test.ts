@@ -91,16 +91,17 @@ async function settle(): Promise<void> {
 
 function createPointerEvent(
     type: string,
-    init: { pointerId?: number; clientX?: number; clientY?: number; button?: number } = {},
+    init: { pointerId?: number; clientX?: number; clientY?: number; button?: number; buttons?: number } = {},
 ): PointerEvent {
     const pointerId = init.pointerId ?? 1;
     const clientX = init.clientX ?? 0;
     const clientY = init.clientY ?? 0;
     const button = init.button ?? 0;
+    const buttons = init.buttons ?? (type === 'pointerdown' || type === 'pointermove' ? 1 : 0);
     if (typeof PointerEvent === 'function') {
-        return new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, clientX, clientY, button });
+        return new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, clientX, clientY, button, buttons });
     }
-    const evt = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button });
+    const evt = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button, buttons });
     Object.defineProperty(evt, 'pointerId', { value: pointerId });
     return evt as PointerEvent;
 }
@@ -508,7 +509,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(resizedEvents.length).toBe(countBeforeCancel);
     });
 
-    it('renders floating drag ghost, dashed source placeholder, live landing-zone blueprint, Escape cancel, and catalog drop preview', async () => {
+    it('reorders cards via CSS order single blueprint slot (zero duplicate landing-zone), honors 5px threshold, Escape/blur/window-pointerup cleanup, edge auto-scroll, and catalog drop preview', async () => {
         vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
 
@@ -568,9 +569,21 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         const reorderedEvents: { placementId: string; targetIndex: number; orderedIds: string[] }[] = [];
         viewer.CardGridPlacementReordered.subscribe(e => reorderedEvents.push(e));
 
-        // 1. Pointerdown on Beta's drag bar -> floating ghost + dashed source placeholder
         const dragBar2 = card2.querySelector('.card-grid-customize-bar') as HTMLElement;
+
+        // 1. 5px activation threshold: simple click or micro-movement (<5px) does NOT start drag or show ghost
+        dragBar2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 2, clientX: 650, clientY: 20, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 2, clientX: 652, clientY: 22, button: 0 }));
+        fixture.detectChanges();
+        expect(viewer.DraggingPlacementId).toBeNull();
+        expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 2, clientX: 652, clientY: 22, button: 0 }));
+        fixture.detectChanges();
+        expect(reorderedEvents).toEqual([]);
+
+        // 2. Dragging Beta over Alpha's left half -> activates ghost + SINGLE blueprint slot via CSS order (ZERO extra .card-grid-landing-zone!)
         dragBar2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 3, clientX: 650, clientY: 20, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, clientX: 100, clientY: 60, button: 0 }));
         fixture.detectChanges();
 
         expect(card2.classList.contains('card-grid-item--dragging')).toBe(true);
@@ -578,33 +591,52 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(ghost).not.toBeNull();
         expect(ghost.textContent).toContain('Beta');
         expect(ghost.textContent).toContain('1/2 × 2 rows');
-
-        // 2. Pointermove over left half of Alpha -> live Landing-Zone Blueprint appears inside grid at index 0
-        dragBar2.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, clientX: 100, clientY: 60, button: 0 }));
-        fixture.detectChanges();
-
-        const landingZone = fixture.nativeElement.querySelector('.card-grid-landing-zone[data-landing-zone]') as HTMLElement;
-        expect(landingZone).not.toBeNull();
-        expect(landingZone.textContent).toContain('Drop here');
-        expect(landingZone.getAttribute('data-target-index')).toBe('0');
-        expect(landingZone.style.gridColumn).toContain('span 6');
-        expect(landingZone.style.gridRow).toContain('span 2');
         expect(ghost.style.transform).toContain('translate3d(100px, 60px, 0)');
+
+        // ZERO duplicate phantom .card-grid-landing-zone siblings during card-to-card reorder
+        expect(fixture.nativeElement.querySelectorAll('.card-grid-landing-zone').length).toBe(0);
+        // Single blueprint overlay inside the dragged card's own moving cell
+        const blueprint = card2.querySelector('.card-grid-drop-blueprint[data-drop-blueprint]') as HTMLElement;
+        expect(blueprint).not.toBeNull();
+        expect(blueprint.textContent).toContain('Drop here');
+        expect(blueprint.textContent).toContain('1/2 × 2 rows');
+        // Live CSS `order` moved Beta to visual slot 0, Alpha to slot 1, Gamma to slot 2
+        expect(viewer.PreviewOrderedIds).toEqual(['c2', 'c1', 'c3']);
+        expect(card2.style.order).toBe('0');
+        expect(card1.style.order).toBe('1');
+        expect(card3.style.order).toBe('2');
+
+        // Also test moving Beta below Full-width Gamma -> moves cleanly to visual slot 2
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, clientX: 400, clientY: 430, button: 0 }));
+        fixture.detectChanges();
+        expect(viewer.PreviewOrderedIds).toEqual(['c1', 'c3', 'c2']);
+        expect(card2.style.order).toBe('2');
 
         // 3. Escape cancels drag cleanly without committing reorder
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         fixture.detectChanges();
 
         expect(viewer.DraggingPlacementId).toBeNull();
+        expect(viewer.PreviewOrderedIds).toBeNull();
         expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
-        expect(fixture.nativeElement.querySelector('.card-grid-landing-zone')).toBeNull();
         expect(reorderedEvents).toEqual([]);
 
-        // 4. Drag Beta over Alpha's left half and release -> commits reorder ['c2', 'c1', 'c3']
+        // 4. Window blur terminates active drag so ghost can NEVER stick
         dragBar2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 4, clientX: 650, clientY: 20, button: 0 }));
-        dragBar2.dispatchEvent(createPointerEvent('pointermove', { pointerId: 4, clientX: 100, clientY: 60, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 4, clientX: 100, clientY: 60, button: 0 }));
         fixture.detectChanges();
-        dragBar2.dispatchEvent(createPointerEvent('pointerup', { pointerId: 4, clientX: 100, clientY: 60, button: 0 }));
+        expect(viewer.DraggingPlacementId).toBe('c2');
+        window.dispatchEvent(new Event('blur'));
+        fixture.detectChanges();
+        expect(viewer.DraggingPlacementId).toBeNull();
+        expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
+        expect(reorderedEvents).toEqual([]);
+
+        // 5. Window-level pointerup commits reorder ['c2', 'c1', 'c3'] cleanly (even when pointerup fires on window, never double-commits)
+        dragBar2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 5, clientX: 650, clientY: 20, button: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 5, clientX: 100, clientY: 60, button: 0 }));
+        fixture.detectChanges();
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 5, clientX: 100, clientY: 60, button: 0 }));
         fixture.detectChanges();
 
         expect(reorderedEvents).toEqual([{
@@ -613,9 +645,44 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             orderedIds: ['c2', 'c1', 'c3'],
         }]);
         expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
-        expect(fixture.nativeElement.querySelector('.card-grid-landing-zone')).toBeNull();
 
-        // 5. Catalog-to-Canvas dragover renders live landing zone at pointer's grid slot and drop emits exact targetIndex
+        // 6. Window-level resize pointerup + buttons===0 safety net guarantee resize NEVER sticks
+        const resizedEvents: CardGridPlacementResizedEvent[] = [];
+        viewer.CardGridPlacementResized.subscribe(e => resizedEvents.push(e));
+        const rightHandle1 = card1.querySelector('.card-grid-resize-handle') as HTMLElement;
+        rightHandle1.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 11, clientX: 580, clientY: 70, button: 0, buttons: 1 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 11, clientX: 800, clientY: 70, button: 0, buttons: 1 }));
+        fixture.detectChanges();
+        expect(viewer.ResizingPlacementId).toBe('c1');
+        // Release on window (not the handle element) -> commits once!
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 11, clientX: 800, clientY: 70, button: 0, buttons: 0 }));
+        fixture.detectChanges();
+        expect(viewer.ResizingPlacementId).toBeNull();
+        expect(resizedEvents).toEqual([{ placementId: 'c1', colSpan: 8, rowSpan: 1 }]);
+
+        // Mouse button released outside window (pointermove arrives with buttons: 0) -> immediately finalizes resize!
+        rightHandle1.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 12, clientX: 580, clientY: 70, button: 0, buttons: 1 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 12, clientX: 1180, clientY: 70, button: 0, buttons: 1 }));
+        fixture.detectChanges();
+        expect(viewer.ResizingPlacementId).toBe('c1');
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 12, clientX: 1180, clientY: 70, button: 0, buttons: 0 }));
+        fixture.detectChanges();
+        expect(viewer.ResizingPlacementId).toBeNull();
+        expect(resizedEvents.length).toBe(2);
+        expect(resizedEvents[1]).toEqual({ placementId: 'c1', colSpan: 12, rowSpan: 1 });
+
+        // 7. Smooth edge auto-scroll when dragging near bottom edge of scrollable container
+        Object.defineProperty(container, 'scrollHeight', { value: 1600, configurable: true });
+        Object.defineProperty(container, 'clientHeight', { value: 600, configurable: true });
+        container.style.overflowY = 'auto';
+        container.scrollTop = 0;
+        dragBar2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 13, clientX: 650, clientY: 20, button: 0, buttons: 1 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 13, clientX: 400, clientY: 580, button: 0, buttons: 1 }));
+        expect(container.scrollTop).toBeGreaterThan(0);
+        window.dispatchEvent(new Event('blur'));
+        fixture.detectChanges();
+
+        // 8. Catalog-to-Canvas external dragover STILL renders live .card-grid-landing-zone at pointer's grid slot and drop emits exact targetIndex
         const droppedEvents: { widgetId: string; targetIndex: number }[] = [];
         viewer.CardGridWidgetDropped.subscribe(e => droppedEvents.push(e));
 

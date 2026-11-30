@@ -45,6 +45,9 @@ import {
 import {
     ApplyCardGridPlacementOverride,
     ApplyCardGridReorderOrder,
+    CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX,
+    CARD_GRID_DRAG_SWAP_HYSTERESIS_PX,
+    CARD_GRID_EDGE_SCROLL_ZONE_PX,
     CardGridEditingLayerScope,
     CardGridItemHitRect,
     CardGridUserOverrides,
@@ -52,6 +55,7 @@ import {
     CardGridWidgetDescriptor,
     CardGridWidgetRef,
     ClearCardGridUserOverrides,
+    ComputeEdgeAutoScrollDelta,
     ComputeLandingZoneRenderIndex,
     ComputeReorderedPlacementIds,
     DEFAULT_CARD_GRID_COL_SPAN,
@@ -1595,6 +1599,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** Direct-manipulation drag-reorder & 2D drag-resize live state. */
     public DraggingPlacementId: string | null = null;
     public DragGhost: CardGridDragGhostState | null = null;
+    /** Live visual placement order applied via CSS `order` during card-to-card drag (zero DOM remounts, zero duplicate boxes). */
+    public PreviewOrderedIds: string[] | null = null;
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -1608,16 +1614,31 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public CanvasWidgetDragOver = false;
     public CatalogDropTargetIndex: number | null = null;
 
+    private pendingDragPlacement: ResolvedCardGridPlacement | null = null;
+    private pendingDragPointerId: number | null = null;
+    private pendingDragStartX = 0;
+    private pendingDragStartY = 0;
     private activeDragPointerId: number | null = null;
     private activeDragCaptureEl: HTMLElement | null = null;
+    private dragSawNonZeroButtons = false;
+    private lastSwapClientX = 0;
+    private lastSwapClientY = 0;
+    private lastSwapPreviousIds: string[] | null = null;
+    private edgeAutoScrollRafId: number | null = null;
+    private lastDragClientY = 0;
+
     private activeResizePointerId: number | null = null;
     private activeResizeCaptureEl: HTMLElement | null = null;
+    private resizeSawNonZeroButtons = false;
     private resizeStartX = 0;
     private resizeStartY = 0;
     private resizeStartWidth = 0;
     private resizeStartHeight = 0;
     private resizeGridWidth = 0;
     private resizeRowUnitPx: number = DEFAULT_CARD_GRID_ROW_UNIT_PX;
+
+    /** Tracks the most recently processed PointerEvent instance to deduplicate element + window listeners. */
+    private lastHandledPointerEvent: Event | null = null;
 
     public get EffectiveHasCardGridOverrides(): boolean {
         if (this.CardGridHasOverrides !== null) {
@@ -1632,6 +1653,16 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     public CanMutateCardGridPlacement(placement: ResolvedCardGridPlacement): boolean {
         return this.EditingLayerScope !== 'user' || !placement.locked;
+    }
+
+    /**
+     * Returns the visual CSS `order` index for a Card Grid item so card-to-card drag previews
+     * live in-place without moving DOM nodes or destroying Angular `#cardGridSlot` views.
+     */
+    public GetPreviewOrderIndex(placementId: string, fallbackIndex: number): number {
+        if (!this.PreviewOrderedIds) return fallbackIndex;
+        const idx = this.PreviewOrderedIds.indexOf(placementId);
+        return idx >= 0 ? idx : fallbackIndex;
     }
 
     public FormatPlacementWidth(colSpan: number): string {
@@ -1671,16 +1702,26 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     public get ActiveLandingTargetIndex(): number | null {
-        return this.DraggingPlacementId ? this.DropTargetIndex : this.CatalogDropTargetIndex;
+        return this.CanvasWidgetDragOver && !this.DraggingPlacementId ? this.CatalogDropTargetIndex : null;
     }
 
+    /**
+     * External Catalog-to-Canvas landing zone ONLY.
+     * During card-to-card reorder, the dragged card's own single grid cell moves via CSS `order`
+     * so there is never a duplicate phantom slot in the grid.
+     */
     public ShouldRenderLandingZoneBefore(index: number): boolean {
-        return this.LandingZoneRenderIndex === index;
+        return this.CanvasWidgetDragOver
+            && this.DraggingPlacementId === null
+            && this.LandingZoneRenderIndex === index;
     }
 
     public ShouldRenderLandingZoneAtEnd(): boolean {
         const count = this.ResolvedCardGrid?.Placements.length ?? 0;
-        return this.LandingZoneRenderIndex !== null && this.LandingZoneRenderIndex >= count;
+        return this.CanvasWidgetDragOver
+            && this.DraggingPlacementId === null
+            && this.LandingZoneRenderIndex !== null
+            && this.LandingZoneRenderIndex >= count;
     }
 
     public FormatPlacementOriginLabel(placement: ResolvedCardGridPlacement): string {
@@ -1743,11 +1784,61 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         return placement.rowSpan;
     }
 
+    @HostListener('window:pointermove', ['$event'])
+    public OnWindowPointerMove(event: PointerEvent): void {
+        if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
+            this.OnCardDragPointerMove(event);
+        }
+        if (this.ResizingPlacementId !== null) {
+            this.OnCardResizePointerMove(event);
+        }
+    }
+
+    @HostListener('window:pointerup', ['$event'])
+    public OnWindowPointerUp(event: PointerEvent): void {
+        if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
+            this.OnCardDragPointerUp(event);
+        }
+        if (this.ResizingPlacementId !== null) {
+            this.OnCardResizePointerUp(event);
+        }
+    }
+
+    @HostListener('window:pointercancel', ['$event'])
+    public OnWindowPointerCancel(event: PointerEvent): void {
+        if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
+            this.OnCardDragPointerCancel(event);
+        }
+        if (this.ResizingPlacementId !== null) {
+            this.OnCardResizePointerCancel(event);
+        }
+    }
+
+    @HostListener('window:blur')
+    public OnWindowBlur(): void {
+        let handled = false;
+        if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
+            this.CancelActiveCardGridDrag();
+            handled = true;
+        }
+        if (this.ResizingPlacementId !== null) {
+            this.CancelActiveCardGridResize();
+            handled = true;
+        }
+        if (this.CanvasWidgetDragOver) {
+            this.clearCatalogDragState();
+            handled = true;
+        }
+        if (handled) {
+            this.cdr.markForCheck();
+        }
+    }
+
     @HostListener('document:keydown', ['$event'])
     public OnDocumentKeydown(event: KeyboardEvent): void {
         if (event.key !== 'Escape') return;
         let handled = false;
-        if (this.DraggingPlacementId !== null) {
+        if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.CancelActiveCardGridDrag();
             handled = true;
         }
@@ -1766,6 +1857,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     public CancelActiveCardGridDrag(): void {
+        this.stopDragEdgeAutoScroll();
         if (this.activeDragPointerId !== null && this.activeDragCaptureEl) {
             try {
                 this.activeDragCaptureEl.releasePointerCapture?.(this.activeDragPointerId);
@@ -1773,13 +1865,18 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
                 // Pointer capture may already be released by the browser
             }
         }
+        this.pendingDragPlacement = null;
+        this.pendingDragPointerId = null;
         this.activeDragPointerId = null;
         this.activeDragCaptureEl = null;
+        this.dragSawNonZeroButtons = false;
         this.DraggingPlacementId = null;
         this.DragGhost = null;
+        this.PreviewOrderedIds = null;
         this.DropTargetPlacementId = null;
         this.DropTargetPosition = null;
         this.DropTargetIndex = null;
+        this.lastSwapPreviousIds = null;
         if (!this.CanvasWidgetDragOver) {
             this.LandingZoneRenderIndex = null;
         }
@@ -1795,6 +1892,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
         this.activeResizePointerId = null;
         this.activeResizeCaptureEl = null;
+        this.resizeSawNonZeroButtons = false;
         this.ResizingPlacementId = null;
         this.ResizingAxis = null;
         this.ResizingPreviewColSpan = null;
@@ -1808,16 +1906,35 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             return;
         }
         event.preventDefault();
-        const captureEl = event.currentTarget as HTMLElement | null;
-        this.activeDragPointerId = event.pointerId;
-        this.activeDragCaptureEl = captureEl;
+        // Stage a pending drag; active ghost + blueprint engage only after moving >= 5px
+        this.pendingDragPlacement = placement;
+        this.pendingDragPointerId = event.pointerId;
+        this.pendingDragStartX = event.clientX;
+        this.pendingDragStartY = event.clientY;
+        this.activeDragCaptureEl = event.currentTarget as HTMLElement | null;
+        this.dragSawNonZeroButtons = typeof event.buttons === 'number' && event.buttons > 0;
+    }
+
+    private activatePendingCardDrag(event: PointerEvent): boolean {
+        const placement = this.pendingDragPlacement;
+        if (!placement || !this.ResolvedCardGrid) return false;
+        const travel = Math.hypot(event.clientX - this.pendingDragStartX, event.clientY - this.pendingDragStartY);
+        if (travel < CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX) {
+            return false;
+        }
+
+        const initialOrder = this.ResolvedCardGrid.Placements.map(p => p.placementId);
+        this.activeDragPointerId = this.pendingDragPointerId;
+        this.pendingDragPlacement = null;
+        this.pendingDragPointerId = null;
         this.DraggingPlacementId = placement.placementId;
+        this.PreviewOrderedIds = initialOrder;
+        this.DropTargetIndex = initialOrder.indexOf(placement.placementId);
         this.DropTargetPlacementId = null;
         this.DropTargetPosition = null;
-        this.DropTargetIndex = null;
-        this.LandingZoneRenderIndex = null;
-        this.LandingZoneColSpan = placement.colSpan;
-        this.LandingZoneRowSpan = placement.rowSpan;
+        this.lastSwapPreviousIds = null;
+        this.lastSwapClientX = event.clientX;
+        this.lastSwapClientY = event.clientY;
         this.DragGhost = {
             PlacementId: placement.placementId,
             Title: placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId,
@@ -1828,12 +1945,39 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             ClientX: event.clientX,
             ClientY: event.clientY,
         };
-        captureEl?.setPointerCapture?.(event.pointerId);
-        this.cdr.markForCheck();
+        if (this.activeDragPointerId !== null) {
+            try {
+                this.activeDragCaptureEl?.setPointerCapture?.(this.activeDragPointerId);
+            } catch {
+                // Window-level listeners drive the drag even if capture is declined
+            }
+        }
+        return true;
     }
 
     public OnCardDragPointerMove(event: PointerEvent): void {
-        if (!this.DraggingPlacementId || event.pointerId !== this.activeDragPointerId) return;
+        if (event === this.lastHandledPointerEvent) return;
+        const isPendingMatch = this.pendingDragPointerId !== null && event.pointerId === this.pendingDragPointerId;
+        const isActiveMatch = this.DraggingPlacementId !== null && event.pointerId === this.activeDragPointerId;
+        if (!isPendingMatch && !isActiveMatch) return;
+        this.lastHandledPointerEvent = event;
+
+        if (typeof event.buttons === 'number') {
+            if (event.buttons > 0) {
+                this.dragSawNonZeroButtons = true;
+            } else if (this.dragSawNonZeroButtons) {
+                // Mouse button was released outside the window; finalize immediately so ghost never sticks
+                this.lastHandledPointerEvent = null;
+                this.OnCardDragPointerUp(event);
+                return;
+            }
+        }
+
+        if (isPendingMatch && !this.activatePendingCardDrag(event)) {
+            return;
+        }
+
+        if (!this.DraggingPlacementId) return;
         const container = this.CardGridContainerEl?.nativeElement;
         if (!container || !this.ResolvedCardGrid) return;
 
@@ -1845,59 +1989,94 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             };
         }
 
-        // Keep the current landing zone rock-steady when the pointer is hovering inside the rendered landing zone
-        const landingZoneEl = container.querySelector<HTMLElement>('.card-grid-landing-zone[data-landing-zone]');
-        if (landingZoneEl) {
-            const lzRect = landingZoneEl.getBoundingClientRect();
-            const insideLandingZone = lzRect.width > 0
-                && lzRect.height > 0
-                && event.clientX >= lzRect.left
-                && event.clientX <= lzRect.right
-                && event.clientY >= lzRect.top
-                && event.clientY <= lzRect.bottom;
-            if (insideLandingZone) {
+        this.lastDragClientY = event.clientY;
+        this.updateDragEdgeAutoScroll(event.clientY);
+
+        // If the pointer is currently inside the dragged card's own moved blueprint cell, stay rock-steady
+        const draggedEl = container.querySelector<HTMLElement>(
+            `.card-grid-item[data-placement-id="${this.DraggingPlacementId}"]`,
+        );
+        if (draggedEl) {
+            const dRect = draggedEl.getBoundingClientRect();
+            const insideDraggedBlueprint = dRect.width > 0
+                && dRect.height > 0
+                && event.clientX >= dRect.left
+                && event.clientX <= dRect.right
+                && event.clientY >= dRect.top
+                && event.clientY <= dRect.bottom;
+            if (insideDraggedBlueprint) {
                 this.cdr.markForCheck();
                 return;
             }
         }
 
-        const itemRects = this.collectCardGridItemHitRects(container);
+        const currentPreview = this.PreviewOrderedIds ?? this.ResolvedCardGrid.Placements.map(p => p.placementId);
+        const siblingRects = this.collectCardGridItemHitRectsInOrder(container, currentPreview, this.DraggingPlacementId);
+        if (siblingRects.length === 0) {
+            this.cdr.markForCheck();
+            return;
+        }
+
         const resolution = ResolveGridDropTargetFromPoint(
-            itemRects,
+            siblingRects,
             container.getBoundingClientRect().width,
             event.clientX,
             event.clientY,
-            this.DraggingPlacementId,
+            null,
         );
 
-        const orderedIds = this.ResolvedCardGrid.Placements.map(p => p.placementId);
-        const renderIdx = ComputeLandingZoneRenderIndex(orderedIds, this.DraggingPlacementId, resolution.TargetIndex);
-
-        this.DropTargetPlacementId = resolution.TargetPlacementId;
-        this.DropTargetPosition = resolution.Position;
-        this.DropTargetIndex = resolution.TargetIndex;
-        this.LandingZoneRenderIndex = renderIdx;
+        const nextPreview = ComputeReorderedPlacementIds(currentPreview, this.DraggingPlacementId, resolution.TargetIndex);
+        if (!arraysEqual(nextPreview, currentPreview)) {
+            const wouldRevertImmediately = this.lastSwapPreviousIds !== null
+                && arraysEqual(nextPreview, this.lastSwapPreviousIds)
+                && Math.hypot(event.clientX - this.lastSwapClientX, event.clientY - this.lastSwapClientY) < CARD_GRID_DRAG_SWAP_HYSTERESIS_PX;
+            if (!wouldRevertImmediately) {
+                this.lastSwapPreviousIds = currentPreview;
+                this.lastSwapClientX = event.clientX;
+                this.lastSwapClientY = event.clientY;
+                this.PreviewOrderedIds = nextPreview;
+                this.DropTargetPlacementId = resolution.TargetPlacementId;
+                this.DropTargetPosition = resolution.Position;
+                this.DropTargetIndex = nextPreview.indexOf(this.DraggingPlacementId);
+            }
+        }
         this.cdr.markForCheck();
     }
 
     public OnCardDragPointerUp(event: PointerEvent): void {
-        if (!this.DraggingPlacementId || event.pointerId !== this.activeDragPointerId) return;
-        const draggedId = this.DraggingPlacementId;
-        const targetIndex = this.DropTargetIndex;
-        const renderIndex = this.LandingZoneRenderIndex;
+        if (event === this.lastHandledPointerEvent) return;
+        const isPendingMatch = this.pendingDragPointerId !== null && event.pointerId === this.pendingDragPointerId;
+        const isActiveMatch = this.DraggingPlacementId !== null && event.pointerId === this.activeDragPointerId;
+        if (!isPendingMatch && !isActiveMatch) return;
+        this.lastHandledPointerEvent = event;
+
+        if (isPendingMatch) {
+            this.CancelActiveCardGridDrag();
+            return;
+        }
+
+        const draggedId = this.DraggingPlacementId!;
+        const finalOrder = this.PreviewOrderedIds ? [...this.PreviewOrderedIds] : null;
+        const originalIds = this.ResolvedCardGrid?.Placements.map(p => p.placementId) ?? [];
 
         this.CancelActiveCardGridDrag();
 
-        if (targetIndex !== null && renderIndex !== null && this.ResolvedCardGrid) {
-            const currentIds = this.ResolvedCardGrid.Placements.map(p => p.placementId);
-            const orderedIds = ComputeReorderedPlacementIds(currentIds, draggedId, targetIndex);
-            this.commitCardGridReorder(draggedId, targetIndex, orderedIds);
+        if (finalOrder && !arraysEqual(finalOrder, originalIds)) {
+            const targetIndex = finalOrder.indexOf(draggedId);
+            if (targetIndex >= 0) {
+                this.commitCardGridReorder(draggedId, targetIndex, finalOrder);
+            }
         }
         this.cdr.markForCheck();
     }
 
     public OnCardDragPointerCancel(event: PointerEvent): void {
-        if (!this.DraggingPlacementId || event.pointerId !== this.activeDragPointerId) return;
+        if (event === this.lastHandledPointerEvent) return;
+        const isPendingMatch = this.pendingDragPointerId !== null && event.pointerId === this.pendingDragPointerId;
+        const isActiveMatch = this.DraggingPlacementId !== null && event.pointerId === this.activeDragPointerId;
+        if (!isPendingMatch && !isActiveMatch) return;
+        this.lastHandledPointerEvent = event;
+
         this.CancelActiveCardGridDrag();
         this.cdr.markForCheck();
     }
@@ -1924,6 +2103,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
         this.activeResizePointerId = event.pointerId;
         this.activeResizeCaptureEl = captureEl;
+        this.resizeSawNonZeroButtons = typeof event.buttons === 'number' && event.buttons > 0;
         this.ResizingPlacementId = placement.placementId;
         this.ResizingAxis = axis;
         this.ResizingPreviewColSpan = placement.colSpan;
@@ -1937,12 +2117,30 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.resizeGridWidth = Math.max(container.getBoundingClientRect().width, 1);
         this.resizeRowUnitPx = rowUnitPx;
 
-        captureEl?.setPointerCapture?.(event.pointerId);
+        try {
+            captureEl?.setPointerCapture?.(event.pointerId);
+        } catch {
+            // Window-level listeners guarantee resize moves & mouse-up always register
+        }
         this.cdr.markForCheck();
     }
 
     public OnCardResizePointerMove(event: PointerEvent): void {
+        if (event === this.lastHandledPointerEvent) return;
         if (!this.ResizingPlacementId || event.pointerId !== this.activeResizePointerId) return;
+        this.lastHandledPointerEvent = event;
+
+        if (typeof event.buttons === 'number') {
+            if (event.buttons > 0) {
+                this.resizeSawNonZeroButtons = true;
+            } else if (this.resizeSawNonZeroButtons) {
+                // Mouse button was released outside the window; finalize resize immediately
+                this.lastHandledPointerEvent = null;
+                this.OnCardResizePointerUp(event);
+                return;
+            }
+        }
+
         const columns = this.ResolvedCardGrid?.Columns ?? 12;
         const gapPx = this.ResolvedCardGrid?.GapPx ?? DEFAULT_CARD_GRID_GAP_PX;
         let changed = false;
@@ -1973,7 +2171,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     public OnCardResizePointerUp(event: PointerEvent): void {
+        if (event === this.lastHandledPointerEvent) return;
         if (!this.ResizingPlacementId || event.pointerId !== this.activeResizePointerId) return;
+        this.lastHandledPointerEvent = event;
+
         const placementId = this.ResizingPlacementId;
         const finalColSpan = this.ResizingPreviewColSpan;
         const finalRowSpan = this.ResizingPreviewRowSpan;
@@ -1987,7 +2188,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     public OnCardResizePointerCancel(event: PointerEvent): void {
+        if (event === this.lastHandledPointerEvent) return;
         if (!this.ResizingPlacementId || event.pointerId !== this.activeResizePointerId) return;
+        this.lastHandledPointerEvent = event;
+
         this.CancelActiveCardGridResize();
         this.cdr.markForCheck();
     }
@@ -2112,6 +2316,101 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             });
         }
         return rects;
+    }
+
+    /**
+     * Collects bounding rects for non-dragged Card Grid cards sorted in their current visual CSS `order`
+     * sequence (`visualOrderIds`) so hit-test indices align 1:1 with live visual order.
+     */
+    private collectCardGridItemHitRectsInOrder(
+        container: HTMLElement,
+        visualOrderIds: readonly string[],
+        excludePlacementId: string,
+    ): CardGridItemHitRect[] {
+        const byId = new Map<string, CardGridItemHitRect>();
+        const items = Array.from(container.querySelectorAll<HTMLElement>('.card-grid-item[data-placement-id]'));
+        for (const el of items) {
+            const placementId = el.getAttribute('data-placement-id');
+            if (!placementId || placementId === excludePlacementId) continue;
+            const r = el.getBoundingClientRect();
+            byId.set(placementId, {
+                PlacementId: placementId,
+                Left: r.left,
+                Top: r.top,
+                Width: r.width,
+                Height: r.height,
+            });
+        }
+        const ordered: CardGridItemHitRect[] = [];
+        for (const id of visualOrderIds) {
+            if (id === excludePlacementId) continue;
+            const rect = byId.get(id);
+            if (rect) ordered.push(rect);
+        }
+        return ordered;
+    }
+
+    private findScrollableAncestor(startEl: HTMLElement | null): HTMLElement | null {
+        let current: HTMLElement | null = startEl;
+        while (current) {
+            const style = typeof getComputedStyle === 'function' ? getComputedStyle(current) : null;
+            const overflowY = style?.overflowY ?? '';
+            const isScrollableStyle = overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay';
+            if ((isScrollableStyle || current.classList.contains('main-content')) && current.scrollHeight > current.clientHeight + 2) {
+                return current;
+            }
+            current = current.parentElement;
+        }
+        const docEl = typeof document !== 'undefined' ? (document.scrollingElement as HTMLElement | null) : null;
+        if (docEl && docEl.scrollHeight > docEl.clientHeight + 2) {
+            return docEl;
+        }
+        return null;
+    }
+
+    private updateDragEdgeAutoScroll(clientY: number): void {
+        const scrollEl = this.findScrollableAncestor(this.CardGridContainerEl?.nativeElement ?? null);
+        if (!scrollEl) {
+            this.stopDragEdgeAutoScroll();
+            return;
+        }
+        const delta = this.computeScrollDeltaForContainer(scrollEl, clientY);
+        if (delta === 0) {
+            this.stopDragEdgeAutoScroll();
+            return;
+        }
+        scrollEl.scrollTop += delta;
+        if (this.edgeAutoScrollRafId === null && typeof requestAnimationFrame === 'function') {
+            const step = (): void => {
+                this.edgeAutoScrollRafId = null;
+                if (!this.DraggingPlacementId) return;
+                const activeScrollEl = this.findScrollableAncestor(this.CardGridContainerEl?.nativeElement ?? null);
+                if (!activeScrollEl) return;
+                const nextDelta = this.computeScrollDeltaForContainer(activeScrollEl, this.lastDragClientY);
+                if (nextDelta === 0) return;
+                activeScrollEl.scrollTop += nextDelta;
+                this.edgeAutoScrollRafId = requestAnimationFrame(step);
+            };
+            this.edgeAutoScrollRafId = requestAnimationFrame(step);
+        }
+    }
+
+    private computeScrollDeltaForContainer(scrollEl: HTMLElement, clientY: number): number {
+        const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const isDocumentScroller = typeof document !== 'undefined' && scrollEl === document.scrollingElement;
+        const rect = isDocumentScroller
+            ? { top: 0, bottom: viewportHeight }
+            : scrollEl.getBoundingClientRect();
+        const visibleTop = Math.max(0, rect.top);
+        const visibleBottom = Math.min(viewportHeight, rect.bottom > rect.top ? rect.bottom : viewportHeight);
+        return ComputeEdgeAutoScrollDelta(clientY, visibleTop, visibleBottom, CARD_GRID_EDGE_SCROLL_ZONE_PX);
+    }
+
+    private stopDragEdgeAutoScroll(): void {
+        if (this.edgeAutoScrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.edgeAutoScrollRafId);
+        }
+        this.edgeAutoScrollRafId = null;
     }
 
     public OnFloatingAddWidgetClick(): void {
@@ -2890,4 +3189,12 @@ function setOrRemoveList<K extends 'Properties' | 'Wires'>(config: DashboardConf
     } else {
         delete config[key];
     }
+}
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
 }

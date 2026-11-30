@@ -207,6 +207,9 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
 
         const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
         const newSelectors = [
+            '.card-grid-drop-blueprint',
+            '.card-grid-drop-blueprint__pill',
+            '.card-grid-drop-blueprint__size',
             '.card-grid-landing-zone',
             '.card-grid-landing-zone__pill',
             '.card-grid-landing-zone__size',

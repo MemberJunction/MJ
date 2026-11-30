@@ -1305,6 +1305,15 @@ export const CARD_GRID_RESIZE_ROW_SPANS: readonly number[] = [1, 2, 3];
 /** Baseline single-row track height in pixels used for 2D Bento height resize snapping. */
 export const DEFAULT_CARD_GRID_ROW_UNIT_PX = 140;
 
+/** Minimum pointer travel (px) from `pointerdown` before activating Card Grid drag-and-drop. */
+export const CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX = 5;
+
+/** Minimum pointer travel (px) after a live CSS `order` swap before allowing a swap back (prevents oscillation). */
+export const CARD_GRID_DRAG_SWAP_HYSTERESIS_PX = 16;
+
+/** Distance from top/bottom edge of scroll container (px) that triggers smooth auto-scroll while dragging. */
+export const CARD_GRID_EDGE_SCROLL_ZONE_PX = 72;
+
 /**
  * Returns valid snap column spans for the given grid column count.
  */
@@ -1586,6 +1595,34 @@ export function ComputeLandingZoneRenderIndex(
     }
 
     return clampedTarget < draggedIdx ? clampedTarget : clampedTarget + 1;
+}
+
+/**
+ * Computes the vertical scroll delta (px per animation frame) when dragging near the top or bottom
+ * edge of a scrollable container. Returns `0` when the pointer is outside the edge zone.
+ */
+export function ComputeEdgeAutoScrollDelta(
+    clientY: number,
+    containerTop: number,
+    containerBottom: number,
+    zonePx: number = CARD_GRID_EDGE_SCROLL_ZONE_PX,
+): number {
+    const safeZone = Math.max(1, zonePx);
+    const distTop = clientY - containerTop;
+    if (distTop >= -safeZone && distTop < safeZone) {
+        const clampedDist = Math.max(0, distTop);
+        const ratio = (safeZone - clampedDist) / safeZone;
+        return -Math.round(4 + ratio * 14);
+    }
+
+    const distBottom = containerBottom - clientY;
+    if (distBottom >= -safeZone && distBottom < safeZone) {
+        const clampedDist = Math.max(0, distBottom);
+        const ratio = (safeZone - clampedDist) / safeZone;
+        return Math.round(4 + ratio * 14);
+    }
+
+    return 0;
 }
 
 /**

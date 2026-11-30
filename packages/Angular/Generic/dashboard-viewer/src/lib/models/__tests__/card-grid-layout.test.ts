@@ -8,6 +8,7 @@ import {
     CardGridUserOverrides,
     CardGridValidationContext,
     ClearCardGridUserOverrides,
+    ComputeEdgeAutoScrollDelta,
     ComputeLandingZoneRenderIndex,
     ComputeReorderedPlacementIds,
     FormatColSpanLabel,
@@ -785,5 +786,12 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
         expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], 'c', 2)).toBeNull(); // no-op origin
         expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], null, 1)).toBe(1); // catalog drop before b
         expect(ComputeLandingZoneRenderIndex(['a', 'b', 'c'], null, 3)).toBe(3); // catalog drop at end
+
+        // Edge auto-scroll delta ramps smoothly inside 72px top/bottom zones and returns 0 in center
+        expect(ComputeEdgeAutoScrollDelta(20, 0, 800, 72)).toBeLessThan(0);
+        expect(ComputeEdgeAutoScrollDelta(5, 0, 800, 72)).toBeLessThan(ComputeEdgeAutoScrollDelta(50, 0, 800, 72));
+        expect(ComputeEdgeAutoScrollDelta(400, 0, 800, 72)).toBe(0);
+        expect(ComputeEdgeAutoScrollDelta(760, 0, 800, 72)).toBeGreaterThan(0);
+        expect(ComputeEdgeAutoScrollDelta(795, 0, 800, 72)).toBeGreaterThan(ComputeEdgeAutoScrollDelta(750, 0, 800, 72));
     });
 });
