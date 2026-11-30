@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T162 - New Record Form Banner Names The New Record",
+    "Description": "Open Data Explorer, search for and open the Certifications entity, then click New Record. Do not type anything in the form. Read the edit banner at the top of the form (the line that starts with 'Editing'). Success: the banner names the record as a new record of its entity, for example 'Editing: New Certification'. It must not show the internal key of the record (text such as 'ID|' followed by a GUID). Pages can take 10-30s to load — wait, don't navigate away.",
+    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer, search for and open the Certifications entity, then click New Record. Do not type anything in the form. Read the edit banner at the top of the form (the line that starts with 'Editing'). Success: the banner names the record as a new record of its entity, for example 'Editing: New Certification'. It must not show the internal key of the record (text such as 'ID|' followed by a GUID). Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t162@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 12,\n  \"judgeValidationCriteria\": [\n    \"A new, unsaved Certifications record form is open in edit mode with an empty Name field\",\n    \"The edit banner names the record as new (for example 'Editing: New Certification') and does not show 'ID|' or a GUID\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 12,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 12
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,crud,forms",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "DE5E7B0C-0BFE-447B-82AD-6EC4C82C2E3F"
+  }
+}

@@ -2428,6 +2428,17 @@
         "primaryKey": {
           "ID": "D410F0E7-9103-4B53-914B-9566C90A2FDA"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T162 - New Record Form Banner Names The New Record",
+          "Sequence": 162,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F8A9ECAC-0EC6-459A-8CF3-093F209F38B2"
+        }
       }
     ]
   },
