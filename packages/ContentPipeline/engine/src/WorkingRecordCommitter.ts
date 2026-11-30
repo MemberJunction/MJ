@@ -6,10 +6,11 @@
  */
 
 import { BaseEntity, CompositeKey, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { KnowledgeHubMetadataEngine, MJContentFileTypeEntity, MJContentSourceEntity } from '@memberjunction/core-entities';
+import { KnowledgeHubMetadataEngine, MJContentSourceEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { FieldConfidenceMap, PipelineStageRequest, RetryBackoff, RetryDelayMs, WellKnownField, WorkingRecord } from '@memberjunction/content-pipeline-base';
-import { GetEntityFieldMap, GetEntityName, GetStatusFields } from './EntityFieldMap.js';
+import { FieldMapping, GetEntityFieldMap, GetEntityName, GetStatusFields } from './EntityFieldMap.js';
+import { LookupNames } from './LookupNames.js';
 import { WhereEqual } from './Filters.js';
 import { BASE_ITEM_ENTITY, ItemEntityResolver } from './ItemEntityResolver.js';
 
@@ -76,12 +77,27 @@ const FRAMEWORK_OWNED_COLUMNS: ReadonlySet<string> = new Set([
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 
 /**
+ * The columns by which a producing record links the children it produces (see `PipelineProcessor.childDefaults`).
+ * A produced child that matches a row already in the database by `(ContentSourceID, URL)` reuses that row; when the
+ * row has no such link yet (it was first written top-level: discovered directly, or imported) the producer ADOPTS
+ * it, so the row becomes the producer's child (Sync compares only top-level items, and deleting the producer
+ * cascades to it). A link a row already has is never changed: a row is never moved from one parent to another.
+ */
+const ADOPTED_LINK_COLUMNS: readonly string[] = ['ParentID'];
+
+/**
  * Writes the well-known fields that changed, plus the stage's status, through the standard save path.
  * A commit is safe to repeat: nothing here depends on the record's prior state.
  */
 export class WorkingRecordCommitter {
     /** Existing core rows promoted to an IS-A extension in {@link load}, awaiting the commit's single `Save()`. */
     private readonly pendingExtensionAttachments = new WeakSet<BaseEntity>();
+    /**
+     * Existing rows a producer adopted as its children ({@link adoptIntoProducer}), with the link columns written.
+     * Like an extension attachment it is STRUCTURAL: the row is saved even when no field changed, but the write is
+     * not a content or metadata change, so it never resets a stage or refreshes vectors.
+     */
+    private readonly pendingAdoptions = new WeakMap<BaseEntity, string[]>();
 
     constructor(
         private readonly provider: IMetadataProvider,
@@ -157,6 +173,8 @@ export class WorkingRecordCommitter {
         const storedConfidence = created || wasPendingDelete ? {} : this.parseConfidence(this.readString(entityObject, 'FieldConfidence'));
         if (created) {
             await this.seedCreatedChild(child, entityObject, parentDefaults);
+        } else {
+            this.adoptIntoProducer(entityObject, parentDefaults);
         }
         const { written, unresolved } = await this.applyChangedFields(child, entityObject, storedConfidence);
         written.push(...this.applyCustomColumns(child, entityObject));
@@ -276,7 +294,7 @@ export class WorkingRecordCommitter {
             if (dateChanged) {
                 this.writeColumn(entityObject, statusField, status);
                 written.push(statusField);
-            } else if (written.length === 0 && !this.pendingExtensionAttachments.has(entityObject)) {
+            } else if (written.length === 0 && !this.hasStructuralWrite(entityObject)) {
                 return { RecordID: this.readColumn(entityObject, 'ID') as string, ColumnsWritten: [], Created: false };
             }
             this.applyConfidence(child, entityObject, written, false, unresolved, storedConfidence);
@@ -327,8 +345,12 @@ export class WorkingRecordCommitter {
         const changed = this.contentChanged(child, entityObject);
         const forceReprocess = request === 'Reprocess';
         if (!changed && !forceReprocess && !wasPendingDelete && request !== 'Reextract') {
-            if (written.length === 0 && request !== 'MetadataChanged' && !this.pendingExtensionAttachments.has(entityObject)) {
-                return { RecordID: this.readColumn(entityObject, 'ID') as string, ColumnsWritten: [], Created: false };
+            if (written.length === 0 && request !== 'MetadataChanged') {
+                // Nothing changed but a structural write (an extension row attached, an adoption): save that alone,
+                // without treating it as a metadata change.
+                return this.hasStructuralWrite(entityObject)
+                    ? this.save(child, entityObject, written, false)
+                    : { RecordID: this.readColumn(entityObject, 'ID') as string, ColumnsWritten: [], Created: false };
             }
             await this.settleMetadataChange(entityObject, written);
             this.applyConfidence(child, entityObject, written, false, unresolved, storedConfidence);
@@ -479,7 +501,7 @@ export class WorkingRecordCommitter {
 
     private async save(record: WorkingRecord, entityObject: BaseEntity, written: string[], created: boolean): Promise<CommitResult> {
         const existingID = this.readString(entityObject, 'ID');
-        const mustSave = created || this.pendingExtensionAttachments.has(entityObject);
+        const mustSave = created || this.hasStructuralWrite(entityObject);
         if (!mustSave && written.length === 0 && existingID) {
             record.ClearChanged();
             return { RecordID: existingID, ColumnsWritten: [], Created: false };
@@ -488,10 +510,41 @@ export class WorkingRecordCommitter {
             throw new Error(`Failed to commit ${GetEntityName(record.Entity)} '${record.Identity.Key}': ${this.describeFailure(entityObject)}`);
         }
         this.pendingExtensionAttachments.delete(entityObject);
+        const adopted = (this.pendingAdoptions.get(entityObject) ?? []).filter((column) => !written.includes(column));
+        this.pendingAdoptions.delete(entityObject);
         const recordID = this.readColumn(entityObject, 'ID') as string;
         record.Identity.RecordID = recordID;
         record.ClearChanged();
-        return { RecordID: recordID, ColumnsWritten: written, Created: created };
+        return { RecordID: recordID, ColumnsWritten: [...written, ...adopted], Created: created };
+    }
+
+    /** Whether the row must be saved for a structural write even when no field changed. */
+    private hasStructuralWrite(entityObject: BaseEntity): boolean {
+        return this.pendingExtensionAttachments.has(entityObject) || this.pendingAdoptions.has(entityObject);
+    }
+
+    /**
+     * Link an existing row the producer matched as its child (see {@link ADOPTED_LINK_COLUMNS}): each link column the
+     * producer supplies and the row lacks is written. A link the row already has is left alone, and a row is never
+     * made its own child (a producer that lists its own address).
+     */
+    private adoptIntoProducer(entityObject: BaseEntity, parentDefaults: ChildCommitDefaults): void {
+        const ownID = this.readString(entityObject, 'ID');
+        const adopted: string[] = [];
+        for (const column of ADOPTED_LINK_COLUMNS) {
+            const link = parentDefaults[column];
+            if (typeof link !== 'string' || !link || !this.hasField(entityObject, column) || this.readColumn(entityObject, column) != null) {
+                continue;
+            }
+            if (ownID && UUIDsEqual(ownID, link)) {
+                continue;
+            }
+            this.writeColumn(entityObject, column, link);
+            adopted.push(column);
+        }
+        if (adopted.length > 0) {
+            this.pendingAdoptions.set(entityObject, adopted);
+        }
     }
 
     /** True when the child carries inline content or a framework-computed checksum to compare against stored values. */
@@ -792,7 +845,7 @@ export class WorkingRecordCommitter {
             if (!mapping || (priorConfidence && !sameStage && priorConfidence.Score > record.GetConfidence(field))) {
                 continue; // no column on this entity, or an existing higher-confidence stage already owns the field
             }
-            const value = mapping.Kind === 'Lookup' ? await this.lookupID(mapping.LookupEntity, String(record.Get(field) ?? '')) : record.Get(field);
+            const value = mapping.Kind === 'Lookup' ? await this.lookupID(mapping, String(record.Get(field) ?? '')) : record.Get(field);
             if (mapping.Kind === 'Lookup' && !value) {
                 unresolved.add(field);
                 continue;
@@ -815,38 +868,9 @@ export class WorkingRecordCommitter {
         return { written, unresolved, changedNonTextFields };
     }
 
-    /** A Content Type / Content File Type name or extension → its id (case-insensitive), refreshing once on cache miss. */
-    private async lookupID(entityName: string | undefined, name: string): Promise<string | null> {
-        const key = name.trim().toLowerCase();
-        if (!key) {
-            return null;
-        }
-        const engine = KnowledgeHubMetadataEngine.Instance;
-        await engine.Config(false, this.contextUser, this.provider);
-        let id = this.findLookupMatch(engine, entityName, key);
-        if (!id) {
-            await engine.Config(true, this.contextUser, this.provider);
-            id = this.findLookupMatch(engine, entityName, key);
-        }
-        if (!id) {
-            LogStatus(`WorkingRecordCommitter: no '${entityName}' row named '${name}'; leaving the column unset.`);
-        }
-        return id;
-    }
-
-    private findLookupMatch(engine: KnowledgeHubMetadataEngine, entityName: string | undefined, key: string): string | null {
-        if (entityName === 'MJ: Content Types') {
-            return engine.ContentTypes.find((r) => r.Name.trim().toLowerCase() === key)?.ID ?? null;
-        }
-        const bareKey = key.replace(/^\./, '');
-        const match = engine.ContentFileTypes.find((r: MJContentFileTypeEntity) => {
-            if (r.Name.trim().toLowerCase() === key || r.Name.trim().toLowerCase() === bareKey) {
-                return true;
-            }
-            const ext = r.FileExtension?.trim().replace(/^\./, '').toLowerCase();
-            return ext === bareKey;
-        });
-        return match?.ID ?? null;
+    /** The ID a `Lookup` field's name resolves to ({@link LookupNames}), or null. */
+    private async lookupID(mapping: FieldMapping, name: string): Promise<string | null> {
+        return mapping.LookupEntity ? new LookupNames(this.provider, this.contextUser).ID(mapping.LookupEntity, name) : null;
     }
 
     /**
