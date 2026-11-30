@@ -109,6 +109,101 @@ export interface SynthesizeConceptResult {
     readonly PromptRunID?: string | null;
 }
 
+/** Weak contextual hints supplied to the model extractor (never promoted directly into synonyms or concepts). */
+export interface GraphExtractionMetadataHints {
+    readonly Title: string;
+    readonly HeadingPath: string | null;
+    readonly Tags: readonly string[];
+    readonly URL: string | null;
+    readonly FileType: string | null;
+    readonly AuthorityTier: GraphAuthorityTier | null;
+}
+
+/** Edge-type endpoint contract rule passed to model extraction and output validation. */
+export interface GraphExtractionEdgeTypeRule {
+    readonly EdgeTypeName: string;
+    readonly IsDirected: boolean;
+    readonly AllowedSources: readonly string[];
+    readonly AllowedTargets: readonly string[];
+}
+
+/** Normalized document section passed to model-backed concept/edge extraction. */
+export interface GraphExtractionSectionInput {
+    readonly SectionID: string;
+    readonly ContentItemID: string;
+    readonly ContentSourceID: string;
+    readonly Text: string;
+    readonly Hints: GraphExtractionMetadataHints;
+    readonly ContentHash: string;
+    readonly Sequence: number;
+}
+
+/** Request payload for {@link IGraphModelExtractor.ExtractSection}. */
+export interface ExtractSectionConceptsRequest {
+    readonly GraphID: string;
+    readonly OverlayConfig: ResolvedGraphOverlayConfig;
+    readonly Section: GraphExtractionSectionInput;
+    readonly ExistingConcepts: readonly {
+        readonly ConceptID: string;
+        readonly Name: string;
+        readonly ConceptType: string;
+        readonly Status?: GraphConceptStatus;
+        readonly Synonyms?: readonly string[];
+    }[];
+    readonly ConceptTypes: readonly {
+        readonly ID: string;
+        readonly Name: string;
+        readonly Rank: number;
+    }[];
+    readonly GroundingTargets: readonly {
+        readonly EntityName: string;
+        readonly RecordID: string;
+        readonly Name: string;
+    }[];
+    readonly EdgeTypeRules: readonly GraphExtractionEdgeTypeRule[];
+    readonly AuthorityTiers?: readonly GraphAuthorityTierDescriptor[];
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+    readonly Signal: AbortSignal;
+    readonly ReportProgress: (message: string) => void;
+}
+
+/** Result returned by {@link IGraphModelExtractor.ExtractSection}. */
+export interface ExtractSectionConceptsResult {
+    readonly Concepts: readonly SynthesizedGraphConcept[];
+    readonly Edges: readonly SynthesizedGraphEdge[];
+    readonly PromptRunID?: string | null;
+    /** Recorded spend in USD for this section's prompt call, when known. */
+    readonly CostUSD?: number;
+    /** False when no runnable model / AI configuration resolved (GraphStage skips cleanly). */
+    readonly ModelResolved: boolean;
+    readonly UnavailableReason?: string;
+    readonly RejectedEntryCount?: number;
+}
+
+/** Result of preflighting whether an AI model / AI configuration can be resolved for extraction. */
+export interface ModelResolutionCheckResult {
+    readonly Resolved: boolean;
+    readonly Reason?: string;
+}
+
+/** Contract implemented by model-backed concept & edge extractors used by `GraphStage`. */
+export interface IGraphModelExtractor {
+    CanResolveModel(
+        request: Pick<ExtractSectionConceptsRequest, 'OverlayConfig' | 'ContextUser' | 'Provider'>,
+    ): Promise<ModelResolutionCheckResult>;
+    ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult>;
+}
+
+/** Type guard identifying a {@link BaseConceptSynthesizer} that supports model-backed section extraction. */
+export function IsGraphModelExtractor(candidate: unknown): candidate is IGraphModelExtractor {
+    if (typeof candidate !== 'object' || candidate === null) {
+        return false;
+    }
+    const obj = candidate as Partial<IGraphModelExtractor>;
+    return typeof obj.CanResolveModel === 'function' && typeof obj.ExtractSection === 'function';
+}
+
 /**
  * Abstract base class for registered Concept Synthesizers (`@RegisterClass(BaseConceptSynthesizer, key)`).
  */

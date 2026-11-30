@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Concept Extraction",
+      "Description": "Extracts domain concepts and typed graph relationships from delimited document sections using weak metadata hints and strict JSON schema output. All extracted concepts and edges remain Proposed pending governance review.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/knowledge-hub/graph-concept-extraction.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Default",
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "primaryKey": {
+      "ID": "6512d99a-3a12-4ca8-a9c5-c27154b03f1d"
+    }
+  }
+]
