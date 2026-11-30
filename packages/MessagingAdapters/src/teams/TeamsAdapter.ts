@@ -9,7 +9,7 @@
  * - Stripping bot `<at>` mentions from message text
  */
 
-import { TurnContext, ActivityTypes, Activity, ConversationParameters, ConversationReference, TeamsChannelData, TeamsInfo } from 'botbuilder';
+import { TurnContext, ActivityTypes, Activity, ChannelAccount, ConversationParameters, ConversationReference, TeamsChannelData, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
@@ -131,6 +131,18 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
+     * Ignores a private (targeted) message. Teams sends one only when the app manifest sets
+     * `supportsTargetedMessages`, and it refuses every reply to one. The bot answers in public only.
+     */
+    protected override shouldRespond(message: IncomingMessage): boolean {
+        if (this.isPrivateMessage(message)) {
+            LogError('Teams: ignored a private message. The bot answers only in public: remove supportsTargetedMessages from the Teams app manifest.');
+            return false;
+        }
+        return super.shouldRespond(message);
+    }
+
+    /**
      * In a channel thread the bot started, returns the bot's first message, so the agent knows what
      * the thread is about. The thread is an `MJ: Conversations` record owned by the service account
      * (`ContextUserEmail`), with `ExternalID` set to the Teams thread ID and the first message in
@@ -159,8 +171,18 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Teams conversation type of the message: `personal`, `groupChat` or `channel`. */
     private conversationTypeOf(message: IncomingMessage): string | undefined {
-        const activity = (message.RawEvent as Record<string, unknown> | undefined)?.['activity'] as Partial<Activity> | undefined;
-        return activity?.conversation?.conversationType;
+        return this.activityOf(message)?.conversation?.conversationType;
+    }
+
+    /** True for a private (targeted) message: Teams marks the bot as its only recipient. */
+    private isPrivateMessage(message: IncomingMessage): boolean {
+        const recipient = this.activityOf(message)?.recipient as (ChannelAccount & { isTargeted?: boolean }) | undefined;
+        return recipient?.isTargeted === true;
+    }
+
+    /** The Teams activity the message came from. */
+    private activityOf(message: IncomingMessage): Partial<Activity> | undefined {
+        return (message.RawEvent as Record<string, unknown> | undefined)?.['activity'] as Partial<Activity> | undefined;
     }
 
     /**

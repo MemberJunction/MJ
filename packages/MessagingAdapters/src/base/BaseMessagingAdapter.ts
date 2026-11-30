@@ -20,6 +20,7 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { LoadReportArtifact as ReadReportArtifact, ReportArtifact } from './report-artifact.js';
 import { ReportImageRenderer } from './report-image-renderer.js';
+import { AgentCommandName } from './agent-commands.js';
 import {
     MessagingAdapterSettings,
     IncomingMessage,
@@ -310,7 +311,11 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 5. Handle `/new` command (reset thread→MJ Conversation mapping and start fresh)
+        // 5. Handle `/agents` (list the agents the user may run) and `/new` (reset thread→MJ Conversation mapping and start fresh)
+        if (this.isAgentListCommand(message)) {
+            await this.sendRefusal(message, await this.describePermittedAgents(contextUser));
+            return;
+        }
         const threadKey = this.getThreadKey(message);
         const newCmd = this.parseNewConversationCommand(message);
         let effectiveMessage = message;
@@ -702,10 +707,12 @@ export abstract class BaseMessagingAdapter {
      * Handles the common Slack pattern where the user types `@Bot Marketing Agent help me`
      * — the `@Bot` becomes `<@U123>` and gets stripped, leaving `Marketing Agent help me`.
      * We check if the cleaned text starts with a known agent name (case-insensitive,
-     * longest-first to avoid prefix collisions).
+     * longest-first to avoid prefix collisions), or with the agent's command
+     * (`marketing-agent` or `/marketing-agent`, see {@link AgentCommandName}).
      */
     private matchBareAgentNames(text: string): string[] {
         const trimmed = text.trim().toLowerCase();
+        const firstWord = /^\/?(\S+)/.exec(trimmed)?.[1];
         for (const agent of this.availableAgents) {
             const agentName = agent.Name;
             if (!agentName) continue;
@@ -713,6 +720,9 @@ export abstract class BaseMessagingAdapter {
             // Must start with the agent name followed by a word boundary or end
             if (trimmed.startsWith(lowerName) &&
                 (trimmed.length === lowerName.length || /\W/.test(trimmed[lowerName.length]))) {
+                return [agentName];
+            }
+            if (firstWord && firstWord === AgentCommandName(agentName)) {
                 return [agentName];
             }
         }
@@ -2222,12 +2232,31 @@ export abstract class BaseMessagingAdapter {
     // ─── Conversation history, `/new` command, and thread map with idle rollover ──
 
     /**
+     * True when the message is only `/agents` or `agents` (after stripping bot mentions). The Teams
+     * command menu inserts commands without the slash.
+     */
+    private isAgentListCommand(message: IncomingMessage): boolean {
+        return /^\/?agents$/i.test(this.stripBotMention(message.Text ?? '').trim());
+    }
+
+    /** The reply to `/agents`: the names of the agents `contextUser` may view and run. */
+    private async describePermittedAgents(contextUser: UserInfo): Promise<string> {
+        const names = (await this.getPermittedAvailableAgents(contextUser))
+            .map(a => a.Name ?? '')
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b));
+        return names.length > 0
+            ? `You can use these agents: ${names.join(', ')}. Start your message with an agent's name to ask it.`
+            : "You don't have permission to run any agents.";
+    }
+
+    /**
      * Check whether the message begins with `/new` (after stripping bot mentions).
-     * Supports both bare `/new` and `/new <prompt>`.
+     * Supports `/new`, `/new <prompt>`, and `new` alone, which the Teams command menu inserts.
      */
     private parseNewConversationCommand(message: IncomingMessage): NewConversationCommandResult {
         const cleaned = this.stripBotMention(message.Text ?? '').trim();
-        if (/^\/new$/i.test(cleaned)) {
+        if (/^\/?new$/i.test(cleaned)) {
             return { isNewCommand: true, remainingText: '' };
         }
         const match = /^\/new[ \t\r\n]+([\s\S]+)$/i.exec(cleaned);

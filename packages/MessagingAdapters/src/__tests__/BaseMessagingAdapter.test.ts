@@ -1908,6 +1908,55 @@ describe('BaseMessagingAdapter', () => {
         });
     });
 
+    describe('agent commands', () => {
+        // The Teams command menu lists one command per agent: the agent name in lower case, with hyphens.
+        beforeEach(async () => {
+            await adapter.Initialize();
+        });
+
+        it('routes a message that starts with an agent command to that agent', () => {
+            expect(adapter.testMatchAgentMentions('<@BOT123> marketing-agent write a blog post')).toEqual(['Marketing Agent']);
+            expect(adapter.testMatchAgentMentions('/research-bot find papers')).toEqual(['Research Bot']);
+        });
+
+        it('answers /agents with the agents the user may run, and runs no agent', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockClear();
+            aiEngineState.permissions = [
+                { AgentID: 'codesmith-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+
+            await adapter.HandleMessage(createMessage({ Text: '<@BOT123> /agents', IsDirectMessage: true }));
+
+            const reply = adapter.FinalMessages.at(-1)?.PlainText ?? '';
+            expect(reply).toContain('Marketing Agent');
+            expect(reply).toContain('Research Bot');
+            expect(reply).not.toContain('Codesmith');
+            expect(AgentRunner).not.toHaveBeenCalled();
+        });
+
+        // The Teams command menu inserts the command title without the slash.
+        it('answers a message that is only "agents" with the agent list', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockClear();
+
+            await adapter.HandleMessage(createMessage({ Text: '<@BOT123> agents', IsBotMention: true }));
+
+            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('Marketing Agent');
+            expect(AgentRunner).not.toHaveBeenCalled();
+        });
+
+        it('starts a new conversation on a message that is only "new"', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockClear();
+
+            await adapter.HandleMessage(createMessage({ Text: '<@BOT123> new', IsBotMention: true }));
+
+            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('Started a fresh conversation');
+            expect(AgentRunner).not.toHaveBeenCalled();
+        });
+    });
+
     describe('agent permission, discoverability, and AllowedAgentIDs enforcement (#6717)', () => {
         const alice = { ID: 'u1', Email: 'alice@example.com', Name: 'Alice', IsActive: true, UserRoles: [{ RoleID: 'role-member' }] } as unknown as UserInfo;
         const bob = { ID: 'u2', Email: 'bob@example.com', Name: 'Bob', IsActive: true, UserRoles: [{ RoleID: 'role-admin' }] } as unknown as UserInfo;

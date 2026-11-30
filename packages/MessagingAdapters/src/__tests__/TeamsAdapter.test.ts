@@ -854,6 +854,23 @@ describe('TeamsAdapter', () => {
         });
     });
 
+    describe('private messages', () => {
+        // Teams sends a private (targeted) message only when the app manifest sets
+        // `supportsTargetedMessages`, and it refuses every reply to one.
+        it('ignores a private message and sends nothing', async () => {
+            const adapter = await createInitializedAdapter();
+            const msg = adapter.MapTeamsActivity(createMockTurnContext({
+                text: '<at>/MJ Bot</at> query-builder list the actions',
+                recipient: { id: '28:ms-app-id-123', name: 'MJ Bot', isTargeted: true },
+                conversation: { id: '19:channel@thread.tacv2;messageid=1796062830041', conversationType: 'channel', tenantId: 'tenant-1' },
+            }) as never);
+
+            await adapter.HandleMessage(msg);
+
+            expect(mocks.sendActivity).not.toHaveBeenCalled();
+        });
+    });
+
     describe('getBotUserId', () => {
         it('should return the MicrosoftAppId', async () => {
             const adapter = await createInitializedAdapter();
