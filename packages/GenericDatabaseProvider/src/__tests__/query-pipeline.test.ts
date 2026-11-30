@@ -1474,11 +1474,31 @@ describe('GenericDatabaseProvider — RequireApproved (#4789 A17)', () => {
         expect((await run(true)).Success).toBe(true);
     });
 
+    /** The stored approval the run gate re-reads after recording a missing fingerprint. */
+    const storedApprovalRead = (row: { Status: string; ApprovedFingerprint: string | null } | null) =>
+        vi.spyOn(provider, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Queries' && row) {
+                return { Success: true, Results: [row], ErrorMessage: '', UserNotification: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 0 };
+            }
+            return { Success: false, Results: [], ErrorMessage: 'connection lost', UserNotification: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0 };
+        });
+
     it('refuses an approval that predates fingerprints, and a status that is not Approved', async () => {
         query.ApprovedFingerprint = null;
+        storedApprovalRead({ Status: 'Approved', ApprovedFingerprint: null }); // nothing recorded it
         expect((await run(true)).ErrorMessage).toContain('approved before approvals were fingerprinted');
         (query as unknown as { Status: string }).Status = 'Pending';
         expect((await run(true)).ErrorMessage).toContain("its status is 'Pending'");
+    });
+
+    it('refuses with its own reason when the stored approval cannot be re-read after recording (Finding 70, non-blocking)', async () => {
+        query.ApprovedFingerprint = null;
+        storedApprovalRead(null);
+        const refused = await run(true);
+        expect(refused.Success).toBe(false);
+        expect(refused.ErrorMessage).toContain("The approval of query 'Chapter Members' (ID: q-approved) cannot be verified");
+        expect(refused.ErrorMessage).toContain('connection lost');
+        expect(refused.ErrorMessage).not.toContain('definition changed');
     });
 
     it('refuses when a query it composes is no longer approved in its current form, even when the parent SQL is unchanged', async () => {

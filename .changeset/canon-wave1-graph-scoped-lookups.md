@@ -16,3 +16,4 @@ Decision D52 (no preferred graph):
 - CoreActions helper `ResolveRequestedGraphScope` (returns `{ Explicit, Names }`) replaces `ResolveRequestedGraphNames`; action and remote-op candidates include `GraphName`, `GraphID`, and `Status`.
 - `Get Graph Context` records an ambiguity gap alert against the graph of its first candidate.
 - IT199 checks cover the no-graph, multi-graph ambiguity, and candidate-ID retry paths.
+- The graph readability gate behind every lookup by name fails closed: a provider that cannot run the row-level check (not a graph data provider), or metadata without `MJ: Graphs`, yields no readable graphs rather than every graph.

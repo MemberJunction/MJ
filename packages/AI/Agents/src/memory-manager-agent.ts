@@ -1,5 +1,5 @@
 import { BaseAgent } from './base-agent';
-import { IsContradictionDecisionWithinPair } from './canonical-note-protection';
+import { IsContradictionDecisionWithinPair, RetireAgentNoteAsync } from './canonical-note-protection';
 import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider } from '@memberjunction/core';
 import {
@@ -2818,15 +2818,24 @@ export class MemoryManagerAgent extends BaseAgent {
             return 'skipped';
         }
 
-        const noteToRevoke = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-        if (!(await noteToRevoke.Load(revokeId))) return 'skipped';
-        // Finding 68 (D54): an approved canonical note is never retired without a person.
-        if (IsCanonicalApprovedNote(noteToRevoke)) return 'skipped';
-
-        noteToRevoke.Status = 'Revoked';
-        noteToRevoke.ConsolidatedIntoNoteID = keepId;
-        noteToRevoke.Comments = `[Contradiction resolved: superseded by note ${keepId}. ${llmResult.reason}]`;
-        if (!(await noteToRevoke.Save())) return 'skipped';
+        // Findings 68/72 (D54): the retire function re-checks the loaded row; an approved canonical note is never retired.
+        const retirement = await RetireAgentNoteAsync({
+            NoteID: revokeId,
+            Status: 'Revoked',
+            Actor: 'Memory Manager contradiction resolution',
+            Annotate: (loaded) => {
+                loaded.ConsolidatedIntoNoteID = keepId;
+                loaded.Comments = `[Contradiction resolved: superseded by note ${keepId}. ${llmResult.reason}]`;
+            },
+            MetadataProvider: md,
+            ContextUser: contextUser,
+        });
+        if (retirement.Outcome === 'ApprovedCanonical') {
+            // A conflict with an approved rule is the case a person most needs to see: flag the pair.
+            await this.flagContradictionPair(noteA, noteB, llmResult, md, contextUser);
+            return 'flagged';
+        }
+        if (retirement.Outcome !== 'Retired') return 'skipped';
 
         const supRes = await PersistNoteSources({ NoteID: keepId, SourceNoteIDs: [revokeId], RelationshipType: 'Supersedes', MetadataProvider: md, ContextUser: contextUser });
         if (supRes.Failed > 0) {
@@ -2867,7 +2876,8 @@ export class MemoryManagerAgent extends BaseAgent {
         if (this._verbose) {
             const bothHighImportance = (noteA.ImportanceScore || 0) >= CONTRADICTION_CONFIG.highImportanceThreshold &&
                                         (noteB.ImportanceScore || 0) >= CONTRADICTION_CONFIG.highImportanceThreshold;
-            const reason = bothHighImportance ? 'both high-importance' : 'Protected tier present';
+            const hasCanonical = IsCanonicalApprovedNote(noteA) || IsCanonicalApprovedNote(noteB);
+            const reason = bothHighImportance ? 'both high-importance' : hasCanonical ? 'approved canonical note present' : 'Protected tier present';
             LogStatus(`Memory Manager: Contradiction flagged (${reason}): "${noteA.Note?.substring(0, 40)}..." vs "${noteB.Note?.substring(0, 40)}..."`);
         }
     }
@@ -3117,7 +3127,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * Revoke source notes in parallel, linking each to the consolidated replacement.
      * Returns the number of notes successfully revoked.
      */
-    private async revokeSourceNotes(
+    protected async revokeSourceNotes(
         cluster: MJAIAgentNoteEntity[],
         newNoteId: string,
         reason: string,
@@ -3126,18 +3136,19 @@ export class MemoryManagerAgent extends BaseAgent {
     ): Promise<number> {
         const results = await Promise.all(
             cluster.map(async (sourceNote) => {
-                const noteToRevoke = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-                if (!(await noteToRevoke.Load(sourceNote.ID))) {
-                    return false;
-                }
-                noteToRevoke.Status = 'Revoked';
-                noteToRevoke.ConsolidatedIntoNoteID = newNoteId;
-                noteToRevoke.Comments = `Consolidated into note ${newNoteId}: ${reason}`;
-                if (await noteToRevoke.Save()) {
-                    return true;
-                }
-                LogError(`Memory Manager: Failed to revoke source note ${sourceNote.ID}`);
-                return false;
+                // Finding 72: the cluster was filtered on the engine cache; the retire function checks the loaded row.
+                const retirement = await RetireAgentNoteAsync({
+                    NoteID: sourceNote.ID,
+                    Status: 'Revoked',
+                    Actor: 'Memory Manager consolidation',
+                    Annotate: (loaded) => {
+                        loaded.ConsolidatedIntoNoteID = newNoteId;
+                        loaded.Comments = `Consolidated into note ${newNoteId}: ${reason}`;
+                    },
+                    MetadataProvider: md,
+                    ContextUser: contextUser,
+                });
+                return retirement.Outcome === 'Retired';
             })
         );
         return results.filter(Boolean).length;
@@ -3225,7 +3236,7 @@ export class MemoryManagerAgent extends BaseAgent {
      */
     private loadPruneCandidateNotes(maxRows: number): PruneCandidateNote[] {
         return AIEngine.Instance.AgentNotes
-            .filter(n => n.IsAutoGenerated && n.Status === 'Active' && (n.ProtectionTier || 'Standard') !== 'Immutable')
+            .filter(n => n.IsAutoGenerated && n.Status === 'Active' && (n.ProtectionTier || 'Standard') !== 'Immutable' && !IsCanonicalApprovedNote(n))
             .sort((a, b) => new Date(a.__mj_CreatedAt).getTime() - new Date(b.__mj_CreatedAt).getTime())
             .slice(0, maxRows)
             .map(n => ({
@@ -3331,23 +3342,24 @@ export class MemoryManagerAgent extends BaseAgent {
     /**
      * Archive a single orphaned note with an audit-trail Comments entry. Returns true on success.
      */
-    private async archiveOrphanedNote(
+    protected async archiveOrphanedNote(
         noteId: string,
         reasons: string[],
         md: IMetadataProvider,
         contextUser: UserInfo
     ): Promise<boolean> {
-        const noteToArchive = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-        if (!(await noteToArchive.Load(noteId))) {
-            return false;
-        }
-        noteToArchive.Status = 'Archived';
-        noteToArchive.Comments = `[Archived by Memory Manager: stale reference pruning - ${reasons.join('; ')} on ${new Date().toISOString()}]`;
-        if (!(await noteToArchive.Save())) {
-            LogError(`Memory Manager: Failed to archive orphaned note ${noteId}`);
-            return false;
-        }
-        return true;
+        // Finding 72: a deleted source conversation never retires an approved canonical note.
+        const retirement = await RetireAgentNoteAsync({
+            NoteID: noteId,
+            Status: 'Archived',
+            Actor: 'Memory Manager stale reference pruning',
+            Annotate: (loaded) => {
+                loaded.Comments = `[Archived by Memory Manager: stale reference pruning - ${reasons.join('; ')} on ${new Date().toISOString()}]`;
+            },
+            MetadataProvider: md,
+            ContextUser: contextUser,
+        });
+        return retirement.Outcome === 'Retired';
     }
 
     /**
@@ -3513,7 +3525,7 @@ export class MemoryManagerAgent extends BaseAgent {
         const nowMs = new Date(nowISO).getTime();
 
         const expiredNotes: ExpiredNoteRow[] = AIEngine.Instance.AgentNotes
-            .filter(n => IsInjectableNoteStatus(n.Status) && n.ExpiresAt != null && new Date(n.ExpiresAt).getTime() < nowMs)
+            .filter(n => IsInjectableNoteStatus(n.Status) && n.ExpiresAt != null && new Date(n.ExpiresAt).getTime() < nowMs && !IsCanonicalApprovedNote(n))
             .slice(0, 200)
             .map(n => ({ ID: n.ID, ExpiresAt: n.ExpiresAt as Date, ProtectionTier: n.ProtectionTier || 'Standard' }));
 
@@ -3530,13 +3542,18 @@ export class MemoryManagerAgent extends BaseAgent {
         md: IMetadataProvider,
         contextUser: UserInfo
     ): Promise<boolean> {
-        const noteToArchive = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-        if (!(await noteToArchive.Load(note.ID))) return false;
-        // Finding 68 (D54): ExpiresAt is not governed, so expiry never archives an approved canonical note.
-        if (IsCanonicalApprovedNote(noteToArchive)) return false;
-        noteToArchive.Status = 'Archived';
-        noteToArchive.Comments = `${noteToArchive.Comments || ''} [Archived by Memory Manager: expired on ${note.ExpiresAt}]`.trim();
-        return await noteToArchive.Save();
+        // Findings 68/72 (D54): ExpiresAt is not governed, so expiry never archives an approved canonical note.
+        const retirement = await RetireAgentNoteAsync({
+            NoteID: note.ID,
+            Status: 'Archived',
+            Actor: 'Memory Manager expiry',
+            Annotate: (loaded) => {
+                loaded.Comments = `${loaded.Comments || ''} [Archived by Memory Manager: expired on ${note.ExpiresAt}]`.trim();
+            },
+            MetadataProvider: md,
+            ContextUser: contextUser,
+        });
+        return retirement.Outcome === 'Retired';
     }
 
     private async archiveExpiredExample(
@@ -3628,7 +3645,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * the archival floor, otherwise writes the reduced score (skipping when the factor is
      * effectively 1.0 to avoid unnecessary saves).
      */
-    private async decayOneNote(
+    protected async decayOneNote(
         note: DecayNoteCandidate,
         archiveEnabledAgentIds: Set<string | undefined>,
         md: IMetadataProvider,
@@ -3661,15 +3678,26 @@ export class MemoryManagerAgent extends BaseAgent {
             return;
         }
 
+        if (newScore < DECAY_CONFIG.archivalFloor) {
+            // Finding 72: candidates were filtered on the engine cache; the retire function checks the loaded row.
+            const retirement = await RetireAgentNoteAsync({
+                NoteID: note.ID,
+                Status: 'Archived',
+                Actor: 'Memory Manager decay',
+                Annotate: (loaded) => {
+                    loaded.ImportanceScore = newScore;
+                    loaded.Comments = `${loaded.Comments || ''} [Archived by Memory Manager: ImportanceScore decayed to ${newScore.toFixed(2)}, below floor ${DECAY_CONFIG.archivalFloor}]`.trim();
+                },
+                MetadataProvider: md,
+                ContextUser: contextUser,
+            });
+            if (retirement.Outcome === 'Retired') result.notesArchived++;
+            return;
+        }
+
         const noteToUpdate = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
         if (!(await noteToUpdate.Load(note.ID))) return;
-
-        if (newScore < DECAY_CONFIG.archivalFloor) {
-            noteToUpdate.Status = 'Archived';
-            noteToUpdate.ImportanceScore = newScore;
-            noteToUpdate.Comments = `${noteToUpdate.Comments || ''} [Archived by Memory Manager: ImportanceScore decayed to ${newScore.toFixed(2)}, below floor ${DECAY_CONFIG.archivalFloor}]`.trim();
-            if (await noteToUpdate.Save()) result.notesArchived++;
-        } else if (decayFactor < 0.99) {
+        if (decayFactor < 0.99) {
             noteToUpdate.ImportanceScore = newScore;
             if (await noteToUpdate.Save()) result.notesDecayed++;
         }
@@ -3803,11 +3831,19 @@ export class MemoryManagerAgent extends BaseAgent {
                 const decision = await this.decideNoteDedupe(runner, dedupePrompt, candidate, similar, contextUser);
                 if (!decision.shouldAdd) {
                     const target = similar[0].note;
-                    note.Status = 'Archived';
-                    note.ConsolidatedIntoNoteID = target.ID;
-                    note.Comments = `${note.Comments || ''} [Hardening: duplicate of ${target.ID} — ${decision.reason}]`.trim();
-                    if (!await note.Save()) {
-                        LogError(`Memory Manager: Failed to archive duplicate provisional note ${note.ID}: ${note.LatestResult?.CompleteMessage || 'unknown error'}`);
+                    const retirement = await RetireAgentNoteAsync({
+                        NoteID: note.ID,
+                        Status: 'Archived',
+                        Actor: 'Memory Manager hardening dedupe',
+                        Annotate: (loaded) => {
+                            loaded.ConsolidatedIntoNoteID = target.ID;
+                            loaded.Comments = `${loaded.Comments || ''} [Hardening: duplicate of ${target.ID} — ${decision.reason}]`.trim();
+                        },
+                        MetadataProvider: this.ProviderToUse,
+                        ContextUser: contextUser,
+                    });
+                    if (retirement.Outcome !== 'Retired') {
+                        LogError(`Memory Manager: Did not archive duplicate provisional note ${note.ID}: ${retirement.Reason || retirement.Outcome}`);
                         return 'failed';
                     }
                     target.AccessCount = (target.AccessCount || 0) + 1;

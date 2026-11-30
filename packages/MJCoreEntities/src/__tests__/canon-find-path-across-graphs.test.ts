@@ -5,10 +5,13 @@
  * - Exact match in Graph A beats a lone partial match in Graph B (no false ambiguity).
  * - Ambiguous partial matches in Graph A are resolved when Graph B supplies a single exact match;
  *   if no graph resolves the ambiguity, candidates include owning `GraphName`, `GraphID`, and `Status`.
- * - Hidden concept (or unreadable graph row) in one graph resolves cleanly in the visible graph.
+ * - A concept hidden in one graph is not a candidate; the exact match in another graph beats a
+ *   visible partial in the first (fails on the old per-graph resolution).
  * - Endpoints in two different graphs yield `NoPath` without leaking unnamed graph names.
  * - Caller-readable default scope limits unscoped searches to graphs the caller can read, and
  *   returns `NoPath` with no graph names when the caller can read zero graphs.
+ * - The readability gate fails closed (Finding 71): no `MJ: Graphs` metadata, or a provider that
+ *   cannot run the row-level check, yields no graphs.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
@@ -208,25 +211,41 @@ describe('CanonGraphEngine.FindPathAcrossGraphs (Findings 66 & 67)', () => {
         expect(ambigInA.Candidates.every((c) => c.GraphName === 'Finance Canon' && c.GraphID === GRAPH_A_ID && c.Status === 'Approved')).toBe(true);
     });
 
-    it('hidden concept in Graph A allows clean resolution in Graph B without false ambiguity', async () => {
+    it('a concept hidden in Graph A is not a candidate, and one classification across graphs lets the exact match in Graph B beat a partial in Graph A (Finding 67)', async () => {
+        // Graph A (Finance): exact 'Revenue' (hidden from the caller) + a visible partial 'Revenue Forecast'.
+        // Graph B (Sales): an exact 'Revenue' (plus the partial 'Revenue Recognition').
+        // - The old per-graph code resolved Graph A to its lone visible partial and Graph B to its exact
+        //   match, saw two different nodes, and answered AmbiguousEndpoint.
+        // - If the hidden concept leaked into matching, two exact matches would also be ambiguous.
+        // Only one classification over the caller-visible concepts of every graph answers Found in Sales.
+        const salesRevenueId = '77777777-7777-4777-8777-777777772199';
         await setup((rows) => {
-            // Put an identical 'Revenue' concept in Sales Canon as well
-            rows['MJ: Graph Concepts'].push({
-                ID: '77777777-7777-4777-8777-777777772199',
-                GraphID: GRAPH_B_ID,
-                Graph: 'Sales Canon',
-                Name: 'Revenue',
-                Synonyms: null,
-                Description: 'Sales revenue definition',
-                Specification: 'Bookings recognized',
-                ConceptType: 'Metric',
-                Status: 'Approved',
-            });
-            rows['MJ: Graph Edges'].push(
-                StoredEdge(GRAPH_B_ID, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(QUERY_B_ID), NODE.Concept('77777777-7777-4777-8777-777777772199'), 0.9),
+            rows['MJ: Graph Concepts'].push(
+                {
+                    ID: salesRevenueId,
+                    GraphID: GRAPH_B_ID,
+                    Graph: 'Sales Canon',
+                    Name: 'Revenue',
+                    Synonyms: null,
+                    Description: 'Sales revenue definition',
+                    Specification: 'Bookings recognized',
+                    ConceptType: 'Metric',
+                    Status: 'Approved',
+                },
+                {
+                    ID: '77777777-7777-4777-8777-777777772198',
+                    GraphID: GRAPH_A_ID,
+                    Graph: 'Finance Canon',
+                    Name: 'Revenue Forecast',
+                    Synonyms: null,
+                    Description: 'Projected revenue',
+                    Specification: 'Forecast',
+                    ConceptType: 'Metric',
+                    Status: 'Approved',
+                },
             );
+            rows['MJ: Graph Edges'].push(StoredEdge(GRAPH_B_ID, IDS.EdgeTypeMeasures, 'Measures', NODE.Query(QUERY_B_ID), NODE.Concept(salesRevenueId), 0.9));
         });
-        // Hide Finance Canon's Revenue concept from the caller
         provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${CONCEPT_A_REV_ID}`];
 
         const pathRes = await CanonGraphEngine.Instance.FindPathAcrossGraphs(
@@ -238,6 +257,8 @@ describe('CanonGraphEngine.FindPathAcrossGraphs (Findings 66 & 67)', () => {
         );
         expect(pathRes.Status).toBe('Found');
         expect(pathRes.GraphName).toBe('Sales Canon');
+        expect(pathRes.Path.Found).toBe(true);
+        expect(pathRes.Candidates.some((c) => c.Node.RecordID === CONCEPT_A_REV_ID)).toBe(false);
     });
 
     it('returns NoPath when the two endpoints reside in different graphs', async () => {
@@ -297,5 +318,50 @@ describe('CanonGraphEngine.FindPathAcrossGraphs (Findings 66 & 67)', () => {
         expect(readableZero.GraphName).toBeUndefined();
         expect(readableZero.Path.Message ?? '').not.toContain('Finance Canon');
         expect(readableZero.Path.Message ?? '').not.toContain('Sales Canon');
+    });
+});
+
+describe('CanonGraphEngine graph readability gate fails closed (Finding 71)', () => {
+    beforeEach(() => {
+        LoadGraphEdgeProviders();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('returns both graphs through a provider that can run the check (positive control)', async () => {
+        await setup();
+        const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(['Finance Canon', 'Sales Canon'], analyst, { Provider: provider });
+        expect(readable.map((g) => g.Name)).toEqual(['Finance Canon', 'Sales Canon']);
+    });
+
+    it('returns no graph when the provider metadata has no MJ: Graphs entity', async () => {
+        await setup();
+        const withoutGraphsEntity = new Proxy(provider, {
+            get(target, key, receiver) {
+                if (key === 'EntityByName') {
+                    return (name: string) => (name === 'MJ: Graphs' ? undefined : target.EntityByName(name));
+                }
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(['Finance Canon', 'Sales Canon'], analyst, {
+            Provider: withoutGraphsEntity,
+        });
+        expect(readable).toEqual([]);
+        const unscoped = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, { Provider: withoutGraphsEntity });
+        expect(unscoped).toEqual([]);
+    });
+
+    it('returns no graph when the provider cannot run the row-level check (not a graph data provider)', async () => {
+        await setup();
+        const withoutRunViews = new Proxy(provider, {
+            has(target, key) {
+                return key === 'RunViews' ? false : Reflect.has(target, key);
+            },
+        });
+        const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(['Finance Canon', 'Sales Canon'], analyst, { Provider: withoutRunViews });
+        expect(readable).toEqual([]);
     });
 });

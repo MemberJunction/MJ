@@ -578,22 +578,25 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (graphs.length === 0) {
             return [];
         }
+        // Fail closed: this is the one readability gate for every lookup by name, so a provider that
+        // cannot run the row-level check, or metadata without `MJ: Graphs`, yields no graphs rather
+        // than every graph (Finding 71).
         const provider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
-        const graphsEntity = provider?.EntityByName?.('MJ: Graphs');
+        if (!IsGraphDataProvider(provider)) {
+            return [];
+        }
+        const graphsEntity = provider.EntityByName('MJ: Graphs');
         if (!graphsEntity) {
-            return [...graphs];
+            return [];
         }
         const principals = [user, ...(options.AudienceReaders ?? [])];
         if (!principals.every((p) => CanUserReadEntity(graphsEntity, p))) {
             return [];
         }
-        if (typeof GraphEngine.Instance.FilterNodesForUser === 'function' && 'RunViews' in provider && typeof provider.RunViews === 'function') {
-            const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
-            const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, { Provider: provider });
-            const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
-            return graphs.filter((g) => visibleGraphIds.Has(g.ID));
-        }
-        return [...graphs];
+        const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
+        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, { Provider: provider });
+        const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
+        return graphs.filter((g) => visibleGraphIds.Has(g.ID));
     }
 
     private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {

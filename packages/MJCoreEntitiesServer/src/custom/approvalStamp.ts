@@ -10,6 +10,8 @@
  */
 import { BaseEntity, BaseEntityResult, ServerOperationScopeManager } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { IsMetadataPushInProgress } from './seededMetadataPush';
 import {
     CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
     IsApprovedFingerprintMissing,
@@ -68,7 +70,10 @@ export interface PreEditFingerprintOptions<TStored extends StoredApprovalRow = S
  *   and stops being current because the status is no longer Approved.
  * - Finding 62 (D55): on a non-approving save that changes a definition field of an `Approved`
  *   stored row with no fingerprint on record, first computes the marked fingerprint of the stored
- *   pre-write definition read from the database so the edited row evaluates `Stale`.
+ *   pre-write definition read from the database so the edited row evaluates `Stale`. Not inside a
+ *   metadata push (`IsMetadataPushInProgress`): pushed content is seeded, not edited.
+ * - Finding 70: the stored row is read as the system user, and a row missing a requested column
+ *   (field security drops denied columns silently) refuses the save instead of reading as "none".
  *
  * The stored values are read from the database rather than the record's old values, which a client
  * can supply on an update.
@@ -110,6 +115,8 @@ export async function ApplyApprovalRulesAsync<TStored extends StoredApprovalRow 
         stored &&
         stored[statusField] === 'Approved' &&
         IsApprovedFingerprintMissing(stored.ApprovedFingerprint) &&
+        // A metadata push writes seeded content, not an edit: the run gate records the pushed definition.
+        !IsMetadataPushInProgress() &&
         preEditOptions?.HasDefinitionChange(stored)
     ) {
         const preEditFingerprint = await preEditOptions.ComputeStoredFingerprint(stored);
@@ -153,18 +160,42 @@ export async function RecordMissingApprovedFingerprintAsync(
     return writeRow();
 }
 
-/** A failed save result for a save refused before anything was written. */
-export function ApprovalRefusalResult(record: BaseEntity, error: unknown): BaseEntityResult {
+/** A failed save (or delete) result for an operation refused before anything was written. */
+export function ApprovalRefusalResult(record: BaseEntity, error: unknown, type?: BaseEntityResult['Type']): BaseEntityResult {
     const result = new BaseEntityResult();
     result.Success = false;
-    result.Type = record.IsSaved ? 'update' : 'create';
+    result.Type = type ?? (record.IsSaved ? 'update' : 'create');
     result.Message = error instanceof Error ? error.message : String(error);
     result.StartedAt = new Date();
     result.EndedAt = new Date();
     return result;
 }
 
-/** Reads the stored status and approval columns (plus optional extra fields), bypassing every cache. */
+/**
+ * The user a stored approval or definition row is read as: the system user, so field security never
+ * narrows the row (Finding 70); the given user only when no system user is loaded, in which case
+ * {@link AssertStoredColumnsPresent} refuses a narrowed row.
+ */
+export function StoredRowReadUser(fallback: UserInfo | undefined): UserInfo | undefined {
+    return UserCache.Instance?.GetSystemUser?.() ?? fallback;
+}
+
+/**
+ * Throws when a stored row read with a field list lacks one of the requested columns. Field security
+ * drops a denied column from the row silently, and a missing `ApprovedFingerprint` would then read as
+ * "none on record" (Finding 70): a row that could not be read in full is never taken as read.
+ */
+export function AssertStoredColumnsPresent(row: object, fields: ReadonlyArray<string>, what: string): void {
+    const absent = fields.filter(f => !Object.prototype.hasOwnProperty.call(row, f));
+    if (absent.length > 0) {
+        throw new Error(`Could not read the stored ${what}: column(s) ${absent.join(', ')} were not returned, so it cannot be checked.`);
+    }
+}
+
+/**
+ * Reads the stored status and approval columns (plus optional extra fields), bypassing every cache,
+ * as the system user, and throws unless every requested column came back.
+ */
 async function readStoredApproval<TStored extends StoredApprovalRow = StoredApprovalRow>(
     record: BaseEntity,
     statusField: ApprovalStatusField,
@@ -172,15 +203,18 @@ async function readStoredApproval<TStored extends StoredApprovalRow = StoredAppr
 ): Promise<TStored> {
     const baseFields: string[] = [statusField, 'ApprovedByUserID', 'ApprovedAt', 'ApprovedFingerprint'];
     const fields = extraFields?.length ? Array.from(new Set([...baseFields, ...extraFields])) : baseFields;
+    const what = `approval of ${record.EntityInfo.Name} ${record.PrimaryKey.ToString()}`;
     const result = await record.RunViewProviderToUse.RunView<TStored>({
         EntityName: record.EntityInfo.Name,
         ExtraFilter: record.PrimaryKey.ToWhereClause(),
         Fields: fields,
         ResultType: 'simple',
         BypassCache: true
-    }, record.ContextCurrentUser);
+    }, StoredRowReadUser(record.ContextCurrentUser));
     if (!result.Success || !result.Results?.length) {
-        throw new Error(`Could not read the stored approval of ${record.EntityInfo.Name} ${record.PrimaryKey.ToString()}: ${result.ErrorMessage || 'record not found'}`);
+        throw new Error(`Could not read the stored ${what}: ${result.ErrorMessage || 'record not found'}`);
     }
-    return result.Results[0];
+    const row = result.Results[0];
+    AssertStoredColumnsPresent(row, fields, what);
+    return row;
 }

@@ -335,7 +335,7 @@ describe('GetQueryApprovalStateAsync with RecordMissingFingerprint (Finding 63)'
         expect(edited).toBe('Stale');
     });
 
-    it('fails closed (Stale) when no recorder writes a fingerprint or the reload fails', async () => {
+    it('fails closed when no recorder writes a fingerprint (Stale), and refuses with its own reason when the reload fails', async () => {
         const spy = vi.spyOn(CanonFingerprintRecording.Instance, 'RecordMissingFingerprintAsync').mockResolvedValue(false);
         try {
             const failProvider = new MockApprovalProvider(async <T>() => ({
@@ -347,13 +347,32 @@ describe('GetQueryApprovalStateAsync with RecordMissingFingerprint (Finding 63)'
                 ExecutionTime: 0,
                 ErrorMessage: 'db down',
             }));
-            expect(
-                await GetQueryApprovalStateAsync(
+            // Finding 70 (non-blocking): a failed re-read is not "the definition changed" — it refuses
+            // with a reason that says the approval could not be verified.
+            await expect(
+                GetQueryApprovalStateAsync(
                     { ...D1, Status: 'Approved', ApprovedFingerprint: null },
                     ROWS,
                     { Provider: failProvider, RecordMissingFingerprint: true },
                 ),
-            ).toBe('Stale');
+            ).rejects.toThrow(/cannot be verified: its stored approval could not be re-read after recording its fingerprint \(db down\)/);
+
+            const narrowedProvider = new MockApprovalProvider(async <T>() => ({
+                Success: true,
+                Results: [{ Status: 'Approved' }] as T[],
+                UserView: null,
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }));
+            await expect(
+                GetQueryApprovalStateAsync(
+                    { ...D1, Status: 'Approved', ApprovedFingerprint: null },
+                    ROWS,
+                    { Provider: narrowedProvider, RecordMissingFingerprint: true },
+                ),
+            ).rejects.toThrow(/the approval columns were not returned/);
 
             const nullProvider = new MockApprovalProvider(async <T>() => ({
                 Success: true,

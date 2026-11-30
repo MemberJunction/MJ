@@ -4,6 +4,7 @@ import fastGlob from 'fast-glob';
 import chalk from 'chalk';
 import { BaseEntity, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
+import { RunAsMetadataPush } from '@memberjunction/core-entities-server';
 import { IsStringSQLType } from '@memberjunction/sql-dialect';
 import { SyncEngine, RecordData, DeferrableLookupError, SyncResolutionCollector, BatchContext } from '../lib/sync-engine';
 import { SyncMetadataEngine } from '../lib/sync-metadata-engine';
@@ -405,6 +406,12 @@ export class PushService {
   }
 
   async Push(options: PushOptions, callbacks?: PushCallbacks): Promise<PushResult> {
+    // A metadata push is seeded content under D55, not an edit: run it as the explicit server
+    // operation the approval code checks, so pre-edit fingerprint recording is skipped for it.
+    return RunAsMetadataPush(() => this.pushAsMetadataPush(options, callbacks));
+  }
+
+  private async pushAsMetadataPush(options: PushOptions, callbacks?: PushCallbacks): Promise<PushResult> {
     this.warnings = [];
     this.changeDetails = [];
     // Warnings the engine raises while resolving lookups belong in this push's result envelope,

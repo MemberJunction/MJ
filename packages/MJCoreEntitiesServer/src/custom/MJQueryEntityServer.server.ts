@@ -4,21 +4,17 @@ import {
     DatabasePlatform,
     DatabaseProviderBase,
     EntitySaveOptions,
-    IEntityDataProvider,
     IMetadataProvider,
     IRunViewProvider,
     LogError,
     PostCommitToken,
     ProviderBase,
     ProviderType,
-    ServerOperationScopeManager,
     SimpleEmbeddingResult,
     UserInfo,
 } from "@memberjunction/core";
 import {
-    CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
     ComputeQueryFingerprintAsync,
-    IsApprovedFingerprintMissing,
     MJQueryEntityEntity,
     MJQueryFieldEntity,
     MJQueryParameterEntity,
@@ -31,7 +27,7 @@ import {
     QUERY_VALIDATION_SQL_REFUSAL,
     UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDsEqual } from "@memberjunction/global";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -63,7 +59,7 @@ import type {
     ChildRowWriteSummary,
     CompositionTargetRead,
 } from "./query-extraction";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, AssertStoredColumnsPresent, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
 
 type StoredQueryApproval = StoredApprovalRow & {
@@ -268,70 +264,6 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         );
     }
 
-    /**
-     * D55 / Finding 62: before a direct child-row edit (`MJ: Query SQLs`, `MJ: Query Parameters`)
-     * writes or deletes a definition change, records the parent query's stored pre-edit fingerprint
-     * if the parent is currently `Approved` with none on record. Skipped when the parent query's
-     * own `Save()` is already running in-process.
-     */
-    public static async RecordMissingApprovedFingerprintIfNeededAsync(
-        queryIDs: ReadonlyArray<string | null | undefined>,
-        provider: IEntityDataProvider | IMetadataProvider | IRunViewProvider | null | undefined,
-        fallbackUser?: UserInfo,
-    ): Promise<void> {
-        const providerType = provider && typeof provider === 'object' ? Reflect.get(provider, 'ProviderType') : undefined;
-        if (!IsExtractionProvider(provider) || providerType === ProviderType.Network) {
-            return;
-        }
-        const seen = new UUIDSet();
-        for (const rawId of queryIDs) {
-            const queryId = rawId?.trim();
-            if (!queryId || MJQueryEntityServer.IsSaveInProgress(queryId) || seen.Has(queryId)) {
-                continue;
-            }
-            seen.Add(queryId);
-
-            const actingUser = UserCache.Instance?.GetSystemUser?.() ?? fallbackUser;
-            if (!actingUser) {
-                continue;
-            }
-            const check = await provider.RunView<{ Status: string | null; ApprovedFingerprint: string | null }>(
-                {
-                    EntityName: 'MJ: Queries',
-                    ExtraFilter: `ID='${EscapeSQLString(queryId)}'`,
-                    Fields: ['Status', 'ApprovedFingerprint'],
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                actingUser,
-            );
-            if (!check.Success || !check.Results?.length) {
-                continue;
-            }
-            const row = check.Results[0];
-            if (row.Status !== 'Approved' || !IsApprovedFingerprintMissing(row.ApprovedFingerprint)) {
-                continue;
-            }
-            await ServerOperationScopeManager.Instance.RunWithAuthority(
-                {
-                    operationKey: CANON_RECORD_APPROVED_FINGERPRINT_OPERATION,
-                    source: 'ServerEngine',
-                    allowedEntities: ['MJ: Queries'],
-                    userId: actingUser.ID,
-                },
-                async () => {
-                    const query = await provider.GetEntityObject<MJQueryEntityServer>('MJ: Queries', actingUser);
-                    if (query instanceof MJQueryEntityServer && await query.Load(queryId)) {
-                        const written = await query.RecordMissingApprovedFingerprintAsync();
-                        if (!written && query.LatestResult && !query.LatestResult.Success) {
-                            LogError(`[MJQueryEntityServer] Failed recording pre-edit fingerprint for query ${queryId}: ${query.LatestResult.CompleteMessage}`);
-                        }
-                    }
-                },
-            );
-        }
-    }
-
     private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {
         let approving: boolean;
         try {
@@ -344,7 +276,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
                 this.approverRule,
                 {
                     StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID'],
-                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored),
+                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored, options),
                     ComputeStoredFingerprint: async (stored) =>
                         ComputeQueryFingerprintAsync(
                             {
@@ -374,15 +306,35 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         }
     }
 
-    private hasDefinitionChangeAgainstStored(stored: StoredQueryApproval): boolean {
+    /**
+     * Whether this save changes the stored definition, or may: its SQL, template flag or external
+     * source differ from the stored row, or it will run extraction (Finding 70). Extraction can
+     * rewrite the parameter and dialect rows the fingerprint covers, and their own hooks are skipped
+     * while this save is in progress, so a save that extracts counts as a change even when the SQL
+     * is the same.
+     */
+    private hasDefinitionChangeAgainstStored(stored: StoredQueryApproval, options: EntitySaveOptions | undefined): boolean {
         return (
             (this.SQL ?? '') !== (stored.SQL ?? '') ||
             Boolean(this.UsesTemplate) !== Boolean(stored.UsesTemplate) ||
             !UUIDsEqual(this.ExternalDataSourceID, stored.ExternalDataSourceID) ||
             this.GetFieldByName('SQL')?.Dirty === true ||
             (this.DeclaredParameters?.Items?.length ?? 0) > 0 ||
-            this.ExtractionOverride === 'Force'
+            this.ExtractionOverride === 'Force' ||
+            this.planExtraction(options, this.declaresChildRows(options)).Run
         );
+    }
+
+    /** Whether this save writes declared child rows (see {@link PrepareDeclaredChildrenAsync}); reads nothing. */
+    private declaresChildRows(options: EntitySaveOptions | undefined): boolean {
+        if (options?.ReplayOnly || options?.SkipRelatedCollections) {
+            return false;
+        }
+        return HasDeclaredQueryChildren(CollectDeclaredQueryChildren({
+            Parameters: this.DeclaredParameters,
+            Fields: this.DeclaredFields,
+            Entities: this.DeclaredEntities,
+        }));
     }
 
     /**
@@ -630,6 +582,9 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         if (!sqls?.Success || !parameters?.Success) {
             throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage}`);
         }
+        // A column field security dropped would change the fingerprint without a definition change.
+        for (const row of sqls.Results) AssertStoredColumnsPresent(row, ['SQLDialectID', 'SQL'], `dialect rows of query ${this.ID}`);
+        for (const row of parameters.Results) AssertStoredColumnsPresent(row, ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], `parameter rows of query ${this.ID}`);
         return { SQLs: sqls.Results, Parameters: parameters.Results };
     }
 
