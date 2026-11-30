@@ -68,12 +68,12 @@ export class FindGraphPathAction extends BaseAction {
                     Message: 'Both From and To are required: each is a concept name or ID, or an object { EntityName, RecordID }.',
                 };
             }
-            const validation = await this.validateRequestedGraphs(params, params.ContextUser);
-            if ('Failure' in validation) {
-                return validation.Failure;
+            const scope = await this.resolveScope(params, params.ContextUser);
+            if ('Failure' in scope) {
+                return scope.Failure;
             }
             const traversalOptions = this.buildTraversalOptions(params);
-            return this.searchRequestedGraphs(params, validation.GraphNames, from, to, traversalOptions, params.ContextUser);
+            return this.searchRequestedGraphs(params, scope.Explicit, scope.GraphNames, from, to, traversalOptions, params.ContextUser);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`FindGraphPathAction failed: ${msg}`);
@@ -81,40 +81,43 @@ export class FindGraphPathAction extends BaseAction {
         }
     }
 
-    private async validateRequestedGraphs(
+    private async resolveScope(
         params: RunActionParams,
         contextUser: UserInfo,
-    ): Promise<{ GraphNames: string[] } | { Failure: FindGraphPathActionResult }> {
+    ): Promise<{ Explicit: boolean; GraphNames: string[] | undefined } | { Failure: FindGraphPathActionResult }> {
         await CanonGraphEngine.Instance.EnsureConfigured(contextUser, params.Provider);
         const scope = ResolveRequestedGraphScope(params);
-        const graphNames = scope.Explicit ? scope.Names : CanonGraphEngine.Instance.ResolveActiveGraphNames(undefined);
-        if (graphNames.length === 0) {
-            const message = scope.Explicit ? 'No active graph names were provided.' : 'No active Canon graph is available.';
-            return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: message } };
+        if (!scope.Explicit) {
+            return { Explicit: false, GraphNames: undefined };
         }
-        for (const name of graphNames) {
+        if (scope.Names.length === 0) {
+            return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' } };
+        }
+        for (const name of scope.Names) {
             if (!GraphEngine.Instance.GetGraph(name)) {
                 return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` } };
             }
         }
-        return { GraphNames: graphNames };
+        return { Explicit: true, GraphNames: scope.Names };
     }
 
     /**
-     * Resolves each endpoint once across every requested graph and searches only when both resolve to a
-     * single node (D52 / Finding 54): a name matching in more than one graph comes back `AMBIGUOUS_ENDPOINT`
-     * with every candidate and its graph, never the first graph's path.
+     * Resolves each endpoint once across every requested graph (or every active Canon graph the
+     * caller can read when `graphNames` is omitted, decided by {@link CanonGraphEngine}) and searches
+     * only when both resolve to a single node (D52 / Findings 54, 66, 67).
      */
     private async searchRequestedGraphs(
         params: RunActionParams,
-        graphNames: string[],
+        explicit: boolean,
+        graphNames: string[] | undefined,
         from: GraphEndpointInput,
         to: GraphEndpointInput,
         traversalOptions: GraphTraversalOptions,
         contextUser: UserInfo,
     ): Promise<FindGraphPathActionResult> {
         const result = await CanonGraphEngine.Instance.FindPathAcrossGraphs(graphNames, from, to, traversalOptions, contextUser, params.Provider);
-        return this.buildResult(params, result.GraphName ?? graphNames.join(', '), result);
+        const explicitLabel = explicit && graphNames ? graphNames.join(', ') : undefined;
+        return this.buildResult(params, explicitLabel, result);
     }
 
     private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
@@ -131,39 +134,50 @@ export class FindGraphPathAction extends BaseAction {
     }
 
     /** Map the engine's outcome to the result code an agent reads. */
-    private buildResult(params: RunActionParams, graphName: string, result: GraphPathRequestResult): FindGraphPathActionResult {
+    private buildResult(params: RunActionParams, explicitGraphLabel: string | undefined, result: GraphPathRequestResult): FindGraphPathActionResult {
         const path = result.Path;
         switch (result.Status) {
             case 'GraphNotFound':
-                return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${graphName}' was not found or is not active.` };
+                return {
+                    Success: false,
+                    ResultCode: 'GRAPH_NOT_FOUND',
+                    Message: explicitGraphLabel ? `Graph '${explicitGraphLabel}' was not found or is not active.` : 'No active graph was found.',
+                };
             case 'AmbiguousEndpoint': {
                 const names = result.Candidates.map((c) => `"${c.Node.Label}"`).join(', ');
                 SetGraphActionOutput(params, 'Candidates', DescribeConceptCandidates(result.Candidates));
                 return {
                     Success: false,
                     ResultCode: 'AMBIGUOUS_ENDPOINT',
-                    Message: `${result.Endpoint} fits several concepts about equally well: ${names}. Ask which one is meant, then call again with ${result.Endpoint} set to that concept's exact name.`,
+                    Message: `${result.Endpoint} fits several concepts about equally well: ${names}. Ask which one is meant, then call again with ${result.Endpoint} set to the chosen candidate's concept ID (RecordID) or specify GraphName.`,
                     Candidates: result.Candidates,
                 };
             }
             case 'EndpointNotFound':
-                return { Success: false, ResultCode: 'ENDPOINT_NOT_FOUND', Message: `${result.Endpoint ?? 'An endpoint'} does not name a concept in this graph that you can see.` };
+                return { Success: false, ResultCode: 'ENDPOINT_NOT_FOUND', Message: `${result.Endpoint ?? 'An endpoint'} does not name a concept that you can see.` };
             default:
-                return this.pathResult(params, graphName, path);
+                return this.pathResult(params, explicitGraphLabel, result.GraphName, path);
         }
     }
 
-    private pathResult(params: RunActionParams, graphName: string, path: GraphPath): FindGraphPathActionResult {
+    private pathResult(
+        params: RunActionParams,
+        explicitGraphLabel: string | undefined,
+        searchedGraphName: string | undefined,
+        path: GraphPath,
+    ): FindGraphPathActionResult {
         const promptText = GraphEngine.Instance.DescribePathForPrompt(path, params.Provider);
         const hopCount = path.Found ? path.Edges.length : 0;
         SetGraphActionOutput(params, 'Path', path);
         SetGraphActionOutput(params, 'PromptText', promptText);
         SetGraphActionOutput(params, 'HopCount', hopCount);
         if (!path.Found) {
+            const scopeSuffix = explicitGraphLabel ? ` in '${searchedGraphName ?? explicitGraphLabel}'` : '';
+            const detail = path.Message ? ` ${path.Message}` : '';
             return {
                 Success: true,
                 ResultCode: 'NO_PATH',
-                Message: `No connection found in '${graphName}' between the two endpoints. ${path.Message ?? ''}`.trim(),
+                Message: `No connection found${scopeSuffix} between the two endpoints.${detail}`.trim(),
                 Path: path,
                 PromptText: promptText,
                 HopCount: 0,
