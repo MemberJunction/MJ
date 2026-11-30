@@ -36,11 +36,26 @@ export interface ApproverRule {
 export type ApprovalStatusField = 'Status' | 'ApprovalStatus';
 
 /** The stored approval, as the database holds it. */
-type StoredApprovalRow = Partial<Record<ApprovalStatusField, string | null>> & {
+export type StoredApprovalRow = Partial<Record<ApprovalStatusField, string | null>> & {
     ApprovedByUserID: string | null;
     ApprovedAt: Date | string | null;
     ApprovedFingerprint: string | null;
 };
+
+/**
+ * D55 / Finding 62: options allowing {@link ApplyApprovalRulesAsync} to detect a non-approving
+ * definition edit against a stored `Approved` row lacking an `ApprovedFingerprint`, and record the
+ * pre-write stored definition's marked fingerprint before the edit is persisted so the edited row
+ * evaluates `Stale`.
+ */
+export interface PreEditFingerprintOptions<TStored extends StoredApprovalRow = StoredApprovalRow> {
+    /** Extra definition/deriving columns to read alongside the approval columns from the database. */
+    readonly StoredFields: ReadonlyArray<Extract<keyof TStored, string>>;
+    /** True when the save changes or will derive/mutate any definition field compared to `stored`. */
+    readonly HasDefinitionChange: (stored: TStored) => boolean;
+    /** Computes the fingerprint of the pre-write stored definition from `stored` (and any child rows). */
+    readonly ComputeStoredFingerprint: (stored: TStored) => Promise<string>;
+}
 
 /**
  * Applies the approval rules to a record about to be saved, and says whether this save approves it.
@@ -51,6 +66,9 @@ type StoredApprovalRow = Partial<Record<ApprovalStatusField, string | null>> & {
  * - On any other save the three columns keep their stored values (none on a create), so values a
  *   client sent are ignored. Moving away from Approved clears nothing: the approval stays as history
  *   and stops being current because the status is no longer Approved.
+ * - Finding 62 (D55): on a non-approving save that changes a definition field of an `Approved`
+ *   stored row with no fingerprint on record, first computes the marked fingerprint of the stored
+ *   pre-write definition read from the database so the edited row evaluates `Stale`.
  *
  * The stored values are read from the database rather than the record's old values, which a client
  * can supply on an update.
@@ -63,13 +81,16 @@ type StoredApprovalRow = Partial<Record<ApprovalStatusField, string | null>> & {
  * @throws when the stored row cannot be read, when approving with no context user, or when the
  *   context user fails the `approverRule`
  */
-export async function ApplyApprovalRulesAsync(
+export async function ApplyApprovalRulesAsync<TStored extends StoredApprovalRow = StoredApprovalRow>(
     record: BaseEntity & ApprovalColumns,
     statusField: ApprovalStatusField,
     newStatus: string | null,
-    approverRule?: ApproverRule
+    approverRule?: ApproverRule,
+    preEditOptions?: PreEditFingerprintOptions<TStored>,
 ): Promise<boolean> {
-    const stored = record.IsSaved ? await readStoredApproval(record, statusField) : null;
+    const stored = record.IsSaved
+        ? await readStoredApproval<TStored>(record, statusField, preEditOptions?.StoredFields)
+        : null;
     if (newStatus === 'Approved' && stored?.[statusField] !== 'Approved') {
         const user = record.ContextCurrentUser;
         if (!user?.ID) {
@@ -85,7 +106,17 @@ export async function ApplyApprovalRulesAsync(
     }
     record.ApprovedByUserID = stored?.ApprovedByUserID ?? null;
     record.ApprovedAt = stored?.ApprovedAt ? new Date(stored.ApprovedAt) : null;
-    record.ApprovedFingerprint = stored?.ApprovedFingerprint ?? null;
+    if (
+        stored &&
+        stored[statusField] === 'Approved' &&
+        IsApprovedFingerprintMissing(stored.ApprovedFingerprint) &&
+        preEditOptions?.HasDefinitionChange(stored)
+    ) {
+        const preEditFingerprint = await preEditOptions.ComputeStoredFingerprint(stored);
+        record.ApprovedFingerprint = MarkFingerprintRecordedAfterApproval(preEditFingerprint);
+    } else {
+        record.ApprovedFingerprint = stored?.ApprovedFingerprint ?? null;
+    }
     return false;
 }
 
@@ -133,12 +164,18 @@ export function ApprovalRefusalResult(record: BaseEntity, error: unknown): BaseE
     return result;
 }
 
-/** Reads the stored status and approval columns, bypassing every cache. */
-async function readStoredApproval(record: BaseEntity, statusField: ApprovalStatusField): Promise<StoredApprovalRow> {
-    const result = await record.RunViewProviderToUse.RunView<StoredApprovalRow>({
+/** Reads the stored status and approval columns (plus optional extra fields), bypassing every cache. */
+async function readStoredApproval<TStored extends StoredApprovalRow = StoredApprovalRow>(
+    record: BaseEntity,
+    statusField: ApprovalStatusField,
+    extraFields?: ReadonlyArray<string>,
+): Promise<TStored> {
+    const baseFields: string[] = [statusField, 'ApprovedByUserID', 'ApprovedAt', 'ApprovedFingerprint'];
+    const fields = extraFields?.length ? Array.from(new Set([...baseFields, ...extraFields])) : baseFields;
+    const result = await record.RunViewProviderToUse.RunView<TStored>({
         EntityName: record.EntityInfo.Name,
         ExtraFilter: record.PrimaryKey.ToWhereClause(),
-        Fields: [statusField, 'ApprovedByUserID', 'ApprovedAt', 'ApprovedFingerprint'],
+        Fields: fields,
         ResultType: 'simple',
         BypassCache: true
     }, record.ContextCurrentUser);

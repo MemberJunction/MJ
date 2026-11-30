@@ -8,8 +8,14 @@ import {
     LogStatus,
 } from '@memberjunction/core';
 import { MJQuerySQLEntity, QueryEngine } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJQueryEntityServer } from './MJQueryEntityServer.server';
+
+interface StoredQuerySQLDefinition {
+    QueryID: string | null;
+    SQLDialectID: string | null;
+    SQL: string | null;
+}
 
 /**
  * Server-side subclass for MJ: Query SQLs.
@@ -23,6 +29,10 @@ import { MJQueryEntityServer } from './MJQueryEntityServer.server';
  * dialect row: for the same ordering, the parent's own stamp was taken before this row was written.
  * A row written during its parent's save is left to that save, which stamps last.
  *
+ * Finding 62 (D55): before a direct save or delete changes a dialect variant of an `Approved`
+ * parent query with no fingerprint on record, the pre-write stored definition's marked fingerprint
+ * is recorded on the parent first so the edited query evaluates `Stale`.
+ *
  * The parent is read from the database on this record's provider, never from QueryEngine's cache:
  * inside a transaction (an atomic metadata push) the cache does not yet hold a parent saved earlier
  * in the same transaction, or holds it with its old SQL. The variant's own SQL is passed to the
@@ -31,6 +41,9 @@ import { MJQueryEntityServer } from './MJQueryEntityServer.server';
 @RegisterClass(BaseEntity, 'MJ: Query SQLs')
 export class MJQuerySQLEntityServer extends MJQuerySQLEntity {
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (!options?.ReplayOnly) {
+            await this.recordParentPreEditFingerprintIfNeededAsync();
+        }
         const saveResult = await super.Save(options);
         if (!saveResult) {
             return false;
@@ -51,11 +64,76 @@ export class MJQuerySQLEntityServer extends MJQuerySQLEntity {
     }
 
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const affectedQueryID = !options?.ReplayOnly ? await this.resolveQueryIDForDeleteAsync() : null;
+        if (affectedQueryID && !MJQueryEntityServer.IsSaveInProgress(affectedQueryID)) {
+            await MJQueryEntityServer.RecordMissingApprovedFingerprintIfNeededAsync(
+                [affectedQueryID],
+                this.ProviderToUse,
+                this.ContextCurrentUser,
+            );
+        }
         if (!await super.Delete(options)) {
             return false;
         }
-        await this.restampParentFingerprintAsync();
+        await this.restampParentFingerprintAsync(affectedQueryID ?? this.QueryID);
         return true;
+    }
+
+    private async recordParentPreEditFingerprintIfNeededAsync(): Promise<void> {
+        const candidateQueryIDs = (await this.resolvePreEditCandidateQueryIDsAsync())
+            .filter(id => !MJQueryEntityServer.IsSaveInProgress(id));
+        if (candidateQueryIDs.length === 0) {
+            return;
+        }
+        await MJQueryEntityServer.RecordMissingApprovedFingerprintIfNeededAsync(
+            candidateQueryIDs,
+            this.ProviderToUse,
+            this.ContextCurrentUser,
+        );
+    }
+
+    private async resolvePreEditCandidateQueryIDsAsync(): Promise<string[]> {
+        if (!this.IsSaved) {
+            return this.QueryID ? [this.QueryID] : [];
+        }
+        const stored = await this.readStoredDefinitionAsync();
+        if (!stored) {
+            return this.QueryID ? [this.QueryID] : [];
+        }
+        const changed =
+            !UUIDsEqual(this.QueryID, stored.QueryID) ||
+            !UUIDsEqual(this.SQLDialectID, stored.SQLDialectID) ||
+            (this.SQL ?? '') !== (stored.SQL ?? '');
+        if (!changed) {
+            return [];
+        }
+        return [stored.QueryID, this.QueryID].filter((id): id is string => Boolean(id));
+    }
+
+    private async resolveQueryIDForDeleteAsync(): Promise<string | null> {
+        if (this.QueryID?.trim()) {
+            return this.QueryID;
+        }
+        const stored = await this.readStoredDefinitionAsync();
+        return stored?.QueryID ?? null;
+    }
+
+    private async readStoredDefinitionAsync(): Promise<StoredQuerySQLDefinition | null> {
+        if (!this.ID || !this.RunViewProviderToUse) {
+            return null;
+        }
+        const filter = this.PrimaryKey?.ToWhereClause() || `ID='${EscapeSQLString(this.ID)}'`;
+        const res = await this.RunViewProviderToUse.RunView<StoredQuerySQLDefinition>(
+            {
+                EntityName: 'MJ: Query SQLs',
+                ExtraFilter: filter,
+                Fields: ['QueryID', 'SQLDialectID', 'SQL'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            this.ContextCurrentUser,
+        );
+        return res.Success && res.Results?.length ? res.Results[0] : null;
     }
 
     /**
@@ -63,15 +141,15 @@ export class MJQuerySQLEntityServer extends MJQuerySQLEntity {
      * parent is mid-save in this process (that save stamps last). Non-fatal: this record is already
      * written, and the next save of the parent stamps again.
      */
-    private async restampParentFingerprintAsync(): Promise<void> {
-        if (MJQueryEntityServer.IsSaveInProgress(this.QueryID)) {
+    private async restampParentFingerprintAsync(queryID: string | null | undefined = this.QueryID): Promise<void> {
+        if (!queryID || MJQueryEntityServer.IsSaveInProgress(queryID)) {
             return;
         }
         try {
-            const parentQuery = await this.loadParentQueryAsync();
+            const parentQuery = await this.loadParentQueryAsync(queryID);
             await parentQuery?.RestampDefinitionFingerprintAsync();
         } catch (e) {
-            LogError(`[MJQuerySQLEntityServer] The fingerprint of query ${this.QueryID} could not be re-stamped after QuerySQL ${this.ID} changed:`, e);
+            LogError(`[MJQuerySQLEntityServer] The fingerprint of query ${queryID} could not be re-stamped after QuerySQL ${this.ID} changed:`, e);
         }
     }
 
@@ -108,14 +186,14 @@ export class MJQuerySQLEntityServer extends MJQuerySQLEntity {
     }
 
     /** The parent query as stored now, read on this record's provider (inside its transaction, if any). */
-    private async loadParentQueryAsync(): Promise<MJQueryEntityServer | null> {
+    private async loadParentQueryAsync(queryID: string = this.QueryID): Promise<MJQueryEntityServer | null> {
         const provider = this.ProviderToUse;
         if (!(provider instanceof DatabaseProviderBase)) {
             return null;
         }
         const query = await provider.GetEntityObject<MJQueryEntityServer>('MJ: Queries', this.ContextCurrentUser);
-        if (!(query instanceof MJQueryEntityServer) || !await query.Load(this.QueryID)) {
-            LogError(`[MJQuerySQLEntityServer] Parent query ${this.QueryID} could not be loaded for re-extraction`);
+        if (!(query instanceof MJQueryEntityServer) || !await query.Load(queryID)) {
+            LogError(`[MJQuerySQLEntityServer] Parent query ${queryID} could not be loaded for re-extraction`);
             return null;
         }
         return query;

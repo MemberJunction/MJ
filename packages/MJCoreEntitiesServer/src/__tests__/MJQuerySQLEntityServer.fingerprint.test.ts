@@ -20,6 +20,7 @@ const h = vi.hoisted(() => {
         public SQL = 'SELECT 1';
         public Name = 'Members';
         public static IsSaveInProgress(): boolean { return state.saveInProgress; }
+        public static async RecordMissingApprovedFingerprintIfNeededAsync(): Promise<void> {}
         public Load(id: string) { return state.load(id); }
         public RestampDefinitionFingerprintAsync() { return state.restamp(); }
         public RerunExtraction(...args: unknown[]) { return state.rerun(...args); }
