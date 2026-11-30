@@ -20,7 +20,7 @@ import {
     RestoreContext,
     RecordChangePayload,
 } from '@memberjunction/core';
-
+import { EscapeSQLString } from '@memberjunction/global';
 
 import { GenericDatabaseProvider, SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '@memberjunction/generic-database-provider';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
@@ -170,10 +170,19 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
+        // The record key is always written as a quoted, escaped string, whatever any entity's primary
+        // key type is. `entity` in the loop is the *holder* of a soft link, not the record being looked
+        // up, so its key type says nothing about this value, and the payload column it is compared with
+        // is text because it has to hold a key of any entity. Checking the key against each holder's key
+        // type rejected a UUID key as "non-numeric" as soon as metadata held a single integer-keyed
+        // entity, which broke every dependency lookup (and so record merge).
+        // We only use the first primary key value: composite primary keys aren't supported here yet.
+        const recordKeyLiteral = "'" + EscapeSQLString(String(compositeKey.GetValueByIndex(0))) + "'";
+
         let sSQL = '';
         this.Entities.forEach(entity => {
+            // Deliberately unchanged: the discriminator's quoting still follows the holder's key type.
             const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
-            const pkLiteral = this.RenderPrimaryKeyLiteral(entity.FirstPrimaryKey, compositeKey.GetValueByIndex(0), entity.Name);
             const pkParts: string[] = [];
             for (const pk of entity.PrimaryKeys) {
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
@@ -189,7 +198,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     + "'" + f.Name + '\' AS "FieldName" '
                     + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, entity.BaseView) + ' '
                     + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + ' = ' + quotes + entity.ID + quotes
-                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + pkLiteral;
+                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + recordKeyLiteral;
             });
         });
         return sSQL;

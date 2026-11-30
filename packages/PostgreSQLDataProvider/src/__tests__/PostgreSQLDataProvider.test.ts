@@ -771,7 +771,67 @@ describe('PostgreSQLDataProvider', () => {
             BuildSoftLinkDependencySQL(entityName: string, key: CompositeKey): string;
         };
 
-        it('escapes quotes in text keys and rejects non-numeric values for numeric keys in BuildHardLinkDependencySQL and BuildSoftLinkDependencySQL', () => {
+        const UUID_KEY = '38CB433E-F36B-1410-8DA0-00021F8B792E';
+        const softLinkField = { Name: 'RecordID', EntityIDFieldName: 'EntityID' };
+
+        /** A metadata entity with only the members the dependency builders read. */
+        function depEntity(name: string, id: string, keyNeedsQuotes: boolean, fields: Array<{ Name: string; EntityIDFieldName?: string }>) {
+            const key = { Name: 'ID', NeedsQuotes: keyNeedsQuotes };
+            return { Name: name, ID: id, SchemaName: '__mj', BaseView: 'vw' + name, PrimaryKeys: [key], FirstPrimaryKey: key, Fields: fields };
+        }
+
+        function depProviderFor(entities: unknown[]): DepHooks {
+            const depProvider = Object.create(PostgreSQLDataProvider.prototype) as DepHooks;
+            Object.defineProperty(depProvider, 'Entities', { get: () => entities, configurable: true });
+            return depProvider;
+        }
+
+        it('builds the soft-link query for a UUID key when metadata also holds integer-keyed entities', () => {
+            const people = depEntity('People', '11111111-1111-1111-1111-111111111111', true, [{ Name: 'ID' }]);
+            const notes = depEntity('Notes', '22222222-2222-2222-2222-222222222222', true, [softLinkField]);
+            // Integer-keyed and holds no soft link: it must contribute nothing, and must not be consulted at all.
+            const counters = depEntity('Counters', '33333333-3333-3333-3333-333333333333', false, [{ Name: 'ID' }]);
+            // Integer-keyed and holds a soft link: its own key type must not decide how the record key is written.
+            // (How its discriminator is quoted is unchanged by this fix and is not asserted here.)
+            const auditRows = depEntity('AuditRows', '44444444-4444-4444-4444-444444444444', false, [softLinkField]);
+
+            const softSql = depProviderFor([people, notes, counters, auditRows])
+                .BuildSoftLinkDependencySQL('People', CompositeKey.FromKeyValuePair('ID', UUID_KEY));
+
+            const branches = softSql.split(' UNION ALL ');
+            expect(branches).toHaveLength(2);
+            expect(softSql).not.toContain('vwCounters');
+            expect(branches[0]).toContain(`FROM __mj."vwNotes" WHERE "EntityID" = '22222222-2222-2222-2222-222222222222' AND "RecordID" = '${UUID_KEY}'`);
+            expect(branches[1]).toContain('FROM __mj."vwAuditRows" ');
+            expect(branches[1].endsWith(`AND "RecordID" = '${UUID_KEY}'`)).toBe(true);
+        });
+
+        it('returns no soft-link SQL, without throwing, when only integer-keyed entities without soft links exist', () => {
+            const counters = depEntity('Counters', '33333333-3333-3333-3333-333333333333', false, [{ Name: 'ID' }]);
+            const softSql = depProviderFor([counters]).BuildSoftLinkDependencySQL('People', CompositeKey.FromKeyValuePair('ID', UUID_KEY));
+            expect(softSql).toBe('');
+        });
+
+        it('writes an integer record key as a quoted string in the soft-link query, since the payload column is text', () => {
+            const notes = depEntity('Notes', '22222222-2222-2222-2222-222222222222', true, [softLinkField]);
+            const softSql = depProviderFor([notes]).BuildSoftLinkDependencySQL('Counters', CompositeKey.FromKeyValuePair('ID', 42));
+            expect(softSql).toContain(`AND "RecordID" = '42'`);
+        });
+
+        it('keeps a hostile record key inside the string literal in the soft-link query, whatever the holder key type', () => {
+            for (const holderKeyNeedsQuotes of [true, false]) {
+                const holder = depEntity('Notes', '22222222-2222-2222-2222-222222222222', holderKeyNeedsQuotes, [softLinkField]);
+                const provider = depProviderFor([holder]);
+
+                const bare = provider.BuildSoftLinkDependencySQL('People', CompositeKey.FromKeyValuePair('ID', '1 OR 1=1'));
+                expect(bare.endsWith(`AND "RecordID" = '1 OR 1=1'`)).toBe(true);
+
+                const quoted = provider.BuildSoftLinkDependencySQL('People', CompositeKey.FromKeyValuePair('ID', "x' OR '1'='1"));
+                expect(quoted.endsWith(`AND "RecordID" = 'x'' OR ''1''=''1'`)).toBe(true);
+            }
+        });
+
+        it('escapes quotes in text keys in both dependency queries, and rejects non-numeric values for numeric keys in BuildHardLinkDependencySQL', () => {
             const textEntity = {
                 Name: 'Widgets',
                 ID: '11111111-1111-1111-1111-111111111111',
@@ -809,11 +869,6 @@ describe('PostgreSQLDataProvider', () => {
             Object.defineProperty(depProvider, 'Entities', { get: () => [textEntity], configurable: true });
             const softSql = depProvider.BuildSoftLinkDependencySQL('Widgets', CompositeKey.FromKeyValuePair('Code', "O'Brien"));
             expect(softSql).toContain('AND "RecordID" = \'O\'\'Brien\'');
-
-            Object.defineProperty(depProvider, 'Entities', { get: () => [numEntity], configurable: true });
-            expect(() =>
-                depProvider.BuildSoftLinkDependencySQL('Counters', CompositeKey.FromKeyValuePair('ID', '1 OR 1=1')),
-            ).toThrow('Invalid non-numeric value provided for numeric key field ID on entity Counters');
         });
     });
 });

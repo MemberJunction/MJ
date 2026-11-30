@@ -849,6 +849,15 @@ export class SQLServerDataProvider
   protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
     // we need to go through ALL of the entities in the system and find all of the EntityFields that have a non-null EntityIDFieldName
     // for each of these, we generate a SQL Statement that will return the EntityName, RelatedEntityName, FieldName, and the primary key values of the related entity
+    //
+    // The record key is always written as a quoted, escaped string, whatever any entity's primary key type is.
+    // `entity` in the loop is the *holder* of a soft link, not the record being looked up, so its key type says
+    // nothing about this value, and the payload column it is compared with is nvarchar because it has to hold a
+    // key of any entity. Checking the key against the holder's key type rejected a UUID record key as
+    // "non-numeric" for an integer-keyed holder.
+    // We only use the first primary key value, this is because we don't yet support composite primary keys.
+    const recordKeyLiteral = `'${EscapeSQLString(String(compositeKey.GetValueByIndex(0)))}'`;
+
     let sSQL = '';
     this.Entities.forEach((entity) => {
       // we build a string that will concatenate all of the primary key values into a single string, this is because the primary key could be a composite key
@@ -874,7 +883,7 @@ export class SQLServerDataProvider
                             [${entity.SchemaName}].[${entity.BaseView}]
                         WHERE
                             [${f.EntityIDFieldName}] = ${quotes}${entity.ID}${quotes} AND
-                            [${f.Name}] = ${SQLServerDataProvider.RenderKeyValueLiteral(compositeKey.GetValueByIndex(0), entity.FirstPrimaryKey.NeedsQuotes, entity.FirstPrimaryKey.Name, entity.Name)}`; // we only use the first primary key value, this is because we don't yet support composite primary keys
+                            [${f.Name}] = ${recordKeyLiteral}`;
       });
     });
     return sSQL;
