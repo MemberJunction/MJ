@@ -172,6 +172,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    --mj-component-part-bg: transparent;
     background: var(--mj-bg-surface);
     border: 1px solid var(--mj-border-default);
     border-radius: var(--mj-radius-lg);
@@ -186,6 +187,7 @@
 
 /* Frameless view mode: zero box chrome so default Home/form widgets look 100% native */
 .card-grid-item--frameless {
+    --mj-component-part-bg: transparent;
     background: transparent;
     border-color: transparent;
     border-width: 0;
@@ -196,6 +198,10 @@
 
 .card-grid-item--frameless > .card-grid-item__body {
     overflow: visible;
+}
+
+.card-grid-item:not(.card-grid-item--frameless):not(.card-grid-item--customizing) > .card-grid-item__body {
+    padding: var(--mj-space-4);
 }
 
 .card-grid-item--locked {

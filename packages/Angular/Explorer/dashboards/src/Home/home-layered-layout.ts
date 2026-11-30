@@ -59,7 +59,7 @@ export const HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS = 'HomeNotificationsSummary
 export const HOME_CARD_GRID_COLUMNS = 12; // 12-column responsive Card Grid layout standard
 
 /** Standard gutter in pixels between Core Home sections (matches classic Quiet Home vertical rhythm). */
-export const HOME_CARD_GRID_GAP_PX = 24; // 24px airy section rhythm matching classic Quiet Home
+export const HOME_CARD_GRID_GAP_PX = 32; // 32px airy section rhythm matching classic Quiet Home (--mj-space-8)
 
 /** Default grid row height span for summary widgets in Core Home. */
 const HOME_DEFAULT_SUMMARY_ROW_SPAN = 1; // Single-row height for compact top-to-bottom notifications banner
