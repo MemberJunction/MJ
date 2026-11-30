@@ -2417,6 +2417,17 @@
           "lastModified": "2026-11-22T04:59:34.922Z",
           "checksum": "ebb65ad4ab6d336a87608f95563db9344f0b247dcd8b3245898ef9806ad3eb33"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T161 - Entity Form New Record Tab Return",
+          "Sequence": 161,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "D410F0E7-9103-4B53-914B-9566C90A2FDA"
+        }
       }
     ]
   },
