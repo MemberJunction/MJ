@@ -1521,13 +1521,12 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (24 classes)
+// @memberjunction/content-pipeline (23 classes)
 import {
     ArchiveExtractor,
     CredentialAccessDriver,
     DeleteContentItemStage,
     DeleteStage,
-    DeterministicConceptSynthesizer,
     DeterministicMarkdownKeywordClassifier,
     DiscoverStage,
     EmbedContentItemStage,
@@ -3177,7 +3176,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CredentialAccessDriver,
     DeleteContentItemStage,
     DeleteStage,
-    DeterministicConceptSynthesizer,
     DeterministicMarkdownKeywordClassifier,
     DiscoverStage,
     EmbedContentItemStage,
@@ -3319,11 +3317,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
+    MJRubricVersionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
-    MJRubricVersionEntityServer,
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
@@ -3523,11 +3521,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     HTTPRequestAction,
     IPGeolocationAction,
     InspectGovernedArtifactAction,
+    IntegrationActionExecutor,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
-    IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -3684,7 +3682,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1539;
+export const CLASS_REGISTRATIONS_COUNT = 1538;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

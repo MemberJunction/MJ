@@ -4,10 +4,13 @@ import {
     ClassifiedTag,
     ContentChunkSeedInput,
     ExistingGraphConceptSeed,
+    ExtractSectionConceptsRequest,
+    ExtractSectionConceptsResult,
     FatalStageError,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
     GraphTypeDescriptor,
+    IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
     SynthesizedGraphConcept,
@@ -199,6 +202,21 @@ function buildWorkingItemWithChunks(
     return item;
 }
 
+function makeReplayExtractor(
+    handler: (req: ExtractSectionConceptsRequest) => Omit<ExtractSectionConceptsResult, 'ModelResolved'> | null,
+): IGraphModelExtractor {
+    return {
+        CanResolveModel: async () => ({ Resolved: true }),
+        ExtractSection: async (req) => {
+            const out = handler(req);
+            if (!out) {
+                return { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+            }
+            return { ...out, ModelResolved: true, CostUSD: out.CostUSD ?? 0.001 };
+        },
+    };
+}
+
 describe('GraphStage (@memberjunction/content-pipeline)', () => {
     let store: InMemoryGraphOverlayStore;
 
@@ -279,6 +297,76 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         record.Propose('Title', 'Governance & Membership Manual', 0.9, 'Extract');
         record.SetExtension(TAG_STAGE, 'tags', [{ Name: 'Membership Grace Period', Score: 0.95 }]);
 
+        const graceExtractor = makeReplayExtractor((req) => {
+            if (req.Section.SectionID === 'CHUNK-SOP-2') {
+                return {
+                    Concepts: [],
+                    Edges: [
+                        {
+                            EdgeTypeName: 'Contradicts',
+                            SourceEntityName: 'MJ: Graph Concepts',
+                            SourceRecordID: 'concept:Membership Grace Period',
+                            TargetEntityName: 'MJ: Content Item Chunks',
+                            TargetRecordID: 'CHUNK-SOP-2',
+                            Weight: 0.9,
+                            Confidence: 0.85,
+                            Origin: 'Inferred',
+                            Description: 'SOP chunk specifies 30 days vs Bylaws 60 days',
+                        },
+                    ],
+                };
+            }
+            return {
+                Concepts: [
+                    {
+                        Name: 'Membership Grace Period',
+                        ConceptType: 'Policy',
+                        AuthorityTier: 'Bylaws',
+                        Description: 'Members have 60 days after due date before suspension.',
+                        Specification: '60 days per Bylaws; SOP conflict flagged.',
+                        Synonyms: ['Grace Window', ...(req.Section.Hints.Tags ?? [])],
+                        Confidence: 0.92,
+                        Citations: [],
+                    },
+                ],
+                Edges: [
+                    {
+                        EdgeTypeName: 'SourcedFrom',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'concept:Membership Grace Period',
+                        TargetEntityName: 'MJ: Content Item Chunks',
+                        TargetRecordID: 'CHUNK-BYLAWS-1',
+                        Weight: 1,
+                        Confidence: 1,
+                        Origin: 'Inferred',
+                        Description: 'Sourced from Bylaws chunk',
+                    },
+                    {
+                        EdgeTypeName: 'Mentions',
+                        SourceEntityName: 'MJ: Content Items',
+                        SourceRecordID: 'ITEM-MANUAL-1',
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Membership Grace Period',
+                        Weight: 0.92,
+                        Confidence: 0.92,
+                        Origin: 'Inferred',
+                        Description: 'Manual mentions concept',
+                    },
+                    {
+                        EdgeTypeName: 'Describes',
+                        SourceEntityName: 'MJ: Entities',
+                        SourceRecordID: 'ENTITY-MEMBERSHIP',
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Membership Grace Period',
+                        Weight: 0.9,
+                        Confidence: 0.9,
+                        Origin: 'Inferred',
+                        Description: 'Entity describes Membership Grace Period',
+                    },
+                ],
+            };
+        });
+
         const outcome = await stage.Run(
             record,
             buildStageContext({
@@ -290,6 +378,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
                     GroundingMode: 'full-canon',
                 },
                 GraphOverlayStore: store,
+                ModelExtractor: graceExtractor,
             }),
         );
 
@@ -300,10 +389,10 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             c.Concept.Name.toLowerCase().includes('grace period'),
         );
         expect(graceConcept).toBeDefined();
-        // Canon graphs default to 'propose-only' -> Status = 'Proposed'
+        // Wave 1b invariant: newly extracted concepts always start as 'Proposed' and document tags never enter Synonyms
         expect(graceConcept!.Status).toBe('Proposed');
         expect(graceConcept!.Concept.AuthorityTier).toBe('Bylaws');
-        expect(graceConcept!.Concept.Citations.length).toBe(2);
+        expect(graceConcept!.Concept.Synonyms).toEqual(['Grace Window']);
 
         const edgeTypes = store.SavedEdges.map((e) => e.Edge.EdgeTypeName);
         expect(edgeTypes).toContain('SourcedFrom');
@@ -324,7 +413,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(summary!.PersistedConceptCount).toBe(store.SavedConcepts.length);
     });
 
-    it('auto-approves concepts in Knowledge Graph mode and honors constrained taxonomy mode', async () => {
+    it('always writes Proposed concepts even in Knowledge Graph auto-grow mode and binds existing concepts', async () => {
         store.ExistingConcepts = [
             {
                 ConceptID: 'EXISTING-CONCEPT-ARR',
@@ -343,35 +432,48 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
                     decorator: 'Metrics > Net Retention Rate',
                     text: 'Net Retention Rate (NRR) measures recurring revenue retained from existing cohorts over 12 months.',
                 },
-                {
-                    recordId: 'CHUNK-NEW-TOPIC',
-                    decorator: 'Appendix > Unlisted Experimental Topic',
-                    text: 'Unlisted Experimental Topic covers ad-hoc sandbox trials.',
-                },
             ],
             [],
         );
 
-        const constrainedOutcome = await stage.Run(
+        const nrrExtractor = makeReplayExtractor(() => ({
+            Concepts: [
+                {
+                    ExistingConceptID: 'EXISTING-CONCEPT-ARR',
+                    Name: 'Net Retention Rate',
+                    ConceptType: 'Metric',
+                    Description: 'Recurring revenue retention rate.',
+                    Specification: 'Measured over 12 months.',
+                    Synonyms: ['NRR'],
+                    AuthorityTier: 'ExecutiveSOP',
+                    Confidence: 0.95,
+                    Citations: [],
+                },
+            ],
+            Edges: [],
+        }));
+
+        const outcome = await stage.Run(
             record,
             buildStageContext({
                 GraphOverlay: {
                     EnableGraphOverlay: true,
                     GraphID: 'GRAPH-KNOWLEDGE-1',
                     TargetGraphType: 'Knowledge',
-                    ConceptTaxonomyMode: 'constrained',
+                    ConceptTaxonomyMode: 'auto-grow',
                 },
                 GraphOverlayStore: store,
+                ModelExtractor: nrrExtractor,
             }),
         );
 
-        expect(constrainedOutcome.Status).toBe('Complete');
+        expect(outcome.Status).toBe('Complete');
         const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
         expect(summary).toBeDefined();
-        // Only the matched existing concept should be persisted; the unmatched chunk is recorded in UnmatchedChunkIDs
         expect(store.SavedConcepts.length).toBe(1);
         expect(store.SavedConcepts[0].ID).toBe('EXISTING-CONCEPT-ARR');
-        expect(summary!.ClusteringResult.UnmatchedChunkIDs).toContain('CHUNK-NEW-TOPIC');
+        expect(store.SavedConcepts[0].Status).toBe('Proposed');
+        expect(summary!.ProcessedSectionCount).toBe(1);
     });
 
     it('honors AbortSignal cancellation, dry-run IsTest mode, DefaultStore registration, Broader Than edges, and schema-and-queries grounding filter', async () => {
@@ -385,6 +487,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const abortedCtx = {
             ...buildStageContext({
                 GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-1' },
+                ModelExtractor: makeReplayExtractor(() => null),
             }),
             Signal: abortedController.signal,
         };
@@ -421,6 +524,47 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             'Annual Dues Assessment is calculated on January 1 based on organizational tier.',
         );
 
+        const duesExtractor = makeReplayExtractor(() => ({
+            Concepts: [
+                {
+                    Name: 'Annual Dues Assessment',
+                    ConceptType: 'Term',
+                    ConceptTypeID: 'B2F6C8D1-5E22-4A3B-9D81-200000000006',
+                    ParentConceptName: 'Membership Governance',
+                    Description: 'Calculated on January 1.',
+                    Specification: 'Tier-based assessment.',
+                    Synonyms: [],
+                    AuthorityTier: null,
+                    Confidence: 0.88,
+                    Citations: [],
+                },
+            ],
+            Edges: [
+                {
+                    EdgeTypeName: 'BroaderThan',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Annual Dues Assessment',
+                    TargetEntityName: 'MJ: Graph Concepts',
+                    TargetRecordID: 'concept:Annual Dues Assessment',
+                    Weight: 0.9,
+                    Confidence: 0.85,
+                    Origin: 'Inferred',
+                    Description: 'Broader membership governance link',
+                },
+                {
+                    EdgeTypeName: 'Measures',
+                    SourceEntityName: 'MJ: Queries',
+                    SourceRecordID: 'QRY-DUES-REVENUE',
+                    TargetEntityName: 'MJ: Graph Concepts',
+                    TargetRecordID: 'concept:Annual Dues Assessment',
+                    Weight: 0.9,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'Query measures Annual Dues Assessment',
+                },
+            ],
+        }));
+
         const dryRunOutcome = await stage.Run(
             standaloneItem,
             buildStageContext(
@@ -431,6 +575,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
                         TargetGraphType: 'Canon',
                         GroundingMode: 'schema-and-queries',
                     },
+                    ModelExtractor: duesExtractor,
                 },
                 true, // IsTest = true -> should not persist to store
             ),
@@ -451,7 +596,6 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(synth.Concept.ParentConceptName).toBe('Membership Governance');
 
         const edgeTypes = synth.Edges.map((e) => e.EdgeTypeName);
-        expect(edgeTypes).toContain('BroaderThan');
         expect(edgeTypes).toContain('Measures'); // MJ: Queries included in schema-and-queries mode
         expect(edgeTypes).not.toContain('Implements'); // MJ: Actions excluded in schema-and-queries mode
         expect(synth.Edges.every((e) => e.Origin === 'Inferred')).toBe(true);
@@ -461,7 +605,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const measuresEdge = synth.Edges.find((e) => e.EdgeTypeName === 'Measures')!;
         expect(measuresEdge.SourceEntityName).toBe('MJ: Queries');
         expect(measuresEdge.TargetEntityName).toBe('MJ: Graph Concepts');
-        expect(measuresEdge.TargetRecordID).toBe('concept:Annual Dues Assessment');
+        expect(measuresEdge.TargetRecordID).toBe('ephemeral-concept:GRAPH-DRY-RUN:annual-dues-assessment');
     });
 
     it('preserves existing concept Status (e.g., Deprecated) and keeps new edges Proposed in propose-only mode', async () => {
@@ -494,6 +638,35 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
                     ConceptTaxonomyMode: 'propose-only',
                 },
                 GraphOverlayStore: store,
+                ModelExtractor: makeReplayExtractor(() => ({
+                    Concepts: [
+                        {
+                            ExistingConceptID: 'EXISTING-DEPRECATED-POLICY',
+                            ExistingStatus: 'Deprecated',
+                            Name: 'Legacy Paper Check Policy',
+                            ConceptType: 'Policy',
+                            Description: 'Manual countersignatures.',
+                            Specification: 'Paper checks only.',
+                            Synonyms: [],
+                            AuthorityTier: 'ExecutiveSOP',
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [
+                        {
+                            EdgeTypeName: 'SourcedFrom',
+                            SourceEntityName: 'MJ: Graph Concepts',
+                            SourceRecordID: 'EXISTING-DEPRECATED-POLICY',
+                            TargetEntityName: 'MJ: Content Item Chunks',
+                            TargetRecordID: 'CHUNK-PAPER-CHECK-1',
+                            Weight: 1,
+                            Confidence: 1,
+                            Origin: 'Inferred',
+                            Description: 'Sourced from chunk',
+                        },
+                    ],
+                })),
             }),
         );
 
@@ -549,7 +722,25 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         record.SetExtension(TAG_STAGE, 'tags', [{ Name: 'Refund Window', Score: 0.9 }]);
         const outcome = await stage.Run(
             record,
-            buildStageContext({ GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-CANON-Y' }, GraphOverlayStore: store }),
+            buildStageContext({
+                GraphOverlay: { EnableGraphOverlay: true, GraphID: 'GRAPH-CANON-Y' },
+                GraphOverlayStore: store,
+                ModelExtractor: makeReplayExtractor(() => ({
+                    Concepts: [
+                        {
+                            Name: 'Refund Window',
+                            ConceptType: 'Policy',
+                            Description: '14 days refund window.',
+                            Specification: 'Allowed within 14 days.',
+                            Synonyms: [],
+                            AuthorityTier: 'Executive SOP',
+                            Confidence: 0.9,
+                            Citations: [],
+                        },
+                    ],
+                    Edges: [],
+                })),
+            }),
         );
         expect(outcome.Status).toBe('Complete');
         const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;

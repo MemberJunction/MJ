@@ -27,6 +27,7 @@ import {
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
     GraphTypeDescriptor,
+    IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
     SynthesizedGraphConcept,
@@ -34,7 +35,6 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
-import { DETERMINISTIC_CONCEPT_SYNTHESIZER } from '../../ManagedPromptConceptSynthesizer.js';
 import {
     GRAPH_STAGE,
     GraphStage,
@@ -121,6 +121,12 @@ export interface RealPipelineRunOptions {
     readonly Provider?: IMetadataProvider;
     /** Optional context user forwarded into StageContext. */
     readonly ContextUser?: UserInfo;
+    /** Optional model-backed or deterministic replay extractor injected into `GraphStage`. */
+    readonly ModelExtractor?: IGraphModelExtractor;
+    /** Optional `MJ: AI Configurations` ID forwarded into `GraphOverlay.AIConfigurationID`. */
+    readonly AIConfigurationID?: string | null;
+    /** Optional extractor label stamped on the returned {@link CandidateExtractionSet}. */
+    readonly ExtractorName?: string;
 }
 
 /**
@@ -244,12 +250,19 @@ export async function RunRealPipelineExtraction(
             graphStage,
             contextUser,
             provider,
+            options,
         );
         documents.push(extracted);
     }
 
     return {
-        ExtractorName: 'Wave0-RealPipeline-Segment-Tag-Graph',
+        ExtractorName:
+            options.ExtractorName ??
+            (options.ModelExtractor
+                ? 'Wave1b-ModelExtractor'
+                : options.AIConfigurationID
+                  ? 'Wave1b-ManagedPrompt'
+                  : 'Wave1b-UnconfiguredSkip'),
         Documents: documents,
         GlobalSameAsLinks: [],
     };
@@ -273,6 +286,7 @@ async function runThreeStagesForDocument(
     graphStage: GraphStage,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    options: RealPipelineRunOptions,
 ): Promise<CandidateDocumentExtraction> {
     const store = new RealPipelineEvalOverlayStore(
         doc.ExistingConcepts ?? [],
@@ -301,9 +315,10 @@ async function runThreeStagesForDocument(
                 AuthorityTier: doc.AuthorityTier,
                 GroundingMode: 'full-canon',
                 ConceptMatchThreshold: 0.82,
-                SynthesizerKey: DETERMINISTIC_CONCEPT_SYNTHESIZER,
+                ...(options.AIConfigurationID ? { AIConfigurationID: options.AIConfigurationID } : {}),
             },
             GraphOverlayStore: store,
+            ...(options.ModelExtractor ? { ModelExtractor: options.ModelExtractor } : {}),
         },
         IsTest: true,
         Signal: new AbortController().signal,
