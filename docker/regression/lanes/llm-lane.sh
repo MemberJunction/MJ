@@ -93,6 +93,9 @@ LANE_EXIT=$?
 
 # One failure package per test that failed two times.
 IFS=',' read -r -a FAILURES <<< "$FAILED_TWICE"
+if [ -n "$FAILED_TWICE" ]; then
+    in_stack /app/docker/regression/scripts/stack-facts.cjs "$IN_STACK_DIR/stack.json" >> "$LANE_DIR/diag.log" 2>&1
+fi
 for name in ${FAILURES[@]+"${FAILURES[@]}"}; do
     number="${name%% *}"
     if [ -f "$LANE_DIR/failures/$number/bundle.mjdiag" ]; then

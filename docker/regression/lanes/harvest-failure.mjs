@@ -106,6 +106,8 @@ WriteText(join(packageDir, 'server.log'), log);
 WriteJson(join(packageDir, 'health.json'), HealthWindow(ReadJsonIfExists(join(last.runDir, 'diagnostics.json')) ?? {}, last.startedAt, last.completedAt));
 
 const bundle = bundleFacts();
+const stack = ReadJsonIfExists(join(laneDir, 'stack.json'));
+if (stack) WriteJson(join(packageDir, 'stack.json'), stack);
 WriteText(join(packageDir, 'issue.md'), '');
 WriteText(join(packageDir, 'issue.md'), BuildIssue({
     test,
@@ -114,6 +116,7 @@ WriteText(join(packageDir, 'issue.md'), BuildIssue({
     firstError: FirstError(browserErrors, log.split('\n'), bundle.findings ?? []),
     browserErrors,
     bundle,
+    stack,
     files: filesOf(packageDir),
 }));
 console.log(`Failure package: ${packageDir}`);

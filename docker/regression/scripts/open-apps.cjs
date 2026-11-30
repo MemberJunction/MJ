@@ -78,7 +78,7 @@ function run(command, args, env) {
 /** Runs `mj app install` with the given step flag for every app in `apps`, in order. */
 function installAll(apps, stepFlag, env) {
     for (const app of apps) {
-        run('node', [MJ_CLI, 'app', 'install', app.repo, '--version', app.version, stepFlag, '--non-interactive'], env);
+        run('node', [MJ_CLI, 'app', 'install', app.repo, '--version', app.version, stepFlag, '--non-interactive', '--verbose'], env);
     }
 }
 
@@ -112,6 +112,18 @@ function linkWorkspacePackages() {
     manifest.pnpm = { ...pnpmSettings, overrides };
     fs.writeFileSync(ROOT_MANIFEST, JSON.stringify(manifest, null, 2) + '\n');
     console.log(`Linked the ${names.length} workspace @memberjunction packages for the app install (pnpm.overrides).`);
+    allowModulesPurge();
+}
+
+/**
+ * Lets pnpm remove node_modules with no question. The new overrides make pnpm install the
+ * modules again, and a build has no terminal to confirm it.
+ */
+function allowModulesPurge() {
+    const file = 'pnpm-workspace.yaml';
+    const text = fs.readFileSync(file, 'utf8');
+    if (/^confirmModulesPurge:/m.test(text)) return;
+    fs.writeFileSync(file, `${text.replace(/\n*$/, '\n')}confirmModulesPurge: false\n`);
 }
 
 /** The package name of a node_modules/.pnpm folder name (`@scope+name@1.0.0_x` → `@scope/name`). */
@@ -135,6 +147,24 @@ function workspacePackagesUsedByApps(workspace) {
         }
     }
     return [...used].sort();
+}
+
+const ROOT_TYPES = 'node_modules/@types';
+
+/** The names of the type packages in the root node_modules, which tsc loads for every package. */
+function rootTypePackages() {
+    return new Set(fs.existsSync(ROOT_TYPES) ? fs.readdirSync(ROOT_TYPES) : []);
+}
+
+/**
+ * Removes the root links of type packages that the app install added. tsc loads every root type
+ * package into every workspace build, and a new one can break a package that compiled before.
+ * A package that declares the type package keeps its own link.
+ */
+function removeNewRootTypePackages(before) {
+    const added = [...rootTypePackages()].filter((name) => !before.has(name));
+    for (const name of added) fs.rmSync(path.join(ROOT_TYPES, name), { recursive: true, force: true });
+    if (added.length > 0) console.log(`Removed ${added.length} root type packages that the app install added: ${added.join(', ')}`);
 }
 
 /**
@@ -202,7 +232,9 @@ function main() {
     if (step === 'packages') {
         run('pnpm', ['exec', 'turbo', 'build', '--concurrency=2', '--filter=@memberjunction/cli'], env);
         linkWorkspacePackages();
+        const typesBefore = rootTypePackages();
         installAll([...apps].reverse(), '--packages-only', env);
+        removeNewRootTypePackages(typesBefore);
         disableClientPackages(apps.flatMap((app) => app.disableClientPackages ?? []));
         buildWorkspacePackagesUsedByApps(env);
         checkDuplicates();

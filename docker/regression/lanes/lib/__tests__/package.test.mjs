@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { TestSummary, BrowserErrors, ScreenshotFolder, StepsMarkdown, HealthWindow, FirstError, BuildIssue } from '../package.mjs';
+import { TestSummary, BrowserErrors, ScreenshotFolder, StepsMarkdown, HealthWindow, FirstError, BuildIssue , StackSection } from '../package.mjs';
 
 const TEST_FILE = {
     fields: {
@@ -157,5 +157,34 @@ describe('BuildIssue', () => {
         const text = BuildIssue({ ...input, firstError: undefined, bundle: { present: false, reason: 'the session did not start' } });
         expect(text).toContain('No diagnostic bundle: the session did not start');
         expect(text).toContain('No error was found in the browser messages, the server log or the bundle.');
+    });
+});
+
+describe('StackSection', () => {
+    const stack = {
+        OpenApps: [
+            { Name: 'mj-committees', Version: '1.5.0', Status: 'Active', Packages: [{ Name: '@mj-biz-apps/committees-server', Version: '1.5.0' }] },
+            { Name: 'mj-tasks', Version: '1.13.0', Status: 'Active', Packages: [{ Name: '@mj-biz-apps/tasks-ng', Version: '1.14.0' }, { Name: '@mj-biz-apps/tasks-x', Version: null }] },
+        ],
+    };
+
+    it('lists each Open App with its database version', () => {
+        const text = StackSection(stack).join('\n');
+        expect(text).toContain('- `mj-committees` 1.5.0 (Active)');
+        expect(text).toContain('- `mj-tasks` 1.13.0 (Active)');
+    });
+
+    it('names a package whose installed version is not the database version', () => {
+        const text = StackSection(stack).join('\n');
+        expect(text).toContain('package `@mj-biz-apps/tasks-ng` is 1.14.0');
+        expect(text).not.toContain('committees-server');
+    });
+
+    it('names a package that is not installed', () => {
+        expect(StackSection(stack).join('\n')).toContain('`@mj-biz-apps/tasks-x` is not installed');
+    });
+
+    it('says so when there are no stack facts', () => {
+        expect(StackSection(undefined)).toEqual(['No stack facts were collected.']);
     });
 });

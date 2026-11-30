@@ -94,7 +94,18 @@ function bundleSection(bundle) {
 }
 
 /** The text of `issue.md`, the file a person or an agent reads first. */
-export function BuildIssue({ test, version, runs, firstError, browserErrors, bundle, files }) {
+/** Lines for the Open Apps of the stack: the database version, and each package that does not match it. */
+export function StackSection(stack) {
+    if (!stack?.OpenApps?.length) return ['No stack facts were collected.'];
+    return stack.OpenApps.flatMap((app) => [
+        `- \`${app.Name}\` ${app.Version} (${app.Status})`,
+        ...(app.Packages ?? [])
+            .filter((p) => p.Version !== app.Version)
+            .map((p) => `  - package \`${p.Name}\` is ${p.Version ? p.Version : 'not installed'}`),
+    ]);
+}
+
+export function BuildIssue({ test, version, runs, firstError, browserErrors, bundle, stack, files }) {
     const errorLines = firstError
         ? [`Source: ${firstError.source}`, '', '```', firstError.text, '```']
         : ['No error was found in the browser messages, the server log or the bundle.'];
@@ -130,6 +141,12 @@ export function BuildIssue({ test, version, runs, firstError, browserErrors, bun
         '## Version',
         '',
         `Commit ${version.commit}, MJ ${version.appVersion}, LLM lane run ${version.runId}.`,
+        '',
+        '## Open Apps in the stack',
+        '',
+        'The version in the database, and each app package in the image with another version:',
+        '',
+        ...StackSection(stack),
         '',
         '## Steps to reproduce',
         '',
