@@ -15,53 +15,133 @@
           </mj-badge>
         }
       </div>
-      <div class="ns-filter-tabs" role="tablist" aria-label="Filter notifications">
-        <button
-          type="button"
-          role="tab"
-          class="ns-filter-btn"
-          [class.active]="!EffectiveUnreadOnly"
-          [attr.aria-selected]="!EffectiveUnreadOnly"
-          (click)="SetUnreadOnly(false)">All</button>
-        <button
-          type="button"
-          role="tab"
-          class="ns-filter-btn"
-          [class.active]="EffectiveUnreadOnly"
-          [attr.aria-selected]="EffectiveUnreadOnly"
-          (click)="SetUnreadOnly(true)">Unread</button>
+      <div class="ns-header-controls">
+        <div class="ns-filter-tabs" role="tablist" aria-label="Filter notifications">
+          <button
+            type="button"
+            role="tab"
+            class="ns-filter-btn"
+            [class.active]="!EffectiveUnreadOnly"
+            [attr.aria-selected]="!EffectiveUnreadOnly"
+            (click)="SetUnreadOnly(false)">All</button>
+          <button
+            type="button"
+            role="tab"
+            class="ns-filter-btn"
+            [class.active]="EffectiveUnreadOnly"
+            [attr.aria-selected]="EffectiveUnreadOnly"
+            (click)="SetUnreadOnly(true)">Unread</button>
+        </div>
+        @if (CanOpenAllNotifications) {
+          <button
+            type="button"
+            class="ns-view-all-btn"
+            (click)="OpenAllNotifications($event)">
+            <span>View all</span>
+            <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+          </button>
+        }
       </div>
     </div>
 
     @if (Notifications.length > 0) {
       <mj-card class="ns-list" Level="base" Elevation="sm" Padding="sm" Gap="sm">
         @for (item of Notifications; track item.ID) {
-          <mj-row
-            class="ns-row"
-            [class.unread]="item.Unread"
-            Density="md"
-            [Interactive]="true"
-            [Tone]="item.Unread ? 'info' : 'neutral'"
-            (AfterSelect)="OnNotificationClick(item)">
-            <span mjRowLeading class="ns-row-icon" aria-hidden="true">
-              <mj-icon
-                [Name]="item.Unread ? 'info' : 'check'"
-                Size="sm"
-                [Tone]="item.Unread ? 'info' : 'neutral'"
-                [Decorative]="true" />
-            </span>
-            <span mjRowContent class="ns-row-body">
-              <span class="ns-row-title">{{ item.Title }}</span>
-              @if (item.Preview) {
-                <span class="ns-row-preview">{{ item.Preview }}</span>
-              }
-            </span>
-            <span mjRowTrailing>
-              @if (item.Unread) {
-                <mj-badge class="ns-unread-tag" Tone="info" Variant="subtle" Size="xs" Pill>Unread</mj-badge>
-              }
-            </span>
-          </mj-row>
+          <div class="ns-item" [class.expanded]="IsExpanded(item)">
+            <mj-row
+              class="ns-row"
+              [class.unread]="item.Unread"
+              [class.expanded]="IsExpanded(item)"
+              Density="md"
+              [Interactive]="true"
+              [Selected]="IsExpanded(item)"
+              [Tone]="item.Unread ? 'info' : 'neutral'"
+              [attr.aria-expanded]="item.HasNavigationTarget ? null : IsExpanded(item)"
+              (AfterSelect)="OnNotificationClick(item)">
+              <span mjRowLeading class="ns-row-icon" aria-hidden="true">
+                <mj-icon
+                  [Name]="item.Unread ? 'info' : 'check'"
+                  Size="sm"
+                  [Tone]="item.Unread ? 'info' : 'neutral'"
+                  [Decorative]="true" />
+              </span>
+              <span mjRowContent class="ns-row-body">
+                <span class="ns-row-head">
+                  <span class="ns-row-title">{{ item.Title }}</span>
+                  @if (item.RelativeTime) {
+                    <span class="ns-row-time">{{ item.RelativeTime }}</span>
+                  }
+                </span>
+                @if (item.Preview) {
+                  <span class="ns-row-preview">{{ item.Preview }}</span>
+                }
+              </span>
+              <span mjRowTrailing class="ns-row-trailing">
+                @if (item.Unread) {
+                  <mj-badge class="ns-unread-tag" Tone="info" Variant="subtle" Size="xs" Pill>Unread</mj-badge>
+                }
+                @if (item.HasNavigationTarget) {
+                  <i class="fa-solid fa-arrow-up-right-from-square ns-row-cue" aria-hidden="true"></i>
+                } @else {
+                  <i
+                    class="fa-solid ns-row-cue"
+                    [class.fa-chevron-up]="IsExpanded(item)"
+                    [class.fa-chevron-down]="!IsExpanded(item)"
+                    aria-hidden="true"></i>
+                }
+              </span>
+            </mj-row>
+
+            @if (IsExpanded(item)) {
+              <div class="ns-detail-panel" role="region" [attr.aria-label]="item.Title + ' details'">
+                <p class="ns-detail-message">
+                  {{ item.FullMessage || 'No additional details.' }}
+                </p>
+                <div class="ns-detail-footer">
+                  <div class="ns-detail-meta">
+                    @if (item.NotificationType) {
+                      <span class="ns-detail-type">{{ item.NotificationType }}</span>
+                    }
+                    @if (item.FormattedTimestamp) {
+                      <span class="ns-detail-timestamp">
+                        <i class="fa-solid fa-clock" aria-hidden="true"></i>
+                        <span>{{ item.FormattedTimestamp }}</span>
+                      </span>
+                    }
+                  </div>
+                  <div class="ns-detail-actions">
+                    <button
+                      type="button"
+                      class="ns-detail-btn ns-toggle-read-btn"
+                      (click)="OnToggleReadStatus(item, $event)">
+                      <i
+                        class="fa-solid"
+                        [class.fa-check]="item.Unread"
+                        [class.fa-envelope]="!item.Unread"
+                        aria-hidden="true"></i>
+                      <span>{{ item.Unread ? 'Mark read' : 'Mark unread' }}</span>
+                    </button>
+                    @if (CanOpenAllNotifications) {
+                      <button
+                        type="button"
+                        class="ns-detail-btn ns-open-all-btn"
+                        (click)="OpenAllNotifications($event)">
+                        <i class="fa-solid fa-bell" aria-hidden="true"></i>
+                        <span>All notifications</span>
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      class="ns-detail-btn ns-dismiss-btn"
+                      (click)="DismissExpanded($event)">
+                      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                      <span>Dismiss</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            }
+          </div>
         }
       </mj-card>
     } @else {

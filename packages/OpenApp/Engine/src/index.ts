@@ -51,6 +51,7 @@ export {
     CheckMJVersionCompatibility,
     CheckDependencyVersionCompatibility,
     CoerceToBaseVersion,
+    IsOnCompatibleMajorLine,
     IsValidUpgrade
 } from './dependency/version-checker.js';
 export type { VersionCheckResult } from './dependency/version-checker.js';
@@ -58,10 +59,13 @@ export type { VersionCheckResult } from './dependency/version-checker.js';
 // GitHub client
 export {
     FetchManifestFromGitHub,
+    FetchManifestAtRef,
     ListGitHubReleases,
     ListGitHubTags,
     ValidateGitHubTag,
+    ValidateGitHubRef,
     DownloadMigrations,
+    DownloadMigrationsAtRef,
     ExtractSqlFilesFromTarGz,
     GetLatestVersion,
     DescribeUnresolvedVersion,
@@ -74,6 +78,7 @@ export type {
     GitHubClientOptions,
     GitHubTokenSource,
     GitHubRelease,
+    GitRefValidationResult,
     ManifestFetchResult,
     MigrationDownloadResult
 } from './github/github-client.js';
@@ -84,8 +89,8 @@ export type { OpenAppSource, SourceContext, VersionValidationResult } from './so
 export { GitHubAppSource } from './source/github-app-source.js';
 export { LocalAppSource, NormalizeAppSource, IsLocalAppLocator, LOCAL_LOCATOR_PREFIX } from './source/local-app-source.js';
 export type { NormalizedAppSource } from './source/local-app-source.js';
-export { CheckWorkspacePackages } from './install/workspace-packages.js';
-export type { WorkspacePackageCheck } from './install/workspace-packages.js';
+export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspaceParent } from './install/workspace-packages.js';
+export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
 
 // Install handlers
 export { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
