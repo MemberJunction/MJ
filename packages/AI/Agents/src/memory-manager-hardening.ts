@@ -19,6 +19,7 @@ import {
     MJAIAgentNoteEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
+import { IsCanonicalApprovedNote } from './memory-note-sources';
 
 /** Number of recent completed runs scanned when falling back from `maintenanceRan` JSON filtering. Bounds lookback query cost while covering >1 day of hourly extraction runs. */
 export const RECENT_MAINTENANCE_LOOKBACK_RUNS = 25;
@@ -169,10 +170,12 @@ export async function RevokeSameScopeMergeTargets(params: {
                 continue;
             }
             const tier = existingNote.ProtectionTier || 'Standard';
-            if (tier === 'Immutable' || tier === 'Protected') {
-                existingNote.Comments = `${existingNote.Comments || ''} [Merge-target conflict: extraction LLM flagged this ${tier} note for merge from conversation ${params.sourceConversationId || 'unknown'} but tier prevents auto-revocation]`.trim();
+            const isCanonApproved = IsCanonicalApprovedNote(existingNote);
+            if (tier === 'Immutable' || tier === 'Protected' || isCanonApproved) {
+                const protectionLabel = isCanonApproved ? 'canonical' : tier;
+                existingNote.Comments = `${existingNote.Comments || ''} [Merge-target conflict: extraction LLM flagged this ${protectionLabel} note for merge from conversation ${params.sourceConversationId || 'unknown'} but protection prevents auto-revocation]`.trim();
                 if (!(await existingNote.Save())) {
-                    LogError(`Memory Manager: Failed to annotate ${tier} merge target ${existingNote.ID}`);
+                    LogError(`Memory Manager: Failed to annotate ${protectionLabel} merge target ${existingNote.ID}`);
                 }
                 continue;
             }

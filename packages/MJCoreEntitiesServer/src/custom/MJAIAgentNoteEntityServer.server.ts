@@ -24,7 +24,7 @@ import { IsSetByTransactionVariable } from "./anonymousOwnershipKeyGuard";
 const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
 /**
- * Governed Canon authority columns on `MJ: AI Agent Notes` (Finding 41 / D54).
+ * Governed Canon authority columns on `MJ: AI Agent Notes` (Finding 41, awaiting ruling).
  * Prior to Wave 5's promotion path, `IsCanonical` transitions are permitted ONLY inside
  * {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}, and `CanonApprovedByUserID` / `CanonApprovedAt`
  * are maintained exclusively by the server.
@@ -38,6 +38,24 @@ export type AgentNoteCanonGovernedField = (typeof AGENT_NOTE_CANON_GOVERNED_FIEL
  */
 export const AGENT_NOTE_CANON_STAMP_FIELDS = ['CanonApprovedByUserID', 'CanonApprovedAt'] as const;
 export type AgentNoteCanonStampField = (typeof AGENT_NOTE_CANON_STAMP_FIELDS)[number];
+
+/**
+ * Material content and scope fields on `MJ: AI Agent Notes` (Finding 58).
+ * Editing any of these fields on an already-approved canonical note invalidates its approval by
+ * clearing `CanonApprovedByUserID` and `CanonApprovedAt`, so `AIAgentNoteCanonMemberAdapter`
+ * demotes it to `'Proposed'` until re-approved.
+ */
+export const AGENT_NOTE_CANON_MATERIAL_FIELDS = [
+    'Note',
+    'Type',
+    'AgentID',
+    'UserID',
+    'CompanyID',
+    'PrimaryScopeEntityID',
+    'PrimaryScopeRecordID',
+    'SecondaryScopes',
+] as const;
+export type AgentNoteCanonMaterialField = (typeof AGENT_NOTE_CANON_MATERIAL_FIELDS)[number];
 
 interface ServerNoteCanonStampSnapshot {
     readonly CanonApprovedByUserID: string | null;
@@ -72,11 +90,14 @@ export function IsInAgentNoteCanonPromotionScope(user: UserInfo | undefined): bo
 
 /**
  * Server-side extension of MJAIAgentNoteEntity that:
- *   1. Enforces Finding 41 / D54 server-only governance on `IsCanonical`, `CanonApprovedByUserID`,
- *      and `CanonApprovedAt`: clients may never set or modify these fields; `IsCanonical` transitions
- *      are allowed only inside {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}, and the server stamps
- *      `CanonApprovedByUserID` / `CanonApprovedAt` on promotion while clearing them on demotion or
- *      when `Status` leaves `'Active'`.
+ *   1. Enforces Finding 41 (awaiting ruling) server-only governance on `IsCanonical`,
+ *      `CanonApprovedByUserID`, and `CanonApprovedAt` and Finding 58 material-field invalidation:
+ *      clients may never set or modify the governed Canon fields; `IsCanonical` transitions are
+ *      allowed only inside {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}; the server stamps
+ *      `CanonApprovedByUserID` / `CanonApprovedAt` on promotion and clears them on demotion,
+ *      when `Status` leaves `'Active'`, or when any material field (`Note`, `Type`, `AgentID`,
+ *      `UserID`, `CompanyID`, `PrimaryScopeEntityID`, `PrimaryScopeRecordID`, `SecondaryScopes`)
+ *      is edited on an approved canonical note.
  *   2. Auto-generates an embedding when the Note field is new or dirty.
  *   3. Keeps `AIEngine._noteVectorService` in sync with the note's persisted Status.
  *      Invariant: the vector service contains an entry for a note iff its current Status
@@ -305,19 +326,33 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
     private clientStampError(field: AgentNoteCanonStampField, value: unknown): ValidationErrorInfo {
         return new ValidationErrorInfo(
             field,
-            `"${field}" is a server-maintained Canon approval stamp (Finding 41 / D54) and cannot be set or modified by a client.`,
+            `"${field}" is a server-maintained Canon approval stamp (Finding 41, awaiting ruling) and cannot be set or modified by a client.`,
             value,
             ValidationErrorType.Failure,
         );
     }
 
+    /** True when an existing note dirties or variable-binds any material content or scope field (Finding 58). */
+    private hasMaterialCanonFieldChanges(): boolean {
+        if (!this.IsSaved) {
+            return false;
+        }
+        if (AGENT_NOTE_CANON_MATERIAL_FIELDS.some((fieldName) => this.GetFieldByName(fieldName)?.Dirty === true)) {
+            return true;
+        }
+        return IsSetByTransactionVariable(this, [...AGENT_NOTE_CANON_MATERIAL_FIELDS]);
+    }
+
     /**
      * Applies server-owned Canon approval stamp lifecycle rules after validation passes:
      * - Promoting to canonical (`IsCanonical === true`) while `Status === 'Active'` inside
-     *   {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}: stamps `CanonApprovedByUserID` and
-     *   `CanonApprovedAt` from `ContextCurrentUser` and current UTC time.
-     * - Demoting (`IsCanonical === false`) OR transitioning `Status` out of `'Active'`:
-     *   clears `CanonApprovedByUserID` and `CanonApprovedAt` to `null`.
+     *   {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION} (and without an unapproved material rewrite
+     *   on an already-approved note): stamps `CanonApprovedByUserID` and `CanonApprovedAt` from
+     *   `ContextCurrentUser` and current UTC time.
+     * - Demoting (`IsCanonical === false`), transitioning `Status` out of `'Active'`, or editing
+     *   any material content/scope field (`Note`, `Type`, `AgentID`, `UserID`, `CompanyID`,
+     *   `PrimaryScopeEntityID`, `PrimaryScopeRecordID`, `SecondaryScopes`) on an existing canonical
+     *   note (Finding 58): clears `CanonApprovedByUserID` and `CanonApprovedAt` to `null`.
      */
     private applyServerCanonStamp(): void {
         const nextCanonical = this.IsCanonical === true;
@@ -325,6 +360,17 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
         const prevStatus = this.IsSaved ? this.previousStatus() : null;
         const nextStatus = this.Status;
         const inScope = IsInAgentNoteCanonPromotionScope(this.ContextCurrentUser);
+        const materialEdited = this.IsSaved && prevCanonical === true && this.hasMaterialCanonFieldChanges();
+
+        if (materialEdited) {
+            this.CanonApprovedByUserID = null;
+            this.CanonApprovedAt = null;
+            this._serverStampedCanon = {
+                CanonApprovedByUserID: null,
+                CanonApprovedAtMs: null,
+            };
+            return;
+        }
 
         if (nextCanonical && nextStatus === 'Active') {
             const enteringCanonical = !this.IsSaved || prevCanonical !== true || prevStatus !== 'Active';

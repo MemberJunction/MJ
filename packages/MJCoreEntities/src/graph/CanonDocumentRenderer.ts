@@ -611,6 +611,26 @@ function addNodeToScope(
 
 // ─── Section Renderers ───────────────────────────────────────────────────────
 
+const STALE_MEMBER_BADGE = '[Stale — update pending review]';
+
+/**
+ * Formats a graph node label for Canon document sections (Finding 57 / D20):
+ * when `node.CanonState === 'Stale'`, renders the FLS-projected pre-edit `ApprovedSnapshot` name
+ * (falling back to neutral ID when no snapshot name is readable) together with the stale badge so
+ * unratified edited labels never appear as ordinary governed items.
+ */
+export function FormatGovernedNodeLabel(node: GraphNodeView): string {
+    if (node.CanonState !== 'Stale') {
+        return node.Label;
+    }
+    const snapshot = node.ApprovedSnapshot;
+    const snapName =
+        (typeof snapshot?.['Name'] === 'string' && snapshot['Name'].trim()) ||
+        (typeof snapshot?.['Title'] === 'string' && snapshot['Title'].trim()) ||
+        NeutralGraphNodeLabel(node.EntityName, node.RecordID);
+    return `${snapName} ${STALE_MEMBER_BADGE}`;
+}
+
 function renderPrecedenceSection(
     edges: readonly ResolvedEdge[],
     entityFilterSet: ReadonlySet<string> | null,
@@ -633,8 +653,8 @@ function renderPrecedenceSection(
         .sort(
             (a, b) =>
                 a.TypeName.localeCompare(b.TypeName) ||
-                a.Source.Label.localeCompare(b.Source.Label) ||
-                a.Target.Label.localeCompare(b.Target.Label),
+                FormatGovernedNodeLabel(a.Source).localeCompare(FormatGovernedNodeLabel(b.Source)) ||
+                FormatGovernedNodeLabel(a.Target).localeCompare(FormatGovernedNodeLabel(b.Target)),
         );
 
     if (matching.length === 0) {
@@ -645,7 +665,7 @@ function renderPrecedenceSection(
     for (const edge of matching) {
         const verb = formatPrecedenceVerb(edge.TypeName);
         const reason = edge.Description?.trim() ? ` — ${edge.Description.trim()}` : '';
-        lines.push(`- **${edge.Source.Label}** ${verb} **${edge.Target.Label}**${reason}`);
+        lines.push(`- **${FormatGovernedNodeLabel(edge.Source)}** ${verb} **${FormatGovernedNodeLabel(edge.Target)}**${reason}`);
     }
     return lines.join('\n');
 }
@@ -726,7 +746,7 @@ function renderConceptsSection(
         }
 
         const artifactEdges = [...(edgeIndex.ArtifactEdgesByConceptID.Get(concept.ID) ?? [])].sort(
-            (a, b) => a.TypeName.localeCompare(b.TypeName) || a.Source.Label.localeCompare(b.Source.Label),
+            (a, b) => a.TypeName.localeCompare(b.TypeName) || FormatGovernedNodeLabel(a.Source).localeCompare(FormatGovernedNodeLabel(b.Source)),
         );
 
         if (entityFilterSet) {
@@ -760,7 +780,7 @@ function renderConceptsSection(
             entry.push(`- **Specification:** ${concept.Specification.trim()}`);
         }
         if (artifactEdges.length > 0) {
-            const formatted = artifactEdges.map((e) => `${e.Source.Label} (${e.TypeName})`);
+            const formatted = artifactEdges.map((e) => `${FormatGovernedNodeLabel(e.Source)} (${e.TypeName})`);
             entry.push(`- **Grounded By:** ${formatted.join('; ')}`);
         }
         if (relatedItems.length > 0) {
@@ -906,17 +926,6 @@ async function renderGovernedQueriesSection(
         if (!principals.every((p) => query.UserCanRun(p).canRun)) {
             continue;
         }
-        const evaluation = queryAdapter
-            ? await queryAdapter.Evaluate(query, { Provider: provider })
-            : null;
-        if (evaluation) {
-            if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
-                continue;
-            }
-        } else if (query.Status !== 'Approved') {
-            continue;
-        }
-
         const qEntities = queryEntitiesByQueryID.Get(query.ID) ?? [];
         if (
             entityFilterSet &&
@@ -931,6 +940,16 @@ async function renderGovernedQueriesSection(
         ) {
             continue;
         }
+        const evaluation = queryAdapter
+            ? await queryAdapter.Evaluate(query, { Provider: provider })
+            : null;
+        if (evaluation) {
+            if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+                continue;
+            }
+        } else if (query.Status !== 'Approved') {
+            continue;
+        }
         admittedQueries.push({
             Query: query,
             IsStale: evaluation?.State === 'Stale',
@@ -939,7 +958,7 @@ async function renderGovernedQueriesSection(
     }
 
     // For admitted Stale queries under 'Show With Warning', fetch FLS-projected pre-edit ApprovedSnapshots
-    // via GraphEngine so unratified edits are never presented as governed ground truth (D20 / Finding 46).
+    // via GraphEngine so unratified edits are never presented as governed ground truth (D20 / Findings 46 & 57).
     const staleQueryRefs: GraphNodeRef[] = admittedQueries
         .filter((entry) => entry.IsStale)
         .map((entry) => ({ EntityName: ENTITY_QUERIES, RecordID: entry.Query.ID }));
@@ -956,8 +975,32 @@ async function renderGovernedQueriesSection(
     const lines: string[] = ['## 4. Governed Ground-Truth Queries'];
     for (const entry of admittedQueries) {
         const query = entry.Query;
-        const qEntities = queryEntitiesByQueryID.Get(query.ID) ?? [];
         const measuredConcepts = [...(rolesByQueryID.Get(query.ID) ?? [])].sort();
+
+        if (entry.IsStale) {
+            const viewKey = GraphEngine.Instance.GetNodeKey({ EntityName: ENTITY_QUERIES, RecordID: query.ID });
+            const snapshot = staleQueryViews?.get(viewKey)?.ApprovedSnapshot;
+            const approvedName =
+                typeof snapshot?.['Name'] === 'string' && snapshot['Name'].trim()
+                    ? snapshot['Name'].trim()
+                    : NeutralGraphNodeLabel(ENTITY_QUERIES, query.ID);
+            const approvedDesc =
+                typeof snapshot?.['Description'] === 'string' && snapshot['Description'].trim()
+                    ? ` — ${snapshot['Description'].trim()}`
+                    : '';
+            lines.push(`- **\`${approvedName}\`** ${STALE_MEMBER_BADGE}${approvedDesc}`);
+            if (entry.StaleWarning) {
+                lines.push(`  - **Warning:** ${entry.StaleWarning}`);
+            }
+            if (measuredConcepts.length > 0) {
+                lines.push(`  - **Canon Role:** ${measuredConcepts.join('; ')}`);
+            }
+            // Finding 57: omit edited CategoryPath, Reads:, and Composes: on stale entries because
+            // those come from the unratified edited query rather than the pre-edit ApprovedSnapshot.
+            continue;
+        }
+
+        const qEntities = queryEntitiesByQueryID.Get(query.ID) ?? [];
         const readTargets = qEntities
             .map((qe) => (qe.AlternateBaseView ? `${qe.Entity}.${qe.AlternateBaseView}` : qe.Entity || qe.EntityID))
             .filter(Boolean)
@@ -968,20 +1011,8 @@ async function renderGovernedQueriesSection(
             .sort();
 
         const fullPath = query.CategoryPath ? `${query.CategoryPath}/${query.Name}` : query.Name;
-        if (entry.IsStale) {
-            const viewKey = GraphEngine.Instance.GetNodeKey({ EntityName: ENTITY_QUERIES, RecordID: query.ID });
-            const snapshot = staleQueryViews?.get(viewKey)?.ApprovedSnapshot;
-            const approvedDesc = typeof snapshot?.['Description'] === 'string' && snapshot['Description'].trim()
-                ? ` — ${snapshot['Description'].trim()}`
-                : '';
-            lines.push(`- **\`${fullPath}\`** [Stale — update pending review]${approvedDesc}`);
-            if (entry.StaleWarning) {
-                lines.push(`  - **Warning:** ${entry.StaleWarning}`);
-            }
-        } else {
-            const desc = query.Description?.trim() ? ` — ${query.Description.trim()}` : '';
-            lines.push(`- **\`${fullPath}\`**${desc}`);
-        }
+        const desc = query.Description?.trim() ? ` — ${query.Description.trim()}` : '';
+        lines.push(`- **\`${fullPath}\`**${desc}`);
         if (measuredConcepts.length > 0) {
             lines.push(`  - **Canon Role:** ${measuredConcepts.join('; ')}`);
         }

@@ -53,6 +53,8 @@ export interface ConceptMatch {
     GraphName?: string;
     /** ID of the owning active graph for this concept (D52). */
     GraphID?: string;
+    /** The concept's status when known, so a caller choosing between graphs sees each match's standing (D52 / Finding 56). */
+    Status?: MJGraphConceptEntity['Status'];
 }
 
 /**
@@ -115,6 +117,8 @@ export interface GraphEndpointResolution {
     Node?: GraphNodeRef;
     /** The tied concepts when `Status` is `Ambiguous`; empty otherwise. */
     Candidates: ConceptMatch[];
+    /** The resolved concept (with its graph) when a concept name, synonym or ID resolved; absent for record endpoints. */
+    Match?: ConceptMatch;
 }
 
 /**
@@ -129,6 +133,8 @@ export interface GraphPathRequestResult {
     Path: GraphPath;
     Endpoint?: 'From' | 'To';
     Candidates: ConceptMatch[];
+    /** The graph the path was searched in, when a search ran (set by {@link CanonGraphEngine.FindPathAcrossGraphs}). */
+    GraphName?: string;
 }
 
 /**
@@ -329,6 +335,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                     Node: view,
                     Score: s.Score,
                     Kind: s.Kind,
+                    Status: s.Concept.Status,
                     ...(owningGraph ? { GraphName: owningGraph.Name, GraphID: owningGraph.ID } : { GraphID: s.Concept.GraphID }),
                 });
             }
@@ -387,7 +394,12 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             if (!view) {
                 return { Status: 'NotFound', Candidates: [] };
             }
-            return { Status: 'Resolved', Node: { EntityName: view.EntityName, EntityID: view.EntityID, RecordID: view.RecordID }, Candidates: [] };
+            return {
+                Status: 'Resolved',
+                Node: { EntityName: view.EntityName, EntityID: view.EntityID, RecordID: view.RecordID },
+                Candidates: [],
+                Match: { Node: view, Score: 1.0, Kind: 'Exact', GraphName: graph.Name, GraphID: graph.ID, Status: byId.Status },
+            };
         }
         const resolution = await this.ResolveConcepts(concept, user, { ...options, GraphNames: [graph.Name], Provider: effectiveProvider });
         if (resolution.Status === 'Ambiguous') {
@@ -397,7 +409,12 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!top) {
             return { Status: 'NotFound', Candidates: [] };
         }
-        return { Status: 'Resolved', Node: { EntityName: top.Node.EntityName, EntityID: top.Node.EntityID, RecordID: top.Node.RecordID }, Candidates: [] };
+        return {
+            Status: 'Resolved',
+            Node: { EntityName: top.Node.EntityName, EntityID: top.Node.EntityID, RecordID: top.Node.RecordID },
+            Candidates: [],
+            Match: { ...top, GraphName: top.GraphName ?? graph.Name, GraphID: top.GraphID ?? graph.ID },
+        };
     }
 
     /**
@@ -434,6 +451,139 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
         const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, options, user, provider);
         return { Status: path.Found ? 'Found' : 'NoPath', Path: path, Candidates: [] };
+    }
+
+    /**
+     * Path search over several graphs (D52 / Finding 54). `graphNames` lists the graphs to search; when it is
+     * omitted every active Canon graph is searched, with no preference for one graph over another.
+     *
+     * Each named endpoint is resolved once across all the graphs: a name that matches in more than one graph,
+     * or is ambiguous inside one, returns `AmbiguousEndpoint` with every candidate and its graph. Only when both
+     * endpoints resolve to a single node does the search run, in each graph that holds both endpoints; the first
+     * graph with a path wins, and `GraphName` reports where the search ran.
+     */
+    public async FindPathAcrossGraphs(
+        graphNames: readonly string[] | undefined,
+        from: GraphEndpointInput,
+        to: GraphEndpointInput,
+        options: GraphTraversalOptions,
+        user: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<GraphPathRequestResult> {
+        await this.EnsureConfigured(user, provider);
+        const graphs = this.resolveSearchGraphs(graphNames);
+        if (graphs.length === 0) {
+            const label = graphNames && graphNames.length > 0 ? graphNames.join(', ') : 'any active Canon graph';
+            return { Status: 'GraphNotFound', Path: emptyPath(`Graph "${label}" was not found or is not active.`), Candidates: [] };
+        }
+        const endpointOptions = { IncludeProposed: options.IncludeProposed === true, AudienceReaders: options.AudienceReaders, provider };
+        const [start, end] = await Promise.all([
+            this.resolveEndpointAcrossGraphs(from, graphs, user, endpointOptions),
+            this.resolveEndpointAcrossGraphs(to, graphs, user, endpointOptions),
+        ]);
+        for (const [side, resolution] of [['From', start], ['To', end]] as const) {
+            if (resolution.Status !== 'Resolved' || !resolution.Node) {
+                const status = resolution.Status === 'Ambiguous' ? 'AmbiguousEndpoint' : 'EndpointNotFound';
+                return { Status: status, Path: emptyPath(undefined), Endpoint: side, Candidates: resolution.Candidates };
+            }
+        }
+        if (!start.Node || !end.Node) {
+            return { Status: 'EndpointNotFound', Path: emptyPath(undefined), Candidates: [] };
+        }
+        const shared = graphs.filter((g) => start.GraphIDs.Has(g.ID) && end.GraphIDs.Has(g.ID));
+        if (shared.length === 0) {
+            return { Status: 'NoPath', Path: emptyPath('The two endpoints are not in a common graph.'), Candidates: [] };
+        }
+        let firstNoPath: { GraphName: string; Path: GraphPath } | null = null;
+        for (const graph of shared) {
+            const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, options, user, provider);
+            if (path.Found) {
+                return { Status: 'Found', Path: path, Candidates: [], GraphName: graph.Name };
+            }
+            if (!firstNoPath) {
+                firstNoPath = { GraphName: graph.Name, Path: path };
+            }
+        }
+        return { Status: 'NoPath', Path: firstNoPath!.Path, Candidates: [], GraphName: firstNoPath!.GraphName };
+    }
+
+    /** Names of the active graphs a request covers: `graphNames` in order, or every active Canon graph when omitted. */
+    public ResolveActiveGraphNames(graphNames?: readonly string[]): string[] {
+        return this.resolveSearchGraphs(graphNames).map((g) => g.Name);
+    }
+
+    private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {
+        const result: MJGraphEntity[] = [];
+        const seen = new UUIDSet();
+        if (graphNames !== undefined) {
+            for (const name of graphNames) {
+                const graph = GraphEngine.Instance.GetGraph(name);
+                if (graph && graph.Status === 'Active' && !seen.Has(graph.ID)) {
+                    seen.Add(graph.ID);
+                    result.push(graph);
+                }
+            }
+            return result;
+        }
+        const canonIDs = this.ResolveGraphIDs(undefined);
+        for (const graph of GraphEngine.Instance.Graphs) {
+            if (canonIDs.Has(graph.ID) && !seen.Has(graph.ID)) {
+                seen.Add(graph.ID);
+                result.push(graph);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * One endpoint resolved across `graphs`: a single node (with the graphs that hold it), or every candidate
+     * with its graph when the endpoint matches in more than one graph or is ambiguous inside one (D52).
+     */
+    private async resolveEndpointAcrossGraphs(
+        endpoint: GraphEndpointInput,
+        graphs: readonly MJGraphEntity[],
+        user: UserInfo,
+        options: Omit<FindConceptsOptions, 'GraphNames' | 'GraphName'>,
+    ): Promise<{ Status: 'Resolved' | 'Ambiguous' | 'NotFound'; Node?: GraphNodeRef; GraphIDs: UUIDSet; Candidates: ConceptMatch[] }> {
+        const resolved = new Map<string, { Node: GraphNodeRef; GraphIDs: UUIDSet; Match?: ConceptMatch }>();
+        const candidates: ConceptMatch[] = [];
+        const candidateKeys = new Set<string>();
+        const addCandidate = (match: ConceptMatch, graph: MJGraphEntity): void => {
+            const key = `${(match.GraphID ?? graph.ID).toLowerCase()}|${match.Node.Key}`;
+            if (!candidateKeys.has(key)) {
+                candidateKeys.add(key);
+                candidates.push({ ...match, GraphName: match.GraphName ?? graph.Name, GraphID: match.GraphID ?? graph.ID });
+            }
+        };
+        let ambiguous = false;
+        for (const graph of graphs) {
+            const resolution = await this.ResolveGraphEndpoint(endpoint, graph.Name, user, options);
+            if (resolution.Status === 'Ambiguous') {
+                ambiguous = true;
+                for (const candidate of resolution.Candidates) {
+                    addCandidate(candidate, graph);
+                }
+            } else if (resolution.Status === 'Resolved' && resolution.Node) {
+                const key = `${resolution.Node.EntityName.trim().toLowerCase()}|${resolution.Node.RecordID.trim().toLowerCase()}`;
+                let entry = resolved.get(key);
+                if (!entry) {
+                    entry = { Node: resolution.Node, GraphIDs: new UUIDSet(), Match: resolution.Match };
+                    resolved.set(key, entry);
+                }
+                entry.GraphIDs.Add(graph.ID);
+                if (resolution.Match) {
+                    addCandidate(resolution.Match, graph);
+                }
+            }
+        }
+        if (ambiguous || resolved.size > 1) {
+            return { Status: 'Ambiguous', GraphIDs: new UUIDSet(), Candidates: candidates };
+        }
+        const single = resolved.values().next().value;
+        if (!single) {
+            return { Status: 'NotFound', GraphIDs: new UUIDSet(), Candidates: [] };
+        }
+        return { Status: 'Resolved', Node: single.Node, GraphIDs: single.GraphIDs, Candidates: [] };
     }
 
     /**
@@ -651,12 +801,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return noMatch;
         }
 
-        // Exact ID match always wins over name matches; otherwise keep only the highest-priority
-        // visible status tier so a Draft/Proposed row never shadows or makes an Approved row ambiguous.
+        // An exact ID match wins over name matches. Otherwise every visible match is kept, whatever its status:
+        // one graph holds a name once, so differing statuses only ever choose between graphs, and D52 has no
+        // status exception (Finding 56). A Draft row never appears because it is not visible.
         const exactIdMatches = visibleCandidates.filter((c) => UUIDsEqual(c.Concept.ID, trimmed));
-        const pool = exactIdMatches.length > 0 ? exactIdMatches : visibleCandidates;
-        const bestStatusPriority = Math.min(...pool.map((c) => conceptStatusPriority(c.Detail.Status)));
-        const topTier = pool.filter((c) => conceptStatusPriority(c.Detail.Status) === bestStatusPriority);
+        const topTier = exactIdMatches.length > 0 ? exactIdMatches : visibleCandidates;
 
         const conceptMatches: ConceptMatch[] = topTier.map((entry) => ({
             Node: entry.View,
@@ -664,6 +813,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             Kind: 'Exact',
             GraphName: entry.Graph.Name,
             GraphID: entry.Graph.ID,
+            Status: entry.Concept.Status,
         }));
 
         if (topTier.length >= 2) {

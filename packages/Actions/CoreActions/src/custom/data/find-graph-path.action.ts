@@ -19,7 +19,7 @@ import {
     GetGraphActionWeight,
     ParseGraphActionStringList,
     ParseGraphEndpoint,
-    ResolveRequestedGraphNames,
+    ResolveRequestedGraphScope,
     SetGraphActionOutput,
 } from './graph-action-params';
 
@@ -28,28 +28,29 @@ export interface FindGraphPathActionResult extends ActionResultSimple {
     Path?: GraphPath;
     PromptText?: string;
     HopCount?: number;
-    /** The concepts an endpoint fits about equally well, when `ResultCode` is `AMBIGUOUS_ENDPOINT`. */
+    /** The concepts an endpoint fits about equally well, each with its graph, when `ResultCode` is `AMBIGUOUS_ENDPOINT`. */
     Candidates?: ConceptMatch[];
 }
 
 /**
- * Action `Find Graph Path`: how two things are connected in a semantic graph (default `'MJ Canon'`).
+ * Action `Find Graph Path`: how two things are connected in the requested graphs (`GraphName` / `GraphNames`;
+ * every active Canon graph the caller can see when neither is given — there is no default graph, D52).
  *
  * `From` and `To` are each a record (`{ EntityName, RecordID }`) or a concept (its name, a synonym, or
- * its ID). Returns the fewest-hop path the caller may see, as JSON and as prompt text, through
- * {@link GraphEngine.FindPath}.
+ * its ID). Each endpoint is resolved once across all the requested graphs through
+ * {@link CanonGraphEngine.FindPathAcrossGraphs}; the fewest-hop path the caller may see is returned as JSON
+ * and as prompt text.
  *
  * Result codes:
  * - `SUCCESS`: a path was found.
  * - `NO_PATH`: no connection the caller may see within the limits. An answer, not an error; a
  *   record the caller cannot see gives this same answer.
- * - `AMBIGUOUS_ENDPOINT`: an endpoint names several concepts about equally well; `Candidates` lists
- *   them so the agent can ask which one is meant.
+ * - `AMBIGUOUS_ENDPOINT`: an endpoint names several concepts about equally well, or a name found in more
+ *   than one graph; `Candidates` lists them with their graphs so the agent can ask which one is meant.
  * - `ENDPOINT_NOT_FOUND`: an endpoint names no concept the caller may see.
  */
 @RegisterClass(BaseAction, 'Find Graph Path')
 export class FindGraphPathAction extends BaseAction {
-    private static readonly DEFAULT_GRAPH_NAME = 'MJ Canon';
     private static readonly MAX_DEPTH = 4;
     private static readonly MAX_NODES_CAP = 200;
 
@@ -84,11 +85,13 @@ export class FindGraphPathAction extends BaseAction {
         params: RunActionParams,
         contextUser: UserInfo,
     ): Promise<{ GraphNames: string[] } | { Failure: FindGraphPathActionResult }> {
-        const graphNames = this.resolveRequestedGraphNames(params);
-        if (graphNames.length === 0) {
-            return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' } };
-        }
         await CanonGraphEngine.Instance.EnsureConfigured(contextUser, params.Provider);
+        const scope = ResolveRequestedGraphScope(params);
+        const graphNames = scope.Explicit ? scope.Names : CanonGraphEngine.Instance.ResolveActiveGraphNames(undefined);
+        if (graphNames.length === 0) {
+            const message = scope.Explicit ? 'No active graph names were provided.' : 'No active Canon graph is available.';
+            return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: message } };
+        }
         for (const name of graphNames) {
             if (!GraphEngine.Instance.GetGraph(name)) {
                 return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` } };
@@ -97,6 +100,11 @@ export class FindGraphPathAction extends BaseAction {
         return { GraphNames: graphNames };
     }
 
+    /**
+     * Resolves each endpoint once across every requested graph and searches only when both resolve to a
+     * single node (D52 / Finding 54): a name matching in more than one graph comes back `AMBIGUOUS_ENDPOINT`
+     * with every candidate and its graph, never the first graph's path.
+     */
     private async searchRequestedGraphs(
         params: RunActionParams,
         graphNames: string[],
@@ -105,31 +113,8 @@ export class FindGraphPathAction extends BaseAction {
         traversalOptions: GraphTraversalOptions,
         contextUser: UserInfo,
     ): Promise<FindGraphPathActionResult> {
-        let lastResult: { GraphName: string; Result: GraphPathRequestResult } | null = null;
-        let ambiguous: { GraphName: string; Result: GraphPathRequestResult } | null = null;
-        for (const graphName of graphNames) {
-            const result = await CanonGraphEngine.Instance.FindPathBetween(
-                graphName,
-                from,
-                to,
-                traversalOptions,
-                contextUser,
-                params.Provider,
-            );
-            if (result.Status === 'GraphNotFound' || result.Status === 'Found') {
-                return this.buildResult(params, graphName, result);
-            }
-            if (result.Status === 'AmbiguousEndpoint' && !ambiguous) {
-                ambiguous = { GraphName: graphName, Result: result };
-            }
-            lastResult = { GraphName: graphName, Result: result };
-        }
-        const selected = ambiguous ?? lastResult!;
-        return this.buildResult(params, selected.GraphName, selected.Result);
-    }
-
-    private resolveRequestedGraphNames(params: RunActionParams): string[] {
-        return ResolveRequestedGraphNames(params, FindGraphPathAction.DEFAULT_GRAPH_NAME);
+        const result = await CanonGraphEngine.Instance.FindPathAcrossGraphs(graphNames, from, to, traversalOptions, contextUser, params.Provider);
+        return this.buildResult(params, result.GraphName ?? graphNames.join(', '), result);
     }
 
     private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {

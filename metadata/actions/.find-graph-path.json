@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Find Graph Path",
-      "Description": "Finds how two things are connected in a semantic graph (default \"MJ Canon\"): the fewest-hop path between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, and AMBIGUOUS_ENDPOINT with the candidate concepts when a name fits several equally well, so you can ask which one is meant.",
+      "Description": "Finds how two things are connected in active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted): the fewest-hop path between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, and AMBIGUOUS_ENDPOINT with the candidate concepts and their graphs when a name fits several equally well, so you can ask which one is meant.",
       "DriverClass": "Find Graph Path",
       "Type": "Custom",
       "Status": "Active",
@@ -18,9 +18,9 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Name or ID of an active graph to traverse. Default: \"MJ Canon\".",
+            "Description": "Optional name or ID of an active graph to search. When neither GraphName nor GraphNames is provided, searches all active Canon graphs the caller can see.",
             "IsRequired": false,
-            "DefaultValue": "MJ Canon"
+            "DefaultValue": null
           },
           "primaryKey": {
             "ID": "AB4AE859-6720-492B-9AEC-0615B7995544"
@@ -41,7 +41,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "7A1C4E91-2B6D-4D3F-9A84-510C3F28B604"
+            "ID": "2168A3E8-620B-4B00-83E5-16A6EE96DFAE"
           }
         },
         {

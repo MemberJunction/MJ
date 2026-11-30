@@ -252,6 +252,7 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
                 Status: 'Resolved',
                 Node: { EntityName: 'MJ: Graph Concepts', EntityID: IDS.ConceptMeta, RecordID: CONCEPT_FIN_SHARED_ID },
                 Candidates: [],
+                Match: expect.objectContaining({ GraphName: 'Finance', Status: 'Approved' }),
             });
             const epSales = await CanonGraphEngine.Instance.ResolveGraphEndpoint({ Concept: 'Active Customer' }, 'Sales', analyst);
             expect(epSales.Node?.RecordID).toBe(CONCEPT_SALES_SHARED_ID);
@@ -362,14 +363,19 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
             expect(explainedDefault.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
             expect(explainedDefault.Explanation?.Specification).toBe('Recognized invoice within 90 days');
 
-            // With IncludeProposed = true: STILL prioritizes Approved over earlier Proposed
+            // With IncludeProposed = true: an Approved name in Finance and a Proposed one in Proposed Canon are in
+            // different graphs, so BOTH come back flagged as ambiguous, each with its graph and status (D52 / Finding 56).
+            // The Draft row is never visible, so it never appears.
             const explainedWithProposed = await CanonGraphEngine.Instance.ExplainConcept('Active Customer', analyst, {
                 GraphNames: scope,
                 IncludeProposed: true,
             });
-            expect(explainedWithProposed.Status).toBe('Matched');
-            expect(explainedWithProposed.Explanation?.Concept.RecordID).toBe(CONCEPT_FIN_SHARED_ID);
-            expect(explainedWithProposed.Explanation?.Specification).toBe('Recognized invoice within 90 days');
+            expect(explainedWithProposed.Status).toBe('Ambiguous');
+            expect(explainedWithProposed.Explanation).toBeNull();
+            expect(explainedWithProposed.Matches.map((m) => m.Node.RecordID).sort()).toEqual([CONCEPT_FIN_SHARED_ID, CONCEPT_FIN_PROPOSED_ID].sort());
+            expect(explainedWithProposed.Matches.find((m) => m.Node.RecordID === CONCEPT_FIN_PROPOSED_ID)?.Status).toBe('Proposed');
+            expect(explainedWithProposed.Matches.find((m) => m.Node.RecordID === CONCEPT_FIN_SHARED_ID)?.Status).toBe('Approved');
+            expect(explainedWithProposed.Matches.some((m) => m.Node.RecordID === CONCEPT_FIN_DRAFT_ID)).toBe(false);
         });
 
         it('an unreadable Approved concept appearing earlier in cache never shadows a readable Approved concept, and forwards AudienceReaders + owning graph', async () => {

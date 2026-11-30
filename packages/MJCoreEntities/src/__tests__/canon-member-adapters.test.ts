@@ -396,13 +396,18 @@ describe('Canon Member Adapters & D20 Stale Policy (Slice 1.1)', () => {
             expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: 'return 1;', RuntimeActionConfiguration: null, CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
             expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: '{"limits":{}}', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
             // Generated/Runtime actions require CodeApprovalStatus === 'Approved'
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Runtime', CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Runtime', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: 'return 1;', CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
-            expect((await actionAdapter.Evaluate({ Status: 'Disabled', Type: 'Generated', CodeApprovalStatus: 'Approved' })).State).toBe('Deprecated');
-            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', CodeApprovalStatus: 'Rejected' })).State).toBe('Rejected');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Generated', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Runtime', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Runtime', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: 'return 1;', RuntimeActionConfiguration: null, CodeApprovalStatus: 'Approved' })).State).toBe('Approved');
+            // D53: a hand-written Custom action (no code, no runtime config) is a member when Active, whatever CodeApprovalStatus says
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Rejected' })).State).toBe('Approved');
+            expect((await actionAdapter.Evaluate({ Status: 'Disabled', Type: 'Generated', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Approved' })).State).toBe('Deprecated');
+            // Finding 52: a snapshot row from which FLS omitted a required key (absent, not null) fails closed
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', RuntimeActionConfiguration: null, CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: null, CodeApprovalStatus: 'Pending' })).State).toBe('Proposed');
+            expect((await actionAdapter.Evaluate({ Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: null })).State).toBe('Proposed');
 
             const skillAdapter = new AISkillCanonMemberAdapter();
             expect((await skillAdapter.Evaluate({ Status: 'Active' })).State).toBe('Approved');

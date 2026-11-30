@@ -26,7 +26,7 @@ import {
     ParseGraphActionItemList,
     ParseGraphActionStringList,
     ParseGraphRecordRef,
-    ResolveRequestedGraphNames,
+    ResolveRequestedGraphScope,
     SetGraphActionOutput,
 } from './graph-action-params';
 
@@ -76,20 +76,21 @@ interface GraphGapAlertDetails {
 }
 
 /**
- * Action that expands a bounded semantic subgraph from a named graph (`GraphName`, default `'MJ Canon'`)
+ * Action that expands a bounded semantic subgraph from the requested graphs (`GraphName` / `GraphNames`;
+ * every active Canon graph the caller can see when neither is given — there is no default graph, D52)
  * starting from a natural-language `Question` (resolved via `CanonGraphEngine.Instance.ResolveConcepts`)
  * and/or explicit `Seeds` (`[{ EntityName, RecordID }]` or concept names).
  *
  * Result codes tell an agent what kind of answer it got:
  * - `SUCCESS`: the inputs resolved and the context is returned.
- * - `AMBIGUOUS_CONCEPT`: the text fits several concepts about equally well. The context covers all of
- *   them and `Candidates` lists them, so the agent can ask which one is meant instead of guessing.
+ * - `AMBIGUOUS_CONCEPT`: the text fits several concepts about equally well (including one name found in
+ *   several graphs). The context covers all of them and `Candidates` lists them with their graphs, so the
+ *   agent can ask which one is meant instead of guessing.
  * - `NO_MATCH`: nothing the caller may see matched. This is an answer, not an error.
  * - `ACCESS_DENIED`: the caller does not have permission to read the requested graph; never logged as a gap.
  */
 @RegisterClass(BaseAction, 'Get Graph Context')
 export class GetGraphContextAction extends BaseAction {
-    private static readonly DEFAULT_GRAPH_NAME = 'MJ Canon';
     private static readonly DEFAULT_DEPTH = 2;
     private static readonly MAX_DEPTH = 4;
     private static readonly DEFAULT_MAX_NODES = 50;
@@ -112,7 +113,11 @@ export class GetGraphContextAction extends BaseAction {
 
             const requestedGraphs = this.resolveRequestedGraphNames(params);
             if (requestedGraphs.Names.length === 0) {
-                return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' };
+                return {
+                    Success: false,
+                    ResultCode: 'GRAPH_NOT_FOUND',
+                    Message: requestedGraphs.Explicit ? 'No active graph names were provided.' : 'No active Canon graph is available.',
+                };
             }
             const resolvedGraphs: MJGraphEntity[] = [];
             for (const name of requestedGraphs.Names) {
@@ -168,13 +173,32 @@ export class GetGraphContextAction extends BaseAction {
             const subgraph = await this.expandVisibleGraphs(visibleGraphs, resolved.Seeds, options, params);
             const primaryLabel = visibleGraphNames.join(', ');
             const result = this.buildResult(params, primaryLabel, question, subgraph, resolved);
-            await this.logGapAlertBounded(result, visibleGraphs[0], question, params.ContextUser, params.Provider);
+            await this.logGapAlertBounded(result, this.selectGapAlertGraph(result, visibleGraphs), question, params.ContextUser, params.Provider);
             return result;
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`GetGraphContextAction failed: ${msg}`);
             return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: `Get Graph Context failed: ${msg}` };
         }
+    }
+
+    /**
+     * The graph a gap alert is recorded against. With several graphs in scope no graph is preferred (D52):
+     * an ambiguous result is recorded against the graph of its first candidate, and anything else against
+     * the first graph the request covered.
+     */
+    private selectGapAlertGraph(result: GetGraphContextActionResult, visibleGraphs: readonly MJGraphEntity[]): MJGraphEntity {
+        const byId = new UUIDMap<MJGraphEntity>();
+        for (const g of visibleGraphs) {
+            byId.Set(g.ID, g);
+        }
+        for (const candidate of result.Candidates ?? []) {
+            const graph = candidate.GraphID ? byId.Get(candidate.GraphID) : undefined;
+            if (graph) {
+                return graph;
+            }
+        }
+        return visibleGraphs[0];
     }
 
     private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
@@ -235,13 +259,15 @@ export class GetGraphContextAction extends BaseAction {
     }
 
     /**
-     * Seeds from the question (concepts the caller can see, in the graph) and from explicit `Seeds`
-     * (record references, or concept names/IDs). Every seed is checked again as the caller when the
-     * traversal admits it. Text that fits several concepts equally well seeds all of them and is
-     * reported as ambiguous.
+     * The graphs to search: the explicitly requested ones, or every active Canon graph when neither
+     * `GraphName` nor `GraphNames` is given (D52 / Finding 53). Call after `EnsureConfigured`.
      */
-    private resolveRequestedGraphNames(params: RunActionParams): { Names: string[] } {
-        return { Names: ResolveRequestedGraphNames(params, GetGraphContextAction.DEFAULT_GRAPH_NAME) };
+    private resolveRequestedGraphNames(params: RunActionParams): { Explicit: boolean; Names: string[] } {
+        const scope = ResolveRequestedGraphScope(params);
+        if (scope.Explicit) {
+            return scope;
+        }
+        return { Explicit: false, Names: CanonGraphEngine.Instance.ResolveActiveGraphNames(undefined) };
     }
 
     private async expandVisibleGraphs(

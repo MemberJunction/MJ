@@ -85,10 +85,15 @@ export interface GetNotesParams {
     SharedOnly?: boolean;
     /**
      * Maximum number of top-K slots reserved in Lane 1 (Canon Lane) for authoritative canonical notes
-     * (`IsCanonical = true`), bounded by `maxNotes`. Defaults to `2`. Set to `0` to disable Canon Lane
+     * (adapter-approved via `IsCanonicalApprovedNote`), bounded by `maxNotes`. Defaults to `2`. Set to `0` to disable Canon Lane
      * reservation.
      */
     maxCanonNotes?: number;
+    /**
+     * The current conversation, when known. A recent `Provisional` note recorded from this conversation
+     * (or created for `userId`) receives the Dynamic Lane's in-conversation boost (Finding 61).
+     */
+    conversationId?: string;
 }
 
 /**
@@ -225,7 +230,7 @@ export class AgentContextInjector {
         }
 
         // Lane 2 (Dynamic Lane): exclude Lane 1 picks, enforce injectable status, rank by authority-boosted score
-        const dynamicMatches = PrepareDynamicLaneMatches(matches, canonSelected);
+        const dynamicMatches = PrepareDynamicLaneMatches(matches, canonSelected, { UserID: params.userId, ConversationID: params.conversationId });
         if (!config?.enabled || dynamicMatches.length <= 1) {
             return [...canonSelected, ...dynamicMatches.slice(0, remainingSlots).map(m => m.note)];
         }
@@ -235,8 +240,8 @@ export class AgentContextInjector {
 
     /**
      * Selects Lane 1 (Canon Lane) notes for the semantic path:
-     * 1. Always-on in-scope `IsCanonical === true && Type === 'Constraint'` notes scoped to `params.agentId`.
-     * 2. In-scope `IsCanonical === true` notes clearing `MIN_CANON_SIMILARITY` (0.45), queried with a
+     * 1. Always-on in-scope adapter-approved canonical `Constraint` notes scoped to `params.agentId`.
+     * 2. In-scope adapter-approved canonical notes clearing `MIN_CANON_SIMILARITY` (0.45), queried with a
      *    Canon-only filter when cached canonical notes exist so higher-similarity non-canonical preferences
      *    cannot push them out of `topK`.
      */

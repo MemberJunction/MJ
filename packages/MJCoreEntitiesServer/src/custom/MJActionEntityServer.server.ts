@@ -1,5 +1,5 @@
 import { BaseEntity, DatabaseProviderBase, EntityInfo, EntitySaveOptions, IEntityDataProvider, LogError, Metadata, RunView, IMetadataProvider } from "@memberjunction/core";
-import { MJActionEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
+import { IsGeneratedOrRuntimeAction, MJActionEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
 import { EscapeSQLString, MJEventType, MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { AIEngine } from "@memberjunction/aiengine";
 
@@ -11,6 +11,9 @@ import { ActionEngineBase, MJActionEntityExtended, ActionLibrary, GeneratedCode 
 type ActionCodeApprovalStatus = MJActionEntity['CodeApprovalStatus'];
 
 interface StoredActionCodeApproval {
+    Type?: MJActionEntity['Type'] | null;
+    Code?: string | null;
+    RuntimeActionConfiguration?: string | null;
     CodeApprovalStatus: ActionCodeApprovalStatus | null;
     CodeApprovedByUserID: string | null;
     CodeApprovedAt: Date | string | null;
@@ -153,11 +156,6 @@ export class MJActionEntityServer extends MJActionEntityExtended {
      * 3. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
      */
     protected async applyCodeApprovalRules(newCodeGenerated: boolean): Promise<void> {
-        const isCodeBearing = this.Type === 'Generated' || this.Type === 'Runtime';
-        if (!isCodeBearing) {
-            return;
-        }
-
         const codeField = this.GetFieldByName('Code');
         const userPromptField = this.GetFieldByName('UserPrompt');
         const typeField = this.GetFieldByName('Type');
@@ -165,10 +163,35 @@ export class MJActionEntityServer extends MJActionEntityExtended {
         const statusField = this.GetFieldByName('CodeApprovalStatus');
         const stored = this.IsSaved ? await this.readStoredCodeApproval() : null;
 
-        // Newly created Generated/Runtime actions (even with CodeLocked=true or pre-populated
-        // Code), actions transitioning into a code-bearing Type, or edits to Code, UserPrompt,
-        // or RuntimeActionConfiguration (e.g. toggling limits.networkAccess or permission scopes)
-        // must enter as 'Pending' rather than being approved in the same Save().
+        // Decision D53 / Finding 51: decide code-bearing from BOTH stored and new values using
+        // IsGeneratedOrRuntimeAction (Type, Code, RuntimeActionConfiguration) so flipping Type
+        // from Generated/Runtime to Custom (with or without editing Code) or saving Code on a
+        // Custom action can never bypass code-approval invalidation, self-approval, or stamping.
+        const newIsCodeBearing = IsGeneratedOrRuntimeAction({
+            Type: this.Type,
+            Code: this.Code,
+            RuntimeActionConfiguration: this.RuntimeActionConfiguration,
+        });
+        const oldType = stored?.Type ?? (typeField && 'OldValue' in typeField ? (typeField.OldValue as MJActionEntity['Type'] | null | undefined) : null);
+        const oldCode = stored?.Code ?? (codeField && 'OldValue' in codeField ? (codeField.OldValue as string | null | undefined) : null);
+        const oldRuntimeConfig =
+            stored?.RuntimeActionConfiguration ??
+            (runtimeConfigField && 'OldValue' in runtimeConfigField ? (runtimeConfigField.OldValue as string | null | undefined) : null);
+        const storedIsCodeBearing =
+            this.IsSaved &&
+            IsGeneratedOrRuntimeAction({
+                Type: oldType,
+                Code: oldCode,
+                RuntimeActionConfiguration: oldRuntimeConfig,
+            });
+        if (!newIsCodeBearing && !storedIsCodeBearing) {
+            return;
+        }
+
+        // Newly created code-bearing actions (even with CodeLocked=true or pre-populated Code),
+        // actions transitioning Type, or edits to Code, UserPrompt, or RuntimeActionConfiguration
+        // (e.g. toggling limits.networkAccess or permission scopes) must enter as 'Pending' rather
+        // than being approved (or retaining approval) in the same Save().
         const codeOrConfigEdited =
             newCodeGenerated ||
             !this.IsSaved ||
@@ -345,7 +368,7 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             {
                 EntityName: entityName,
                 ExtraFilter: whereClause,
-                Fields: ['CodeApprovalStatus', 'CodeApprovedByUserID', 'CodeApprovedAt'],
+                Fields: ['Type', 'Code', 'RuntimeActionConfiguration', 'CodeApprovalStatus', 'CodeApprovedByUserID', 'CodeApprovedAt'],
                 ResultType: 'simple',
                 BypassCache: true
             },

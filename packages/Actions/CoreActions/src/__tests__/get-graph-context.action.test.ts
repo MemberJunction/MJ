@@ -86,6 +86,7 @@ describe('GetGraphContextAction', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         ensureSpy = vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
+        vi.spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames').mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon']));
         resolveSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConcepts').mockResolvedValue(matched(concept));
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
@@ -202,7 +203,7 @@ describe('GetGraphContextAction', () => {
         }
     });
 
-    it('treats null GraphName as unset so implicit default MJ Canon scope applies', async () => {
+    it('treats null GraphName as unset so every active Canon graph is searched (no default graph, D52)', async () => {
         const result = await run([
             { Name: 'GraphName', Value: null },
             { Name: 'Question', Value: 'Open AR' },
@@ -211,6 +212,26 @@ describe('GetGraphContextAction', () => {
         expect(result.ResultCode).toBe('SUCCESS');
         expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon'], IncludeProposed: false, provider: undefined });
         expect(subgraphSpy.mock.calls[0][0]).toBe('MJ Canon');
+    });
+
+    it('with no graph given, searches every active Canon graph so a name in two graphs reaches the engine ambiguity result (D52 / Finding 53)', async () => {
+        const finance = { ID: 'g-fin', Name: 'Finance', Status: 'Active', LoadMode: 'Preload' } as unknown as MJGraphEntity;
+        const activeNamesSpy = vi
+            .spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames')
+            .mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon', 'Finance']));
+        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => {
+            const lower = name.toLowerCase();
+            return lower === 'mj canon' ? canon : lower === 'finance' ? finance : undefined;
+        });
+        vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
+            new Map([
+                ['mj: graphs:g-canon', { Key: 'mj: graphs:g-canon', EntityName: 'MJ: Graphs', RecordID: 'g-canon', Label: 'MJ Canon', Icon: null, Description: null }],
+                ['mj: graphs:g-fin', { Key: 'mj: graphs:g-fin', EntityName: 'MJ: Graphs', RecordID: 'g-fin', Label: 'Finance', Icon: null, Description: null }],
+            ]),
+        );
+        await run([{ Name: 'Question', Value: 'Open AR' }]);
+        expect(activeNamesSpy).toHaveBeenCalledWith(undefined);
+        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon', 'Finance'], IncludeProposed: false, provider: undefined });
     });
 
     it('returns MISSING_PARAMETER when neither Question nor Seeds is provided', async () => {

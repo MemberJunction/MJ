@@ -44,7 +44,22 @@ function readString(row: CanonMemberFieldBag, key: string): string | null {
 
 function readBoolean(row: CanonMemberFieldBag, key: string): boolean {
     const val = row[key];
-    return typeof val === 'boolean' ? val : Boolean(val);
+    if (typeof val === 'boolean') {
+        return val;
+    }
+    if (typeof val === 'number') {
+        return val !== 0;
+    }
+    if (typeof val === 'string') {
+        const lower = val.trim().toLowerCase();
+        if (lower === 'true' || lower === '1' || lower === 'yes') {
+            return true;
+        }
+        if (lower === 'false' || lower === '0' || lower === 'no' || lower === '') {
+            return false;
+        }
+    }
+    return false;
 }
 
 function readDate(row: CanonMemberFieldBag, key: string): Date | null {
@@ -535,7 +550,7 @@ export function IsGeneratedOrRuntimeAction(action: ActionGenerationFields): bool
  *
  * Per Decision D53:
  * - Hand-written `Custom` actions (no stored `Code` and no `RuntimeActionConfiguration`) are
- *   `Approved` when `Status === 'Active'` (unless explicitly `CodeApprovalStatus === 'Rejected'`).
+ *   `Approved` when `Status === 'Active'`.
  * - Generated/runtime actions (per {@link IsGeneratedOrRuntimeAction}) are `Approved` ONLY when
  *   `Status === 'Active'` AND `CodeApprovalStatus === 'Approved'`, regardless of `Type`.
  */
@@ -565,6 +580,7 @@ export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
         let codeApproval: string | null = null;
         let approvedAt: Date | null = null;
         let approvedBy: string | null = null;
+        let missingRequiredCodeField = false;
 
         if (record instanceof MJActionEntity) {
             status = record.Status ?? null;
@@ -575,6 +591,13 @@ export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
             approvedAt = record.CodeApprovedAt ?? null;
             approvedBy = record.CodeApprovedByUserID ?? null;
         } else if (!(record instanceof BaseEntity) && !(record instanceof EntityAlternateBaseViewInfo)) {
+            // Finding 52: fail closed when FLS omits required code/config/approval keys from the snapshot
+            // row (absent key !== explicit null). A reader denied `Code` or `RuntimeActionConfiguration`
+            // must never see an unapproved code-bearing action evaluate as `Approved`.
+            const hasKey = (k: string): boolean => Object.prototype.hasOwnProperty.call(record, k);
+            if (!hasKey('Status') || !hasKey('Type') || !hasKey('Code') || !hasKey('RuntimeActionConfiguration') || !hasKey('CodeApprovalStatus')) {
+                missingRequiredCodeField = true;
+            }
             status = readString(record, 'Status');
             actionType = readString(record, 'Type');
             code = readString(record, 'Code');
@@ -593,13 +616,18 @@ export class ActionCanonMemberAdapter extends BaseCanonMemberAdapter {
         if (status !== 'Active') {
             return nonFingerprintedResult('Draft', approvedAt, approvedBy);
         }
+        if (missingRequiredCodeField) {
+            return nonFingerprintedResult('Proposed', approvedAt, approvedBy);
+        }
         const isGenerated = IsGeneratedOrRuntimeAction({
             Type: actionType,
             Code: code,
             RuntimeActionConfiguration: runtimeConfig,
         });
+        // Decision D53: a hand-written Custom action (not generated, no stored Code, no RuntimeActionConfiguration)
+        // is a Canon member whenever Status === 'Active'.
         if (!isGenerated && actionType === 'Custom') {
-            return nonFingerprintedResult(codeApproval === 'Rejected' ? 'Rejected' : 'Approved', approvedAt, approvedBy);
+            return nonFingerprintedResult('Approved', approvedAt, approvedBy);
         }
         if (codeApproval === 'Approved') {
             return nonFingerprintedResult('Approved', approvedAt, approvedBy);
@@ -777,7 +805,7 @@ export class GraphEdgeCanonMemberAdapter extends BaseCanonMemberAdapter {
 
 /**
  * Server-only `ServerOperationScopeManager` operation key authorizing transitions of `IsCanonical`
- * on `MJ: AI Agent Notes` prior to Wave 5's promotion path (Finding 41 / D54).
+ * on `MJ: AI Agent Notes` prior to Wave 5's promotion path (Finding 41, awaiting ruling).
  *
  * Client CRUD boundaries mask every outer scope; `MJAIAgentNoteEntityServer` refuses client writes
  * to `IsCanonical`, `CanonApprovedByUserID`, and `CanonApprovedAt` and stamps/clears the approval
@@ -789,7 +817,7 @@ export const AI_AGENT_NOTE_CANON_PROMOTION_OPERATION = 'Canon.AIAgentNote.Promot
  * Canon member adapter for `MJ: AI Agent Notes` (`Status`: Pending / Active / Provisional / Archived / Revoked,
  * plus governed canonical approval columns `IsCanonical`, `CanonApprovedByUserID`, `CanonApprovedAt`).
  *
- * Confirmed Canon state mapping (Finding 41 / D54 — no additional schema column):
+ * State mapping (Finding 41, awaiting ruling):
  * - `Status === 'Active' && IsCanonical === true && CanonApprovedByUserID && CanonApprovedAt` -> `'Approved'`
  * - `Status === 'Active' && IsCanonical === true` (missing approver/timestamp)                -> `'Proposed'`
  * - `Status === 'Active' && IsCanonical !== true`                                             -> `'Draft'`
@@ -797,9 +825,6 @@ export const AI_AGENT_NOTE_CANON_PROMOTION_OPERATION = 'Canon.AIAgentNote.Promot
  * - `Status === 'Archived'`                                                                   -> `'Deprecated'`
  * - `Status === 'Revoked'`                                                                    -> `'Rejected'`
  * - Any other / unknown status                                                                -> `'Draft'`
- *
- * Downstream Canon UI views (Waves 5-7) should render this mapped canonical note status clearly when
- * viewing notes so stewards can distinguish approved canonical rules from pending/draft notes.
  */
 @RegisterClass(BaseCanonMemberAdapter, 'MJ: AI Agent Notes')
 export class AIAgentNoteCanonMemberAdapter extends BaseCanonMemberAdapter {

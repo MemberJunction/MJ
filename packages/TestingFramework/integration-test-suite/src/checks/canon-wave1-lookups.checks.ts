@@ -32,7 +32,7 @@ import {
     type GraphNodeAccessDecision,
     type GraphPolicyNode,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
@@ -579,8 +579,19 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     GraphNames: shadowScope,
                     IncludeProposed: true,
                 });
-                AssertEqual(expIncludeProp.Status, 'Matched', 'Proposed must never shadow Approved');
-                Assert(expIncludeProp.Explanation != null && UUIDsEqual(expIncludeProp.Explanation.Concept.RecordID, approvedConcept.ID), 'Proposed must never shadow Approved');
+                // D52 / Finding 56: an Approved name in one graph and a Proposed one in another (with IncludeProposed)
+                // returns BOTH, each with its graph and status — never a silent pick by status tier.
+                AssertEqual(expIncludeProp.Status, 'Ambiguous', 'Approved + Proposed in different graphs must be Ambiguous with IncludeProposed (D52)');
+                const propMatchIds = new UUIDSet(expIncludeProp.Matches.map((m) => m.Node.RecordID));
+                Assert(propMatchIds.Has(approvedConcept.ID), 'Ambiguous result must include the Approved concept');
+                Assert(
+                    expIncludeProp.Matches.some((m) => m.Status === 'Proposed' && UUIDsEqual(m.GraphID, graphProposed.ID)),
+                    'Ambiguous result must include the Proposed concept with its graph and status',
+                );
+                Assert(
+                    !expIncludeProp.Matches.some((m) => UUIDsEqual(m.GraphID, graphDraft.ID)),
+                    'A Draft concept is never visible, so it never appears in the matches',
+                );
 
                 // Positional backward compat: (name, user, provider, includeProposed)
                 const proposedOnlyName = `ProposedOnly_${suffix}`;
@@ -734,6 +745,18 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                 const ctxEmptyNames = await runCoreAction('Get Graph Context', [{ Name: 'GraphNames', Value: [] }, { Name: 'Question', Value: sharedName }], ctx.User, ctx.Provider, trackedExecutionLogIds);
                 AssertEqual(ctxEmptyNames.ResultCode, 'GRAPH_NOT_FOUND', 'Get Graph Context(empty GraphNames) must fail closed with GRAPH_NOT_FOUND');
 
+                // D52 / Finding 53: with no graph named, every active Canon graph is in scope and none is preferred,
+                // so a name owned by Graph A and Graph B is ambiguous and both owners are reported.
+                const ctxNoGraph = await runCoreAction('Get Graph Context', [{ Name: 'Question', Value: sharedName }, { Name: 'Depth', Value: 1 }], ctx.User, ctx.Provider, trackedExecutionLogIds);
+                AssertEqual(ctxNoGraph.ResultCode, 'AMBIGUOUS_CONCEPT', `Finding 53: Get Graph Context with no graph must return AMBIGUOUS_CONCEPT for a name in two graphs (got ${ctxNoGraph.ResultCode}: ${ctxNoGraph.Message})`);
+                const noGraphCandidates = ctxNoGraph.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value as Array<{ GraphName?: string }> | undefined;
+                Assert(
+                    Array.isArray(noGraphCandidates) &&
+                        noGraphCandidates.some((c) => c.GraphName === graphA.Name) &&
+                        noGraphCandidates.some((c) => c.GraphName === graphB.Name),
+                    'Finding 53: Get Graph Context with no graph must list the Graph A and Graph B candidates',
+                );
+
                 // 2. Find Graph Path scoped by GraphName and GraphNames
                 const pathB = await runCoreAction(
                     'Find Graph Path',
@@ -759,6 +782,27 @@ export const CanonWave1LookupsChecks: NamedCheck[] = [
                     trackedExecutionLogIds,
                 );
                 AssertEqual(pathCross.ResultCode, 'NO_PATH', 'Find Graph Path(Graph A -> Query B) must find NO_PATH');
+
+                // D52 / Findings 53 and 54: a From name matching in Graph A and Graph B is ambiguous, both with no graph
+                // named (every active Canon graph) and with both graphs named; both owners come back as candidates.
+                for (const scopeParams of [[], [{ Name: 'GraphNames', Value: [graphA.Name, graphB.Name] }]]) {
+                    const ambiguousPath = await runCoreAction(
+                        'Find Graph Path',
+                        [...scopeParams, { Name: 'From', Value: sharedName }, { Name: 'To', Value: { EntityName: 'MJ: Queries', RecordID: queryB.ID } }],
+                        ctx.User,
+                        ctx.Provider,
+                        trackedExecutionLogIds,
+                    );
+                    const scopeLabel = scopeParams.length === 0 ? 'no graph' : 'GraphNames [A, B]';
+                    AssertEqual(ambiguousPath.ResultCode, 'AMBIGUOUS_ENDPOINT', `Finding 54: Find Graph Path(${scopeLabel}) must return AMBIGUOUS_ENDPOINT (got ${ambiguousPath.ResultCode}: ${ambiguousPath.Message})`);
+                    const pathCandidates = ambiguousPath.Params?.find((p) => p.Name === 'Candidates' && p.Type === 'Output')?.Value as Array<{ GraphName?: string }> | undefined;
+                    Assert(
+                        Array.isArray(pathCandidates) &&
+                            pathCandidates.some((c) => c.GraphName === graphA.Name) &&
+                            pathCandidates.some((c) => c.GraphName === graphB.Name),
+                        `Finding 54: Find Graph Path(${scopeLabel}) must list the Graph A and Graph B candidates`,
+                    );
+                }
 
                 const missingGraph = `NoSuchGraph_${suffix}`;
                 for (const mixedNames of [

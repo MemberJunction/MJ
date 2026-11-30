@@ -627,20 +627,52 @@ export function DedupeAndCapCanonLane(
 }
 
 /**
+ * Who is asking and in which conversation, for the Dynamic Lane's Tier 4 boost (Finding 61).
+ */
+export interface DynamicLaneContext {
+    /** The current user (`GetNotesParams.userId`). A recent provisional note created for this user is in-conversation signal. */
+    UserID?: string;
+    /** The current conversation. A recent provisional note recorded from this conversation is in-conversation signal. */
+    ConversationID?: string;
+}
+
+/**
+ * True when a `Provisional` note belongs to the current exchange (Finding 61): its recorded source is the
+ * current conversation, or it was created for the current user. A provisional note from another user's
+ * conversation, written at agent or company scope, is not.
+ */
+export function IsInConversationProvisionalNote(note: MJAIAgentNoteEntity, context: DynamicLaneContext | undefined): boolean {
+    if (!context) {
+        return false;
+    }
+    if (context.ConversationID && note.SourceConversationID && UUIDsEqual(note.SourceConversationID, context.ConversationID)) {
+        return true;
+    }
+    return Boolean(context.UserID && note.UserID && UUIDsEqual(note.UserID, context.UserID));
+}
+
+/**
  * Computes Dynamic Lane ranking score `CosineSim + TierBoost(note)` using mutually exclusive
  * tier boosts derived from {@link DYNAMIC_PRECEDENCE_BAND}:
  * - Adapter-approved Canonical note (Tier 1/3): `+0.15` (`3 * band`)
- * - Recent in-conversation `Provisional` (<24h, Tier 4): `+0.10` (`2 * band`)
+ * - Recent in-conversation `Provisional` (<24h, Tier 4, and sourced from the current conversation or created
+ *   for the current user per {@link IsInConversationProvisionalNote}): `+0.10` (`2 * band`)
  * - Established `AuthorType === 'User'` Active note (Tier 5 User): `+0.05` (`1 * band`)
- * - Established `MemoryManager` / `Agent` Active or stale `Provisional` (>=24h): `+0.00`
+ * - Established `MemoryManager` / `Agent` Active, stale `Provisional` (>=24h), or another conversation's
+ *   `Provisional`: `+0.00`
  */
-export function ComputeDynamicAuthorityScore(note: MJAIAgentNoteEntity, cosineSim: number, nowMs: number): number {
+export function ComputeDynamicAuthorityScore(
+    note: MJAIAgentNoteEntity,
+    cosineSim: number,
+    nowMs: number,
+    context?: DynamicLaneContext
+): number {
     if (IsCanonicalApprovedNote(note)) {
         return cosineSim + AUTHORITY_BOOST_CANONICAL;
     }
     if (note.Status === 'Provisional' && note.__mj_CreatedAt != null) {
         const createdMs = ToEpochMs(note.__mj_CreatedAt);
-        if (createdMs > 0 && nowMs - createdMs < PROVISIONAL_RECENCY_WINDOW_MS) {
+        if (createdMs > 0 && nowMs - createdMs < PROVISIONAL_RECENCY_WINDOW_MS && IsInConversationProvisionalNote(note, context)) {
             return cosineSim + AUTHORITY_BOOST_RECENT_PROVISIONAL;
         }
         return cosineSim;
@@ -654,13 +686,14 @@ export function ComputeDynamicAuthorityScore(note: MJAIAgentNoteEntity, cosineSi
 /** Filters Dynamic Lane candidates against Lane 1 picks and injectable status, then sorts by authority-boosted score. */
 export function PrepareDynamicLaneMatches(
     matches: readonly NoteMatchResult[],
-    canonSelected: readonly MJAIAgentNoteEntity[]
+    canonSelected: readonly MJAIAgentNoteEntity[],
+    context?: DynamicLaneContext
 ): NoteMatchResult[] {
     const canonIds = new UUIDSet(canonSelected.map(n => n.ID).filter(Boolean));
     const nowMs = Date.now();
     return matches
         .filter(m => !(m.note.ID && canonIds.Has(m.note.ID)) && IsInjectableCandidateNote(m.note))
-        .map((m, idx) => ({ match: m, idx, score: ComputeDynamicAuthorityScore(m.note, m.similarity, nowMs) }))
+        .map((m, idx) => ({ match: m, idx, score: ComputeDynamicAuthorityScore(m.note, m.similarity, nowMs, context) }))
         .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
         .map(entry => entry.match);
 }

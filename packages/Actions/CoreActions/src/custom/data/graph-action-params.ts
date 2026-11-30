@@ -22,18 +22,20 @@ export function GetGraphActionString(params: RunActionParams, name: string): str
 }
 
 /**
- * Resolves explicit `GraphName` and/or `GraphNames` parameters into a deduplicated list of graph
- * names, falling back to `[defaultGraphName]` only when both parameters are absent (`null`/`undefined`).
- * An explicitly blank `GraphName` (`""`, `"   "`) or empty `GraphNames` (`[]`, `""`) yields `[]`
- * so callers fail closed instead of silently widening to the default graph.
+ * The graph scope requested by the `GraphName` and/or `GraphNames` parameters (D52 / Finding 53):
+ * - `{ Explicit: false, Names: [] }` when both are absent (`null`/`undefined`): there is no default graph;
+ *   the caller searches every active Canon graph it can see, and a name found in more than one is ambiguous.
+ * - `{ Explicit: true, Names }` otherwise, deduplicated case-insensitively. An explicitly blank `GraphName`
+ *   (`""`, `"   "`) or empty `GraphNames` (`[]`, `""`) yields `Names: []` so callers fail closed instead of
+ *   silently widening the search.
  */
-export function ResolveRequestedGraphNames(params: RunActionParams, defaultGraphName: string): string[] {
+export function ResolveRequestedGraphScope(params: RunActionParams): { Explicit: boolean; Names: string[] } {
     const rawSingle = GetGraphActionParam(params, 'GraphName');
     const single = rawSingle != null ? String(rawSingle).trim() : undefined;
     const rawMulti = GetGraphActionParam(params, 'GraphNames');
     const multi = ParseGraphActionStringList(rawMulti);
     if (single === undefined && rawMulti == null) {
-        return [defaultGraphName];
+        return { Explicit: false, Names: [] };
     }
     const names: string[] = [];
     const seen = new Set<string>();
@@ -53,7 +55,7 @@ export function ResolveRequestedGraphNames(params: RunActionParams, defaultGraph
             add(entry);
         }
     }
-    return names;
+    return { Explicit: true, Names: names };
 }
 
 /** The parameter as a finite number, else `defaultValue`. */
@@ -177,6 +179,7 @@ export function DescribeConceptCandidates(candidates: readonly ConceptMatch[]): 
     RecordID: string;
     GraphName?: string;
     GraphID?: string;
+    Status?: ConceptMatch['Status'];
     Description: string | null;
     Score: number;
 }> {
@@ -185,6 +188,7 @@ export function DescribeConceptCandidates(candidates: readonly ConceptMatch[]): 
         RecordID: c.Node.RecordID,
         ...(c.GraphName ? { GraphName: c.GraphName } : {}),
         ...(c.GraphID ? { GraphID: c.GraphID } : {}),
+        ...(c.Status ? { Status: c.Status } : {}),
         Description: c.Node.Description,
         Score: c.Score,
     }));

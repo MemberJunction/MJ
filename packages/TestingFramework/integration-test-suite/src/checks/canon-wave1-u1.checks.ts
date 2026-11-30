@@ -9,6 +9,8 @@
  *   - Real-DB D20 `'Show With Warning'` enforcement in `GraphEngine.Subgraph`, surfacing
  *     `CanonState === 'Stale'`, `StaleWarning`, and the pre-edit `MJ: Record Changes` snapshot while
  *     honoring caller `'Hide'` tightening
+ *   - Real-DB D53 action approval: a code-bearing action stays `Pending` through a Type flip to
+ *     `Custom` and never reads as Approved Canon; hand-written `Custom` actions are Approved when Active
  */
 
 import { randomUUID } from 'node:crypto';
@@ -20,6 +22,7 @@ import {
     CORE_CANON_MEMBER_ADAPTERS,
     GraphEngine,
     LoadCoreCanonMemberAdapters,
+    MJActionEntity,
     MJComponentEntity,
     MJDashboardEntity,
     MJGraphConceptEntity,
@@ -547,6 +550,62 @@ export const CanonWave1U1Checks: NamedCheck[] = [
                 await runCleanups(cleanups, failed);
                 await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.U1_3`,
+        Name: 'U1.3: D53 — code-bearing actions stay Pending through a Type flip to Custom and never read as Approved Canon; hand-written Custom actions are Approved when Active',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const cleanups: CleanupFn[] = [];
+            const suffix = randomUUID().slice(0, 8);
+            let failed = false;
+            try {
+                LoadCoreCanonMemberAdapters();
+                const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter('MJ: Actions');
+                Assert(adapter != null, 'Registry must resolve the core MJ: Actions adapter');
+
+                const createAction = async (label: string, type: MJActionEntity['Type'], code: string | null): Promise<MJActionEntity> => {
+                    const action = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+                    action.NewRecord();
+                    action.Name = `CW1 U1 ${label} ${suffix} ${FIXTURE_TAG}`;
+                    action.Type = type;
+                    action.Status = 'Active';
+                    action.Code = code;
+                    // CodeLocked keeps the server from generating code for the Generated fixture.
+                    action.CodeLocked = code !== null;
+                    action.CodeApprovalStatus = 'Approved';
+                    Assert(await action.Save(), `Failed creating ${label} action: ${action.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => {
+                        await deleteRecordChangesForRecord(ctx, 'MJ: Actions', action.ID);
+                        await action.Delete();
+                    });
+                    return action;
+                };
+
+                // A new Generated action enters Pending even when the caller asks for Approved.
+                const generated = await createAction('Generated', 'Generated', `return { Success: true, Marker: '${suffix}' };`);
+                AssertEqual(generated.CodeApprovalStatus, 'Pending', 'D53: a new Generated action must be forced to Pending by the server');
+
+                // Flipping Type to Custom (and editing Code) must not lift the approval gate (Finding 51).
+                generated.Type = 'Custom';
+                generated.Code = `return { Success: true, Marker: '${suffix}-edited' };`;
+                generated.CodeApprovalStatus = 'Approved';
+                Assert(await generated.Save(), `Failed saving the Type flip: ${generated.LatestResult?.CompleteMessage}`);
+                AssertEqual(generated.CodeApprovalStatus, 'Pending', 'Finding 51: Generated -> Custom with a Code edit must stay Pending');
+                Assert(generated.CodeApprovedByUserID == null, 'Finding 51: the Type flip must clear CodeApprovedByUserID');
+                const flippedEvaluation = await adapter!.Evaluate(generated);
+                Assert(flippedEvaluation.State !== 'Approved', `D53: a Custom action carrying unapproved code must not be Approved Canon (got ${flippedEvaluation.State})`);
+
+                // A hand-written Custom action (no stored code, no runtime configuration) is Approved when Active.
+                const handWritten = await createAction('HandWritten', 'Custom', null);
+                const handWrittenEvaluation = await adapter!.Evaluate(handWritten);
+                AssertEqual(handWrittenEvaluation.State, 'Approved', 'D53: an Active hand-written Custom action must be Approved Canon');
+            } catch (err) {
+                failed = true;
+                throw err;
+            } finally {
+                await runCleanups(cleanups, failed);
             }
         },
     },

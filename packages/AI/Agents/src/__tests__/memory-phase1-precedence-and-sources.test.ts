@@ -43,12 +43,15 @@ import { AIEngine, NoteEmbeddingMetadata, NoteMatchResult } from '@memberjunctio
 import { AgentContextInjector } from '../agent-context-injector';
 import { MemoryManagerAgent } from '../memory-manager-agent';
 import {
+    ComputeDynamicAuthorityScore,
+    IsInConversationProvisionalNote,
     MAX_SOURCE_RESOLUTION_DEPTH,
     NoteSourceEdgeRow,
     PersistNoteSources,
     ResolveOriginalSources,
     type ResolvedNoteRecord,
 } from '../memory-note-sources';
+import { RevokeSameScopeMergeTargets } from '../memory-manager-hardening';
 
 const AGENT_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -719,6 +722,7 @@ describe('AC-1.3-2: Two-Lane Selection in AgentContextInjector', () => {
         const freshProvisional = makeNoteEntity('fresh-prov', {
             AuthorType: 'Agent',
             Status: 'Provisional',
+            UserID: USER_ID,
             __mj_CreatedAt: new Date(now - 2 * 3600 * 1000),
         });
         const staleProvisional = makeNoteEntity('stale-prov', {
@@ -1044,5 +1048,46 @@ describe('AC-1.3-3: 5-Tier <memory_policy> Precedence & FLS Projection', () => {
         expect(internText).not.toContain('CANONICAL CONSTRAINTS');
         expect(internText).not.toContain('(canonical)');
         expect(internText).toContain('Canonical compliance directive');
+    });
+});
+
+describe('Wave 1 review round 2 (Findings 59 and 61)', () => {
+    const OTHER_USER_ID = 'ffffffff-0000-4000-8000-000000000999';
+
+    it('Finding 61: the recent-Provisional boost goes only to a note from the current conversation or created for the current user', () => {
+        const now = Date.now();
+        const mine = makeNoteEntity('mine-prov', { AuthorType: 'Agent', Status: 'Provisional', UserID: USER_ID, __mj_CreatedAt: new Date(now - 3600 * 1000) });
+        const otherUsers = makeNoteEntity('other-prov', { AuthorType: 'Agent', Status: 'Provisional', UserID: OTHER_USER_ID, __mj_CreatedAt: new Date(now - 3600 * 1000) });
+        const agentScoped = makeNoteEntity('agent-prov', { AuthorType: 'Agent', Status: 'Provisional', UserID: null, __mj_CreatedAt: new Date(now - 3600 * 1000) });
+
+        expect(ComputeDynamicAuthorityScore(mine, 0.7, now, { UserID: USER_ID })).toBeCloseTo(0.8, 5);
+        expect(ComputeDynamicAuthorityScore(otherUsers, 0.7, now, { UserID: USER_ID })).toBeCloseTo(0.7, 5);
+        expect(ComputeDynamicAuthorityScore(agentScoped, 0.7, now, { UserID: USER_ID })).toBeCloseTo(0.7, 5);
+        expect(ComputeDynamicAuthorityScore(mine, 0.7, now)).toBeCloseTo(0.7, 5);
+
+        const fromThisConversation: Pick<MJAIAgentNoteEntity, 'SourceConversationID' | 'UserID'> = { SourceConversationID: 'c-1', UserID: null };
+        expect(IsInConversationProvisionalNote(fromThisConversation as MJAIAgentNoteEntity, { UserID: USER_ID, ConversationID: 'c-1' })).toBe(true);
+        expect(IsInConversationProvisionalNote(fromThisConversation as MJAIAgentNoteEntity, { UserID: USER_ID, ConversationID: 'c-2' })).toBe(false);
+    });
+
+    it('Finding 59: a merge target that is an approved canonical note is annotated, never revoked', async () => {
+        const target = makeNoteEntity('aaaaaaaa-0000-4000-8000-000000000591', { IsCanonical: true, Status: 'Active', UserID: null });
+        target.Load = vi.fn(async () => true);
+        target.Save = vi.fn(async () => true);
+        const md = new TestMetadataProvider(async () => target);
+
+        const result = await RevokeSameScopeMergeTargets({
+            mergeWithExistingIds: [target.ID],
+            candidateScope: { AgentID: target.AgentID, UserID: target.UserID, CompanyID: target.CompanyID },
+            sourceConversationId: 'conv-1',
+            revokedTargetIds: new Set<string>(),
+            md,
+            contextUser: makeUser(),
+        });
+
+        expect(result.Merged).toBe(0);
+        expect(result.RevokedIDs).toEqual([]);
+        expect(target.Status).toBe('Active');
+        expect(target.Comments).toContain('canonical note');
     });
 });

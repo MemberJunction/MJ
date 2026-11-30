@@ -14,12 +14,11 @@ import type {
 } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
-const DEFAULT_GRAPH_NAME = 'MJ Canon';
-
 /**
  * Server implementation of the `Graph.FindPath` remote operation: the fewest-hop path between two
- * nodes of a semantic graph that the caller may see, through `CanonGraphEngine.FindPathBetween`
- * (the same code the `Find Graph Path` action runs).
+ * nodes of a semantic graph that the caller may see, through `CanonGraphEngine.FindPathAcrossGraphs`
+ * (the same code the `Find Graph Path` action runs). With no `GraphName` every active Canon graph is
+ * searched and a name found in more than one comes back `AmbiguousEndpoint` (D52); there is no default graph.
  *
  * No `Authorize` override: the operation is read-only, and every node is checked as the caller
  * during the search, so a caller gets only what they could already read. A record the caller cannot
@@ -31,8 +30,15 @@ export class GraphFindPathServerOperation extends GraphFindPathOperation {
         if (!HasEndpoint(input?.From) || !HasEndpoint(input?.To)) {
             throw new Error('From and To are required: each is { EntityName, RecordID } or { Concept }.');
         }
-        const graphName = input.GraphName?.trim() || DEFAULT_GRAPH_NAME;
-        const result = await CanonGraphEngine.Instance.FindPathBetween(graphName, input.From, input.To, TraversalOptionsOf(input), user, provider);
+        const graphName = input.GraphName?.trim();
+        const result = await CanonGraphEngine.Instance.FindPathAcrossGraphs(
+            graphName ? [graphName] : undefined,
+            input.From,
+            input.To,
+            TraversalOptionsOf(input),
+            user,
+            provider,
+        );
         return FindPathOutputOf(result, provider);
     }
 }

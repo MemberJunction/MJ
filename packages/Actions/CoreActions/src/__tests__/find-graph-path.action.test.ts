@@ -34,6 +34,7 @@ describe('FindGraphPathAction', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
+        vi.spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames').mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon']));
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         resolveSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveGraphEndpoint').mockImplementation(async (endpoint: GraphEndpointInput) => ({
             Status: 'Resolved',
@@ -105,7 +106,7 @@ describe('FindGraphPathAction', () => {
     });
 
     it('fails closed with GRAPH_NOT_FOUND on mixed valid + unknown/inactive GraphNames regardless of ordering', async () => {
-        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathBetween');
+        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs');
 
         const validFirst = await run([
             { Name: 'GraphNames', Value: ['MJ Canon', 'Unknown Graph'] },
@@ -140,7 +141,7 @@ describe('FindGraphPathAction', () => {
     });
 
     it('fails closed with GRAPH_NOT_FOUND on explicitly blank or whitespace GraphName and empty GraphNames instead of defaulting to MJ Canon', async () => {
-        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathBetween');
+        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs');
 
         for (const blankValue of ['', '   ']) {
             const result = await run([
@@ -167,7 +168,7 @@ describe('FindGraphPathAction', () => {
         }
     });
 
-    it('treats null GraphName as unset so implicit default MJ Canon scope applies', async () => {
+    it('treats null GraphName as unset so every active Canon graph is searched (no default graph, D52)', async () => {
         const result = await run([
             { Name: 'GraphName', Value: null },
             { Name: 'From', Value: 'Open AR' },
@@ -178,9 +179,37 @@ describe('FindGraphPathAction', () => {
         expect(findPathSpy.mock.calls[0][0]).toBe('MJ Canon');
     });
 
-    it('forwards params.Provider to FindPathBetween and DescribePathForPrompt', async () => {
+    it('with no graph given, resolves a name found in two Canon graphs once across both and returns AMBIGUOUS_ENDPOINT with each graph, never the first graph path (D52 / Findings 53-54)', async () => {
+        const finance = { ID: 'g-fin', Name: 'Finance', Status: 'Active' } as unknown as MJGraphEntity;
+        vi.spyOn(CanonGraphEngine.Instance, 'ResolveActiveGraphNames').mockImplementation((names?: readonly string[]) => (names ? [...names] : ['MJ Canon', 'Finance']));
+        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => {
+            const lower = name.toLowerCase();
+            return lower === 'mj canon' ? canon : lower === 'finance' ? finance : undefined;
+        });
+        resolveSpy.mockImplementation(async (endpoint: GraphEndpointInput, graphName: string) => {
+            if (endpoint.Concept === 'Open AR') {
+                const id = graphName === 'Finance' ? 'c-fin' : 'c-canon';
+                return {
+                    Status: 'Resolved',
+                    Node: { EntityName: 'MJ: Graph Concepts', RecordID: id },
+                    Candidates: [],
+                    Match: { Node: node(id, 'Open AR'), Score: 1, Kind: 'Exact', GraphName: graphName, GraphID: graphName === 'Finance' ? 'g-fin' : 'g-canon' },
+                };
+            }
+            return { Status: 'Resolved', Node: { EntityName: 'Invoices', RecordID: 'inv-1' }, Candidates: [] };
+        });
+        const result = await run([
+            { Name: 'From', Value: 'Open AR' },
+            { Name: 'To', Value: '{"EntityName":"Invoices","RecordID":"inv-1"}' },
+        ]);
+        expect(result.ResultCode).toBe('AMBIGUOUS_ENDPOINT');
+        expect(result.Candidates?.map((c) => c.GraphName).sort()).toEqual(['Finance', 'MJ Canon']);
+        expect(findPathSpy).not.toHaveBeenCalled();
+    });
+
+    it('forwards params.Provider to FindPathAcrossGraphs and DescribePathForPrompt', async () => {
         const customProvider = { Entities: [] } as unknown as RunActionParams['Provider'];
-        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathBetween');
+        const betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs');
         const describeSpy = vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt');
         await new TestableFindGraphPathAction().RunForTest({
             ContextUser: caller,

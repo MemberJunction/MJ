@@ -1,5 +1,5 @@
 /**
- * Unit tests for `MJAIAgentNoteEntityServer.server.ts` (Finding 41 / D54):
+ * Unit tests for `MJAIAgentNoteEntityServer.server.ts` (Finding 41, awaiting ruling):
  * - Server-only governance on `IsCanonical` until Wave 5 (`AI_AGENT_NOTE_CANON_PROMOTION_OPERATION`).
  * - Client writes to `IsCanonical`, `CanonApprovedByUserID`, and `CanonApprovedAt` are refused on
  *   create, update, `ReplayOnly`, `SkipAsyncValidation`, transaction variables, and nested client
@@ -188,7 +188,7 @@ beforeEach(() => {
     vectorOps.removed.length = 0;
 });
 
-describe('MJAIAgentNoteEntityServer — Finding 41 / D54 server-only Canon governance', () => {
+describe('MJAIAgentNoteEntityServer — Finding 41, awaiting ruling server-only Canon governance', () => {
     it('allows normal client create and update of non-canonical notes', async () => {
         const note = makeNote({ IsSaved: false, IsCanonical: false, User: regularUser });
         expect(await note.Save()).toBe(true);
@@ -389,7 +389,7 @@ describe('MJAIAgentNoteEntityServer — Finding 41 / D54 server-only Canon gover
         expect(note.CanonApprovedAt).toBeNull();
     });
 
-    it('preserves existing stamps on non-status edits to an already-canonical Active note', async () => {
+    it('preserves existing stamps when no material field changes (e.g. a Comments-only edit) on an already-canonical Active note', async () => {
         const approvedAt = new Date('2026-11-01T00:00:00Z');
         const note = makeNote({
             IsSaved: true,
@@ -403,10 +403,36 @@ describe('MJAIAgentNoteEntityServer — Finding 41 / D54 server-only Canon gover
                 Status: { Dirty: false, OldValue: 'Active' },
                 CanonApprovedByUserID: { Dirty: false, OldValue: steward.ID },
                 CanonApprovedAt: { Dirty: false, OldValue: approvedAt },
+                Comments: { Dirty: true, OldValue: null },
             },
         });
         expect(await note.Save()).toBe(true);
         expect(note.CanonApprovedByUserID).toBe(steward.ID);
         expect(note.CanonApprovedAt).toEqual(approvedAt);
     });
+
+    for (const materialField of ['Note', 'Type', 'UserID', 'CompanyID', 'AgentID', 'SecondaryScopes'] as const) {
+        it(`Finding 58: editing ${materialField} on an approved canonical note clears its approval stamps so it evaluates Proposed until re-approved`, async () => {
+            const approvedAt = new Date('2026-11-01T00:00:00Z');
+            const note = makeNote({
+                IsSaved: true,
+                Status: 'Active',
+                IsCanonical: true,
+                CanonApprovedByUserID: steward.ID,
+                CanonApprovedAt: approvedAt,
+                User: regularUser,
+                FieldState: {
+                    IsCanonical: { Dirty: false, OldValue: true },
+                    Status: { Dirty: false, OldValue: 'Active' },
+                    CanonApprovedByUserID: { Dirty: false, OldValue: steward.ID },
+                    CanonApprovedAt: { Dirty: false, OldValue: approvedAt },
+                    [materialField]: { Dirty: true, OldValue: 'previous' },
+                },
+            });
+            expect(await note.Save()).toBe(true);
+            expect(note.CanonApprovedByUserID).toBeNull();
+            expect(note.CanonApprovedAt).toBeNull();
+            expect(note.IsCanonical).toBe(true);
+        });
+    }
 });

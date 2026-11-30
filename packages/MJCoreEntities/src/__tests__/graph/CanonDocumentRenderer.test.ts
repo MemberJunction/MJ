@@ -14,11 +14,13 @@ import { GraphEngine, NeutralGraphNodeLabel } from '../../graph/GraphEngine';
 import {
     BaseGraphEdgeAccessPolicy,
     BaseGraphNodeAccessPolicy,
+    FormatGovernedNodeLabel,
     GraphAccessPolicyRegistry,
     LoadGraphEdgeProviders,
     type GraphAccessPolicyContext,
     type GraphEdgeView,
     type GraphNodeAccessDecision,
+    type GraphNodeView,
     type GraphPolicyNode,
 } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
@@ -33,8 +35,24 @@ import {
     NODE,
     StandardEntitySpecs,
     StoredEdge,
+    type FakeEntitySpec,
     type FakeRow,
 } from './graphTestFixtures';
+
+/** `MJ: Record Changes` metadata, so stale members can carry their approved snapshot. */
+const RECORD_CHANGES_SPEC: FakeEntitySpec = {
+    ID: '22222222-2222-4222-8222-222222222290',
+    Name: 'MJ: Record Changes',
+    Fields: [
+        { ID: 'rc-f-id', Name: 'ID' },
+        { ID: 'rc-f-eid', Name: 'EntityID' },
+        { ID: 'rc-f-rid', Name: 'RecordID' },
+        { ID: 'rc-f-json', Name: 'FullRecordJSON' },
+        { ID: 'rc-f-status', Name: 'Status' },
+        { ID: 'rc-f-at', Name: 'ChangedAt' },
+    ],
+    Rule: { ReadRoles: 'all' },
+};
 
 const EDGE_TYPE_PREFERRED_OVER = '88888888-8888-4888-8888-888888888810';
 const EDGE_TYPE_DEFINES = '88888888-8888-4888-8888-888888888811';
@@ -48,6 +66,7 @@ async function setup(
     extra: Record<string, FakeRow[]> = {},
     entityRules?: Parameters<typeof StandardEntitySpecs>[0],
     user: UserInfo = analyst,
+    extraEntitySpecs: FakeEntitySpec[] = [],
 ): Promise<void> {
     const base = CanonMetadataRows();
     const extraEdgeTypes: FakeRow[] = [
@@ -62,7 +81,7 @@ async function setup(
         'MJ: Graph Concepts': [...base['MJ: Graph Concepts'], ...(extra['MJ: Graph Concepts'] ?? [])],
         'MJ: Graph Edges': [...base['MJ: Graph Edges'], ...(extra['MJ: Graph Edges'] ?? [])],
     };
-    provider.Reset(rows, entityRules ? StandardEntitySpecs(entityRules) : StandardEntitySpecs());
+    provider.Reset(rows, [...(entityRules ? StandardEntitySpecs(entityRules) : StandardEntitySpecs()), ...extraEntitySpecs]);
     await GraphEngine.Instance.Config(true, user, provider);
 }
 
@@ -466,9 +485,14 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
                 'MJ: Queries': { ReadRoles: 'all' },
                 'MJ: Record Changes': { ReadRoles: 'all' },
             },
+            analyst,
+            [RECORD_CHANGES_SPEC],
         );
         const warnedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
-        expect(warnedDoc).toContain('`Finance/AR/AR Aging`** [Stale — update pending review]');
+        // Finding 57: a stale entry carries the marker, the approved snapshot's name and description, and none of the
+        // edited query's path, Reads: or Composes: lines.
+        expect(warnedDoc).toContain(`\`${editedQuery.Name}\`** [Stale — update pending review] — Approved AR Aging description`);
+        expect(warnedDoc).not.toContain('`Finance/AR/AR Aging`** [Stale');
         expect(warnedDoc).not.toContain('UNRATIFIED EDITED DESCRIPTION');
 
         // 4. Caller can tighten 'Show With Warning' back down to 'Hide'
@@ -497,5 +521,37 @@ describe('CanonGraphEngine.RenderCanonDocument', () => {
         const restoredDoc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, { Provider: provider });
         expect(restoredDoc).toContain('`Finance/AR/AR Aging`** — Re-approved AR Aging description');
         expect(restoredDoc).not.toContain('[Stale');
+    });
+});
+
+describe('FormatGovernedNodeLabel (Finding 57)', () => {
+    it('prints a stale non-query member (a component) under its approved snapshot name with the stale marker, never its edited label', () => {
+        const staleComponent: GraphNodeView = {
+            Key: 'mj: components:comp-1',
+            EntityName: 'MJ: Components',
+            RecordID: 'comp-1',
+            Label: 'UNRATIFIED EDITED COMPONENT NAME',
+            Icon: null,
+            Description: null,
+            CanonState: 'Stale',
+            ApprovedSnapshot: { ID: 'comp-1', Name: 'Revenue Chart' },
+        };
+        expect(FormatGovernedNodeLabel(staleComponent)).toBe('Revenue Chart [Stale — update pending review]');
+        expect(FormatGovernedNodeLabel(staleComponent)).not.toContain('UNRATIFIED');
+    });
+
+    it('falls back to the neutral label when no snapshot name is readable, and leaves current members unchanged', () => {
+        const staleView: GraphNodeView = {
+            Key: 'mj: user views:view-1',
+            EntityName: 'MJ: User Views',
+            RecordID: 'view-1',
+            Label: 'Edited View Name',
+            Icon: null,
+            Description: null,
+            CanonState: 'Stale',
+            ApprovedSnapshot: null,
+        };
+        expect(FormatGovernedNodeLabel(staleView)).toBe(`${NeutralGraphNodeLabel('MJ: User Views', 'view-1')} [Stale — update pending review]`);
+        expect(FormatGovernedNodeLabel({ ...staleView, CanonState: 'Approved' })).toBe('Edited View Name');
     });
 });

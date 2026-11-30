@@ -1,5 +1,5 @@
 /**
- * Graph.FindPath is a thin adapter over CanonGraphEngine.FindPathBetween: the engine is stubbed and
+ * Graph.FindPath is a thin adapter over CanonGraphEngine.FindPathAcrossGraphs: the engine is stubbed and
  * the tests check the request it forwards and the wire shape it returns for each outcome.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -51,14 +51,14 @@ describe('GraphFindPathServerOperation', () => {
 
     beforeEach(() => {
         vi.restoreAllMocks();
-        betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathBetween').mockResolvedValue(found);
+        betweenSpy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue(found);
         describeSpy = vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt').mockReturnValue('### Graph Path (1 hop, weight 0.90)');
     });
 
-    it('forwards the request as the caller through the request provider, defaulting the graph to MJ Canon', async () => {
+    it('forwards the request as the caller through the request provider, searching every active Canon graph when no graph is given (D52)', async () => {
         const output = await new TestableOperation().Run({ From: { Concept: 'Open AR' }, To: { EntityName: 'MJ: Queries', RecordID: 'q-1' }, Depth: 3 });
-        const [graphName, from, to, options, user, usedProvider] = betweenSpy.mock.calls[0];
-        expect(graphName).toBe('MJ Canon');
+        const [graphNames, from, to, options, user, usedProvider] = betweenSpy.mock.calls[0];
+        expect(graphNames).toBeUndefined();
         expect(from).toEqual({ Concept: 'Open AR' });
         expect(to).toEqual({ EntityName: 'MJ: Queries', RecordID: 'q-1' });
         expect(options).toMatchObject({ Direction: 'Both', Depth: 3, IncludeProposed: false });
@@ -112,6 +112,11 @@ describe('GraphFindPathServerOperation', () => {
     it('refuses a request missing an endpoint before reaching the engine', async () => {
         await expect(new TestableOperation().Run({ From: { Concept: 'Open AR' }, To: {} })).rejects.toThrow('From and To are required');
         expect(betweenSpy).not.toHaveBeenCalled();
+    });
+
+    it('searches only the named graph when GraphName is given', async () => {
+        await new TestableOperation().Run({ GraphName: ' Finance ', From: { Concept: 'Open AR' }, To: { Concept: 'Invoices' } });
+        expect(betweenSpy.mock.calls[0][0]).toEqual(['Finance']);
     });
 
     it('HasEndpoint and TraversalOptionsOf normalize the wire input', () => {

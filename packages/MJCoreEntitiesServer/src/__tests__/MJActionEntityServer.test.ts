@@ -535,4 +535,65 @@ describe('MJActionEntityServer Code Approval Lifecycle (Generated & Runtime)', (
 
         await expect(action.Save()).rejects.toThrow(/no code-bearing change found across 500.*refusing approval/);
     });
+
+    it('Finding 51 (D53): flipping an approved Generated action to Custom while editing its Code resets approval to Pending and clears the stamps', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Custom';
+        action.Code = 'return { Success: true, Edited: true };';
+        action.CodeApprovalStatus = 'Approved';
+        action.SetFieldState('Type', true, 'Generated');
+        action.SetFieldState('Code', true, 'return { Success: true };');
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+        expect(action.CodeApprovedAt).toBeNull();
+    });
+
+    it('Finding 51 (D53): flipping an approved Generated action to Custom without touching Code still resets approval (a Type change never keeps approval)', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Approved',
+            CodeApprovedByUserID: 'approver-user-1',
+            CodeApprovedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+        action.Type = 'Custom';
+        action.CodeApprovalStatus = 'Approved';
+        action.SetFieldState('Type', true, 'Generated');
+
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Pending');
+        expect(action.CodeApprovedByUserID).toBeNull();
+    });
+
+    it('Finding 51 (D53): a Custom action carrying code goes through the self-approval check and server stamping when approved', async () => {
+        storedStateRef.current = {
+            CodeApprovalStatus: 'Pending',
+            CodeApprovedByUserID: null,
+            CodeApprovedAt: null,
+        };
+        action.Type = 'Custom';
+        action.Code = 'return { Success: true };';
+        action.CodeApprovalStatus = 'Approved';
+        lastAuthorRef.current = 'approver-user-1';
+        await expect(action.Save()).rejects.toThrow(/Self-approval is not permitted/);
+
+        lastAuthorRef.current = 'original-author-user';
+        action.CodeApprovedByUserID = 'spoofed-attacker-id';
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovedByUserID).toBe('approver-user-1');
+        expect(action.CodeApprovedAt).toBeInstanceOf(Date);
+    });
+
+    it('a hand-written Custom action with no code and no runtime configuration skips code-approval rules entirely', async () => {
+        action.Type = 'Custom';
+        action.Code = null;
+        action.CodeApprovalStatus = 'Approved';
+        action.CodeApprovedByUserID = 'someone';
+        expect(await action.Save()).toBe(true);
+        expect(action.CodeApprovalStatus).toBe('Approved');
+    });
 });
