@@ -577,7 +577,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         const runtimePlacementId = addedPlacements[1].PlacementId;
         expect(runtimePlacementId).toContain('user-widget-');
 
-        // Resize the added runtime widget to Full (12 cols) and reorder via Montessori direct-manipulation handlers
+        // Resize the added runtime widget to Full (12 cols) and reorder via direct-manipulation canvas handlers
         f1.componentInstance.OnCardGridPlacementResized({ placementId: runtimePlacementId, colSpan: 12 });
         f1.componentInstance.OnCardGridPlacementReordered({
             placementId: runtimePlacementId,

@@ -3047,7 +3047,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.some(el => el.getAttribute('data-placement-id') === 'standard-pins')).toBe(false);
     });
 
-    it('supports Montessori customize/reorder/resize/hide, persists HomeApp.CardGridUserOverlay via UserInfoEngine, and Reset to default cleans up', async () => {
+    it('supports direct-manipulation customize/reorder/resize/hide, persists HomeApp.CardGridUserOverlay via UserInfoEngine, and Reset to default cleans up', async () => {
       const { fixture, userInfo } = await renderHome({
         useCardGridLayout: true,
         cardGridLayoutConfig: roleLayeredConfig,

@@ -1269,7 +1269,7 @@ export async function ClearCardGridUserOverrides(
 }
 
 // ========================================
-// Montessori Direct-Manipulation Helpers
+// Direct-Manipulation Canvas Helpers
 // ========================================
 
 /** Standard 12-column resize snap widths (1/3, 1/2, 2/3, Full). */

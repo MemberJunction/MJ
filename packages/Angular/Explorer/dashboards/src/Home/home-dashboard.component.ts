@@ -1492,7 +1492,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Applies Montessori direct-manipulation drag-and-drop reorder from `<mj-dashboard-viewer>`. */
+  /** Applies direct-manipulation drag-and-drop reorder from `<mj-dashboard-viewer>`. */
   public OnCardGridPlacementReordered(event: { placementId: string; targetIndex: number; orderedIds: string[] }): void {
     const activeConfig = this.HomeCardGridValidation?.Valid
       ? this.resolveCandidateCardGridConfig()
@@ -1512,12 +1512,12 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Applies Montessori direct-manipulation edge drag resize from `<mj-dashboard-viewer>`. */
+  /** Applies direct-manipulation edge drag resize from `<mj-dashboard-viewer>`. */
   public OnCardGridPlacementResized(event: { placementId: string; colSpan: number }): void {
     this.ResizeCardGridPlacement(event.placementId, event.colSpan);
   }
 
-  /** Starts dragging a widget from the Widget Gallery onto the Montessori canvas. */
+  /** Starts dragging a widget from the Widget Gallery onto the visual canvas. */
   public OnCatalogWidgetDragStart(event: DragEvent, widget: WidgetDiscoveryMetadata): void {
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'copy';
@@ -1526,7 +1526,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Adds a widget dropped directly from the Widget Gallery onto the Montessori canvas. */
+  /** Adds a widget dropped directly from the Widget Gallery onto the visual canvas. */
   public OnCardGridWidgetDropped(event: { widgetId: string; targetIndex: number }): void {
     const match = this.DiscoveredHomeWidgets.find(w => w.WidgetId === event.widgetId);
     if (!match) return;

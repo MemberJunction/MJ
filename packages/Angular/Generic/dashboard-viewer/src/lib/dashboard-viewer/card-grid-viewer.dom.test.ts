@@ -260,13 +260,13 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         expect(fixture.componentInstance.LastSaveError).toContain('MissingWidget');
     });
 
-    it('renders frameless view mode cleanly and reveals Montessori resize/drag/floating-bar controls in customize mode', async () => {
+    it('renders frameless view mode cleanly and reveals direct-manipulation resize/drag/floating-bar controls in customize mode', async () => {
         vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
 
         const dashboard = createDashboardEntity(
-            'dash-montessori',
-            'Montessori Home',
+            'dash-visual-canvas',
+            'Visual Canvas Home',
             JSON.stringify({
                 layout: null,
                 layoutMode: 'card-grid',

@@ -95,7 +95,7 @@
     <!-- Golden Layout will render panels here -->
   </div>
 
-  <!-- Card Grid Container (opt-in Card Grid layout mode with Montessori direct manipulation) -->
+  <!-- Card Grid Container (opt-in Card Grid layout mode with direct-manipulation canvas editing) -->
   @if (IsCardGridMode && ResolvedCardGrid) {
     <div #cardGridContainer
          class="card-grid-container"
@@ -120,21 +120,21 @@
              [style.grid-column]="'span ' + EffectiveCardColSpan(placement)"
              [style.grid-row]="'span ' + placement.rowSpan">
 
-          <!-- Montessori tactile Customize overlay chrome (lifts card gently on canvas) -->
+          <!-- Direct-manipulation tactile Customize overlay chrome (lifts card gently on canvas) -->
           @if (IsEditing) {
-            <div class="card-grid-montessori-bar"
-                 [class.card-grid-montessori-bar--locked]="placement.locked"
+            <div class="card-grid-customize-bar"
+                 [class.card-grid-customize-bar--locked]="placement.locked"
                  (pointerdown)="OnCardDragPointerDown($event, placement)"
                  (pointermove)="OnCardDragPointerMove($event)"
                  (pointerup)="OnCardDragPointerUp($event)"
                  (pointercancel)="OnCardDragPointerUp($event)">
-              <div class="card-grid-montessori-pill">
+              <div class="card-grid-customize-pill">
                 @if (placement.locked) {
                   <i class="fa-solid fa-lock" aria-hidden="true"></i>
                 } @else {
                   <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
                 }
-                <span class="card-grid-montessori-title">
+                <span class="card-grid-customize-title">
                   {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}
                 </span>
                 <span class="card-grid-width-badge">
@@ -174,7 +174,7 @@
             <ng-container #cardGridSlot></ng-container>
           </div>
 
-          <!-- Montessori direct drag-to-resize edge & corner handle (snaps 1/3, 1/2, 2/3, Full) -->
+          <!-- Direct drag-to-resize edge & corner handle (snaps 1/3, 1/2, 2/3, Full) -->
           @if (IsEditing && !placement.locked) {
             @if (ResizingPlacementId === placement.placementId && ResizingPreviewColSpan !== null) {
               <div class="card-grid-resize-ghost" aria-live="polite">
