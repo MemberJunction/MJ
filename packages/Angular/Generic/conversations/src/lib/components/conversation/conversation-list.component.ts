@@ -737,7 +737,9 @@ interface ListContextMenu {
       margin-left: 2px;
     }
     .section-header {
+      margin: 0;
       padding: 4px 16px;
+      border: none;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -750,14 +752,25 @@ interface ListContextMenu {
     }
     .section-header:hover { background: color-mix(in srgb, var(--conv-list-ink) 8%, transparent); }
     .section-title {
+      margin: 0;
+      padding: 0;
       display: flex;
       align-items: center;
       gap: 6px;
+      color: var(--conv-list-ink);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .section-title span {
+      color: inherit;
+      font-size: inherit;
+      font-weight: inherit;
     }
     .section-title i {
       font-size: 10px;
     }
     .section-title i:not(.section-icon) {
+      color: currentColor;
       transition: transform 0.2s;
     }
     .section-header.expanded .section-title i:not(.section-icon) { transform: rotate(90deg); }
