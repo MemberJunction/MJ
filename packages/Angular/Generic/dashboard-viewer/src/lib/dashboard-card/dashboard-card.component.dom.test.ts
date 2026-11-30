@@ -155,6 +155,63 @@ describe('DashboardCardComponent (DOM)', () => {
       Click(f, '.dc-thumb mj-dashboard-layout-preview');
       expect(clicks.map(c => c.Dashboard.ID)).toEqual(['d1']);
     });
+
+    it('renders a miniature Card Grid preview (never "Not set up yet") when a Config dashboard uses card-grid layoutMode', () => {
+      const cardGridDetails = JSON.stringify({
+        layout: null,
+        layoutMode: 'card-grid',
+        cardGrid: {
+          columns: 12,
+          globalLayout: {
+            placements: [
+              { placementId: 'cg-1', title: 'People Directory', icon: 'fa-solid fa-users', colSpan: 4, rowSpan: 1, order: 1, widgetRef: { compiledWidgetClassName: 'PeopleWidget' } },
+              { placementId: 'cg-2', title: 'Period Health', icon: 'fa-solid fa-heart-pulse', colSpan: 8, rowSpan: 1, order: 2, widgetRef: { compiledWidgetClassName: 'HealthWidget' } },
+            ],
+          },
+        },
+      });
+      const f = render({ Dashboard: dashboard({ UIConfigDetails: cardGridDetails }) });
+      expect(f.componentInstance.IsNotSetUp).toBe(false);
+      expect(picture(f)).toBe('layout');
+      expect(QueryAll(f, '.dc-thumb .dlp-title').map(t => t.textContent?.trim())).toEqual(['People Directory', 'Period Health']);
+    });
+
+    it('renders Thumbnail and prefers ThumbnailOverride over Dashboard.Thumbnail on Card Grid dashboards', () => {
+      const cardGridDetails = JSON.stringify({
+        layout: null,
+        layoutMode: 'card-grid',
+        cardGrid: {
+          columns: 12,
+          baseLayout: {
+            placements: [
+              { placementId: 'cg-1', title: 'KPI', colSpan: 12, rowSpan: 1, order: 1, widgetRef: { componentName: 'KpiWidget' } },
+            ],
+          },
+        },
+      });
+      const personalThumb = 'data:image/jpeg;base64,cGVyc29uYWw=';
+      const f = render({
+        Dashboard: dashboard({ Thumbnail: THUMBNAIL, UIConfigDetails: cardGridDetails }),
+        ThumbnailOverride: personalThumb,
+      });
+      expect(picture(f)).toBe('image');
+      expect(Query(f, '.dc-thumb img')?.getAttribute('src')).toBe(personalThumb);
+
+      // Clearing ThumbnailOverride falls back cleanly to Dashboard.Thumbnail
+      setInput(f, 'ThumbnailOverride', null);
+      expect(picture(f)).toBe('image');
+      expect(Query(f, '.dc-thumb img')?.getAttribute('src')).toBe(THUMBNAIL);
+    });
+
+    it('shows "Not set up yet" for a Card Grid dashboard with zero placements', () => {
+      const emptyCardGrid = JSON.stringify({
+        layout: null,
+        layoutMode: 'card-grid',
+        cardGrid: { columns: 12, globalLayout: { placements: [] } },
+      });
+      const f = render({ Dashboard: dashboard({ UIConfigDetails: emptyCardGrid }) });
+      expect(picture(f)).toBe('not-set-up');
+    });
   });
 
   describe('meta row', () => {

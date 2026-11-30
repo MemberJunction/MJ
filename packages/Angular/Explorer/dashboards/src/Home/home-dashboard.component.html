@@ -258,18 +258,6 @@
                 }
                 {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Widget' }}
               </button>
-              @if (HasCardGridUserOverrides) {
-                <button
-                  type="button"
-                  mjButton
-                  Variant="outline"
-                  Size="sm"
-                  class="home-card-grid-reset-btn"
-                  (click)="ResetHomeCardGrid()">
-                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
-                  Reset
-                </button>
-              }
             }
             <button
               type="button"
@@ -278,174 +266,233 @@
               Size="sm"
               class="home-card-grid-customize-btn"
               [class.home-card-grid-customize-btn--active]="IsCardGridCustomizing"
+              [class.has-overrides]="!IsCardGridCustomizing && HomeLayerOverrideBreakdown.HasCustomizations"
+              [title]="HomeCustomizeButtonTooltip"
+              [attr.aria-label]="HomeCustomizeButtonTooltip"
               (click)="ToggleCardGridCustomize()">
-              <i [class]="IsCardGridCustomizing ? 'fa-solid fa-check' : 'fa-solid fa-sliders'" aria-hidden="true"></i>
-              {{ IsCardGridCustomizing ? 'Done' : 'Customize' }}
+              @if (IsCardGridCustomizing) {
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                <span>Done</span>
+              } @else {
+                <span class="customize-icon-wrap" aria-hidden="true">
+                  <i class="fa-solid fa-sliders"></i>
+                  @if (HomeLayerOverrideBreakdown.HasCustomizations) {
+                    <span class="customize-active-dot"></span>
+                  }
+                </span>
+                <span>Customize</span>
+                @if (HomeLayerOverrideBreakdown.HasCustomizations) {
+                  <span class="customize-count-pill">{{ HomeLayerOverrideBreakdown.TotalCount }}</span>
+                }
+              }
             </button>
           </div>
         </div>
 
-        <!-- Tactile Widget Gallery (click or drag any widget straight onto the canvas) -->
-        @if (IsCardGridCustomizing && WidgetCatalogOpen) {
-          <mj-surface
-            class="widget-catalog-picker"
-            Level="elevated"
-            Elevation="md"
-            Padding="md"
-            Radius="surface"
-            role="region"
-            aria-label="Widget Gallery">
-            <div class="widget-catalog-header">
-              <div class="widget-catalog-title-group">
-                <h3 class="widget-catalog-title">
-                  <i class="fa-solid fa-cubes" aria-hidden="true"></i>
-                  Widget Gallery
-                </h3>
-                <mj-badge class="widget-catalog-count-badge" Tone="info" Variant="subtle" Size="xs" Pill>
-                  {{ FilteredWidgetCatalogItems.length }} available
-                </mj-badge>
-                <span class="widget-catalog-drag-hint">Click Add or drag onto canvas</span>
-              </div>
-              <div class="widget-catalog-search">
-                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-                <input
-                  type="search"
-                  class="widget-catalog-search-input"
-                  placeholder="Search widgets by name or description..."
-                  aria-label="Search widgets"
-                  [value]="WidgetCatalogSearchQuery"
-                  (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
-              </div>
-            </div>
+        <!-- Customize-Only Layer & Saved Versions Bar (hidden in normal View Mode for Quiet Home) -->
+        @if (IsCardGridCustomizing) {
+          <mj-dashboard-layer-bar
+            #homeLayerBar
+            class="home-card-grid-layer-bar"
+            Mode="edit"
+            [Compact]="true"
+            [CanEditLayers]="false"
+            [BaseScope]="HomeLayerBaseScope"
+            [BaseRoleName]="HomeLayerBaseRoleName"
+            [OverrideBreakdown]="HomeLayerOverrideBreakdown"
+            [EditTarget]="'personal'"
+            [LayerPlacements]="HomeLayerPlacementItems"
+            [SavedVersions]="HomeSavedVersions"
+            [ActiveVersionId]="HomeActiveVersionId"
+            (ResetPersonalOverridesRequested)="ResetHomeCardGrid($event)"
+            (SaveVersionRequested)="OnHomeSaveVersionRequested($event)"
+            (RestoreVersionRequested)="OnHomeRestoreVersionRequested($event)"
+            (DeleteVersionRequested)="OnHomeDeleteVersionRequested($event)"
+            (RestoreHiddenPlacementRequested)="ToggleCardGridPlacementHidden($event)">
+          </mj-dashboard-layer-bar>
+        }
 
-            @if (HiddenCustomizablePlacements.length > 0) {
-              <div class="widget-catalog-hidden-strip" role="region" aria-label="Hidden default sections">
-                <span class="widget-catalog-hidden-label">Hidden sections:</span>
-                @for (hiddenItem of HiddenCustomizablePlacements; track hiddenItem.PlacementId) {
+        <!-- Widget Gallery Modal Overlay (covers dashboard; Escape or backdrop click closes) -->
+        @if (IsCardGridCustomizing && WidgetCatalogOpen) {
+          <div class="widget-catalog-backdrop" (click)="ToggleWidgetCatalog(false)">
+            <mj-surface
+              class="widget-catalog-picker"
+              Level="elevated"
+              Elevation="lg"
+              Padding="none"
+              Radius="surface"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Widget Gallery"
+              (click)="$event.stopPropagation()">
+              <!-- Sticky Modal Header -->
+              <div class="widget-catalog-modal-top">
+                <div class="widget-catalog-header">
+                  <div class="widget-catalog-title-group">
+                    <h3 class="widget-catalog-title">
+                      <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                      Widget Gallery
+                    </h3>
+                    <mj-badge class="widget-catalog-count-badge" Tone="info" Variant="subtle" Size="xs" Pill>
+                      {{ FilteredWidgetCatalogItems.length }} available
+                    </mj-badge>
+                  </div>
                   <button
                     type="button"
-                    class="widget-catalog-restore-chip"
-                    [attr.aria-label]="'Restore ' + hiddenItem.Title"
-                    (click)="ToggleCardGridPlacementHidden(hiddenItem.PlacementId)">
-                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
-                    {{ hiddenItem.Title }}
+                    class="widget-catalog-close-btn"
+                    aria-label="Close Widget Gallery"
+                    title="Close (Esc)"
+                    (click)="ToggleWidgetCatalog(false)">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                   </button>
+                </div>
+
+                <!-- Sticky Search + Kind Filter Pills -->
+                <div class="widget-catalog-controls">
+                  <div class="widget-catalog-search">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input
+                      type="search"
+                      class="widget-catalog-search-input"
+                      placeholder="Search widgets by name or description..."
+                      aria-label="Search widgets"
+                      [value]="WidgetCatalogSearchQuery"
+                      (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
+                  </div>
+
+                  <div class="widget-catalog-tabs" role="tablist" aria-label="Widget kind filter">
+                    <button
+                      type="button"
+                      role="tab"
+                      class="widget-catalog-tab"
+                      [class.active]="WidgetCatalogFilter === 'all'"
+                      [attr.aria-selected]="WidgetCatalogFilter === 'all'"
+                      (click)="SetWidgetCatalogFilter('all')">
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="widget-catalog-tab"
+                      [class.active]="WidgetCatalogFilter === 'compiled-angular'"
+                      [attr.aria-selected]="WidgetCatalogFilter === 'compiled-angular'"
+                      (click)="SetWidgetCatalogFilter('compiled-angular')">
+                      Compiled Widgets
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="widget-catalog-tab"
+                      [class.active]="WidgetCatalogFilter === 'runtime-spec'"
+                      [attr.aria-selected]="WidgetCatalogFilter === 'runtime-spec'"
+                      (click)="SetWidgetCatalogFilter('runtime-spec')">
+                      Runtime ComponentSpec (JSX / TSX)
+                    </button>
+                  </div>
+                </div>
+
+                @if (HiddenCustomizablePlacements.length > 0) {
+                  <div class="widget-catalog-hidden-strip" role="region" aria-label="Hidden default sections">
+                    <span class="widget-catalog-hidden-label">Hidden sections:</span>
+                    @for (hiddenItem of HiddenCustomizablePlacements; track hiddenItem.PlacementId) {
+                      <button
+                        type="button"
+                        class="widget-catalog-restore-chip"
+                        [attr.aria-label]="'Restore ' + hiddenItem.Title"
+                        (click)="ToggleCardGridPlacementHidden(hiddenItem.PlacementId)">
+                        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                        {{ hiddenItem.Title }}
+                      </button>
+                    }
+                  </div>
                 }
               </div>
-            }
 
-            <div class="widget-catalog-tabs" role="tablist" aria-label="Widget kind filter">
-              <button
-                type="button"
-                role="tab"
-                class="widget-catalog-tab"
-                [class.active]="WidgetCatalogFilter === 'all'"
-                [attr.aria-selected]="WidgetCatalogFilter === 'all'"
-                (click)="SetWidgetCatalogFilter('all')">
-                All
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="widget-catalog-tab"
-                [class.active]="WidgetCatalogFilter === 'compiled-angular'"
-                [attr.aria-selected]="WidgetCatalogFilter === 'compiled-angular'"
-                (click)="SetWidgetCatalogFilter('compiled-angular')">
-                Compiled Widgets
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="widget-catalog-tab"
-                [class.active]="WidgetCatalogFilter === 'runtime-spec'"
-                [attr.aria-selected]="WidgetCatalogFilter === 'runtime-spec'"
-                (click)="SetWidgetCatalogFilter('runtime-spec')">
-                Runtime ComponentSpec (JSX / TSX)
-              </button>
-            </div>
-
-            @if (WidgetCatalogLoading) {
-              <div class="widget-catalog-loading">
-                <mj-loading text="Discovering pluggable widgets..." size="small"></mj-loading>
-              </div>
-            } @else if (FilteredWidgetCatalogItems.length === 0) {
-              <mj-card class="widget-catalog-empty" Level="sunken" Padding="md" Gap="none">
-                <mj-row Density="sm">
-                  <div mjRowLeading class="widget-catalog-card-icon">
-                    <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+              <!-- Scrollable Widget Grid Body -->
+              <div class="widget-catalog-body">
+                @if (WidgetCatalogLoading) {
+                  <div class="widget-catalog-loading">
+                    <mj-loading text="Discovering pluggable widgets..." size="small"></mj-loading>
                   </div>
-                  <div mjRowContent>
-                    <div class="widget-catalog-empty-title">No matching widgets</div>
-                    <div class="widget-catalog-empty-desc">Try switching catalog tabs or clearing your search filter.</div>
-                  </div>
-                </mj-row>
-              </mj-card>
-            } @else {
-              <div class="widget-catalog-grid">
-                @for (entry of FilteredWidgetCatalogItems; track entry.Metadata.WidgetId) {
-                  <mj-card
-                    class="widget-catalog-card widget-catalog-card--draggable"
-                    Level="base"
-                    Elevation="none"
-                    Padding="sm"
-                    Gap="sm"
-                    draggable="true"
-                    (dragstart)="OnCatalogWidgetDragStart($event, entry.Metadata)"
-                    [attr.data-widget-id]="entry.Metadata.WidgetId"
-                    [attr.data-widget-kind]="entry.Metadata.Kind">
-                    <mj-row Density="md" VisualRole="row">
+                } @else if (FilteredWidgetCatalogItems.length === 0) {
+                  <mj-card class="widget-catalog-empty" Level="sunken" Padding="md" Gap="none">
+                    <mj-row Density="sm">
                       <div mjRowLeading class="widget-catalog-card-icon">
-                        <i [class]="entry.Metadata.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                        <i class="fa-solid fa-cubes" aria-hidden="true"></i>
                       </div>
-                      <div mjRowContent class="widget-catalog-card-body">
-                        <div class="widget-catalog-card-top">
-                          <span class="widget-catalog-card-title">{{ entry.Metadata.Title }}</span>
-                          <mj-badge
-                            class="widget-catalog-kind-badge"
-                            [Tone]="entry.Metadata.Kind === 'compiled-angular' ? 'info' : 'neutral'"
-                            Variant="subtle"
-                            Size="xs"
-                            Pill>
-                            {{ entry.KindLabel }}
-                          </mj-badge>
-                        </div>
-                        @if (entry.CleanDescription) {
-                          <p class="widget-catalog-card-desc">{{ entry.CleanDescription }}</p>
-                        }
-                      </div>
-                      <div mjRowTrailing class="widget-catalog-card-actions">
-                        @if (entry.IsAdded) {
-                          <button
-                            type="button"
-                            mjButton
-                            Variant="outline"
-                            Size="sm"
-                            class="widget-catalog-remove-btn"
-                            [attr.aria-label]="'Remove ' + entry.Metadata.Title"
-                            (click)="RemoveWidgetFromCatalog(entry)">
-                            <i class="fa-solid fa-trash" aria-hidden="true"></i>
-                            Remove
-                          </button>
-                        } @else {
-                          <button
-                            type="button"
-                            mjButton
-                            Variant="primary"
-                            Size="sm"
-                            class="widget-catalog-add-btn"
-                            [attr.aria-label]="'Add ' + entry.Metadata.Title"
-                            (click)="AddWidgetFromCatalog(entry.Metadata)">
-                            <i class="fa-solid fa-plus" aria-hidden="true"></i>
-                            Add
-                          </button>
-                        }
+                      <div mjRowContent>
+                        <div class="widget-catalog-empty-title">No matching widgets</div>
+                        <div class="widget-catalog-empty-desc">Try switching catalog tabs or clearing your search filter.</div>
                       </div>
                     </mj-row>
                   </mj-card>
+                } @else {
+                  <div class="widget-catalog-grid">
+                    @for (entry of FilteredWidgetCatalogItems; track entry.Metadata.WidgetId) {
+                      <mj-card
+                        class="widget-catalog-card"
+                        Level="base"
+                        Elevation="none"
+                        Padding="sm"
+                        Gap="sm"
+                        [attr.data-widget-id]="entry.Metadata.WidgetId"
+                        [attr.data-widget-kind]="entry.Metadata.Kind">
+                        <mj-row Density="md" VisualRole="row">
+                          <div mjRowLeading class="widget-catalog-card-icon">
+                            <i [class]="entry.Metadata.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                          </div>
+                          <div mjRowContent class="widget-catalog-card-body">
+                            <div class="widget-catalog-card-top">
+                              <span class="widget-catalog-card-title">{{ entry.Metadata.Title }}</span>
+                              <mj-badge
+                                class="widget-catalog-kind-badge"
+                                [Tone]="entry.Metadata.Kind === 'compiled-angular' ? 'info' : 'neutral'"
+                                Variant="subtle"
+                                Size="xs"
+                                Pill>
+                                {{ entry.KindLabel }}
+                              </mj-badge>
+                            </div>
+                            @if (entry.CleanDescription) {
+                              <p class="widget-catalog-card-desc">{{ entry.CleanDescription }}</p>
+                            }
+                          </div>
+                          <div mjRowTrailing class="widget-catalog-card-actions">
+                            @if (entry.IsAdded) {
+                              <button
+                                type="button"
+                                mjButton
+                                Variant="outline"
+                                Size="sm"
+                                class="widget-catalog-remove-btn widget-catalog-added-btn"
+                                [attr.aria-label]="'Remove ' + entry.Metadata.Title"
+                                title="Click to remove from Home"
+                                (click)="RemoveWidgetFromCatalog(entry)">
+                                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                                Added
+                              </button>
+                            } @else {
+                              <button
+                                type="button"
+                                mjButton
+                                Variant="primary"
+                                Size="sm"
+                                class="widget-catalog-add-btn"
+                                [attr.aria-label]="'Add ' + entry.Metadata.Title"
+                                (click)="AddWidgetFromCatalog(entry.Metadata)">
+                                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                                Add
+                              </button>
+                            }
+                          </div>
+                        </mj-row>
+                      </mj-card>
+                    }
+                  </div>
                 }
               </div>
-            }
-          </mj-surface>
+            </mj-surface>
+          </div>
         }
 
         <div class="home-card-grid-viewer-wrap">
@@ -464,7 +511,7 @@
             (CardGridPlacementReordered)="OnCardGridPlacementReordered($event)"
             (CardGridPlacementResized)="OnCardGridPlacementResized($event)"
             (CardGridAddWidgetRequested)="ToggleWidgetCatalog()"
-            (CardGridResetRequested)="ResetHomeCardGrid()"
+            (CardGridResetRequested)="OnHomeCardGridResetRequested()"
             (CardGridDoneCustomizing)="ToggleCardGridCustomize()"
             (CardGridWidgetDropped)="OnCardGridWidgetDropped($event)">
           </mj-dashboard-viewer>

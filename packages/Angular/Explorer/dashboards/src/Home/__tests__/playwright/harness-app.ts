@@ -56,8 +56,8 @@ import { BehaviorSubject, Subject } from 'rxjs';
 import { CoreDashboardsModule, LoadHomeDefaultWidgets } from '../../../core-dashboards.module';
 import {
     BuildDefaultHomeCardGridConfig,
-    HOME_CARD_GRID_USER_OVERLAY_SETTING,
     HomeDashboardComponent,
+    ReadCachedHomeCardGridUserState,
 } from '../../../public-api';
 
 // Ensure compiled dashboard part renderer and Home default widgets stay registered.
@@ -281,7 +281,10 @@ function installInMemoryEngineStubs(): void {
 }
 
 function updateOverlayStatusAttribute(): void {
-    const raw = settingsMap.get(HOME_CARD_GRID_USER_OVERLAY_SETTING) ?? '';
+    const state = ReadCachedHomeCardGridUserState();
+    const raw = Object.keys(state.overlay.placements).length > 0 || (state.overlay.addedPlacements?.length ?? 0) > 0
+        ? JSON.stringify(state.overlay)
+        : '';
     document.body.setAttribute('data-overlay-setting', raw);
 }
 

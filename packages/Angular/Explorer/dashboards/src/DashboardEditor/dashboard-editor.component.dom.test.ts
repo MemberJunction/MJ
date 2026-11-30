@@ -33,6 +33,7 @@ import type {
 } from '@memberjunction/ng-dashboard-viewer';
 import { RenderComponentFixture, CreateFakeProvider, Attr, Capture, Click, HasClass, Query, QueryAll, Text, TypeInto, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { DashboardEditorComponent } from './dashboard-editor.component';
+import { DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 import type { DashboardEditorLoadError } from './dashboard-editor.types';
 import { DashboardViewerFactory } from './dashboard-viewer-factory';
 import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
@@ -334,7 +335,7 @@ function editorModule(viewers: ViewerDouble[], capture: CaptureScreenshot = asyn
     favorites,
     create,
     module: {
-      imports: [CommonModule, FormsModule, MJButtonDirective, MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, StubLoadingComponent],
+      imports: [CommonModule, FormsModule, MJButtonDirective, MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, StubLoadingComponent, DashboardLayerBarComponent],
       declarations: [DashboardEditorComponent, DashboardPartDialogComponent, DashboardPropertiesDialogComponent, PropertyDefaultEditorComponent],
       providers: [
         { provide: DashboardViewerFactory, useValue: { Create: create } },
