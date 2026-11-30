@@ -10,7 +10,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { SafeJSONParse, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -158,7 +158,8 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             throw new Error(`Graph concept extraction prompt failed: ${msg}`);
         }
 
-        const rawPayload: unknown = runResult.result ?? (runResult.rawResult ? SafeJSONParse<unknown>(runResult.rawResult) : null);
+        // Pass rawResult directly as a string when result is null so ValidateModelExtractionOutput can unwrap markdown fences.
+        const rawPayload: unknown = runResult.result ?? runResult.rawResult ?? null;
         const validated = ValidateModelExtractionOutput(rawPayload, {
             GraphID: request.GraphID,
             ContentItemID: request.Section.ContentItemID,
@@ -247,6 +248,9 @@ function isUnresolvableModelError(message: string): boolean {
     const lower = message.toLowerCase();
     return (
         lower.includes('no model') ||
+        lower.includes('no suitable model') ||
+        lower.includes('no runnable model') ||
+        lower.includes('unable to select') ||
         lower.includes('could not select') ||
         lower.includes('api key') ||
         lower.includes('no active') ||

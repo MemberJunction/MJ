@@ -253,7 +253,11 @@ function validateSingleConcept(
           : fallbackTermType
             ? fallbackTermType.Name
             : requestedType;
-    const resolvedConceptTypeID = matchedType?.ID ?? fallbackTermType?.ID ?? null;
+    const resolvedConceptTypeID =
+        (existing ? conceptTypeLookup.get(normalizeLabel(existing.ConceptType))?.ID : undefined) ??
+        matchedType?.ID ??
+        fallbackTermType?.ID ??
+        null;
 
     const description =
         readBoundedString(item.description ?? item.Description, MAX_CONCEPT_TEXT_LENGTH) ?? rawName;
@@ -265,10 +269,15 @@ function validateSingleConcept(
         rawName,
         forbiddenTagSet,
     );
-    const parentConceptName = readBoundedString(
+    const rawParentName = readBoundedString(
         item.parentConceptName ?? item.ParentConceptName,
         MAX_CONCEPT_NAME_LENGTH,
     );
+    const canonicalName = existing ? existing.Name : rawName;
+    const parentConceptName =
+        rawParentName && normalizeLabel(rawParentName) !== normalizeLabel(canonicalName)
+            ? rawParentName
+            : null;
     const confidence = clampUnitInterval(item.confidence ?? item.Confidence, DEFAULT_EXTRACTION_CONFIDENCE);
 
     return {

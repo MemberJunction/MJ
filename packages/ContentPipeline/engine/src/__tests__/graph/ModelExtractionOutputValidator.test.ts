@@ -150,4 +150,28 @@ describe('ValidateModelExtractionOutput', () => {
         expect(empty.Edges).toHaveLength(0);
         expect(empty.Rejected).toHaveLength(0);
     });
+
+    it('preserves ExistingConcept ConceptTypeID and clears self-referential ParentConceptName', () => {
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    {
+                        name: 'Net Dollar Retention',
+                        conceptType: 'Policy', // Conflicts with ExistingConcept's Metric type
+                        parentConceptName: 'Net Dollar Retention', // Self-parent must be cleared
+                        description: 'Updated description.',
+                    },
+                ],
+                edges: [],
+            },
+            baseContext(),
+        );
+
+        expect(result.Rejected).toHaveLength(0);
+        expect(result.Concepts).toHaveLength(1);
+        expect(result.Concepts[0].ExistingConceptID).toBe('existing-1');
+        expect(result.Concepts[0].ConceptType).toBe('Metric');
+        expect(result.Concepts[0].ConceptTypeID).toBe('ct-metric');
+        expect(result.Concepts[0].ParentConceptName).toBeNull();
+    });
 });

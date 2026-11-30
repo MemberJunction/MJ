@@ -371,7 +371,8 @@ export class GraphStage extends BasePipelineStage {
         let hashesChanged = false;
 
         const runtimeExistingConcepts: ExistingGraphConceptSeed[] = [...existingConcepts];
-        for (const section of sections) {
+        for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
+            const section = sections[sectionIdx];
             if (context.Signal.aborted) {
                 return Outcome.Retry('cancelled during graph concept extraction');
             }
@@ -441,6 +442,7 @@ export class GraphStage extends BasePipelineStage {
                 validated.Concepts,
                 validated.Edges,
                 rawResult.PromptRunID ?? null,
+                overlayConfig.ConceptTaxonomyMode,
                 overlayConfig.MaxNewConceptsPerRun,
                 synthesizedResults,
                 store,
@@ -466,7 +468,10 @@ export class GraphStage extends BasePipelineStage {
             nextHashes[cacheKey] = section.ContentHash;
             hashesChanged = true;
 
-            if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD && sections.indexOf(section) < sections.length - 1) {
+            if (
+                costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD &&
+                this.hasRemainingUncachedSection(sections, sectionIdx, cachedHashes)
+            ) {
                 stoppedAtCostCap = true;
                 break;
             }
@@ -510,11 +515,26 @@ export class GraphStage extends BasePipelineStage {
         );
     }
 
+    private hasRemainingUncachedSection(
+        sections: readonly GraphExtractionSectionInput[],
+        currentIndex: number,
+        cachedHashes: Readonly<Record<string, string>>,
+    ): boolean {
+        for (let i = currentIndex + 1; i < sections.length; i++) {
+            const candidate = sections[i];
+            if (cachedHashes[this.sectionCacheKey(candidate)] !== candidate.ContentHash) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private async persistSectionResults(
         graphID: string,
         concepts: readonly SynthesizedGraphConcept[],
         edges: readonly SynthesizedGraphEdge[],
         promptRunID: string | null,
+        conceptTaxonomyMode: ResolvedGraphOverlayConfig['ConceptTaxonomyMode'],
         maxNewConceptsPerRun: number | null,
         synthesizedResults: GraphStageExecutionSummary['SynthesizedResults'],
         store: IGraphOverlayStore | null,
@@ -527,6 +547,9 @@ export class GraphStage extends BasePipelineStage {
         let conceptCount = 0;
 
         for (const concept of concepts) {
+            if (conceptTaxonomyMode === 'constrained' && !concept.ExistingConceptID) {
+                continue;
+            }
             const existingCount = synthesizedResults.filter((r) => !r.Concept.ExistingConceptID).length;
             if (!concept.ExistingConceptID && maxNewConceptsPerRun != null && existingCount + conceptsToPersist.filter((c) => !c.Concept.ExistingConceptID).length >= maxNewConceptsPerRun) {
                 continue;
@@ -552,11 +575,14 @@ export class GraphStage extends BasePipelineStage {
             conceptsToPersist.push({ Concept: concept, ConceptID: conceptID, SummaryStatus: summaryStatus });
         }
 
-        const resolvedEdges = edges.map((edge) => ({
-            ...edge,
-            SourceRecordID: this.resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName),
-            TargetRecordID: this.resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName),
-        }));
+        // Resolve concept:<Name> placeholders and drop any edge referencing a concept skipped by constrained/cap rules.
+        const resolvedEdges = edges
+            .map((edge) => ({
+                ...edge,
+                SourceRecordID: this.resolveConceptPlaceholderID(edge.SourceRecordID, resolvedConceptIDByName),
+                TargetRecordID: this.resolveConceptPlaceholderID(edge.TargetRecordID, resolvedConceptIDByName),
+            }))
+            .filter((edge) => !edge.SourceRecordID.startsWith('concept:') && !edge.TargetRecordID.startsWith('concept:'));
 
         const emittedEdgeIndices = new Set<number>();
         let edgeCount = 0;

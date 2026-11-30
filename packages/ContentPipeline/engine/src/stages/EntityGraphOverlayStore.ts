@@ -316,9 +316,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             }
         }
 
-        if (loadedExisting && (entity.Status === 'Approved' || entity.Status === 'Deprecated')) {
-            // Preserve human-governed Approved and Deprecated concepts in place: pipeline re-runs may link
-            // new edges to an existing Approved concept ID, but must never overwrite its definition or status
+        if (loadedExisting && (entity.Status === 'Approved' || entity.Status === 'Deprecated' || entity.Status === 'Provisional')) {
+            // Preserve human-governed Approved, Provisional, and Deprecated concepts in place: pipeline re-runs may link
+            // new edges to an existing governed concept ID, but must never overwrite its definition or status
             // without a Graph: Approve Edges steward.
             this.conceptIDByNameCache.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
             return entity.ID;
@@ -385,8 +385,8 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             }
             const { EdgeTypeID: edgeTypeID, SourceEntityID: sourceEntityID, TargetEntityID: targetEntityID } = contract;
 
-            const sourceRecordID = this.resolveEndpointRecordID(graphID, conceptID, edge.SourceRecordID);
-            const targetRecordID = this.resolveEndpointRecordID(graphID, conceptID, edge.TargetRecordID);
+            const sourceRecordID = this.resolveEndpointRecordID(graphID, edge.SourceRecordID);
+            const targetRecordID = this.resolveEndpointRecordID(graphID, edge.TargetRecordID);
             if (!sourceRecordID || !targetRecordID) {
                 continue;
             }
@@ -683,12 +683,12 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return this.edgeTypesByNameCache.get(NormalizeGraphEdgeTypeName(edgeTypeName)) ?? null;
     }
 
-    private resolveEndpointRecordID(graphID: string, currentConceptID: string, rawID: string): string | null {
+    private resolveEndpointRecordID(graphID: string, rawID: string): string | null {
         if (!rawID.startsWith('concept:')) {
             return rawID;
         }
         const conceptName = rawID.slice('concept:'.length).trim().toLowerCase();
-        return this.conceptIDByNameCache.get(`${graphID.toLowerCase()}::${conceptName}`) ?? currentConceptID;
+        return this.conceptIDByNameCache.get(`${graphID.toLowerCase()}::${conceptName}`) ?? null;
     }
 }
 

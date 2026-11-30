@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewResult } from '@memberjunction/core';
 import {
     BasePipelineStage,
     ClassifiedTag,
-    ContentChunkSeedInput,
     DEFAULT_GRAPH_OVERLAY_MAX_COST_USD,
     ExistingGraphConceptSeed,
     ExtractSectionConceptsRequest,
@@ -131,11 +131,24 @@ class TestGraphOverlayStore implements IGraphOverlayStore {
 }
 
 function makeStageContext(store: IGraphOverlayStore, config: Record<string, unknown> = {}): StageContext {
+    const contextUser = new UserInfo(undefined, { ID: 'user-1', Name: 'Test', Email: 'test@example.com' });
+    const minimalProvider: Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> &
+        Pick<IRunViewProvider, 'RunView'> = {
+        Entities: [],
+        Applications: [],
+        CurrentUser: contextUser,
+        RunView: async <T>(): Promise<RunViewResult<T>> => ({
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+        }),
+    };
     return {
-        ContextUser: { ID: 'user-1', Name: 'Test', Email: 'test@example.com' } as unknown as StageContext['ContextUser'],
-        Provider: {
-            RunView: async () => ({ Success: true, Results: [] }),
-        } as unknown as StageContext['Provider'],
+        ContextUser: contextUser,
+        Provider: minimalProvider as IMetadataProvider,
         Configuration: {
             GraphOverlay: {
                 EnableGraphOverlay: true,
@@ -558,5 +571,202 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
             expect(itemStore.SavedConcepts).toHaveLength(0);
             expect(itemStore.SavedEdges).toHaveLength(0);
         }
+    });
+
+    it('enforces constrained taxonomy mode and drops edges referencing skipped concepts without mis-attaching', async () => {
+        store.ExistingConcepts = [
+            {
+                ConceptID: 'existing-policy-1',
+                Name: 'Renewal Policy',
+                ConceptType: 'Policy',
+                Status: 'Approved',
+                Synonyms: [],
+            },
+        ];
+
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/constrained', 'item-constrained'));
+        rec.Propose('Title', 'Constrained Test');
+        rec.SetExtension(TAG_STAGE, 'tags', [{ Name: 'LeakedTag', Score: 0.9 } as ClassifiedTag]);
+        const c = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'chunk-const-1', 'chunk-const-1'));
+        c.Propose('Text', 'Renewal Policy interacts with Unsaved Net New Concept.');
+        rec.AddChild(c);
+
+        // Return unvalidated concepts/edges directly (including a leaked tag and an invalid reversed edge)
+        // so GraphStage's own validation and constrained-mode filters are directly exercised.
+        const rawExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async () => ({
+                Concepts: [
+                    {
+                        ExistingConceptID: 'existing-policy-1',
+                        ExistingStatus: 'Approved',
+                        Name: 'Renewal Policy',
+                        ConceptType: 'Policy',
+                        Description: 'Existing policy.',
+                        Specification: 'Existing spec.',
+                        Synonyms: ['RP', 'LeakedTag'],
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Citations: [],
+                    },
+                    {
+                        Name: 'Unsaved Net New Concept',
+                        ConceptType: 'Term',
+                        Description: 'Should be skipped in constrained mode.',
+                        Specification: 'Spec.',
+                        Synonyms: ['LeakedTag'],
+                        AuthorityTier: null,
+                        Confidence: 0.8,
+                        Citations: [],
+                    },
+                ],
+                Edges: [
+                    {
+                        EdgeTypeName: 'RelatedTo',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'existing-policy-1',
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Unsaved Net New Concept',
+                        Weight: 0.8,
+                        Confidence: 0.8,
+                        Origin: 'Inferred',
+                        Description: 'Links to skipped concept — must be dropped',
+                    },
+                    {
+                        // Reversed invalid direction for Measures: must be rejected by GraphStage
+                        EdgeTypeName: 'Measures',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'existing-policy-1',
+                        TargetEntityName: 'MJ: Queries',
+                        TargetRecordID: 'qry-ndr',
+                        Weight: 0.8,
+                        Confidence: 0.8,
+                        Origin: 'Inferred',
+                        Description: 'Invalid direction',
+                    },
+                ],
+                ModelResolved: true,
+                CostUSD: 0.01,
+            }),
+        };
+
+        const outcome = await new GraphStage().Run(
+            rec,
+            makeStageContext(store, {
+                ModelExtractor: rawExtractor,
+                GraphOverlay: {
+                    EnableGraphOverlay: true,
+                    GraphID: 'graph-wave1b',
+                    ConceptTaxonomyMode: 'constrained',
+                    GroundingMode: 'full-canon',
+                },
+            }),
+        );
+
+        expect(outcome.Status).toBe('Complete');
+        // Only the existing concept was passed to UpsertConcept; net-new concept was skipped
+        expect(store.SavedConcepts).toHaveLength(1);
+        expect(store.SavedConcepts[0].ID).toBe('existing-policy-1');
+        expect(store.SavedConcepts[0].Concept.Synonyms).toEqual(['RP']);
+        // Dangling edge to skipped concept and invalid Measures edge were both dropped
+        expect(store.SavedEdges).toHaveLength(0);
+    });
+
+    it('drops edges pointing to concepts skipped by MaxNewConceptsPerRun and ignores trailing cached sections for StoppedAtCostCap', async () => {
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/cap-trail', 'item-cap-trail'));
+        rec.SetExtension('Pipeline', 'contentSourceID', 'src-cap-trail');
+        rec.Propose('Title', 'Cap & Trailing Cache');
+        const c1 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 's1', 's1'));
+        c1.Propose('Text', 'Uncached section with two concepts');
+        const c2 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 's2', 's2'));
+        c2.Propose('Text', 'Already cached trailing section');
+        rec.AddChild(c1);
+        rec.AddChild(c2);
+
+        // Pre-populate hash for trailing section s2 (Sequence 1) by running once with an empty extractor on s2
+        const seedStage = new GraphStage();
+        const seedExtractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => ({
+                Concepts: req.Section.SectionID === 's2' ? [] : [],
+                Edges: [],
+                ModelResolved: true,
+                CostUSD: 0,
+            }),
+        };
+        const seedRec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/cap-trail', 'item-cap-trail'));
+        seedRec.SetExtension('Pipeline', 'contentSourceID', 'src-cap-trail');
+        seedRec.Propose('Title', 'Cap & Trailing Cache');
+        const s2Only = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 's2', 's2'));
+        s2Only.SetExtension('Pipeline', 'columns', { Sequence: 1 });
+        s2Only.Propose('Text', 'Already cached trailing section');
+        seedRec.AddChild(s2Only);
+        await seedStage.Run(seedRec, makeStageContext(store, { ModelExtractor: seedExtractor }));
+
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async () => ({
+                Concepts: [
+                    {
+                        Name: 'First Kept Concept',
+                        ConceptType: 'Term',
+                        Description: 'Kept within MaxNewConceptsPerRun=1.',
+                        Specification: 'Spec.',
+                        Synonyms: [],
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Citations: [],
+                    },
+                    {
+                        Name: 'Second Capped Concept',
+                        ConceptType: 'Term',
+                        Description: 'Dropped by MaxNewConceptsPerRun=1.',
+                        Specification: 'Spec.',
+                        Synonyms: [],
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Citations: [],
+                    },
+                ],
+                Edges: [
+                    {
+                        EdgeTypeName: 'RelatedTo',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'concept:First Kept Concept',
+                        TargetEntityName: 'MJ: Graph Concepts',
+                        TargetRecordID: 'concept:Second Capped Concept',
+                        Weight: 0.7,
+                        Confidence: 0.8,
+                        Origin: 'Inferred',
+                        Description: 'Must be dropped because target concept was capped',
+                    },
+                ],
+                ModelResolved: true,
+                CostUSD: 1.5,
+            }),
+        };
+
+        const outcome = await new GraphStage().Run(
+            rec,
+            makeStageContext(store, {
+                ModelExtractor: extractor,
+                GraphCostTracker: CreateGraphExtractionCostTracker(),
+                GraphOverlay: {
+                    EnableGraphOverlay: true,
+                    GraphID: 'graph-wave1b',
+                    MaxNewConceptsPerRun: 1,
+                    MaxCostPerRunUSD: 1.0,
+                },
+            }),
+        );
+
+        expect(outcome.Status).toBe('Complete');
+        expect(store.SavedConcepts).toHaveLength(1);
+        expect(store.SavedConcepts[0].Concept.Name).toBe('First Kept Concept');
+        expect(store.SavedEdges).toHaveLength(0);
+
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary')!;
+        expect(summary.CachedSectionCount).toBe(1);
+        expect(summary.StoppedAtCostCap).toBe(false);
     });
 });
