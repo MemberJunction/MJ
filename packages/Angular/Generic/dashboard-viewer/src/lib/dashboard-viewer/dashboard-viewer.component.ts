@@ -306,7 +306,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** Optional Gate G11 widget resolver invoked when validating Card Grid saves. */
     @Input() CardGridWidgetResolver: ((widgetRef: CardGridWidgetRef) => CardGridWidgetDescriptor | null | undefined) | null = null;
 
-    /** Whether to render the Montessori floating glass customization bar in Card Grid edit mode. */
+    /** Whether to render the floating glass customization bar in Card Grid edit mode. */
     @Input() ShowCardGridFloatingBar = true;
 
     /** True when the host manages overrides and wants the floating bar's Reset button shown. */
@@ -476,7 +476,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     @Output() layoutDeferred = this.LayoutDeferred;
 
-    /** Emitted when a Card Grid placement is directly reordered via Montessori drag-and-drop. */
+    /** Emitted when a Card Grid placement is directly reordered via direct-manipulation drag-and-drop. */
     @Output() CardGridPlacementReordered = new EventEmitter<{
         placementId: string;
         targetIndex: number;
@@ -489,13 +489,13 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         colSpan: number;
     }>();
 
-    /** Emitted when the user clicks "+ Add Widget" in the Montessori floating glass bar. */
+    /** Emitted when the user clicks "+ Add Widget" in the floating glass customization bar. */
     @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
 
-    /** Emitted when the user clicks "Reset" in the Montessori floating glass bar. */
+    /** Emitted when the user clicks "Reset" in the floating glass customization bar. */
     @Output() CardGridResetRequested = new EventEmitter<void>();
 
-    /** Emitted when the user clicks "Done" in the Montessori floating glass bar. */
+    /** Emitted when the user clicks "Done" in the floating glass customization bar. */
     @Output() CardGridDoneCustomizing = new EventEmitter<void>();
 
     /** Emitted when the user drops a widget from the Widget Gallery directly onto the Card Grid canvas. */
@@ -1519,7 +1519,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         return true;
     }
 
-    /** Montessori direct-manipulation drag-reorder & drag-resize live state. */
+    /** Direct-manipulation drag-reorder & drag-resize live state. */
     public DraggingPlacementId: string | null = null;
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;

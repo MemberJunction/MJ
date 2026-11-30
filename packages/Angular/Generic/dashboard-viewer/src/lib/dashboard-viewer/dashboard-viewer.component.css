@@ -141,7 +141,7 @@
 }
 
 /* ========================================
-   Card Grid Layout Mode & Montessori Direct Manipulation
+   Card Grid Layout Mode & Direct-Manipulation Canvas
    ======================================== */
 
 .card-grid-container {
@@ -202,7 +202,7 @@
     border-color: var(--mj-border-strong);
 }
 
-/* Montessori Customize mode: cards gently lift off the canvas with subtle halo */
+/* Direct-manipulation Customize mode: cards gently lift off the canvas with subtle halo */
 .card-grid-item--customizing {
     background: var(--mj-bg-surface);
     border: 1.5px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
@@ -246,7 +246,7 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
 }
 
-.card-grid-montessori-bar {
+.card-grid-customize-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -259,15 +259,15 @@
     touch-action: none;
 }
 
-.card-grid-montessori-bar:active {
+.card-grid-customize-bar:active {
     cursor: grabbing;
 }
 
-.card-grid-montessori-bar--locked {
+.card-grid-customize-bar--locked {
     cursor: default;
 }
 
-.card-grid-montessori-pill {
+.card-grid-customize-pill {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -282,7 +282,7 @@
     font-size: 12px;
 }
 
-.card-grid-montessori-title {
+.card-grid-customize-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

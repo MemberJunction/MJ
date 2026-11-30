@@ -550,7 +550,7 @@ describe('ValidateCardGridLayout (Gate G11)', () => {
     });
 });
 
-describe('Montessori direct-manipulation & frameless helpers', () => {
+describe('Direct-manipulation canvas & frameless helpers', () => {
     it('resolves frameless placements and adopts framed chrome when resized narrower than full width', () => {
         const config: CardGridLayoutConfig = {
             columns: 12,
