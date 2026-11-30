@@ -12,7 +12,7 @@ import { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AccessHeadersFor, AccessRequest, SessionStorageStateOf } from '@memberjunction/content-pipeline-base';
 import type { Browser } from 'playwright';
-import { HeadlessPageRenderer, NextHopRequest, RestorableStorageState } from '../HeadlessPageRenderer.js';
+import { HeadlessPageRenderer, NextHopRequest, RestorableStorageState, RestoredCookieOrigins } from '../HeadlessPageRenderer.js';
 import { BrowserLoginAccessDriver } from '../BrowserLoginAccessDriver.js';
 
 const local = /^http:\/\/(127\.0\.0\.1|localhost):\d+\//;
@@ -89,6 +89,7 @@ const PAGES: Record<string, string> = {
         '<html><body><form method="post" action="/do-login-sso-slow">' +
         '<input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button>' +
         '</form></body></html>',
+    '/frame-host': '<html><body><p>host</p><iframe src="/frame-redirect"></iframe></body></html>',
     '/page-leak': '<html><body><img src="/img-redirect"><script>fetch("/api-auth", { headers: { Authorization: "Bearer page-token" } })</script></body></html>',
     '/echo-cookie': '<html><body>echo</body></html>',
     '/endless':
@@ -134,6 +135,11 @@ beforeAll(async () => {
                 res.writeHead(302, { location: `${idpURL}/authorize-slow` });
                 res.end();
             });
+            return;
+        }
+        if (path === '/frame-redirect') {
+            res.writeHead(302, { location: `${idpURL}/frame` });
+            res.end();
             return;
         }
         if (path === '/api-auth' || path === '/img-redirect') {
@@ -195,6 +201,12 @@ beforeAll(async () => {
     idp = createServer((req, res) => {
         seen.push({ path: `idp:${req.url ?? ''}`, headers: req.headers });
         const path = (req.url ?? '').split('?')[0];
+        if (path === '/frame') {
+            // A frame's page: its relative request goes to whichever origin the frame's document really has.
+            res.writeHead(200, { 'content-type': 'text/html' });
+            res.end('<html><body><script>fetch("/whoami")</script></body></html>');
+            return;
+        }
         if (path === '/whoami' || path === '/pixel') {
             res.writeHead(200, { 'content-type': 'text/plain' });
             res.end('ok');
@@ -450,6 +462,24 @@ describe('restoring a session into a render, and following a redirect', () => {
         expect(restored.Origins.map((o) => o.Origin)).toEqual(['https://sub.example.com']);
     });
 
+    it('matches cookie domains without regard to case, and keeps a cookie to the schemes its host is reached by', () => {
+        const restored = RestorableStorageState(
+            {
+                Cookies: [
+                    { ...cookie, Name: 'a', Value: '1', Domain: 'App.Example.com', Secure: false },
+                    { ...cookie, Name: 'b', Value: '2', Domain: 'plain.example.com', Secure: true },
+                    { ...cookie, Name: 'c', Value: '3', Domain: 'plain.example.com', Secure: false },
+                ],
+                Origins: [],
+            },
+            ['https://app.example.com', 'http://plain.example.com'],
+        );
+        // A host reached only over https gets its cookies Secure; a Secure cookie of an http-only host is not restored.
+        expect(restored.Cookies.map((c) => `${c.Domain}:${c.Name}:${c.Secure}`).sort()).toEqual(['app.example.com:a:true', 'plain.example.com:c:false']);
+        const origins = RestoredCookieOrigins(restored, ['https://app.example.com', 'http://app.example.com', 'http://plain.example.com']);
+        expect([...origins].sort()).toEqual(['http://plain.example.com', 'https://app.example.com']);
+    });
+
     it('drops credentials on a hop to another origin, and never puts a body back once a redirect made it a GET', () => {
         const first = { URL: 'https://site.test/a', Method: 'POST', Body: Buffer.from('pw=1'), Headers: { Authorization: 'Bearer t', 'Content-Type': 'text/plain', accept: '*/*' } };
         const get = NextHopRequest(first, 302, 'https://site.test/b');
@@ -503,6 +533,18 @@ describe('the headless renderer with a session and options', () => {
         expect(pixel && whoami).toBeTruthy();
         expect(pixel?.headers.cookie).toBeUndefined();
         expect(whoami?.headers.authorization).toBeUndefined();
+    }, 60_000);
+
+    it("loads a frame redirected to another origin in that origin, not under the page's address", async (ctx) => {
+        if (!available) {
+            ctx.skip();
+        }
+        seen.length = 0;
+        await new LocalPageRenderer().Render({ URL: `${siteURL}/frame-host`, AccessOrigins: [siteURL], Signal: new AbortController().signal });
+        expect(seen.some((s) => s.path === 'idp:/frame')).toBe(true);
+        // Run under the page's own origin, the frame's request would have gone to the page's site.
+        expect(seen.some((s) => s.path === 'idp:/whoami')).toBe(true);
+        expect(seen.some((s) => s.path === '/whoami')).toBe(false);
     }, 60_000);
 
     it('sends the session Cookie header to an access origin the page was redirected onto, when no state was restored', async (ctx) => {

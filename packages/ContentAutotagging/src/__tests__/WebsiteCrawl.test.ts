@@ -434,6 +434,38 @@ describe('URL normalization', () => {
         expect(scope.Clean('https://x.test/p?ref=a&trk_id=1&keep=2')).toBe('https://x.test/p?keep=2');
     });
 
+    it("lets a start page outside the results claim no identity: the page its canonical names is still reported", async () => {
+        const { found } = await drain(
+            new WebsiteCrawl(
+                options({ DedupCanonical: true, ExcludePatterns: ['/docs/start'], ...fakeTime() }),
+                siteFetchers({
+                    [at('/docs/start')]: { Html: `<link rel="canonical" href="/docs/home">${page(['/docs/home', '/docs/a'])}` },
+                    [at('/docs/home')]: {},
+                    [at('/docs/a')]: {},
+                }),
+            ),
+        );
+        expect(found).toEqual([at('/docs/home'), at('/docs/a')]);
+    });
+
+    it('reports where a start page outside the results lands, once, rather than losing it', async () => {
+        const reads: string[] = [];
+        const { found } = await drain(
+            new WebsiteCrawl(
+                options({ ExcludePatterns: ['/docs/start'], ...fakeTime() }),
+                siteFetchers(
+                    {
+                        [at('/docs/start')]: { FinalURL: at('/docs/home'), Links: ['/docs/home', '/docs/a'] },
+                        [at('/docs/a')]: {},
+                    },
+                    reads,
+                ),
+            ),
+        );
+        expect(found).toEqual([at('/docs/home'), at('/docs/a')]);
+        expect(reads.filter((r) => r === at('/docs/home'))).toEqual([]);
+    });
+
     it('does not report a page whose canonical names a page already reported', async () => {
         const { found } = await drain(
             new WebsiteCrawl(

@@ -452,21 +452,20 @@ export interface RedirectChange {
 export async function SafeFetch(rawUrl: string, init?: SafeFetchInit): Promise<Response> {
     const maxRedirects = init?.MaxRedirects ?? 5;
     const { MaxRedirects: _ignored, StripHeadersOnCrossOriginRedirect: stripOnCrossOrigin, OnRedirect: onRedirect, ...fetchInit } = init ?? {};
-    let originalOrigin: string | null = null;
+    // The origin the request's headers are for: the first URL's, or the hop's whose headers OnRedirect chose. On a hop
+    // to any other origin they are stripped (A -> B -> A must not carry B's headers back to A).
+    let headersOrigin: string | null = null;
 
     let currentUrl = rawUrl;
     let redirectCount = 0;
-    // Headers the OnRedirect hook chose for this hop are its decision for that URL, not the caller's to strip.
-    let headersFromHook = false;
 
     // eslint-disable-next-line no-constant-condition
     while (true) {
         const validated = await AssertPublicUrl(currentUrl);
-        originalOrigin ??= validated.origin;
-        if (stripOnCrossOrigin && validated.origin !== originalOrigin && !headersFromHook) {
+        headersOrigin ??= validated.origin;
+        if (stripOnCrossOrigin && validated.origin !== headersOrigin) {
             delete fetchInit.headers;
         }
-        headersFromHook = false;
         const response = await fetch(validated.href, { ...fetchInit, redirect: "manual" });
 
         if (!REDIRECT_STATUS_CODES.has(response.status)) {
@@ -480,7 +479,7 @@ export async function SafeFetch(rawUrl: string, init?: SafeFetchInit): Promise<R
         }
 
         // Release the intermediate response body first, so a bad Location or a hook that throws leaks no socket.
-        void response.body?.cancel();
+        void response.body?.cancel().catch(() => undefined);
         if (redirectCount >= maxRedirects) {
             throw new Error(`Exceeded maximum of ${maxRedirects} redirects while fetching ${rawUrl}`);
         }
@@ -492,7 +491,7 @@ export async function SafeFetch(rawUrl: string, init?: SafeFetchInit): Promise<R
             if (change.Body !== undefined) fetchInit.body = change.Body;
             if (change.Headers !== undefined) {
                 fetchInit.headers = change.Headers;
-                headersFromHook = true;
+                headersOrigin = next.origin;
             }
         }
         redirectCount++;

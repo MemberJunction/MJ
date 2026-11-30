@@ -118,8 +118,9 @@ export function LooksLikeEmptyPage(html: string, minChars: number = DEFAULT_EMPT
             break;
         }
         i = close + 1;
-        // A self-closing tag (`<svg ... />`) has no content to skip.
-        if (name && INVISIBLE_ELEMENTS.has(name) && lower.charAt(close - 1) !== '/') {
+        // A self-closing `<svg ... />` (foreign content) has nothing to skip; in HTML `<script/>` and `<style/>` are not
+        // self-closing, so their text is still skipped to the end tag.
+        if (name && INVISIBLE_ELEMENTS.has(name) && !(name === 'svg' && lower.charAt(close - 1) === '/')) {
             const end = lower.indexOf(`</${name}`, i);
             const endClose = end < 0 ? -1 : lower.indexOf('>', end);
             i = endClose < 0 ? lower.length : endClose + 1;

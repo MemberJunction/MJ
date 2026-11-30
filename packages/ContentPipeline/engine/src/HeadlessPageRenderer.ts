@@ -86,10 +86,10 @@ export interface HeadlessRenderState {
     /** Fetches a redirect's later hops, with the context's cookies. */
     Requests: APIRequestContext;
     /**
-     * The hosts whose session cookies were restored into the context: their requests already carry the cookies, so
+     * The origins (scheme and host) the restored session cookies go to: their requests already carry the cookies, so
      * the session's `Cookie` header is not added for them. Unset: none was restored.
      */
-    RestoredCookieHosts?: ReadonlySet<string>;
+    RestoredCookieOrigins?: ReadonlySet<string>;
 }
 
 /** One request of a redirect chain followed by hand: where it goes, how, and with what. */
@@ -135,7 +135,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
                 Page: null,
                 RedirectTo: null,
                 Requests: context.request,
-                RestoredCookieHosts: new Set(storage?.Cookies.map((c) => c.Domain) ?? []),
+                RestoredCookieOrigins: RestoredCookieOrigins(storage, request.AccessOrigins),
             };
             await context.route('**/*', (route) => this.RouteRequest(route, request, state));
             await context.routeWebSocket(/.*/, (socket) => socket.close({ code: 1008, reason: 'WebSockets are not allowed when rendering a page' }));
@@ -274,6 +274,9 @@ export class HeadlessPageRenderer extends BasePageRenderer {
             let hop = FirstHopRequest(target, sent.method(), sent.postDataBuffer(), sent.headers());
             let hops = 0;
             for (let next = this.redirectOf(response, hop.URL); next; next = this.redirectOf(response, hop.URL)) {
+                if (sent.isNavigationRequest() && !pageNavigation && new URL(next).origin !== new URL(hop.URL).origin) {
+                    return await this.navigateFrameOn(route, response, hop, next);
+                }
                 if (pageNavigation) {
                     // An empty page, not an abort: an abort sends the browser to its error page, which races
                     // the navigation to the next hop.
@@ -295,6 +298,20 @@ export class HeadlessPageRenderer extends BasePageRenderer {
             return route.abort('failed');
         }
         return route.fulfill({ response });
+    }
+
+    /**
+     * A frame's navigation redirected to another origin: answered with a page that sends the frame there itself
+     * ({@link NavigateOnPage}), so the other origin's page loads in its own origin, never fulfilled under this
+     * address (where its scripts would act as this origin). The new navigation comes through the route and is
+     * checked; a body (a form post) is not carried to another origin.
+     */
+    private async navigateFrameOn(route: Route, redirect: APIResponse, hop: RedirectHopRequest, next: string): Promise<void> {
+        const keepsBody = (redirect.status() === 307 || redirect.status() === 308) && hop.Body !== null;
+        if (keepsBody || !(await this.allowed(next))) {
+            return route.abort('blockedbyclient');
+        }
+        return route.fulfill({ status: 200, headers: NavigateOnHeaders(redirect), body: NavigateOnPage(next) });
     }
 
     /** Whether an address may be loaded; checked on every request and every hop so an origin check is never cached. */
@@ -336,7 +353,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
             return headers;
         }
         // Where the browser state's cookies were restored the context sends them; a Cookie header would replace them.
-        const restored = state.RestoredCookieHosts?.has(parsed.hostname) ?? false;
+        const restored = state.RestoredCookieOrigins?.has(parsed.origin) ?? false;
         const session = restored ? WithoutHeaders(sessionHeaders, ['cookie']) : sessionHeaders;
         return { ...WithoutHeaders(headers, Object.keys(session).map((name) => name.toLowerCase())), ...session };
     }
@@ -497,20 +514,69 @@ export function RestorableStorageState(state: SessionStorageState, accessOrigins
     const origins = accessOrigins.map((o) => OriginOrNull(o)).filter((o): o is URL => o !== null);
     const hosts = [...new Set(origins.map((o) => o.hostname))];
     const kept = new Map<string, SessionStorageCookie>();
-    const keep = (cookie: SessionStorageCookie) => kept.set(`${cookie.Domain}|${cookie.Path}|${cookie.Name}`, cookie);
-    for (const cookie of state.Cookies.filter((c) => !c.Domain.startsWith('.') && hosts.includes(c.Domain))) {
-        keep(cookie);
+    const keep = (cookie: SessionStorageCookie, host: string) => {
+        const restored = SchemeSafeCookie(cookie, host, origins);
+        if (restored) {
+            kept.set(`${host}|${cookie.Path}|${cookie.Name}`, restored);
+        }
+    };
+    // Domains are matched without regard to case; a URL's hostname is already lower-case.
+    for (const cookie of state.Cookies.filter((c) => !c.Domain.startsWith('.') && hosts.includes(c.Domain.toLowerCase()))) {
+        keep(cookie, cookie.Domain.toLowerCase());
     }
     for (const cookie of state.Cookies.filter((c) => c.Domain.startsWith('.'))) {
-        const domain = cookie.Domain.slice(1);
+        const domain = cookie.Domain.slice(1).toLowerCase();
         for (const host of hosts.filter((h) => h === domain || h.endsWith(`.${domain}`))) {
             if (!kept.has(`${host}|${cookie.Path}|${cookie.Name}`)) {
-                keep({ ...cookie, Domain: host });
+                keep(cookie, host);
             }
         }
     }
     const originNames = new Set(origins.map((o) => o.origin));
     return { Cookies: [...kept.values()], Origins: state.Origins.filter((o) => originNames.has(o.Origin)) };
+}
+
+/**
+ * A cookie as it may be restored for `host`, given the schemes the access origins allow on that host, or null when it
+ * may not be: a `Secure` cookie needs an https origin; a cookie for a host the session reaches only over https is
+ * restored `Secure`, so the browser never sends it over plain http to that host.
+ */
+function SchemeSafeCookie(cookie: SessionStorageCookie, host: string, origins: readonly URL[]): SessionStorageCookie | null {
+    const schemes = new Set(origins.filter((o) => o.hostname === host).map((o) => o.protocol));
+    if (cookie.Secure && !schemes.has('https:')) {
+        return null;
+    }
+    return { ...cookie, Domain: host, Secure: cookie.Secure || !schemes.has('http:') };
+}
+
+/**
+ * The access origins the restored cookies go to (an https origin gets every restored cookie of its host, an http one
+ * only the cookies that are not `Secure`): for these the session's `Cookie` header is left to the browser.
+ */
+export function RestoredCookieOrigins(storage: SessionStorageState | null, accessOrigins: readonly string[]): ReadonlySet<string> {
+    const restored = new Set<string>();
+    for (const origin of accessOrigins.map((o) => OriginOrNull(o)).filter((o): o is URL => o !== null)) {
+        if (storage?.Cookies.some((c) => c.Domain === origin.hostname && (!c.Secure || origin.protocol === 'https:'))) {
+            restored.add(origin.origin);
+        }
+    }
+    return restored;
+}
+
+/** The headers of a page standing in for a redirect: HTML, uncached, and the redirect's own cookies (one per line). */
+export function NavigateOnHeaders(redirect: APIResponse): Record<string, string> {
+    const cookies = redirect.headersArray().filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => h.value);
+    return { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...(cookies.length > 0 ? { 'set-cookie': cookies.join('\n') } : {}) };
+}
+
+/**
+ * A page that navigates on to `target` at once: a new navigation, which the route sees and checks. `marker`, when
+ * given, names a `<meta>` placed before the script so a caller can tell the stand-in from the page it leads to.
+ */
+export function NavigateOnPage(target: string, marker?: string): string {
+    const literal = JSON.stringify(target).replace(/</g, '\\u003c');
+    const meta = marker ? `<meta name="${marker}">` : '';
+    return `<!doctype html><html><head>${meta}<script>location.replace(${literal});</script></head><body></body></html>`;
 }
 
 function OriginOrNull(url: string): URL | null {

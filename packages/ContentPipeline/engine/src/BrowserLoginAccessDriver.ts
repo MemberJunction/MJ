@@ -62,7 +62,7 @@ import {
     SessionStorageCookie,
     SessionStorageState,
 } from '@memberjunction/content-pipeline-base';
-import { FirstHopRequest, HeadlessPageRenderer, NextHopRequest } from './HeadlessPageRenderer.js';
+import { FirstHopRequest, HeadlessPageRenderer, NavigateOnHeaders, NavigateOnPage, NextHopRequest } from './HeadlessPageRenderer.js';
 import { Cookie, CookieJar } from 'tough-cookie';
 import { LoginCredentials, OriginCookies, SessionArtifact, SessionOrigins, SessionTtlMs } from './LoginSession.js';
 
@@ -143,7 +143,7 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
                 }
                 const following = NextHopRequest(hop, response.status(), next);
                 if (sent.isNavigationRequest() && !following.Body) {
-                    return await route.fulfill({ status: 200, headers: NavigateOnHeaders(response), body: NavigateOnPage(next) });
+                    return await route.fulfill({ status: 200, headers: NavigateOnHeaders(response), body: NavigateOnPage(next, REDIRECT_STAND_IN_MARKER) });
                 }
                 // A body still carried (a form's, a script's fetch) holds the credentials: never to another origin.
                 if (following.Body && new URL(next).origin !== new URL(hop.URL).origin) {
@@ -292,21 +292,6 @@ function RedirectTarget(response: APIResponse, url: string): string | null {
     } catch {
         return null;
     }
-}
-
-/** The headers of the page that stands in for a redirect: HTML, and the redirect's own cookies (one per line). */
-function NavigateOnHeaders(redirect: APIResponse): Record<string, string> {
-    const cookies = redirect.headersArray().filter((h) => h.name.toLowerCase() === 'set-cookie').map((h) => h.value);
-    return { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...(cookies.length > 0 ? { 'set-cookie': cookies.join('\n') } : {}) };
-}
-
-/**
- * A page that navigates on to `target` at once: a new navigation, which the route sees and checks. Marked (before its
- * script) so the driver can tell it from the page the sign-on lands on.
- */
-function NavigateOnPage(target: string): string {
-    const literal = JSON.stringify(target).replace(/</g, '\\u003c');
-    return `<!doctype html><html><head><meta name="${REDIRECT_STAND_IN_MARKER}"><script>location.replace(${literal});</script></head><body></body></html>`;
 }
 
 /**

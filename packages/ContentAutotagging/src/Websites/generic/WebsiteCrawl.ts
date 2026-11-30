@@ -377,14 +377,17 @@ export class WebsiteCrawl {
         if (depth > 0 && finalURL !== url && !this.mayLandOn(finalURL)) {
             return;
         }
-        if (this.scope.DedupRedirects && finalURL !== url) {
+        // A start page outside the results that lands on a page inside them (`/` redirecting to `/docs/home` under
+        // IncludePatterns `/docs/`) reports where it landed; that page is then not queued again as its own link.
+        const reportURL = depth === 0 && finalURL !== url && !this.scope.MayReport(url) && this.mayLandOn(finalURL) ? finalURL : url;
+        if ((this.scope.DedupRedirects && finalURL !== url) || reportURL !== url) {
             seen.add(this.scope.Key(finalURL));
         }
         const html = IsHtmlContentType(page.ContentType);
         const parsed = html ? this.ParsePage(page, depth === 0 && this.options.SiblingFanOut) : null;
         const modified = lastModified ? new Date(lastModified) : this.lastModifiedOf(page);
         const reportFlags = this.isUnchanged(modified) ? flags | QueueFlags.Silent : flags;
-        const duplicate = yield* this.report(url, finalURL, parsed?.Canonical ?? null, reportFlags, modified, identities);
+        const duplicate = yield* this.report(reportURL, finalURL, parsed?.Canonical ?? null, reportFlags, modified, identities);
         // A duplicate's links are the page it duplicates; it is not read, and does not count toward MaxPages.
         if (!duplicate && parsed && this.readsLinks(depth, flags, state)) {
             state.Read++;
@@ -404,8 +407,9 @@ export class WebsiteCrawl {
 
     /**
      * Report a page, unless it is a duplicate of one already found, silent, or out of the results. Returns whether it
-     * was a duplicate. A silent or excluded page's identities are still kept, so a page whose canonical names it (on an
-     * incremental walk, where it is silent) is known for a duplicate.
+     * was a duplicate. A silent page's identities are still kept, so a page whose canonical names it (on an incremental
+     * walk, where it is silent) is known for a duplicate; a page out of the results claims none, so it can never make
+     * a reportable page (its redirect target or canonical) look like a duplicate.
      */
     private *report(
         url: string,
@@ -415,10 +419,11 @@ export class WebsiteCrawl {
         lastModified: Date | undefined,
         identities: Set<string>,
     ): Generator<CrawlFound, boolean, undefined> {
-        if (this.scope.Dedups && !this.claimIdentity(url, finalURL, canonical, identities)) {
+        const reportable = this.scope.MayReport(url);
+        if (this.scope.Dedups && reportable && !this.claimIdentity(url, finalURL, canonical, identities)) {
             return true;
         }
-        if (flags & QueueFlags.Silent || !this.scope.MayReport(url)) {
+        if (flags & QueueFlags.Silent || !reportable) {
             return false;
         }
         yield lastModified ? { URL: url, LastModified: lastModified } : { URL: url };

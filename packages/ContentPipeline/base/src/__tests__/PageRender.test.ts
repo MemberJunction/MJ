@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { IsHtmlContentType, LooksLikeEmptyPage, RendersAfterRefusal, ResolvePageRenderMode } from '../render/BasePageRenderer.js';
-import { ACCESS_STORAGE_STATE_EXTENSION, SessionStorageStateOf } from '../access/BaseAccessDriver.js';
+import { ACCESS_STORAGE_STATE_EXTENSION, AccessAppliesTo, SessionStorageStateOf } from '../access/BaseAccessDriver.js';
 import { AlwaysRenderPolicy, BasePageRenderPolicy, WhenEmptyRenderPolicy } from '../render/PageRenderPolicy.js';
 
 describe('IsHtmlContentType', () => {
@@ -38,6 +38,10 @@ describe('LooksLikeEmptyPage', () => {
     it('treats an unclosed comment or element as the rest of the page, and matches tag names without regard to case', () => {
         expect(LooksLikeEmptyPage(`<body><p>Hi</p><!-- ${'hidden '.repeat(100)}`)).toBe(true);
         expect(LooksLikeEmptyPage(`<body><SCRIPT>${'x();'.repeat(100)}</Script><p>Hi</p></body>`)).toBe(true);
+    });
+
+    it('does not count a <script/> or <style/> body as visible text (they are not self-closing in HTML)', () => {
+        expect(LooksLikeEmptyPage(`<body><script/>${'var x = 1; '.repeat(50)}</script><style/>${'b{}'.repeat(100)}</style></body>`)).toBe(true);
     });
 
     it('reads the text after a self-closing <svg/>', () => {
@@ -88,6 +92,18 @@ describe('BasePageRenderPolicy', () => {
         const short = { Status: 200, ContentType: 'text/html', Html: html('just a few words here') };
         expect(policy.RendersAfterPlainFetch(short, {})).toBe(true);
         expect(policy.RendersAfterPlainFetch(short, { EmptyPageTextChars: 10 })).toBe(false);
+    });
+});
+
+describe('AccessAppliesTo', () => {
+    it("lets a session go to its own origins, else the source's, and nowhere else", () => {
+        const api = { Headers: { Authorization: 'Bearer k' }, Origins: ['https://api.example.com'] };
+        expect(AccessAppliesTo(api, 'https://api.example.com/feed.xml', 'https://news.example.com/feed.xml')).toBe(true);
+        expect(AccessAppliesTo(api, 'https://news.example.com/feed.xml', 'https://news.example.com/feed.xml')).toBe(false);
+        const own = { Headers: { Authorization: 'Bearer k' } };
+        expect(AccessAppliesTo(own, 'https://news.example.com/feed.xml', 'https://news.example.com/other')).toBe(true);
+        expect(AccessAppliesTo(own, 'http://news.example.com/feed.xml', 'https://news.example.com/')).toBe(false);
+        expect(AccessAppliesTo(null, 'https://news.example.com/', 'https://news.example.com/')).toBe(false);
     });
 });
 

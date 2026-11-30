@@ -144,6 +144,9 @@ export function HtmlCharset(content: Uint8Array, contentType?: string): string {
     return MetaDeclaredCharset(head) ?? 'utf-8';
 }
 
+/** A `charset` parameter: the name stands alone (after `;` or a space), so `x-charset=` is not one. */
+const CHARSET_PARAMETER = /(?:^|[;\s])charset\s*=\s*["']?([^"';\s]+)/i;
+
 /** One attribute of a tag: its name, and its value (quoted or not). Each part is a disjoint character class, so linear. */
 const TAG_ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
 
@@ -169,7 +172,7 @@ export function MetaDeclaredCharset(head: string): string | null {
             i = end + 3;
             continue;
         }
-        const close = lower.indexOf('>', tag);
+        const close = TagEnd(lower, tag);
         if (close < 0) {
             return null;
         }
@@ -184,16 +187,34 @@ export function MetaDeclaredCharset(head: string): string | null {
     return null;
 }
 
+/** Where the tag opened at `from` ends: its first `>` outside a quoted attribute value; -1 when it does not end. */
+function TagEnd(html: string, from: number): number {
+    let quote = '';
+    for (let i = from + 1; i < html.length; i++) {
+        const ch = html[i];
+        if (quote) {
+            quote = ch === quote ? '' : quote;
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '>') {
+            return i;
+        }
+    }
+    return -1;
+}
+
 /** The charset one `<meta>` tag's attributes declare, as the decoder should use it; null when it declares none it knows. */
 function metaCharset(attributes: string): string | null {
     const values = new Map<string, string>();
     for (const match of attributes.matchAll(TAG_ATTRIBUTE)) {
         const name = match[1].toLowerCase();
         if (!values.has(name)) {
-            values.set(name, match[2] ?? match[3] ?? match[4] ?? '');
+            // An unquoted value runs up to the tag's self-closing slash (`charset=iso-8859-1/>`), which is not part of it.
+            values.set(name, match[2] ?? match[3] ?? (match[4] ?? '').replace(/\/+$/, ''));
         }
     }
-    const label = values.get('charset')
+    // A blank `charset=""` declares nothing, so an `http-equiv` Content-Type on the same tag still counts.
+    const label = (values.get('charset')?.trim() || undefined)
         ?? (values.get('http-equiv')?.trim().toLowerCase() === 'content-type' ? charsetLabelOf(values.get('content')) : undefined);
     const known = KnownCharset(label);
     if (known === 'utf-16le' || known === 'utf-16be') {
@@ -204,5 +225,5 @@ function metaCharset(attributes: string): string | null {
 
 /** The raw `charset=` label in a `Content-Type` value, known to the decoder or not. */
 function charsetLabelOf(contentType: string | undefined): string | undefined {
-    return /charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType ?? '')?.[1];
+    return CHARSET_PARAMETER.exec(contentType ?? '')?.[1];
 }

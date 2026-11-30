@@ -5,7 +5,7 @@
  */
 
 import { HttpGet, HttpHead } from '@memberjunction/network-utils';
-import { AccessArtifact, AccessHeadersFor } from '@memberjunction/content-pipeline-base';
+import { AccessAppliesTo, AccessArtifact, AccessHeadersFor } from '@memberjunction/content-pipeline-base';
 
 /** What to fetch. */
 export interface FetchRequest {
@@ -83,18 +83,5 @@ function requestOptions(request: FetchRequest, access: AccessArtifact | null | u
  * own. An RSS feed links to the whole web; its API key must not go with every link.
  */
 export function SessionApplies(request: FetchRequest): boolean {
-    if (!request.Access) {
-        return false;
-    }
-    const allowed = request.Access.Origins?.length ? request.Access.Origins : request.SourceURL ? [request.SourceURL] : [];
-    const target = originOf(request.URL);
-    return target !== null && allowed.some((origin) => originOf(origin) === target);
-}
-
-function originOf(url: string): string | null {
-    try {
-        return new URL(url).origin;
-    } catch {
-        return null;
-    }
+    return AccessAppliesTo(request.Access, request.URL, request.SourceURL);
 }

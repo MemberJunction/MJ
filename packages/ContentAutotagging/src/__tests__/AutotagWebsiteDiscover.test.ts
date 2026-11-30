@@ -487,6 +487,21 @@ describe('AutotagWebsite.Discover: the crawl settings rank as the layers do (rev
         expect(found).toEqual(DEPTH_1);
     });
 
+    it("lets a blank or null key in the settings' own Website fall through to the flat setting", async () => {
+        const { found } = await walk(
+            request({
+                Configuration: {
+                    PageRenderer: 'FakeRenderer',
+                    Website: { CrawlDelayMs: 0 },
+                    SourceSpecificConfiguration: { MaxDepth: '1', Website: { MaxDepth: '', MaxPages: null } },
+                },
+                Parameters: { MaxDepth: '1' },
+                TypeConfiguration: { Website: { MaxDepth: 0 } },
+            }),
+        );
+        expect(found).toEqual(DEPTH_1);
+    });
+
     it("ranks a source type's declared default (filled into Parameters) lowest of all", async () => {
         const { found } = await walk(
             request({

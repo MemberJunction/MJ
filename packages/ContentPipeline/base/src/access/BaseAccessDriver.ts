@@ -98,6 +98,29 @@ export interface AccessArtifact {
 }
 
 /**
+ * Whether a session belongs on `url`: its origin is one of the session's {@link AccessArtifact.Origins}, or, when it
+ * lists none, the origin of `sourceURL` (the source's own). A source's items can live anywhere; its session must not
+ * go with every link.
+ */
+export function AccessAppliesTo(access: AccessArtifact | null | undefined, url: string, sourceURL?: string): boolean {
+    if (!access) {
+        return false;
+    }
+    const allowed = access.Origins?.length ? access.Origins : sourceURL ? [sourceURL] : [];
+    const target = OriginOf(url);
+    return target !== null && allowed.some((origin) => OriginOf(origin) === target);
+}
+
+/** A URL's origin, or null when it does not parse. */
+function OriginOf(url: string): string | null {
+    try {
+        return new URL(url).origin;
+    } catch {
+        return null;
+    }
+}
+
+/**
  * The headers a session sends to `url`: its {@link AccessArtifact.Headers} plus, for the URL's origin, its
  * {@link AccessArtifact.OriginHeaders}. Undefined when there are none. Call it only once the session is known to
  * belong on the URL (its origin is one of the session's).

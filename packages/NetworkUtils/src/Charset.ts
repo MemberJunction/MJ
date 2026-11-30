@@ -19,5 +19,6 @@ export function KnownCharset(label: string | null | undefined): string | null {
 
 /** The charset a `Content-Type` header names (`text/html; charset=windows-1252`), when `TextDecoder` knows it; else null. */
 export function CharsetOfContentType(contentType: string | null | undefined): string | null {
-    return KnownCharset(/charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType ?? "")?.[1]);
+    // The parameter's name stands alone (after `;` or a space): `x-charset=` is not a charset.
+    return KnownCharset(/(?:^|[;\s])charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType ?? "")?.[1]);
 }

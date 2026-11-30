@@ -255,6 +255,24 @@ describe('SafeFetch OnRedirect', () => {
     vi.unstubAllGlobals();
   });
 
+  it("does not carry the headers the hook chose for B back to A on A -> B -> A", async () => {
+    const calls: { url: string; headers: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, headers: init.headers });
+      if (calls.length === 1) return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.net/b' } });
+      if (calls.length === 2) return new Response(null, { status: 302, headers: { location: 'https://source.example.com/c' } });
+      return new Response('ok', { status: 200 });
+    }));
+    await SafeFetch('https://source.example.com/a', {
+      headers: { Cookie: 'sid=source' },
+      StripHeadersOnCrossOriginRedirect: true,
+      OnRedirect: (hop) => (hop.To.hostname === 'elsewhere.example.net' ? { Headers: { Cookie: 'sid=elsewhere' } } : undefined),
+    });
+    expect(calls[1].headers).toEqual({ Cookie: 'sid=elsewhere' });
+    expect(calls[2].headers).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+
   it('still checks every hop: a redirect to a private address is refused whatever the hook says', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/' } })));
     await expect(SafeFetch('https://source.example.com/a', { OnRedirect: () => undefined })).rejects.toBeInstanceOf(SSRFError);

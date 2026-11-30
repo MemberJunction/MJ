@@ -1035,7 +1035,10 @@ export function DiscoverCrawlLayers(request: DiscoverRequest): SourceConfigurati
             flat[key] = value;
         }
     }
-    const nested = IsPlainObject(settings.Website) ? (settings.Website as Record<string, unknown>) : {};
+    // Only what the settings' own `Website` sets wins over a flat value: a blank or null key there falls through.
+    const nested = IsPlainObject(settings.Website)
+        ? Object.fromEntries(Object.entries(settings.Website as Record<string, unknown>).filter(([, value]) => !IsUnset(value)))
+        : {};
     return { ...layers, Settings: { ...settings, Website: { ...flat, ...nested } } };
 }
 

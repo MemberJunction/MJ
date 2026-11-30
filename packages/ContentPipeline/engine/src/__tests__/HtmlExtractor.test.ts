@@ -61,6 +61,15 @@ describe('HtmlExtractor', () => {
         expect(HtmlCharset(page('<!-- x --><meta name="x" content="y"><META CHARSET=ISO-8859-1>'))).toBe('windows-1252');
     });
 
+    it("reads a tag to its real end, drops a self-closing slash, lets a blank charset defer to http-equiv, and ignores x-charset", () => {
+        const page = (head: string) => new TextEncoder().encode(`<html><head>${head}</head></html>`);
+        expect(HtmlCharset(page('<meta name="note" content="a > b" charset="windows-1252">'))).toBe('windows-1252');
+        expect(HtmlCharset(page('<meta charset=iso-8859-1/>'))).toBe('windows-1252');
+        expect(HtmlCharset(page('<meta charset="" http-equiv="Content-Type" content="text/html; charset=windows-1252">'))).toBe('windows-1252');
+        expect(HtmlCharset(page('<meta http-equiv="Content-Type" content="text/html; x-charset=windows-1252">'))).toBe('utf-8');
+        expect(HtmlCharset(new TextEncoder().encode('<html>'), 'text/html; x-charset=windows-1252')).toBe('utf-8');
+    });
+
     it('scans a hostile head in linear time (many unclosed <meta openers)', () => {
         const started = Date.now();
         HtmlCharset(new TextEncoder().encode('<meta'.repeat(200_000)));
