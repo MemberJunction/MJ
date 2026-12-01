@@ -18,6 +18,7 @@ import {
     BuildNotificationBlocks,
     GetFullResponseText,
 } from '../slack/slack-block-builder.js';
+import type { DataPreview } from '../base/types.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1021,5 +1022,63 @@ describe('report summary', () => {
         expect(text).toContain('Sales &lt;by&gt; Region');
         expect(text).toContain('Revenue per region this quarter.');
         expect(text).toContain('<https://explorer.example.com/resource/artifact/art-1|Open report in MJ Explorer>');
+    });
+});
+
+describe('data preview', () => {
+    type Block = Record<string, unknown>;
+    type Cell = { type: string; text: string };
+
+    function dataPreview(overrides: Partial<DataPreview> = {}): DataPreview {
+        return {
+            Kind: 'data',
+            Title: 'Actions with more than 7 parameters',
+            TotalRowCount: 361,
+            SQL: 'SELECT Name FROM __mj.vwActions',
+            Columns: ['Action', 'Parameters'],
+            Rows: Array.from({ length: 25 }, (_, i) => [`Action ${i + 1}`, String(40 - i)]),
+            MoreTableCount: 0,
+            ...overrides,
+        };
+    }
+
+    function buildBlocks(preview: DataPreview): Block[] {
+        return BuildRichResponse(
+            createMockResult() as never,
+            createMockAgent() as never,
+            'Identified 361 actions that have more than 7 parameters.',
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: 'art-1', dataPreview: preview }
+        );
+    }
+
+    it('shows the title, the row count, the first 25 rows in a table block and the SQL in a code block', () => {
+        const blocks = buildBlocks(dataPreview());
+
+        const table = blocks.find((b) => b.type === 'table');
+        const rows = table?.rows as Cell[][];
+        expect(rows).toHaveLength(26);
+        expect(rows[0]).toEqual([{ type: 'raw_text', text: 'Action' }, { type: 'raw_text', text: 'Parameters' }]);
+        expect(rows[1]).toEqual([{ type: 'raw_text', text: 'Action 1' }, { type: 'raw_text', text: '40' }]);
+        const text = JSON.stringify(blocks);
+        expect(text).toContain('Actions with more than 7 parameters');
+        expect(text).toContain('First 25 of 361 rows');
+        expect(text).toContain('```\\nSELECT Name FROM __mj.vwActions\\n```');
+        expect(text).toContain('https://explorer.example.com/resource/artifact/art-1');
+    });
+
+    it('keeps the table within the 10,000 characters Slack allows in one message', () => {
+        const wideValue = 'v'.repeat(100);
+        const blocks = buildBlocks(dataPreview({
+            Columns: Array.from({ length: 8 }, (_, i) => `Column ${i + 1}`),
+            Rows: Array.from({ length: 25 }, () => Array.from({ length: 8 }, () => wideValue)),
+        }));
+
+        const rows = blocks.find((b) => b.type === 'table')?.rows as Cell[][];
+        const characters = rows.flat().reduce((sum, cell) => sum + cell.text.length, 0);
+        expect(characters).toBeLessThanOrEqual(10_000);
+        const shown = rows.length - 1;
+        expect(shown).toBeGreaterThan(0);
+        expect(shown).toBeLessThan(25);
+        expect(JSON.stringify(blocks)).toContain(`First ${shown} of 361 rows`);
     });
 });

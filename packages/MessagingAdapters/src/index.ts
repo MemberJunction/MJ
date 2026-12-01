@@ -45,6 +45,7 @@ export { BaseMessagingAdapter } from './base/BaseMessagingAdapter.js';
 export type { UploadableFile, ResolveAgentResult } from './base/BaseMessagingAdapter.js';
 export { LoadReportArtifact, REPORT_VIEWER_DRIVER_CLASS } from './base/report-artifact.js';
 export type { ReportArtifact } from './base/report-artifact.js';
+export { LoadArtifactPreview, DATA_VIEWER_DRIVER_CLASS } from './base/artifact-preview.js';
 export { ReportImageRenderer } from './base/report-image-renderer.js';
 export {
     MessagingAdapterSettings,
@@ -53,6 +54,8 @@ export {
     AgentIdentity,
     AgentResponseMetadata,
     ReportSummary,
+    ArtifactPreview,
+    DataPreview,
     ThreadHistoryResult,
     MarkdownSection,
     RequestWithRawBody,
@@ -87,6 +90,7 @@ export {
     BuildNotificationBlocks, buildNotificationBlocks,
     GetFullResponseText, getFullResponseText,
     BuildReportSummaryBlock,
+    BuildDataPreviewBlocks,
 } from './slack/slack-block-builder.js';
 export type { BuildRichResponseOptions } from './slack/slack-block-builder.js';
 
@@ -102,6 +106,7 @@ export { MarkdownToAdaptiveCard, markdownToAdaptiveCard } from './teams/teams-fo
 export {
     BuildRichAdaptiveCard, buildRichAdaptiveCard,
     BuildReportSummary as BuildTeamsReportSummary,
+    BuildDataPreview as BuildTeamsDataPreview,
     buildAgentHeader as buildTeamsAgentHeader,
     buildTextBody as buildTeamsTextBody,
     buildArtifactCard as buildTeamsArtifactCard,

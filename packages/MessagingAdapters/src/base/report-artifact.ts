@@ -4,10 +4,10 @@
  * live React component (the Report and Component artifact types).
  */
 
-import { LogError, RunView, UserInfo } from '@memberjunction/core';
-import { ArtifactMetadataEngine, MJArtifactEntity, MJArtifactTypeEntity, MJArtifactVersionEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import { LogError, UserInfo } from '@memberjunction/core';
+import { SafeJSONParse } from '@memberjunction/global';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { ArtifactRow, ArtifactVersionRow, FirstText, LoadLatestArtifact, ResolveViewerDriverClass } from './artifact-source.js';
 import { ReportSummary } from './types.js';
 
 /** The artifact viewer class MJ Explorer uses to run an artifact as a live component. */
@@ -35,9 +35,6 @@ const MOCKUP_HEADING = /^##[ \t]+Mockup[ \t]*$/im;
 /** The next level-1 or level-2 heading, where the mockup section ends. */
 const NEXT_SECTION_HEADING = /^#{1,2}[ \t]/m;
 
-type ArtifactRow = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'>;
-type VersionRow = Pick<MJArtifactVersionEntity, 'ID' | 'VersionNumber' | 'Name' | 'Description' | 'Content'>;
-
 /**
  * Loads an artifact as a report, read with the user's permissions.
  *
@@ -46,60 +43,19 @@ type VersionRow = Pick<MJArtifactVersionEntity, 'ID' | 'VersionNumber' | 'Name' 
  */
 export async function LoadReportArtifact(artifactId: string, contextUser: UserInfo): Promise<ReportArtifact | null> {
     try {
-        const rows = await loadArtifactRows(artifactId, contextUser);
-        if (!rows || !(await isReportType(rows.artifact.TypeID, contextUser))) {
+        const latest = await LoadLatestArtifact(artifactId, contextUser);
+        if (!latest || (await ResolveViewerDriverClass(latest.Artifact.TypeID, contextUser)) !== REPORT_VIEWER_DRIVER_CLASS) {
             return null;
         }
-        const spec = parseSpec(rows.version.Content);
+        const spec = parseSpec(latest.Version.Content);
         if (!spec) {
             return null;
         }
-        return { Summary: buildSummary(spec, rows.artifact, rows.version), Spec: spec, Mockup: readMockup(spec.functionalRequirements) };
+        return { Summary: buildSummary(spec, latest.Artifact, latest.Version), Spec: spec, Mockup: readMockup(spec.functionalRequirements) };
     } catch (error) {
         LogError(`Could not read artifact ${artifactId} as a report`, undefined, error);
         return null;
     }
-}
-
-/** Reads the artifact and its latest version in one round trip. */
-async function loadArtifactRows(
-    artifactId: string,
-    contextUser: UserInfo
-): Promise<{ artifact: ArtifactRow; version: VersionRow } | null> {
-    const id = EscapeSQLString(artifactId);
-    const [artifactResult, versionResult] = await new RunView().RunViews<ArtifactRow | VersionRow>([
-        {
-            EntityName: 'MJ: Artifacts',
-            ExtraFilter: `ID='${id}'`,
-            Fields: ['ID', 'Name', 'Description', 'TypeID'],
-            ResultType: 'simple',
-            MaxRows: 1,
-        },
-        {
-            EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ArtifactID='${id}'`,
-            OrderBy: 'VersionNumber DESC',
-            Fields: ['ID', 'VersionNumber', 'Name', 'Description', 'Content'],
-            ResultType: 'simple',
-            MaxRows: 1,
-        },
-    ], contextUser);
-    const artifact = artifactResult?.Success ? artifactResult.Results[0] as ArtifactRow | undefined : undefined;
-    const version = versionResult?.Success ? versionResult.Results[0] as VersionRow | undefined : undefined;
-    return artifact && version ? { artifact, version } : null;
-}
-
-/** True when Explorer shows this artifact type, or the nearest parent type with a viewer, as a live component. */
-async function isReportType(typeId: string, contextUser: UserInfo): Promise<boolean> {
-    const engine = ArtifactMetadataEngine.Instance;
-    await engine.Config(false, contextUser);
-    let type: MJArtifactTypeEntity | undefined = engine.FindArtifactTypeByID(typeId);
-    const visited = new UUIDSet();
-    while (type && !type.DriverClass && type.ParentID && !visited.Has(type.ID)) {
-        visited.Add(type.ID);
-        type = engine.FindArtifactTypeByID(type.ParentID);
-    }
-    return type?.DriverClass === REPORT_VIEWER_DRIVER_CLASS;
 }
 
 /** Reads the component spec from version content, or `null` when it holds none. */
@@ -126,23 +82,13 @@ function readMockup(requirements: string | null | undefined): string | null {
     return section || null;
 }
 
-function buildSummary(spec: ComponentSpec, artifact: ArtifactRow, version: VersionRow): ReportSummary {
-    const title = firstText(spec.title, version.Name, artifact.Name, spec.name) ?? 'Report';
-    const description = firstText(spec.description, version.Description, artifact.Description);
+function buildSummary(spec: ComponentSpec, artifact: ArtifactRow, version: ArtifactVersionRow): ReportSummary {
+    const title = FirstText(spec.title, version.Name, artifact.Name, spec.name) ?? 'Report';
+    const description = FirstText(spec.description, version.Description, artifact.Description);
     return {
         Title: title,
         Description: description && description.length > MAX_DESCRIPTION_CHARS
             ? `${description.slice(0, MAX_DESCRIPTION_CHARS - 1).trimEnd()}…`
             : description,
     };
-}
-
-function firstText(...values: Array<string | null | undefined>): string | null {
-    for (const value of values) {
-        const trimmed = typeof value === 'string' ? value.trim() : '';
-        if (trimmed) {
-            return trimmed;
-        }
-    }
-    return null;
 }

@@ -353,6 +353,8 @@ export interface AgentResponseMetadata {
     ConversationId?: string;
     /** Set when the artifact is a report, which Explorer runs as a live component. */
     Report?: ReportSummary;
+    /** Set when the artifact has a preview that the reply shows. */
+    Preview?: ArtifactPreview;
 }
 
 /** The name and description of a report, shown in the reply. */
@@ -362,6 +364,29 @@ export interface ReportSummary {
     /** Short report description, or `null` when the report has none. */
     Description: string | null;
 }
+
+/**
+ * A preview of a data artifact (query results): the first table's column names and first rows,
+ * as one-line display text.
+ */
+export interface DataPreview {
+    Kind: 'data';
+    /** Artifact title. */
+    Title: string;
+    /** Number of rows in the full result. */
+    TotalRowCount: number;
+    /** The query that made the rows, or `null` when the data did not come from SQL. */
+    SQL: string | null;
+    /** Column names, in display order. */
+    Columns: string[];
+    /** The first rows. Each row has one display value for each column. */
+    Rows: string[][];
+    /** Number of tables in the artifact after the first. The preview shows only the first table. */
+    MoreTableCount: number;
+}
+
+/** A short preview of an artifact for a chat reply. The full artifact opens in MJ Explorer. */
+export type ArtifactPreview = DataPreview;
 
 /**
  * Section parsed from Markdown content for platform-specific formatting.

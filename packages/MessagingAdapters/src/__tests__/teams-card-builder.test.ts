@@ -15,6 +15,7 @@ import {
     BuildResponseFormElements,
     BuildUnopenableResourceNotes,
 } from '../teams/teams-card-builder.js';
+import type { DataPreview } from '../base/types.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -818,5 +819,97 @@ describe('report summary', () => {
             title: 'Open report',
             url: 'https://explorer.example.com/resource/artifact/art-1',
         });
+    });
+});
+
+describe('data preview', () => {
+    type CardElement = Record<string, unknown>;
+
+    /** Every element in the card JSON whose `type` is `type`. */
+    function findAll(node: unknown, type: string): CardElement[] {
+        if (Array.isArray(node)) return node.flatMap((child) => findAll(child, type));
+        if (!node || typeof node !== 'object') return [];
+        const element = node as CardElement;
+        const own = element.type === type ? [element] : [];
+        return [...own, ...Object.values(element).flatMap((child) => findAll(child, type))];
+    }
+
+    /** The text of each cell in a table row. */
+    function cellTexts(row: CardElement): string[] {
+        return (row.cells as CardElement[]).map((cell) => String(((cell.items as CardElement[])[0]).text));
+    }
+
+    function dataPreview(overrides: Partial<DataPreview> = {}): DataPreview {
+        return {
+            Kind: 'data',
+            Title: 'Actions with more than 7 parameters',
+            TotalRowCount: 361,
+            SQL: 'SELECT Name FROM __mj.vwActions',
+            Columns: ['Action', 'Parameters'],
+            Rows: Array.from({ length: 25 }, (_, i) => [`Action ${i + 1}`, String(40 - i)]),
+            MoreTableCount: 0,
+            ...overrides,
+        };
+    }
+
+    function buildCard(preview: DataPreview): CardElement {
+        return BuildRichAdaptiveCard(
+            createMockResult() as never,
+            createMockAgent() as never,
+            'Identified 361 actions that have more than 7 parameters.',
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: 'art-1', dataPreview: preview }
+        );
+    }
+
+    it('shows the title, the row count, the first 25 rows in a table and the SQL behind a "Show SQL" button', () => {
+        const card = buildCard(dataPreview());
+
+        expect(card.version).toBe('1.5');
+        const tables = findAll(card.body, 'Table');
+        expect(tables).toHaveLength(1);
+        const rows = tables[0].rows as CardElement[];
+        expect(rows).toHaveLength(26);
+        expect(cellTexts(rows[0])).toEqual(['Action', 'Parameters']);
+        expect(cellTexts(rows[1])).toEqual(['Action 1', '40']);
+        const body = JSON.stringify(card.body);
+        expect(body).toContain('Actions with more than 7 parameters');
+        expect(body).toContain('First 25 of 361 rows');
+
+        const [toggle] = findAll(card.body, 'Action.ToggleVisibility');
+        expect(toggle.title).toBe('Show SQL');
+        const sqlId = (toggle.targetElements as string[])[0];
+        const sqlContainer = findAll(card.body, 'Container').find((c) => c.id === sqlId);
+        expect(sqlContainer?.isVisible).toBe(false);
+        expect(JSON.stringify(sqlContainer)).toContain('SELECT Name FROM __mj.vwActions');
+        expect(card.actions).toContainEqual(expect.objectContaining({
+            type: 'Action.OpenUrl',
+            url: 'https://explorer.example.com/resource/artifact/art-1',
+        }));
+    });
+
+    it('shows fewer rows when 25 rows do not fit in the card size limit', () => {
+        const wideValue = 'v'.repeat(100);
+        const card = buildCard(dataPreview({
+            Columns: Array.from({ length: 8 }, (_, i) => `Column ${i + 1}`),
+            Rows: Array.from({ length: 25 }, () => Array.from({ length: 8 }, () => wideValue)),
+        }));
+
+        expect(JSON.stringify(card).length).toBeLessThanOrEqual(24_000);
+        const shown = (findAll(card.body, 'Table')[0].rows as CardElement[]).length - 1;
+        expect(shown).toBeGreaterThan(0);
+        expect(shown).toBeLessThan(25);
+        expect(JSON.stringify(card.body)).toContain(`First ${shown} of 361 rows`);
+    });
+
+    it('shows at most 8 columns and says how many columns it leaves out', () => {
+        const card = buildCard(dataPreview({
+            Columns: Array.from({ length: 11 }, (_, i) => `Column ${i + 1}`),
+            Rows: [Array.from({ length: 11 }, (_, i) => `value ${i + 1}`)],
+            TotalRowCount: 1,
+        }));
+
+        const header = (findAll(card.body, 'Table')[0].rows as CardElement[])[0];
+        expect(cellTexts(header)).toEqual(Array.from({ length: 8 }, (_, i) => `Column ${i + 1}`));
+        expect(JSON.stringify(card.body)).toContain('3 more columns');
     });
 });

@@ -630,6 +630,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 artifactId: metadata?.ArtifactId,
                 conversationId: metadata?.ConversationId,
                 report: metadata?.Report,
+                dataPreview: metadata?.Preview,
             })
             : MarkdownToAdaptiveCard(responseText);
 

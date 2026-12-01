@@ -16,7 +16,8 @@
 import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenResourceCommand, ComposeEmailCommand, AutomaticCommand, MediaOutput, AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
 import { BuildExplorerDeepLink, IsOpenableURI, SplitMarkdownIntoSections } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
-import { ReportSummary } from '../base/types.js';
+import { DataPreview, ReportSummary } from '../base/types.js';
+import { DescribeDataPreviewLimits, DescribeRowCount } from '../base/artifact-preview.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -33,6 +34,18 @@ const ADAPTIVE_CARD_SCHEMA = 'http://adaptivecards.io/schemas/adaptive-card.json
 /** Adaptive Card version used throughout. */
 const ADAPTIVE_CARD_VERSION = '1.4';
 
+/** Adaptive Card version for a card with a data preview. The Table element needs schema 1.5. */
+const ADAPTIVE_CARD_TABLE_VERSION = '1.5';
+
+/** Columns a data preview table shows. More columns are too narrow to read in a chat card. */
+const DATA_PREVIEW_MAX_COLUMNS = 8;
+
+/** Characters of SQL a data preview shows, so the rows keep most of the card size limit. */
+const DATA_PREVIEW_MAX_SQL_CHARS = 4_000;
+
+/** ID of the hidden container that holds a data preview's SQL. */
+const DATA_PREVIEW_SQL_ID = 'mj-data-preview-sql';
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /**
@@ -47,6 +60,8 @@ export interface BuildRichCardOptions {
     conversationId?: string;
     /** Set when the artifact is a report: the card names it and the button opens it. */
     report?: ReportSummary;
+    /** Set when the artifact is data: the card shows its first rows and its SQL. */
+    dataPreview?: DataPreview;
 }
 
 /** Button title for an artifact that is a report. */
@@ -98,6 +113,9 @@ export function BuildRichAdaptiveCard(
         body.push(BuildReportSummary(options.report));
     }
 
+    // The data preview goes here. It is added last, with as many rows as fit in the card.
+    const dataPreviewIndex = body.length;
+
     // Media images
     if (result?.mediaOutputs && result.mediaOutputs.length > 0) {
         body.push(...buildMediaElements(result.mediaOutputs));
@@ -142,7 +160,9 @@ export function BuildRichAdaptiveCard(
     }
 
     // Enforce payload size limit
-    const card = assembleCard(body, actions);
+    const card = options?.dataPreview
+        ? fitDataPreview(body, dataPreviewIndex, actions, options.dataPreview)
+        : assembleCard(body, actions);
     return enforcePayloadSize(card, responseText, options);
 }
 
@@ -418,6 +438,93 @@ export function BuildReportSummary(report: ReportSummary): Record<string, unknow
         items.push({ type: 'TextBlock', text: escapeCardMarkdown(report.Description), wrap: true, isSubtle: true, spacing: 'Small' });
     }
     return { type: 'Container', style: 'emphasis', spacing: 'Medium', items };
+}
+
+/**
+ * Build a data preview: the title and row count, the first rows in a table, a note that tells
+ * what the card leaves out, and the SQL behind a "Show SQL" button.
+ *
+ * @param rowCount - Rows to show, from the start of the preview's rows.
+ */
+export function BuildDataPreview(preview: DataPreview, rowCount: number): Record<string, unknown> {
+    const columnCount = Math.min(preview.Columns.length, DATA_PREVIEW_MAX_COLUMNS);
+    const shownRows = Math.min(rowCount, preview.Rows.length);
+    const items: Record<string, unknown>[] = [{
+        type: 'TextBlock',
+        text: `📋 ${escapeCardMarkdown(preview.Title)} · ${DescribeRowCount(preview.TotalRowCount)}`,
+        weight: 'Bolder',
+        wrap: true,
+    }];
+    if (shownRows > 0 && columnCount > 0) {
+        items.push(buildPreviewTable(preview, shownRows, columnCount));
+    }
+    const limits = DescribeDataPreviewLimits(preview, shownRows, columnCount);
+    if (limits) {
+        items.push({ type: 'TextBlock', text: limits, isSubtle: true, size: 'Small', wrap: true, spacing: 'Small' });
+    }
+    if (preview.SQL) {
+        items.push(...buildSqlToggle(preview.SQL));
+    }
+    return { type: 'Container', spacing: 'Medium', items };
+}
+
+/** A Table with a header row and the first `rowCount` rows, cut to `columnCount` columns. */
+function buildPreviewTable(preview: DataPreview, rowCount: number, columnCount: number): Record<string, unknown> {
+    const tableRow = (values: string[], isHeader: boolean): Record<string, unknown> => ({
+        type: 'TableRow',
+        cells: values.slice(0, columnCount).map((value) => ({
+            type: 'TableCell',
+            items: [{ type: 'TextBlock', text: escapeCardMarkdown(value), wrap: true, ...(isHeader ? { weight: 'Bolder' } : {}) }],
+        })),
+    });
+    return {
+        type: 'Table',
+        firstRowAsHeader: true,
+        gridStyle: 'accent',
+        columns: Array.from({ length: columnCount }, () => ({ width: 1 })),
+        rows: [tableRow(preview.Columns, true), ...preview.Rows.slice(0, rowCount).map((row) => tableRow(row, false))],
+    };
+}
+
+/** A "Show SQL" button and the hidden container it shows. */
+function buildSqlToggle(sql: string): Record<string, unknown>[] {
+    const shownSql = sql.length > DATA_PREVIEW_MAX_SQL_CHARS ? `${sql.slice(0, DATA_PREVIEW_MAX_SQL_CHARS)}\n…` : sql;
+    return [
+        {
+            type: 'ActionSet',
+            spacing: 'Small',
+            actions: [{ type: 'Action.ToggleVisibility', title: 'Show SQL', targetElements: [DATA_PREVIEW_SQL_ID] }],
+        },
+        {
+            type: 'Container',
+            id: DATA_PREVIEW_SQL_ID,
+            isVisible: false,
+            items: [{ type: 'TextBlock', text: '```\n' + shownSql + '\n```', fontType: 'Monospace', wrap: true }],
+        },
+    ];
+}
+
+/**
+ * Puts the data preview into the body at `index`, with as many rows as fit in the card size limit.
+ */
+function fitDataPreview(
+    body: Record<string, unknown>[],
+    index: number,
+    actions: Record<string, unknown>[],
+    preview: DataPreview
+): Record<string, unknown> {
+    const cardWithRows = (rowCount: number): Record<string, unknown> => assembleCard(
+        [...body.slice(0, index), BuildDataPreview(preview, rowCount), ...body.slice(index)],
+        actions,
+        ADAPTIVE_CARD_TABLE_VERSION
+    );
+    let rowCount = preview.Rows.length;
+    let card = cardWithRows(rowCount);
+    while (rowCount > 0 && JSON.stringify(card).length > TEAMS_MAX_PAYLOAD_BYTES) {
+        rowCount--;
+        card = cardWithRows(rowCount);
+    }
+    return card;
 }
 
 /**
@@ -805,11 +912,12 @@ function buildMediaElements(mediaOutputs: MediaOutput[]): Record<string, unknown
  */
 function assembleCard(
     body: Record<string, unknown>[],
-    actions: Record<string, unknown>[]
+    actions: Record<string, unknown>[],
+    version: string = ADAPTIVE_CARD_VERSION
 ): Record<string, unknown> {
     const card: Record<string, unknown> = {
         type: 'AdaptiveCard',
-        version: ADAPTIVE_CARD_VERSION,
+        version,
         '$schema': ADAPTIVE_CARD_SCHEMA,
         body,
     };

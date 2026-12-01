@@ -410,6 +410,7 @@ export class SlackAdapter extends BaseMessagingAdapter {
             artifactId: metadata?.ArtifactId,
             conversationId: metadata?.ConversationId,
             report: metadata?.Report,
+            dataPreview: metadata?.Preview,
         });
 
         return {

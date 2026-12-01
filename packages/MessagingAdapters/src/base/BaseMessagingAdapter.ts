@@ -19,6 +19,7 @@ import { EscapeSQLString, NormalizeUUID, SanitizeForLog, UUIDsEqual, UUIDSet } f
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { LoadReportArtifact as ReadReportArtifact, ReportArtifact } from './report-artifact.js';
+import { LoadArtifactPreview as ReadArtifactPreview } from './artifact-preview.js';
 import { ReportImageRenderer } from './report-image-renderer.js';
 import { AgentCommandName } from './agent-commands.js';
 import {
@@ -27,6 +28,7 @@ import {
     FormattedResponse,
     AgentIdentity,
     AgentResponseMetadata,
+    ArtifactPreview,
 } from './types.js';
 
 /**
@@ -1830,8 +1832,10 @@ export abstract class BaseMessagingAdapter {
             : responseText;
 
         const report = metadata?.ArtifactId ? await this.LoadReportArtifact(metadata.ArtifactId, contextUser) : null;
+        const preview = metadata?.ArtifactId && !report ? await this.LoadArtifactPreview(metadata.ArtifactId, contextUser) : null;
+        const artifactDetails = report ? { Report: report.Summary } : preview ? { Preview: preview } : null;
         const formatted = await this.formatResponse(
-            result, agent, fullResponse, report ? { ...metadata, Report: report.Summary } : metadata);
+            result, agent, fullResponse, artifactDetails ? { ...metadata, ...artifactDetails } : metadata);
         if (progressMessageId) {
             await this.updateFinalMessage(message, progressMessageId, formatted);
         } else {
@@ -1887,6 +1891,15 @@ export abstract class BaseMessagingAdapter {
      */
     protected async LoadReportArtifact(artifactId: string, contextUser: UserInfo): Promise<ReportArtifact | null> {
         return ReadReportArtifact(artifactId, contextUser);
+    }
+
+    /**
+     * Makes the preview of an artifact that the reply shows, with the user's permissions.
+     *
+     * @returns The preview, or `null` when the artifact type has no preview.
+     */
+    protected async LoadArtifactPreview(artifactId: string, contextUser: UserInfo): Promise<ArtifactPreview | null> {
+        return ReadArtifactPreview(artifactId, contextUser);
     }
 
     /**

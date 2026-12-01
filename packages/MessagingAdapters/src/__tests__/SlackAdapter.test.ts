@@ -452,6 +452,33 @@ describe('SlackAdapter', () => {
         });
     });
 
+    describe('data previews', () => {
+        it('shows a data preview as a table block in the reply', async () => {
+            const adapter = Object.create(SlackAdapter.prototype) as SlackAdapter;
+            (adapter as unknown as { settings: Partial<MessagingAdapterSettings> }).settings = { ExplorerBaseURL: 'https://explorer.example.com' };
+            const format = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await format(
+                { success: true },
+                { Name: 'Query Builder', LogoURL: null },
+                'Identified 361 actions.',
+                {
+                    ArtifactId: 'art-1',
+                    Preview: {
+                        Kind: 'data', Title: 'Actions', TotalRowCount: 361, SQL: null,
+                        Columns: ['Action'], Rows: [['Action 1']], MoreTableCount: 0,
+                    },
+                }
+            );
+
+            const blocks = JSON.stringify(response.RichPayload.blocks);
+            expect(blocks).toContain('"type":"table"');
+            expect(blocks).toContain('Action 1');
+        });
+    });
+
     describe('uploadMediaOutputs', () => {
         // Slack's image blocks require a public https URL, so base64 output (every generated
         // image, and files inlined as data: URIs) was silently dropped. These upload instead.

@@ -15,10 +15,20 @@ import { LogStatus } from '@memberjunction/core';
 import { MarkdownToBlocks } from './slack-formatter.js';
 import { BuildExplorerDeepLink, IsOpenableURI } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
-import { ReportSummary } from '../base/types.js';
+import { DataPreview, ReportSummary } from '../base/types.js';
+import { DescribeDataPreviewLimits, DescribeRowCount } from '../base/artifact-preview.js';
 
 /** Slack enforces a hard 50-block limit per message. */
 const SLACK_MAX_BLOCKS = 50;
+
+/** Slack allows 20 cells in one table row. */
+const SLACK_TABLE_MAX_COLUMNS = 20;
+
+/** Slack allows 10,000 characters across all table cells in one message. */
+const SLACK_TABLE_MAX_CHARACTERS = 10_000;
+
+/** A section holds 3,000 characters of text. The code fence and the "…" use the rest. */
+const SLACK_SQL_MAX_CHARS = 2_900;
 
 /**
  * Approximate max payload size in bytes. Slack's actual limit is ~50KB,
@@ -103,6 +113,8 @@ export interface BuildRichResponseOptions {
   conversationId?: string;
   /** Set when the artifact is a report: the reply names it and the link opens it. */
   report?: ReportSummary;
+  /** Set when the artifact is data: the reply shows its first rows and its SQL. */
+  dataPreview?: DataPreview;
 }
 
 /**
@@ -146,6 +158,10 @@ export function BuildRichResponse(
 
   if (options?.report) {
     blocks.push(BuildReportSummaryBlock(options.report));
+  }
+
+  if (options?.dataPreview) {
+    blocks.push(...BuildDataPreviewBlocks(options.dataPreview));
   }
 
   // Media blocks (images from agent)
@@ -556,6 +572,57 @@ export function BuildReportSummaryBlock(report: ReportSummary): Record<string, u
     type: 'section',
     text: { type: 'mrkdwn', text: `:bar_chart: *${escapeMrkdwn(report.Title)}*${description}` },
   };
+}
+
+/**
+ * Build a data preview: the title and row count, the first rows in a table block, a note that
+ * tells what the reply leaves out, and the SQL in a code block.
+ */
+export function BuildDataPreviewBlocks(preview: DataPreview): Record<string, unknown>[] {
+  const columnCount = Math.min(preview.Columns.length, SLACK_TABLE_MAX_COLUMNS);
+  const rowCount = columnCount > 0 ? fittingTableRowCount(preview, columnCount) : 0;
+  const blocks: Record<string, unknown>[] = [{
+    type: 'section',
+    text: { type: 'mrkdwn', text: `:clipboard: *${escapeMrkdwn(preview.Title)}* · ${DescribeRowCount(preview.TotalRowCount)}` },
+  }];
+  if (rowCount > 0) {
+    const tableRows = [preview.Columns, ...preview.Rows.slice(0, rowCount)];
+    blocks.push({ type: 'table', rows: tableRows.map((row) => row.slice(0, columnCount).map(tableCell)) });
+  }
+  const limits = DescribeDataPreviewLimits(preview, rowCount, columnCount);
+  if (limits) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: limits }] });
+  }
+  if (preview.SQL) {
+    const sql = preview.SQL.length > SLACK_SQL_MAX_CHARS ? `${preview.SQL.slice(0, SLACK_SQL_MAX_CHARS)}\n…` : preview.SQL;
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '```\n' + escapeSlackEntities(sql) + '\n```' } });
+  }
+  return blocks;
+}
+
+/** Rows that fit in Slack's table character limit, with the header row. */
+function fittingTableRowCount(preview: DataPreview, columnCount: number): number {
+  const rowCharacters = (row: string[]): number => row.slice(0, columnCount).reduce((sum, value) => sum + tableCell(value).text.length, 0);
+  let characters = rowCharacters(preview.Columns);
+  let rowCount = 0;
+  for (const row of preview.Rows) {
+    characters += rowCharacters(row);
+    if (characters > SLACK_TABLE_MAX_CHARACTERS) {
+      break;
+    }
+    rowCount++;
+  }
+  return rowCount;
+}
+
+/** A table cell. A Slack text field needs at least one character, so an empty value shows as a dash. */
+function tableCell(value: string): { type: 'raw_text'; text: string } {
+  return { type: 'raw_text', text: value || '-' };
+}
+
+/** Escapes the three characters Slack reads as control characters in message text. */
+function escapeSlackEntities(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /**

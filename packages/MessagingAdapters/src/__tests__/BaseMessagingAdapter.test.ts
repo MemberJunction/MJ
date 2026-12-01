@@ -14,6 +14,7 @@ import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine
 import { BaseMessagingAdapter, ResolveAgentResult } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import type { ReportArtifact } from '../base/report-artifact.js';
+import type { ArtifactPreview } from '../base/types.js';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 
 // ─── Mock external modules ──────────────────────────────────────────────────
@@ -295,6 +296,14 @@ class TestAdapter extends BaseMessagingAdapter {
     protected override async LoadReportArtifact(artifactId: string, _contextUser: UserInfo): Promise<ReportArtifact | null> {
         this.ReportLoads.push(artifactId);
         return this.MockReport;
+    }
+
+    /** The preview LoadArtifactPreview returns, and the artifact IDs it was asked for. */
+    public MockPreview: ArtifactPreview | null = null;
+    public PreviewLoads: string[] = [];
+    protected override async LoadArtifactPreview(artifactId: string, _contextUser: UserInfo): Promise<ArtifactPreview | null> {
+        this.PreviewLoads.push(artifactId);
+        return this.MockPreview;
     }
 
     /** The picture RenderReportImage returns, and each render it was asked for. */
@@ -882,6 +891,36 @@ describe('BaseMessagingAdapter', () => {
                 fileName: 'Sales by Region mockup.png',
                 label: 'Sales by Region (mockup)',
             })]);
+        });
+    });
+
+    describe('artifact previews', () => {
+        const preview: ArtifactPreview = {
+            Kind: 'data',
+            Title: 'Actions with more than 7 parameters',
+            TotalRowCount: 361,
+            SQL: 'SELECT Name FROM __mj.vwActions',
+            Columns: ['Action'],
+            Rows: [['Action 1']],
+            MoreTableCount: 0,
+        };
+
+        it('gives the reply the preview of the artifact the agent made', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Identified 361 actions.' } }),
+                    artifactInfo: { artifactId: 'data-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter(defaultSettings);
+            await a.Initialize();
+            a.MockPreview = preview;
+
+            await a.HandleMessage(createMessage({ IsDirectMessage: true }));
+
+            expect(a.PreviewLoads).toEqual(['data-artifact-1']);
+            expect(a.FormatMetadata.at(-1)?.Preview).toEqual(preview);
         });
     });
 

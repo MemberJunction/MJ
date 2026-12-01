@@ -710,6 +710,32 @@ describe('TeamsAdapter', () => {
         });
     });
 
+    describe('data previews', () => {
+        it('shows a data preview as a table in the card', async () => {
+            const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
+            const formatResp = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await formatResp(
+                { success: true },
+                { Name: 'Query Builder', LogoURL: null },
+                'Identified 361 actions.',
+                {
+                    ArtifactId: 'art-1',
+                    Preview: {
+                        Kind: 'data', Title: 'Actions', TotalRowCount: 361, SQL: null,
+                        Columns: ['Action'], Rows: [['Action 1']], MoreTableCount: 0,
+                    },
+                }
+            );
+
+            const body = JSON.stringify(response.RichPayload.body);
+            expect(body).toContain('"type":"Table"');
+            expect(body).toContain('Action 1');
+        });
+    });
+
     describe('fetchThreadHistory', () => {
         it('should return empty array (history is loaded from MJ: Conversation Details)', async () => {
             const adapter = await createInitializedAdapter();
