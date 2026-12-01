@@ -66,6 +66,7 @@ import {
     type GraphTraversalOptions,
     GRAPH_DEFAULT_EDGE_TYPE,
 } from './BaseGraphEdgeProvider';
+import { CoerceEffectiveDate, FormatEffectiveWindow, IsConceptEffectiveAsOf, type EffectiveDateInput } from './EffectiveDateFilter';
 
 /** Depth used when the caller gives none. */
 export const GRAPH_DEFAULT_DEPTH = 2;
@@ -236,6 +237,11 @@ export interface GraphNodeFilterOptions {
     StaleMemberPolicy?: StaleMemberPolicy;
     /** Provider for the visibility reads (the engine's own when omitted). */
     Provider?: IMetadataProvider;
+    /**
+     * Point-in-time date for filtering `MJ: Graph Concepts` by their `[EffectiveFrom, EffectiveTo]`
+     * window (D16 / MJ #6998). Defaults to the current instant when omitted.
+     */
+    AsOfDate?: Date | string;
 }
 
 /** A node admitted during traversal, with the best path that reached it. */
@@ -591,6 +597,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             provider,
             options.IncludeProposed === true,
             stalePolicy,
+            options.AsOfDate,
         );
     }
 
@@ -620,7 +627,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         const provider = this.graphProvider(options.Provider);
         const stalePolicy = ResolveStaleMemberPolicy(this.resolveFilterGraphPolicy(options.Graph), options.StaleMemberPolicy);
-        return this.applyEdgePolicies(edges, this.principals(user, audienceReaders), provider, options.IncludeProposed === true, stalePolicy);
+        return this.applyEdgePolicies(edges, this.principals(user, audienceReaders), provider, options.IncludeProposed === true, stalePolicy, options.AsOfDate);
     }
 
     /**
@@ -651,7 +658,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         for (const edge of rawEdges) {
             endpoints.push(edge.Source, edge.Target);
         }
-        const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true, stalePolicy);
+        const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true, stalePolicy, options.AsOfDate);
         return rawEdges.filter(
             (edge) => visible.has(this.nodeKey(edge.Source, dataProvider)) && visible.has(this.nodeKey(edge.Target, dataProvider)),
         );
@@ -806,17 +813,18 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const minWeight = options.MinWeight ?? 0;
         const includeProposed = options.IncludeProposed === true;
         const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
+        const asOfDate = options.AsOfDate;
         const discovered = new Map<string, DiscoveredNode>();
         const visibleByKey = new Map<string, GraphNodeView>();
         const maxNodes = limits.MaxNodes;
-        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey);
+        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey, asOfDate);
         let capped = false;
         const reachedStop = (): boolean => limits.StopAtKey != null && discovered.has(limits.StopAtKey);
 
         for (let hop = 1; hop <= limits.MaxDepth && frontier.length > 0 && !reachedStop(); hop++) {
             const stepEdges = await this.getEdgesForFrontier(graph, frontier.map((f) => f.Node), options, principals, dataProvider);
             const candidates = this.rankCandidates(stepEdges, frontier, discovered, minWeight, hop, dataProvider);
-            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy);
+            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy, asOfDate);
             const admitted = this.admitCandidates(candidates, visible, maxNodes, hop, discovered, visibleByKey);
             capped = capped || admitted.Capped;
             frontier = admitted.Next;
@@ -860,9 +868,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (subgraph.Nodes.length > 0) {
             lines.push('**Nodes:**');
             for (const n of subgraph.Nodes) {
+                const effectiveWindow = FormatEffectiveWindow(n.EffectiveFrom, n.EffectiveTo);
+                const effectiveSuffix = effectiveWindow ? ` [${effectiveWindow}]` : '';
                 const descSuffix = n.Description ? ` — ${n.Description}` : '';
                 const staleSuffix = n.CanonState === 'Stale' && n.StaleWarning ? ` — [STALE: ${n.StaleWarning}]` : '';
-                lines.push(`- **[${n.EntityName}] ${n.Label}** (\`${n.RecordID}\`)${descSuffix}${staleSuffix}`);
+                lines.push(`- **[${n.EntityName}] ${n.Label}** (\`${n.RecordID}\`)${effectiveSuffix}${descSuffix}${staleSuffix}`);
             }
         }
         if (subgraph.Edges.length > 0) {
@@ -926,9 +936,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         stalePolicy: StaleMemberPolicy,
         discovered: Map<string, DiscoveredNode>,
         visibleByKey: Map<string, GraphNodeView>,
+        asOfDate?: Date | string,
     ): Promise<DiscoveredNode[]> {
         const normalized = seeds.map((s) => this.normalizeNodeRef(s, provider));
-        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy);
+        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy, asOfDate);
         const frontier: DiscoveredNode[] = [];
         for (const seed of normalized) {
             const key = this.nodeKey(seed, provider);
@@ -1087,7 +1098,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
 
         const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
-        const allowed = await this.applyEdgePolicies(Array.from(results.values()), principals, provider, options.IncludeProposed === true, stalePolicy);
+        const allowed = await this.applyEdgePolicies(Array.from(results.values()), principals, provider, options.IncludeProposed === true, stalePolicy, options.AsOfDate);
         return allowed.sort((a, b) => compareStrings(a.ID, b.ID));
     }
 
@@ -1102,6 +1113,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
+        asOfDate?: Date | string,
     ): Promise<GraphEdgeView[]> {
         const byType = new Map<string, GraphEdgeView[]>();
         for (const edge of edges) {
@@ -1116,7 +1128,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 continue;
             }
             for (const principal of principals) {
-                const allowed = await this.allowedEdges(typeName, policy, typeEdges, principal, provider, includeProposed, stalePolicy);
+                const allowed = await this.allowedEdges(typeName, policy, typeEdges, principal, provider, includeProposed, stalePolicy, asOfDate);
                 for (const e of typeEdges) {
                     if (!allowed.has(e.ID)) {
                         hidden.add(e.ID);
@@ -1135,9 +1147,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
+        asOfDate?: Date | string,
     ): Promise<Set<string>> {
         try {
-            return await policy.FilterEdges(edges, this.policyContext(principal, provider, includeProposed, stalePolicy, 0));
+            return await policy.FilterEdges(edges, this.policyContext(principal, provider, includeProposed, stalePolicy, 0, asOfDate));
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`GraphEngine: the access policy for edge type '${typeName}' failed; hiding its edges: ${msg}`);
@@ -1502,6 +1515,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy = 'Hide',
+        asOfDate?: Date | string,
     ): Promise<Map<string, GraphNodeView>> {
         if (candidates.length === 0 || principals.length === 0) {
             return new Map<string, GraphNodeView>();
@@ -1509,7 +1523,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         LoadCoreCanonMemberAdapters();
         const normalized = candidates.map((c) => this.normalizeNodeRef(c, provider));
         const perPrincipal = await Promise.all(
-            principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed, stalePolicy)),
+            principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed, stalePolicy, 0, asOfDate)),
         );
         const visible = perPrincipal[0];
         for (const other of perPrincipal.slice(1)) {
@@ -1539,7 +1553,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * (Metadata nodes take their text from metadata, which entity permissions already gate.)
      */
     private neutralizeUnsharedText(visible: Map<string, GraphNodeView>, principals: UserInfo[], provider: GraphDataProvider): void {
-        const readableByEntity = new Map<string, { Name: boolean; Description: boolean }>();
+        const readableByEntity = new Map<string, { Name: boolean; Description: boolean; EffectiveFrom: boolean; EffectiveTo: boolean }>();
         for (const [key, view] of visible) {
             if (metadataNodeKind(view.EntityName)) {
                 continue;
@@ -1554,15 +1568,26 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 readable = {
                     Name: nameField != null && IsFieldReadableByAll(entity, nameField, principals),
                     Description: IsFieldReadableByAll(entity, 'Description', principals),
+                    EffectiveFrom: !isConceptEntity(entity) || IsFieldReadableByAll(entity, 'EffectiveFrom', principals),
+                    EffectiveTo: !isConceptEntity(entity) || IsFieldReadableByAll(entity, 'EffectiveTo', principals),
                 };
                 readableByEntity.set(entity.Name, readable);
             }
-            if (!readable.Name || !readable.Description) {
-                visible.set(key, {
+            const stripFrom = !readable.EffectiveFrom && view.EffectiveFrom !== undefined;
+            const stripTo = !readable.EffectiveTo && view.EffectiveTo !== undefined;
+            if (!readable.Name || !readable.Description || stripFrom || stripTo) {
+                const updated: GraphNodeView = {
                     ...view,
                     Label: readable.Name ? view.Label : NeutralGraphNodeLabel(entity.Name, view.RecordID),
                     Description: readable.Description ? view.Description : null,
-                });
+                };
+                if (!readable.EffectiveFrom) {
+                    delete updated.EffectiveFrom;
+                }
+                if (!readable.EffectiveTo) {
+                    delete updated.EffectiveTo;
+                }
+                visible.set(key, updated);
             }
         }
     }
@@ -1580,6 +1605,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy = 'Hide',
         policyDepth = 0,
+        asOfDate?: Date | string,
     ): Promise<Map<string, GraphNodeView>> {
         const visible = new Map<string, GraphNodeView>();
         if (policyDepth > MAX_POLICY_DEPTH) {
@@ -1621,8 +1647,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             bucket.Nodes.push({ Ref: node, Key: key });
             buckets.set(entity.Name, bucket);
         }
-        await this.resolveDataNodes(Array.from(buckets.values()), principal, provider, includeProposed, stalePolicy, visible);
-        const ctx = this.policyContext(principal, provider, includeProposed, stalePolicy, policyDepth);
+        await this.resolveDataNodes(Array.from(buckets.values()), principal, provider, includeProposed, stalePolicy, visible, asOfDate);
+        const ctx = this.policyContext(principal, provider, includeProposed, stalePolicy, policyDepth, asOfDate);
         await this.readReplacedNodes(replaced, ctx, visible);
         await this.applyNodePolicies(nodes, ctx, visible);
         return visible;
@@ -1635,6 +1661,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
         policyDepth: number,
+        asOfDate?: Date | string,
     ): GraphAccessPolicyContext {
         return {
             Principal: principal,
@@ -1644,7 +1671,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             IsCanonGraph: (graphID) => this.isCanonGraphID(graphID),
             ResolveVisibleKeys: async (refs) => {
                 const normalized = refs.map((r) => this.normalizeNodeRef(r, provider));
-                const found = await this.resolveNodesForPrincipal(normalized, principal, provider, includeProposed, stalePolicy, policyDepth + 1);
+                const found = await this.resolveNodesForPrincipal(normalized, principal, provider, includeProposed, stalePolicy, policyDepth + 1, asOfDate);
                 return new Set(found.keys());
             },
         };
@@ -1729,12 +1756,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         const view = visible.get(node.Key);
         if (decision === 'Redacted' && view) {
-            visible.set(node.Key, {
+            const redacted: GraphNodeView = {
                 ...view,
                 Label: NeutralGraphNodeLabel(view.EntityName, view.RecordID),
                 Description: null,
                 ApprovedSnapshot: undefined,
-            });
+            };
+            delete redacted.EffectiveFrom;
+            delete redacted.EffectiveTo;
+            visible.set(node.Key, redacted);
         }
     }
 
@@ -1840,6 +1870,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
         visible: Map<string, GraphNodeView>,
+        asOfDate?: Date | string,
     ): Promise<void> {
         if (buckets.length === 0) {
             return;
@@ -1852,7 +1883,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 LogError(`GraphEngine: reading ${buckets[i].Entity.Name} nodes failed: ${res?.ErrorMessage ?? 'no result'}`);
                 continue; // unreadable means invisible
             }
-            await this.addReturnedRows(buckets[i], res.Results, principal, provider, includeProposed, stalePolicy, visible);
+            await this.addReturnedRows(buckets[i], res.Results, principal, provider, includeProposed, stalePolicy, visible, asOfDate);
         }
     }
 
@@ -1866,6 +1897,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (isConceptEntity(bucket.Entity)) {
             fields.add('Status'); // a concept's visibility depends on its review status
             fields.add('GraphID'); // a concept's visibility also depends on per-graph Read permission (MJ: Graph Permissions)
+            fields.add('EffectiveFrom'); // D16: point-in-time effective-window filtering
+            fields.add('EffectiveTo'); // D16: point-in-time effective-window filtering
             if (bucket.Entity.Fields?.some((f) => f.Name === 'Description')) {
                 fields.add('Description');
             }
@@ -1926,11 +1959,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
         visible: Map<string, GraphNodeView>,
+        asOfDate?: Date | string,
     ): Promise<void> {
         const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
         const readableGraphIds = isConcept && rows.length > 0 ? await this.loadReadableGraphIdsForPrincipal(principal, provider) : null;
+        const cachedConceptsById = isConcept ? IndexByUUID(this.Concepts) : null;
+        const canReadEffectiveFrom = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveFrom', [principal]);
+        const canReadEffectiveTo = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveTo', [principal]);
         // Adapter-required fields (including approval fingerprints and definition columns).
         // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
         // the returned row omits that field, the recomputed fingerprint will not match
@@ -1955,6 +1992,28 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                     continue; // principal lacks Read permission on this concept's graph (MJ: Graph Permissions)
                 }
             }
+            let viewEffectiveFrom: Date | null = null;
+            let viewEffectiveTo: Date | null = null;
+            if (isConcept) {
+                const cached = cachedConceptsById?.Get(item.Ref.RecordID);
+                // D16 + FLS: if FLS hid EffectiveFrom/EffectiveTo from the row, fall back to cached
+                // engine metadata so an expired concept NEVER leaks even under date-column FLS.
+                const rawFrom = canReadEffectiveFrom && 'EffectiveFrom' in row
+                    ? toEffectiveDateInput(row['EffectiveFrom'])
+                    : (cached?.EffectiveFrom ?? null);
+                const rawTo = canReadEffectiveTo && 'EffectiveTo' in row
+                    ? toEffectiveDateInput(row['EffectiveTo'])
+                    : (cached?.EffectiveTo ?? null);
+                if (!IsConceptEffectiveAsOf(rawFrom, rawTo, asOfDate)) {
+                    continue;
+                }
+                if (canReadEffectiveFrom) {
+                    viewEffectiveFrom = CoerceEffectiveDate(rawFrom);
+                }
+                if (canReadEffectiveTo) {
+                    viewEffectiveTo = CoerceEffectiveDate(rawTo);
+                }
+            }
             const evaluation = adapter ? await adapter.Evaluate(row, { Provider: provider }) : null;
             CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, bucket.Entity.Name, item.Ref.RecordID, provider);
             if (evaluation) {
@@ -1974,6 +2033,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 Label: label,
                 Icon: bucket.Entity.Icon || null,
                 Description: typeof description === 'string' && description.length > 0 ? description : null,
+                ...(viewEffectiveFrom !== null ? { EffectiveFrom: viewEffectiveFrom } : {}),
+                ...(viewEffectiveTo !== null ? { EffectiveTo: viewEffectiveTo } : {}),
                 ...(evaluation
                     ? {
                           CanonState: evaluation.State,
@@ -2179,7 +2240,36 @@ function sharedEdgeText(edge: GraphEdgeView, others: readonly GraphEdgeView[]): 
 function sharedNodeText(view: GraphNodeView, other: GraphNodeView): GraphNodeView {
     const label = view.Label === other.Label ? view.Label : NeutralGraphNodeLabel(view.EntityName, view.RecordID);
     const description = view.Description === other.Description ? view.Description : null;
-    return label === view.Label && description === view.Description ? view : { ...view, Label: label, Description: description };
+    const sameFrom = sameOptionalDate(view.EffectiveFrom, other.EffectiveFrom);
+    const sameTo = sameOptionalDate(view.EffectiveTo, other.EffectiveTo);
+    if (label === view.Label && description === view.Description && sameFrom && sameTo) {
+        return view;
+    }
+    const next: GraphNodeView = { ...view, Label: label, Description: description };
+    if (!sameFrom) {
+        delete next.EffectiveFrom;
+    }
+    if (!sameTo) {
+        delete next.EffectiveTo;
+    }
+    return next;
+}
+
+function sameOptionalDate(a: Date | null | undefined, b: Date | null | undefined): boolean {
+    if (a == null && b == null) {
+        return true;
+    }
+    if (a == null || b == null) {
+        return false;
+    }
+    return a.getTime() === b.getTime();
+}
+
+function toEffectiveDateInput(value: GraphSnapshotValue): EffectiveDateInput {
+    if (value instanceof Date || typeof value === 'string') {
+        return value;
+    }
+    return null;
 }
 
 function isConceptEntity(entity: EntityInfo): boolean {

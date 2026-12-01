@@ -176,6 +176,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AsOfDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ISO date or timestamp (e.g., \"2024-06-15\" or \"2024-06-15T00:00:00Z\") for point-in-time concept resolution against EffectiveFrom/EffectiveTo. Defaults to today; fails with MISSING_PARAMETER if invalid.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E4B9A2C-5F71-4D83-9C1A-6B3F2E74D105"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Subgraph",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -303,7 +317,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "MISSING_PARAMETER",
             "IsSuccess": false,
-            "Description": "No ContextUser, or neither Question nor Seeds was provided."
+            "Description": "No ContextUser, neither Question nor Seeds was provided, or AsOfDate was provided in an invalid format."
           },
           "primaryKey": {
             "ID": "B22E6D96-4DB7-462D-8838-EA553D74143F"

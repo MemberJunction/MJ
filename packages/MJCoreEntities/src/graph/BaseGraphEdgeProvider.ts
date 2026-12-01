@@ -67,6 +67,10 @@ export interface GraphNodeView {
      * when `CanonState === 'Stale'` and effective D20 policy is `'Show With Warning'`.
      */
     ApprovedSnapshot?: GraphSnapshotRecord | null;
+    /** Inclusive effective start timestamp for `MJ: Graph Concepts` when readable under FLS (D16). */
+    EffectiveFrom?: Date | null;
+    /** Inclusive effective end timestamp for `MJ: Graph Concepts` when readable under FLS (D16). */
+    EffectiveTo?: Date | null;
 }
 
 /**
@@ -130,6 +134,11 @@ export interface GraphTraversalOptions {
      * `'Show With Warning'` to `'Hide'`, never loosen `'Hide'` to `'Show With Warning'`.
      */
     StaleMemberPolicy?: StaleMemberPolicy;
+    /**
+     * Point-in-time date for filtering `MJ: Graph Concepts` by their `[EffectiveFrom, EffectiveTo]`
+     * window (D16 / MJ #6998). Defaults to the current instant when omitted.
+     */
+    AsOfDate?: Date | string;
 }
 
 /**

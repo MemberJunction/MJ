@@ -83,6 +83,8 @@ export interface ResolveConceptsSemanticOptions {
     MinScore?: number;
     /** Weight applied to `Ambiguous` resolutions in {@link ComputeConceptCoverageScore} (default {@link DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT}). */
     AmbiguousWeight?: number;
+    /** Point-in-time date for filtering concepts by `[EffectiveFrom, EffectiveTo]` (D16; default today). */
+    AsOfDate?: Date | string;
 }
 
 /** Register (or clear with `null`) the process-wide semantic concept search provider in the MJ Global Object Store. */
@@ -240,6 +242,7 @@ export async function ExecuteSemanticConceptResolution(
         {
             IncludeProposed: includeProposed,
             Provider: input.Provider,
+            ...(input.Options?.AsOfDate !== undefined ? { AsOfDate: input.Options.AsOfDate } : {}),
         },
     );
 

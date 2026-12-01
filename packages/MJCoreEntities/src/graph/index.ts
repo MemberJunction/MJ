@@ -1,4 +1,5 @@
 export * from './BaseGraphEdgeProvider';
+export * from './EffectiveDateFilter';
 export * from './canon-members';
 export * from './GraphExpansion';
 export * from './GraphEngine';

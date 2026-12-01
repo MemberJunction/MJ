@@ -1,5 +1,5 @@
 import type { RunActionParams } from '@memberjunction/actions-base';
-import type { ConceptMatch, GraphEndpointInput } from '@memberjunction/core-entities';
+import { ParseAsOfDate, type ConceptMatch, type GraphEndpointInput } from '@memberjunction/core-entities';
 import { IsPlainObject } from '@memberjunction/global';
 
 /**
@@ -86,6 +86,34 @@ export function GetGraphActionWeight(params: RunActionParams, name: string): num
     const value = GetGraphActionParam(params, name);
     const num = value != null && value !== '' ? Number(value) : NaN;
     return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : undefined;
+}
+
+/** Result of parsing an optional point-in-time date action parameter (such as `AsOfDate`). */
+export interface ParsedGraphActionDate {
+    Provided: boolean;
+    Valid: boolean;
+    Value?: Date;
+}
+
+/**
+ * Parse an optional date parameter (`Date` or ISO date/timestamp string).
+ * - Absent, `null`, or blank string → `{ Provided: false, Valid: true }`.
+ * - Valid date → `{ Provided: true, Valid: true, Value: Date }`.
+ * - Invalid value → `{ Provided: true, Valid: false }` so callers fail closed rather than silently defaulting to today.
+ */
+export function GetGraphActionDate(params: RunActionParams, name: string): ParsedGraphActionDate {
+    const raw = GetGraphActionParam(params, name);
+    if (raw === undefined || raw === null) {
+        return { Provided: false, Valid: true };
+    }
+    if (typeof raw === 'string' && raw.trim().length === 0) {
+        return { Provided: false, Valid: true };
+    }
+    if (raw instanceof Date || typeof raw === 'string') {
+        const parsed = ParseAsOfDate(raw);
+        return parsed.Valid ? { Provided: true, Valid: true, Value: parsed.Date } : { Provided: true, Valid: false };
+    }
+    return { Provided: true, Valid: false };
 }
 
 /**

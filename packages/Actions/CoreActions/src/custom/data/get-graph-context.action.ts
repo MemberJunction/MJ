@@ -5,6 +5,7 @@ import {
     CanonGraphEngine,
     ComputeTermCoverageScore,
     GraphEngine,
+    IsConceptEffectiveAsOf,
     IsGraphConceptStatusVisible,
     type ConceptMatch,
     type ConceptResolution,
@@ -20,6 +21,7 @@ import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/gl
 import {
     DescribeConceptCandidates,
     GetGraphActionBoolean,
+    GetGraphActionDate,
     GetGraphActionNumber,
     GetGraphActionParam,
     GetGraphActionString,
@@ -137,6 +139,15 @@ export class GetGraphContextAction extends BaseAction {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'Either Question or Seeds must be provided to Get Graph Context.' };
             }
 
+            const asOfDate = GetGraphActionDate(params, 'AsOfDate');
+            if (asOfDate.Provided && !asOfDate.Valid) {
+                return {
+                    Success: false,
+                    ResultCode: 'MISSING_PARAMETER',
+                    Message: "Parameter 'AsOfDate' must be a valid ISO date or timestamp (for example, '2024-06-15' or '2024-06-15T00:00:00Z').",
+                };
+            }
+
             const visibleGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(
                 scope.Explicit ? scope.Names : undefined,
                 params.ContextUser,
@@ -183,11 +194,12 @@ export class GetGraphContextAction extends BaseAction {
                 };
             }
 
-            const options = this.buildTraversalOptions(params);
+            const options = this.buildTraversalOptions(params, asOfDate.Value);
             const visibleGraphNames = visibleGraphs.map((g) => g.Name);
             const conceptSearch: FindConceptsOptions = {
                 GraphNames: visibleGraphNames,
                 IncludeProposed: options.IncludeProposed === true,
+                ...(asOfDate.Value ? { AsOfDate: asOfDate.Value } : {}),
                 provider: params.Provider,
             };
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
@@ -223,7 +235,7 @@ export class GetGraphContextAction extends BaseAction {
         return visibleGraphs[0];
     }
 
-    private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
+    private buildTraversalOptions(params: RunActionParams, asOfDate?: Date): GraphTraversalOptions {
         const depth = GetGraphActionNumber(params, 'Depth', GetGraphContextAction.DEFAULT_DEPTH);
         const maxNodes = GetGraphActionNumber(params, 'MaxNodes', GetGraphContextAction.DEFAULT_MAX_NODES);
         return {
@@ -233,6 +245,7 @@ export class GetGraphContextAction extends BaseAction {
             EdgeTypes: ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')),
             MinWeight: GetGraphActionWeight(params, 'MinWeight'),
             IncludeProposed: GetGraphActionBoolean(params, 'IncludeProposed', false),
+            ...(asOfDate ? { AsOfDate: asOfDate } : {}),
         };
     }
 
@@ -385,7 +398,10 @@ export class GetGraphContextAction extends BaseAction {
                 const text = item.trim();
                 const byId = conceptsById.Get(text);
                 if (byId) {
-                    if (IsGraphConceptStatusVisible(byId.Status, conceptSearch.IncludeProposed === true)) {
+                    if (
+                        IsGraphConceptStatusVisible(byId.Status, conceptSearch.IncludeProposed === true) &&
+                        IsConceptEffectiveAsOf(byId.EffectiveFrom, byId.EffectiveTo, conceptSearch.AsOfDate)
+                    ) {
                         pushSeed({ EntityName: 'MJ: Graph Concepts', RecordID: byId.ID });
                     }
                 } else {
@@ -416,6 +432,7 @@ export class GetGraphContextAction extends BaseAction {
                       GraphNames: conceptSearch.GraphNames,
                       AudienceReaders: conceptSearch.AudienceReaders,
                       IncludeProposed: conceptSearch.IncludeProposed,
+                      ...(conceptSearch.AsOfDate !== undefined ? { AsOfDate: conceptSearch.AsOfDate } : {}),
                   },
               )
             : await CanonGraphEngine.Instance.ResolveConcepts(text, params.ContextUser, conceptSearch);
