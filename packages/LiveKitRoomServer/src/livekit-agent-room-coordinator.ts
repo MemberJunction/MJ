@@ -98,6 +98,8 @@ interface RoomAgentEntry {
   SessionBridgeID: string;
   /** The names this agent answers to (display name + aliases) — used to build its addressing matcher. */
   Names: string[];
+  /** The room name as the caller gave it (the roster key is lowercased). */
+  RoomName: string;
 }
 
 /** The result of starting an agent room session. */
@@ -127,6 +129,8 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    * `plans/realtime/multi-agent-meeting-turn-taking.md`.
    */
   private roomRosters = new Map<string, RoomAgentEntry[]>();
+  /** Agent sessions whose start is in flight, by lowercased room: held before the roster has them. */
+  private startingRooms = new Map<string, string[]>();
   private bridgeOps: BridgeOps = AIBridgeEngine.Instance;
   private sessionFactory: RealtimeSessionFactory = () => {
     throw new Error(
@@ -183,6 +187,54 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    * @throws {Error} when the LiveKit provider is not configured/registered or the session factory is unbound.
    */
   public async StartAgentRoomSession(params: StartAgentRoomSessionParams): Promise<AgentRoomSession> {
+    const roomKey = params.RoomName.trim().toLowerCase();
+    this.markStarting(roomKey, params.AgentSessionID, true);
+    try {
+      return await this.startAgentRoomSession(params);
+    } finally {
+      this.markStarting(roomKey, params.AgentSessionID, false);
+    }
+  }
+
+  /** Adds or removes an in-flight start for a room. */
+  private markStarting(roomKey: string, agentSessionID: string, starting: boolean): void {
+    const next = [...(this.startingRooms.get(roomKey) ?? [])];
+    if (starting) {
+      next.push(agentSessionID);
+    } else {
+      const at = next.indexOf(agentSessionID);
+      if (at >= 0) next.splice(at, 1); // one start ends: drop one hold, not every hold for this session
+    }
+    if (next.length === 0) {
+      this.startingRooms.delete(roomKey);
+    } else {
+      this.startingRooms.set(roomKey, next);
+    }
+  }
+
+  /**
+   * Agent sessions this process holds in a room: seated (roster) or still starting. Used by room
+   * access checks; the database bridge rows cover other processes.
+   */
+  public GetAgentSessionIDsInRoom(roomName: string): string[] {
+    const roomKey = roomName.trim().toLowerCase();
+    const seated = (this.roomRosters.get(roomKey) ?? []).map((e) => e.AgentSessionID);
+    return [...seated, ...(this.startingRooms.get(roomKey) ?? [])];
+  }
+
+  /** The room (as its caller named it) whose roster holds this bridge, or undefined. */
+  public GetRoomForBridge(sessionBridgeID: string): string | undefined {
+    for (const roster of this.roomRosters.values()) {
+      const entry = roster.find((e) => e.SessionBridgeID === sessionBridgeID);
+      if (entry) {
+        return entry.RoomName;
+      }
+    }
+    return undefined;
+  }
+
+  /** The body of {@link StartAgentRoomSession}, run while the room is marked as starting. */
+  private async startAgentRoomSession(params: StartAgentRoomSessionParams): Promise<AgentRoomSession> {
     await this.bridgeOps.Config(false, params.ContextUser, params.MetadataProvider);
     const provider = this.bridgeOps.ProviderByDriverClass(LIVEKIT_BRIDGE_DRIVER_CLASS);
     if (!provider) {
@@ -261,7 +313,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
       MetadataProvider: params.MetadataProvider,
     });
 
-    this.addToRoster(roomKey, { AgentSessionID: params.AgentSessionID, SessionBridgeID: active.SessionBridgeID, Names: selfNames });
+    this.addToRoster(roomKey, { AgentSessionID: params.AgentSessionID, SessionBridgeID: active.SessionBridgeID, Names: selfNames, RoomName: params.RoomName.trim() });
 
     // The room just became (or stayed) multi-agent → retroactively re-gate the agents already in it into
     // meeting mode so the whole room takes turns, not just the newcomers. Capability-gated in the engine:
