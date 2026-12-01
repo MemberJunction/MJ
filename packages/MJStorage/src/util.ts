@@ -160,6 +160,57 @@ export interface AccountStorageDriverOptions {
 }
 
 /**
+ * The configuration values an account's driver is initialized with, and where they came from.
+ */
+export interface AccountStorageConfig {
+  /**
+   * Where {@link Values} came from: the account's decrypted Credential, the provider's static `Configuration` JSON, or
+   * nothing (the driver then falls back to its own environment variables).
+   */
+  Source: 'Credential' | 'ProviderConfiguration' | 'None';
+  /** The values the driver is initialized with (empty when {@link Source} is `'None'`). */
+  Values: Record<string, unknown>;
+}
+
+/**
+ * Resolves the configuration values an account's storage driver is initialized with: the account's Credential,
+ * decrypted, when it has one; else the provider's static `Configuration` JSON; else nothing. It only reads: it
+ * decrypts, but never writes.
+ *
+ * {@link InitializeDriverWithAccountCredentials} initializes drivers from these values. Code that must reach the same
+ * storage outside the driver (for example, a media server that writes into the account's bucket) reads them here, so
+ * both always agree on which bucket and keys the account means.
+ *
+ * @param options - The account, its provider, and the user whose access decrypts the credential
+ * @returns The values and their source
+ * @throws Error when the account names a Credential that does not exist
+ */
+export async function ResolveAccountStorageConfig(options: AccountStorageDriverOptions): Promise<AccountStorageConfig> {
+  const { accountEntity, providerEntity, contextUser } = options;
+
+  if (accountEntity.CredentialID) {
+    await CredentialEngine.Instance.Config(false, contextUser);
+    const credentialEntity = CredentialEngine.Instance.getCredentialById(accountEntity.CredentialID);
+    if (!credentialEntity) {
+      throw new Error(`Credential with ID ${accountEntity.CredentialID} not found for account "${accountEntity.Name}"`);
+    }
+    const resolved = await CredentialEngine.Instance.getCredential(credentialEntity.Name, {
+      credentialId: accountEntity.CredentialID,
+      contextUser,
+      subsystem: 'FileStorage',
+    });
+    LogStatus(`[initializeDriverWithAccountCredentials] Decrypted credential "${credentialEntity.Name}" for account "${accountEntity.Name}"`);
+    return { Source: 'Credential', Values: { ...resolved.values } };
+  }
+
+  const configJson = providerEntity.Configuration;
+  if (configJson) {
+    return { Source: 'ProviderConfiguration', Values: JSON.parse(configJson) as Record<string, unknown> };
+  }
+  return { Source: 'None', Values: {} };
+}
+
+/**
  * Initializes a storage driver using account-based credentials from the Credential Engine.
  * This is the enterprise model where credentials are stored in the Credential entity
  * and decrypted at runtime.
@@ -184,11 +235,11 @@ export interface AccountStorageDriverOptions {
  * ```
  */
 export async function InitializeDriverWithAccountCredentials(options: AccountStorageDriverOptions): Promise<FileStorageBase> {
-  const { accountEntity, providerEntity, contextUser } = options;
+  const { accountEntity, contextUser } = options;
 
   // Create the driver instance using the provider's driver key. Resolution failure throws here,
   // naming the key — it is NEVER allowed to yield a hollow base instance that fails later.
-  const driver = ResolveStorageDriver(providerEntity);
+  const driver = ResolveStorageDriver(options.providerEntity);
 
   // Build the base config with account information (required in enterprise model)
   const baseConfig: StorageProviderConfig = {
@@ -196,26 +247,11 @@ export async function InitializeDriverWithAccountCredentials(options: AccountSto
     accountName: accountEntity.Name,
   };
 
-  // Check if the account has a credential configured
-  if (accountEntity.CredentialID) {
-    // Initialize the Credential Engine if not already done
-    await CredentialEngine.Instance.Config(false, contextUser);
+  const config = await ResolveAccountStorageConfig(options);
 
-    // Get the credential by ID and decrypt it
-    const credentialEntity = CredentialEngine.Instance.getCredentialById(accountEntity.CredentialID);
-
-    if (!credentialEntity) {
-      throw new Error(`Credential with ID ${accountEntity.CredentialID} not found for account "${accountEntity.Name}"`);
-    }
-
-    // Resolve the credential to get decrypted values
-    const resolved = await CredentialEngine.Instance.getCredential(credentialEntity.Name, {
-      credentialId: accountEntity.CredentialID,
-      contextUser,
-      subsystem: 'FileStorage',
-    });
-
-    LogStatus(`[initializeDriverWithAccountCredentials] Decrypted credential "${credentialEntity.Name}" for account "${accountEntity.Name}"`);
+  if (config.Source === 'Credential') {
+    // The credential's own values, kept as strings so a token refresh can write them back unchanged.
+    const credentialValues = config.Values as Record<string, string>;
 
     // Create a token refresh callback to persist new tokens back to the database
     // This is critical for providers like Box.com that issue new refresh tokens on each refresh
@@ -224,7 +260,7 @@ export async function InitializeDriverWithAccountCredentials(options: AccountSto
         LogStatus(`[initializeDriverWithAccountCredentials] Token refresh callback invoked for account "${accountEntity.Name}"`);
 
         // Get the current credential values and update with new tokens
-        const updatedValues: Record<string, string> = { ...resolved.values };
+        const updatedValues: Record<string, string> = { ...credentialValues };
         updatedValues.refreshToken = newRefreshToken;
         if (newAccessToken) {
           updatedValues.accessToken = newAccessToken;
@@ -249,24 +285,19 @@ export async function InitializeDriverWithAccountCredentials(options: AccountSto
     // Initialize the driver with account info + decrypted credential values + token refresh callback
     await driver.initialize({
       ...baseConfig,
-      ...resolved.values,
+      ...credentialValues,
     });
-  } else {
+  } else if (config.Source === 'ProviderConfiguration') {
     // No credential configured - fall back to provider's static configuration
-    const configJson = providerEntity.Configuration;
-    if (configJson) {
-      const config = JSON.parse(configJson);
-      // Merge account info with provider configuration
-      await driver.initialize({
-        ...baseConfig,
-        ...config,
-      });
-      LogStatus(`[initializeDriverWithAccountCredentials] Initialized "${accountEntity.Name}" with provider configuration (no credential)`);
-    } else {
-      // Initialize with just account info (driver may use env vars or other config)
-      await driver.initialize(baseConfig);
-      LogStatus(`[initializeDriverWithAccountCredentials] Warning: No credential or configuration for account "${accountEntity.Name}"`);
-    }
+    await driver.initialize({
+      ...baseConfig,
+      ...config.Values,
+    });
+    LogStatus(`[initializeDriverWithAccountCredentials] Initialized "${accountEntity.Name}" with provider configuration (no credential)`);
+  } else {
+    // Initialize with just account info (driver may use env vars or other config)
+    await driver.initialize(baseConfig);
+    LogStatus(`[initializeDriverWithAccountCredentials] Warning: No credential or configuration for account "${accountEntity.Name}"`);
   }
 
   return driver;
