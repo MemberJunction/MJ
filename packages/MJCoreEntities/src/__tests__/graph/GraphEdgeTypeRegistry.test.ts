@@ -82,7 +82,7 @@ describe('graph edge type registry (seed metadata vs. code)', () => {
 
     it('scans the sources it means to: the known provider, constant and synthesizer names are found', () => {
         for (const known of ['Subsets', 'Is A', 'References', 'Reads', 'Composes', 'Field Of', 'RelatedTo', 'LinksTo',
-            'SharesConceptWith', 'SourcedFrom', 'Mentions', 'BroaderThan', 'Contradicts', 'Describes', 'Defines', 'Measures', 'Implements']) {
+            'SharesConceptWith', 'SourcedFrom', 'Mentions', 'BroaderThan', 'Contradicts', 'Describes', 'Defines', 'Measures', 'Implements', 'Tagged']) {
             expect([...scan.Names].map(NormalizeGraphEdgeTypeName), `scan did not find '${known}'`).toContain(NormalizeGraphEdgeTypeName(known));
         }
         expect(scan.Inverses.length).toBeGreaterThanOrEqual(6);
@@ -129,7 +129,7 @@ describe('graph edge type registry (seed metadata vs. code)', () => {
     });
 
     it('marks every provider-only type (emitted by a derived provider only) as AllowStored = false', () => {
-        for (const name of ['Subsets', 'Is A', 'References', 'Reads', 'Composes', 'Field Of', 'SharesConceptWith']) {
+        for (const name of ['Subsets', 'Is A', 'References', 'Reads', 'Composes', 'Field Of', 'SharesConceptWith', 'Tagged']) {
             expect(seededByName.get(NormalizeGraphEdgeTypeName(name))?.fields.AllowStored, name).toBe(false);
         }
     });

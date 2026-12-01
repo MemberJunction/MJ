@@ -76,6 +76,97 @@
             "lastModified": "2026-11-10T23:41:22.509Z",
             "checksum": "492a50e7aa6a0cbe9c9cacb4d68b07fb687ee42275cde8cb99f21e1f70d5d241"
           }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Component Metadata",
+            "Description": "Reads (component to entity or approved query) and Composes (component to dependency component) edges projected from approved MJ: Components specifications.",
+            "DriverClass": "ComponentMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Reads",
+                "Composes"
+              ]
+            },
+            "Sequence": 40,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100001-0000-4000-B000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Action Metadata",
+            "Description": "DependsOn edges from approved MJ: Actions (active hand-written actions and active code-approved generated actions per D53) to entities via MJ: Entity Actions and to parent/compensation actions.",
+            "DriverClass": "ActionMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "EntityActions",
+                "ActionLinks"
+              ]
+            },
+            "Sequence": 50,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100002-0000-4000-B000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "AI Skill Metadata",
+            "Description": "DependsOn edges connecting active MJ: AI Skills with their approved actions, active sub-agents, and active agent skill grants.",
+            "DriverClass": "AISkillMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Actions",
+                "SubAgents",
+                "AgentSkills"
+              ]
+            },
+            "Sequence": 60,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100003-0000-4000-B000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Flow Agent Metadata",
+            "Description": "Composes edges from active saved Flow AI Agents (FlowAgentType) to their approved actions and active sub-agents via MJ: AI Agent Steps and MJ: AI Agent Actions.",
+            "DriverClass": "FlowAgentEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Steps",
+                "Actions"
+              ]
+            },
+            "Sequence": 70,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100004-0000-4000-B000-000000000004"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Tag Links",
+            "Description": "Derived Tagged edges from MJ: Tagged Items to active MJ: Tags (D22: never stored, and tags are never Canon members).",
+            "DriverClass": "TagEdgeProvider",
+            "Configuration": null,
+            "Sequence": 80,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100005-0000-4000-B000-000000000005"
+          }
         }
       ]
     },
