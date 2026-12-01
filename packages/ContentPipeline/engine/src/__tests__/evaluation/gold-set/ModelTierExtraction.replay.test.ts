@@ -41,9 +41,11 @@ import {
     GRAPH_EXTRACTION_PROMPT_NAME,
     REAL_DOCS_GOLD_CORPUS,
     RunRealPipelineExtraction,
+    VerifyD73ScorerRescoreArtifact,
     VerifyDraftTierVarianceReport,
     VerifyModelTierBaselineSnapshot,
     type CandidateExtractionSet,
+    type D73ScorerRescoreArtifact,
     type DraftTierVarianceReport,
     type ModelTierBaselineSnapshot,
     type RealPipelineGoldCorpus,
@@ -506,6 +508,21 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
             VerifyModelTierBaselineSnapshot(strongBaseline, REAL_DOCS_GOLD_CORPUS, 'STRONG');
             VerifyModelTierBaselineSnapshot(draftBaseline, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
             VerifyDraftTierVarianceReport(varianceReport, REAL_DOCS_GOLD_CORPUS.Version);
+
+            const d73Path = resolve(GOLD_SET_DIR, 'wave1b-d73-scorer-rescore.json');
+            if (existsSync(d73Path)) {
+                const d73Artifact = JSON.parse(readFileSync(d73Path, 'utf8')) as D73ScorerRescoreArtifact;
+                expect(d73Artifact.SchemaVersion).toBe('canon-wave1b-d73-scorer-rescore/v1');
+                if (strongBaseline.ScorerVersion === '1.3.0' && draftBaseline.ScorerVersion === '1.3.0') {
+                    VerifyD73ScorerRescoreArtifact(
+                        d73Artifact,
+                        REAL_DOCS_GOLD_CORPUS,
+                        strongBaseline,
+                        draftBaseline,
+                        varianceReport,
+                    );
+                }
+            }
         },
     );
 });

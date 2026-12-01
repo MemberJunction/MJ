@@ -82,9 +82,11 @@ import {
     ResolveExtractionTierConfig,
     TAG_STAGE,
     ValidateModelExtractionOutput,
+    VerifyD73ScorerRescoreArtifact,
     VerifyDraftTierVarianceReport,
     VerifyJudgedPrecisionSnapshot,
     VerifyModelTierBaselineSnapshot,
+    type D73ScorerRescoreArtifact,
     type DraftTierVarianceReport,
     type JudgedPrecisionSnapshot,
     type ModelTierBaselineSnapshot,
@@ -345,6 +347,19 @@ async function checkBaselineReplayExactParity(): Promise<void> {
         existsSync(join(goldSetDir, 'wave0-real-pipeline-baseline.json')),
         'Historical wave0-real-pipeline-baseline.json must remain intact',
     );
+
+    const d73RescorePath = join(goldSetDir, 'wave1b-d73-scorer-rescore.json');
+    Assert(existsSync(d73RescorePath), 'D73 scorer rescore artifact wave1b-d73-scorer-rescore.json must exist');
+    const d73Rescore = JSON.parse(readFileSync(d73RescorePath, 'utf8')) as D73ScorerRescoreArtifact;
+    AssertEqual(d73Rescore.SchemaVersion, 'canon-wave1b-d73-scorer-rescore/v1', 'D73 rescore SchemaVersion');
+    AssertEqual(d73Rescore.BaselineScorerVersion, '1.3.0', 'D73 rescore BaselineScorerVersion');
+    AssertEqual(d73Rescore.RescoredScorerVersion, '1.4.0', 'D73 rescore RescoredScorerVersion');
+    const strongBaseline = JSON.parse(readFileSync(join(goldSetDir, 'wave1b-model-baseline-strong.json'), 'utf8')) as ModelTierBaselineSnapshot;
+    const draftBaseline = JSON.parse(readFileSync(join(goldSetDir, 'wave1b-model-baseline-draft.json'), 'utf8')) as ModelTierBaselineSnapshot;
+    const draftVariance = JSON.parse(readFileSync(join(goldSetDir, 'wave1b-draft-tier-variance.json'), 'utf8')) as DraftTierVarianceReport;
+    if (strongBaseline.ScorerVersion === '1.3.0' && draftBaseline.ScorerVersion === '1.3.0') {
+        VerifyD73ScorerRescoreArtifact(d73Rescore, REAL_DOCS_GOLD_CORPUS, strongBaseline, draftBaseline, draftVariance);
+    }
 }
 
 async function checkDraftVarianceAndJudgeArtifacts(): Promise<void> {

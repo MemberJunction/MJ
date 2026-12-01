@@ -20,6 +20,7 @@ import {
     NormalizeConceptSurfaceLabel,
     NormalizeEdgeTypeLabel,
     type BuiltEquivalenceIndex,
+    type SurfaceNormalizationVersion,
 } from './EquivalenceResolver.js';
 import type {
     BaselineComparisonReport,
@@ -41,13 +42,15 @@ import type {
     GoldSetScorerOptions,
     MacroPrecisionRecallF1,
     MetricDelta,
+    NameMatchedTypeDiffersItem,
+    NameMatchedTypeDiffersReport,
     PrecisionRecallF1,
     ResolvedGoldSetScorerOptions,
     Wave0BaselineSnapshot,
 } from './GoldSetTypes.js';
 
-/** Semantic version of the deterministic gold-set scorer algorithm. */
-export const GOLD_SET_SCORER_VERSION = '1.3.0';
+/** Semantic version of the deterministic gold-set scorer algorithm (D73: singular/plural + arrow-to-"to" + NameMatchedTypeDiffers). */
+export const GOLD_SET_SCORER_VERSION = '1.4.0';
 
 /** Precision rounding factor (4 decimal places = 10_000) for deterministic floating-point stability across runtimes. */
 const METRIC_ROUNDING_SCALE = 10_000;
@@ -137,6 +140,10 @@ export function ScoreGoldSetExtraction(
     options: GoldSetScorerOptions = {},
 ): GoldSetScoreReport {
     const resolvedOptions = ResolveGoldSetScorerOptions(options);
+    const normalizationVersion: SurfaceNormalizationVersion =
+        options.LegacyScorerVersion === '1.3.0' ? '1.3.0' : '1.4.0';
+    const effectiveScorerVersion =
+        normalizationVersion === '1.3.0' ? '1.3.0' : GOLD_SET_SCORER_VERSION;
     const candidateByDocID = new Map<string, CandidateDocumentExtraction>();
     for (const docExtraction of candidate.Documents) {
         candidateByDocID.set(docExtraction.DocumentID, docExtraction);
@@ -144,6 +151,8 @@ export function ScoreGoldSetExtraction(
 
     const perDocument: DocumentScoreReport[] = [];
     const allCollisions: EquivalenceCollision[] = [];
+    const allTypeDiffersItems: NameMatchedTypeDiffersItem[] = [];
+    const distinctUnmatchedGoldKeysWithTypeDiffers = new Set<string>();
 
     for (const goldDoc of corpus.Documents) {
         const candDoc = candidateByDocID.get(goldDoc.DocumentID);
@@ -153,9 +162,17 @@ export function ScoreGoldSetExtraction(
             corpus.GlobalSameAsLinks ?? [],
             candidate.GlobalSameAsLinks ?? [],
             resolvedOptions,
+            normalizationVersion,
         );
         perDocument.push(docReport);
         allCollisions.push(...docReport.Diagnostics.EquivalenceCollisions);
+        collectDocumentNameMatchedTypeDiffers(
+            goldDoc,
+            docReport,
+            normalizationVersion,
+            allTypeDiffersItems,
+            distinctUnmatchedGoldKeysWithTypeDiffers,
+        );
     }
 
     const microConceptMetrics = aggregateMicroMetrics(perDocument.map((d) => d.ConceptMetrics));
@@ -163,9 +180,13 @@ export function ScoreGoldSetExtraction(
     const microEdgeMetrics = aggregateMicroMetrics(perDocument.map((d) => d.EdgeMetrics));
     const macroEdgeMetrics = aggregateMacroMetrics(perDocument.map((d) => d.EdgeMetrics));
     const domainBreakdown = buildDomainBreakdown(perDocument);
+    const nameMatchedTypeDiffers: NameMatchedTypeDiffersReport = {
+        Count: distinctUnmatchedGoldKeysWithTypeDiffers.size,
+        Items: allTypeDiffersItems,
+    };
 
     return {
-        ScorerVersion: GOLD_SET_SCORER_VERSION,
+        ScorerVersion: effectiveScorerVersion,
         CorpusName: corpus.CorpusName,
         CorpusVersion: corpus.Version,
         ...(corpus.Provenance ? { Provenance: corpus.Provenance } : {}),
@@ -176,6 +197,7 @@ export function ScoreGoldSetExtraction(
         MacroConceptMetrics: macroConceptMetrics,
         MicroEdgeMetrics: microEdgeMetrics,
         MacroEdgeMetrics: macroEdgeMetrics,
+        NameMatchedTypeDiffers: nameMatchedTypeDiffers,
         DomainBreakdown: domainBreakdown,
         PerDocument: perDocument,
         EquivalenceCollisions: allCollisions,
@@ -198,6 +220,7 @@ export function CreateWave0BaselineSnapshot(report: GoldSetScoreReport): Wave0Ba
         MacroConceptMetrics: report.MacroConceptMetrics,
         MicroEdgeMetrics: report.MicroEdgeMetrics,
         MacroEdgeMetrics: report.MacroEdgeMetrics,
+        NameMatchedTypeDiffers: report.NameMatchedTypeDiffers,
         DomainBreakdown: report.DomainBreakdown,
         EquivalenceCollisions: report.EquivalenceCollisions,
         PerDocumentSummary: report.PerDocument.map((doc) => ({
@@ -264,8 +287,9 @@ interface CandidateResolutionContext {
 function buildGoldEquivalenceIndex(
     goldDoc: GoldDocumentFixture,
     corpusGlobalSameAs: readonly GoldSameAsLink[],
+    normalizationVersion: SurfaceNormalizationVersion,
 ): BuiltEquivalenceIndex {
-    const goldResolver = new EquivalenceResolver();
+    const goldResolver = new EquivalenceResolver(normalizationVersion);
     for (const goldConcept of goldDoc.Concepts) {
         goldResolver.AddGoldConcept(goldConcept);
     }
@@ -290,8 +314,9 @@ function buildCandidateResolutionContext(
     goldDoc: GoldDocumentFixture,
     candDoc: CandidateDocumentExtraction | undefined,
     candidateGlobalSameAs: readonly GoldSameAsLink[],
+    normalizationVersion: SurfaceNormalizationVersion,
 ): CandidateResolutionContext {
-    const candidateResolver = new EquivalenceResolver();
+    const candidateResolver = new EquivalenceResolver(normalizationVersion);
     for (const link of candidateGlobalSameAs) {
         candidateResolver.AddSameAsLink(link.LeftName, link.RightName);
     }
@@ -363,7 +388,7 @@ function buildCandidateResolutionContext(
             if (directGold.IsGoldKnown) {
                 return directGold.CanonicalKey;
             }
-            const normalized = NormalizeConceptSurfaceLabel(rawLabel);
+            const normalized = NormalizeConceptSurfaceLabel(rawLabel, normalizationVersion);
             const fromCandidate = memberToCanonicalKey.get(normalized);
             if (fromCandidate !== undefined && !fromCandidate.startsWith('__collision__::')) {
                 return fromCandidate;
@@ -561,13 +586,15 @@ function scoreSingleDocument(
     corpusGlobalSameAs: readonly GoldSameAsLink[],
     candidateGlobalSameAs: readonly GoldSameAsLink[],
     options: ResolvedGoldSetScorerOptions,
+    normalizationVersion: SurfaceNormalizationVersion,
 ): DocumentScoreReport {
-    const goldIndex = buildGoldEquivalenceIndex(goldDoc, corpusGlobalSameAs);
+    const goldIndex = buildGoldEquivalenceIndex(goldDoc, corpusGlobalSameAs, normalizationVersion);
     const candidateResolution = buildCandidateResolutionContext(
         goldIndex,
         goldDoc,
         candDoc,
         candidateGlobalSameAs,
+        normalizationVersion,
     );
     const conceptResult = scoreDocumentConcepts(goldDoc, candDoc, goldIndex, candidateResolution, options);
     const edgeResult = scoreDocumentEdges(goldDoc, candDoc, goldIndex, candidateResolution, options);
@@ -597,6 +624,50 @@ function scoreSingleDocument(
             EquivalenceCollisions: candidateResolution.Collisions,
         },
     };
+}
+
+function collectDocumentNameMatchedTypeDiffers(
+    goldDoc: GoldDocumentFixture,
+    docReport: DocumentScoreReport,
+    normalizationVersion: SurfaceNormalizationVersion,
+    outItems: NameMatchedTypeDiffersItem[],
+    distinctUnmatchedGoldKeys: Set<string>,
+): void {
+    const strictlyMatchedCanonicalKeys = new Set(
+        docReport.Diagnostics.MatchedConceptKeys.map((k) => {
+            const sep = k.indexOf('::');
+            return sep >= 0 ? k.slice(0, sep) : k;
+        }),
+    );
+    const goldCanonicalNameByKey = new Map<string, string>();
+    for (const cls of docReport.EquivalenceClasses) {
+        if (cls.GoldCanonicalKeys.length > 0) {
+            goldCanonicalNameByKey.set(cls.CanonicalKey, cls.CanonicalLabel);
+        }
+    }
+    for (const gold of goldDoc.Concepts) {
+        const key = NormalizeConceptSurfaceLabel(gold.CanonicalName, normalizationVersion);
+        if (!goldCanonicalNameByKey.has(key)) {
+            goldCanonicalNameByKey.set(key, gold.CanonicalName);
+        }
+    }
+    const seenEntries = new Set<string>();
+    for (const mismatch of docReport.Diagnostics.ConceptTypeMismatches) {
+        if (strictlyMatchedCanonicalKeys.has(mismatch.CanonicalKey)) {
+            continue;
+        }
+        const entryKey = `${goldDoc.DocumentID}::${mismatch.CanonicalKey}::${mismatch.PredictedConceptType}::${mismatch.PredictedRawName}`;
+        if (seenEntries.has(entryKey)) {
+            continue;
+        }
+        seenEntries.add(entryKey);
+        distinctUnmatchedGoldKeys.add(`${goldDoc.DocumentID}::${mismatch.CanonicalKey}`);
+        outItems.push({
+            DocumentID: goldDoc.DocumentID,
+            GoldCanonicalName: goldCanonicalNameByKey.get(mismatch.CanonicalKey) ?? mismatch.CanonicalKey,
+            ...mismatch,
+        });
+    }
 }
 
 function buildConceptKey(canonicalKey: string, conceptType: string, includeType: boolean): string {

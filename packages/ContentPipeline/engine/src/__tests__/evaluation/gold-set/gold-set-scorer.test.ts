@@ -6,6 +6,7 @@ import {
     ComputePrecisionRecallF1,
     CreateWave0BaselineSnapshot,
     EquivalenceResolver,
+    GOLD_SET_SCORER_VERSION,
     IsSameAsEdgeType,
     NormalizeConceptSurfaceLabel,
     ScoreGoldSetExtraction,
@@ -455,6 +456,104 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             expect(report.MicroEdgeMetrics.TruePositives).toBe(0);
             expect(report.MicroEdgeMetrics.FalsePositives).toBe(2);
             expect(report.EquivalenceCollisions).toHaveLength(0);
+        });
+
+        it('D73 (v1.4.0): matches singular/plural names and arrows (→, ->) as "to", rejects stem-sharing different words, keeps type & synonym rules strict, and reports non-gating NameMatchedTypeDiffers', () => {
+            expect(GOLD_SET_SCORER_VERSION).toBe('1.4.0');
+
+            // 1. Singular/plural spelling equivalence (regular -s, -ies/-y, -sses/-ss, -ches/-ch, -xes/-x, irregulars, -che exception)
+            expect(NormalizeConceptSurfaceLabel('Vectorized Entities')).toBe(NormalizeConceptSurfaceLabel('Vectorized Entity'));
+            expect(NormalizeConceptSurfaceLabel('Cross-Record Invariants')).toBe(NormalizeConceptSurfaceLabel('Cross-Record Invariant'));
+            expect(NormalizeConceptSurfaceLabel('Row-Level Security Filters')).toBe(NormalizeConceptSurfaceLabel('Row-Level Security Filter'));
+            expect(NormalizeConceptSurfaceLabel('Derivation Hierarchies')).toBe(NormalizeConceptSurfaceLabel('Derivation Hierarchy'));
+            expect(NormalizeConceptSurfaceLabel('Approval Processes')).toBe(NormalizeConceptSurfaceLabel('Approval Process'));
+            expect(NormalizeConceptSurfaceLabel('Entity Statuses')).toBe(NormalizeConceptSurfaceLabel('Entity Status'));
+            expect(NormalizeConceptSurfaceLabel('Vector Indices')).toBe(NormalizeConceptSurfaceLabel('Vector Index'));
+            expect(NormalizeConceptSurfaceLabel('Vector Indexes')).toBe(NormalizeConceptSurfaceLabel('Vector Index'));
+            expect(NormalizeConceptSurfaceLabel('Permission Matrices')).toBe(NormalizeConceptSurfaceLabel('Permission Matrix'));
+            expect(NormalizeConceptSurfaceLabel('Metadata Caches')).toBe(NormalizeConceptSurfaceLabel('Metadata Cache'));
+
+            // 2. Arrows (→ and ->) count as the word "to" (with or without surrounding whitespace)
+            expect(NormalizeConceptSurfaceLabel('Artifact → Concept Edge Direction Contract')).toBe(
+                NormalizeConceptSurfaceLabel('Artifact to Concept Edge Direction Contract'),
+            );
+            expect(NormalizeConceptSurfaceLabel('Artifact -> Concept Edge Direction Contract')).toBe(
+                NormalizeConceptSurfaceLabel('Artifact to Concept Edge Direction Contract'),
+            );
+            expect(NormalizeConceptSurfaceLabel('Artifact→Concept')).toBe(NormalizeConceptSurfaceLabel('Artifact to Concept'));
+            expect(NormalizeConceptSurfaceLabel('Artifact->Concept')).toBe(NormalizeConceptSurfaceLabel('Artifact to Concept'));
+
+            // 3. Non-matches: different words sharing a stem MUST NOT match (no derivational stemming)
+            expect(NormalizeConceptSurfaceLabel('Configuration')).not.toBe(NormalizeConceptSurfaceLabel('Configure'));
+            expect(NormalizeConceptSurfaceLabel('Configuration')).not.toBe(NormalizeConceptSurfaceLabel('Configured'));
+            expect(NormalizeConceptSurfaceLabel('Derivation')).not.toBe(NormalizeConceptSurfaceLabel('Derived'));
+            expect(NormalizeConceptSurfaceLabel('Governance')).not.toBe(NormalizeConceptSurfaceLabel('Governs'));
+            expect(NormalizeConceptSurfaceLabel('Extraction')).not.toBe(NormalizeConceptSurfaceLabel('Extractor'));
+            expect(NormalizeConceptSurfaceLabel('Validation')).not.toBe(NormalizeConceptSurfaceLabel('Validator'));
+            expect(NormalizeConceptSurfaceLabel('Caching')).not.toBe(NormalizeConceptSurfaceLabel('Cache'));
+            expect(NormalizeConceptSurfaceLabel('Indexing')).not.toBe(NormalizeConceptSurfaceLabel('Index'));
+            expect(NormalizeConceptSurfaceLabel('Resolution')).not.toBe(NormalizeConceptSurfaceLabel('Resolver'));
+
+            // 4. End-to-end scoring: strict type requirement still holds, candidate synonyms still do not count,
+            //    and NameMatchedTypeDiffers reports name-matched/type-differing concepts without affecting strict TP/recall.
+            const d73Corpus = buildMinimalCorpus([
+                {
+                    DocumentID: 'doc-d73',
+                    Title: 'D73 Spelling & Type Diagnostics Doc',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-d73',
+                    ContentSourceName: 'Source D73',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [
+                        { CanonicalName: 'Artifact to Concept Edge Direction Contract', ConceptType: 'Policy', Synonyms: [] },
+                        { CanonicalName: 'Row-Level Security Filters', ConceptType: 'Policy', Synonyms: [] },
+                        { CanonicalName: 'Vectorized Entities', ConceptType: 'Process', Synonyms: [] },
+                        { CanonicalName: 'Configuration Cascade', ConceptType: 'Process', Synonyms: [] },
+                        { CanonicalName: 'Governance Policy', ConceptType: 'Policy', Synonyms: [] },
+                    ],
+                    Edges: [],
+                },
+            ]);
+            const d73Candidate: CandidateExtractionSet = {
+                ExtractorName: 'D73TestExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-d73',
+                        Concepts: [
+                            // Matches via Unicode arrow -> "to" (same type -> strict TP)
+                            { Name: 'Artifact → Concept Edge Direction Contract', ConceptType: 'Policy' },
+                            // Matches via singular/plural (same type -> strict TP)
+                            { Name: 'Row-Level Security Filter', ConceptType: 'Policy' },
+                            // Matches name via singular/plural, but WRONG type (Term vs Process) -> NOT strict TP, appears in NameMatchedTypeDiffers
+                            { Name: 'Vectorized Entity', ConceptType: 'Term' },
+                            // Different word sharing a stem ("Configure" vs "Configuration") -> MUST NOT match
+                            { Name: 'Configure Cascade', ConceptType: 'Process' },
+                            // Unrelated name whose candidate Synonyms mention a gold concept -> candidate synonyms MUST NOT count
+                            { Name: 'Unrelated Label', ConceptType: 'Policy', Synonyms: ['Governance Policy'] },
+                        ],
+                        Edges: [],
+                    },
+                ],
+            };
+
+            const report = ScoreGoldSetExtraction(d73Corpus, d73Candidate);
+            expect(report.ScorerVersion).toBe('1.4.0');
+            expect(report.MicroConceptMetrics.TruePositives).toBe(2);
+            expect(report.MicroConceptMetrics.FalsePositives).toBe(3);
+            expect(report.MicroConceptMetrics.FalseNegatives).toBe(3);
+            expect(report.MicroConceptMetrics.Recall).toBe(0.4);
+            expect(report.NameMatchedTypeDiffers.Count).toBe(1);
+            expect(report.NameMatchedTypeDiffers.Items).toEqual([
+                {
+                    DocumentID: 'doc-d73',
+                    GoldCanonicalName: 'Vectorized Entities',
+                    CanonicalKey: 'vectorized entity',
+                    GoldConceptType: 'Process',
+                    PredictedConceptType: 'Term',
+                    PredictedRawName: 'Vectorized Entity',
+                },
+            ]);
         });
     });
 

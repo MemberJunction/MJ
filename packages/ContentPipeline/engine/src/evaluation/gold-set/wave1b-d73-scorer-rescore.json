@@ -1,0 +1,734 @@
+{
+  "SchemaVersion": "canon-wave1b-d73-scorer-rescore/v1",
+  "CorpusName": "Canon-Wave0-RealDocs-10",
+  "CorpusVersion": "1.2.0",
+  "BaselineScorerVersion": "1.3.0",
+  "RescoredScorerVersion": "1.4.0",
+  "Strong": {
+    "Tier": "STRONG",
+    "SourceArtifact": "wave1b-model-baseline-strong.json",
+    "RecordedAtIso": "2026-11-30T19:53:56.850Z",
+    "PrimaryModelName": "Gemini 4 Neon",
+    "EffortLevel": 100,
+    "V1_3_0": {
+      "ScorerVersion": "1.3.0",
+      "MicroConceptMetrics": {
+        "TruePositives": 22,
+        "FalsePositives": 561,
+        "FalseNegatives": 24,
+        "GoldCount": 46,
+        "PredictedCount": 583,
+        "Precision": 0.0377,
+        "Recall": 0.4783,
+        "F1": 0.07
+      },
+      "MacroConceptMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.0529,
+        "Recall": 0.5167,
+        "F1": 0.0935
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 8,
+        "FalsePositives": 1424,
+        "FalseNegatives": 16,
+        "GoldCount": 24,
+        "PredictedCount": 1432,
+        "Precision": 0.0056,
+        "Recall": 0.3333,
+        "F1": 0.011
+      },
+      "MacroEdgeMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.009,
+        "Recall": 0.345,
+        "F1": 0.0173
+      },
+      "NameMatchedTypeDiffers": {
+        "Count": 4,
+        "Items": [
+          {
+            "DocumentID": "real-doc-05-agent-administrator",
+            "GoldCanonicalName": "Three-Table Configuration Cascade",
+            "CanonicalKey": "three table configuration cascade",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "IAgentConfiguration Cascade"
+          },
+          {
+            "DocumentID": "real-doc-07-canon-semantic-graphs",
+            "GoldCanonicalName": "Semantic Graph Schema",
+            "CanonicalKey": "semantic graph schema",
+            "GoldConceptType": "Domain",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "Semantic Graph Schema"
+          },
+          {
+            "DocumentID": "real-doc-09-agent-memory",
+            "GoldCanonicalName": "Note Injection Strategy",
+            "CanonicalKey": "note injection strategy",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Policy",
+            "PredictedRawName": "Note Injection Strategy"
+          },
+          {
+            "DocumentID": "real-doc-09-agent-memory",
+            "GoldCanonicalName": "Memory Write Guard Pipeline",
+            "CanonicalKey": "memory write guard pipeline",
+            "GoldConceptType": "Policy",
+            "PredictedConceptType": "Process",
+            "PredictedRawName": "Memory Write Guard Pipeline"
+          }
+        ]
+      }
+    },
+    "V1_4_0": {
+      "ScorerVersion": "1.4.0",
+      "MicroConceptMetrics": {
+        "TruePositives": 23,
+        "FalsePositives": 559,
+        "FalseNegatives": 23,
+        "GoldCount": 46,
+        "PredictedCount": 582,
+        "Precision": 0.0395,
+        "Recall": 0.5,
+        "F1": 0.0732
+      },
+      "MacroConceptMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.054,
+        "Recall": 0.5333,
+        "F1": 0.0954
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 8,
+        "FalsePositives": 1423,
+        "FalseNegatives": 16,
+        "GoldCount": 24,
+        "PredictedCount": 1431,
+        "Precision": 0.0056,
+        "Recall": 0.3333,
+        "F1": 0.011
+      },
+      "MacroEdgeMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.009,
+        "Recall": 0.345,
+        "F1": 0.0174
+      },
+      "NameMatchedTypeDiffers": {
+        "Count": 6,
+        "Items": [
+          {
+            "DocumentID": "real-doc-02-base-entity-server-patterns",
+            "GoldCanonicalName": "Vectorized Entities",
+            "CanonicalKey": "vectorized entity",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "Vectorized Entity"
+          },
+          {
+            "DocumentID": "real-doc-02-base-entity-server-patterns",
+            "GoldCanonicalName": "Cross-Record Invariants",
+            "CanonicalKey": "cross record invariant",
+            "GoldConceptType": "Policy",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "Cross-Record Invariant"
+          },
+          {
+            "DocumentID": "real-doc-05-agent-administrator",
+            "GoldCanonicalName": "Three-Table Configuration Cascade",
+            "CanonicalKey": "three table configuration cascade",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "IAgentConfiguration Cascade"
+          },
+          {
+            "DocumentID": "real-doc-07-canon-semantic-graphs",
+            "GoldCanonicalName": "Semantic Graph Schema",
+            "CanonicalKey": "semantic graph schema",
+            "GoldConceptType": "Domain",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "Semantic Graph Schema"
+          },
+          {
+            "DocumentID": "real-doc-09-agent-memory",
+            "GoldCanonicalName": "Note Injection Strategy",
+            "CanonicalKey": "note injection strategy",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Policy",
+            "PredictedRawName": "Note Injection Strategy"
+          },
+          {
+            "DocumentID": "real-doc-09-agent-memory",
+            "GoldCanonicalName": "Memory Write Guard Pipeline",
+            "CanonicalKey": "memory write guard pipeline",
+            "GoldConceptType": "Policy",
+            "PredictedConceptType": "Process",
+            "PredictedRawName": "Memory Write Guard Pipeline"
+          }
+        ]
+      }
+    }
+  },
+  "Draft": {
+    "Tier": "DRAFT",
+    "SourceArtifact": "wave1b-model-baseline-draft.json",
+    "RecordedAtIso": "2026-11-30T20:00:58.373Z",
+    "PrimaryModelName": "Gemini 4 Hydrogen",
+    "EffortLevel": 20,
+    "V1_3_0": {
+      "ScorerVersion": "1.3.0",
+      "MicroConceptMetrics": {
+        "TruePositives": 22,
+        "FalsePositives": 300,
+        "FalseNegatives": 24,
+        "GoldCount": 46,
+        "PredictedCount": 322,
+        "Precision": 0.0683,
+        "Recall": 0.4783,
+        "F1": 0.1196
+      },
+      "MacroConceptMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.0988,
+        "Recall": 0.5183,
+        "F1": 0.1593
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 6,
+        "FalsePositives": 407,
+        "FalseNegatives": 18,
+        "GoldCount": 24,
+        "PredictedCount": 413,
+        "Precision": 0.0145,
+        "Recall": 0.25,
+        "F1": 0.0275
+      },
+      "MacroEdgeMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.0282,
+        "Recall": 0.27,
+        "F1": 0.049
+      },
+      "NameMatchedTypeDiffers": {
+        "Count": 4,
+        "Items": [
+          {
+            "DocumentID": "real-doc-01-agent-permissions",
+            "GoldCanonicalName": "Multi-Level Prototype Inheritance",
+            "CanonicalKey": "multi level prototype inheritance",
+            "GoldConceptType": "Term",
+            "PredictedConceptType": "Process",
+            "PredictedRawName": "Multi-Level Prototype Inheritance"
+          },
+          {
+            "DocumentID": "real-doc-05-agent-administrator",
+            "GoldCanonicalName": "Three-Table Configuration Cascade",
+            "CanonicalKey": "three table configuration cascade",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "IAgentConfiguration Cascade"
+          },
+          {
+            "DocumentID": "real-doc-07-canon-semantic-graphs",
+            "GoldCanonicalName": "Canon",
+            "CanonicalKey": "canon",
+            "GoldConceptType": "Term",
+            "PredictedConceptType": "Domain",
+            "PredictedRawName": "Canon"
+          },
+          {
+            "DocumentID": "real-doc-09-agent-memory",
+            "GoldCanonicalName": "Memory Write Guard Pipeline",
+            "CanonicalKey": "memory write guard pipeline",
+            "GoldConceptType": "Policy",
+            "PredictedConceptType": "Process",
+            "PredictedRawName": "Memory Write Guard Pipeline"
+          }
+        ]
+      }
+    },
+    "V1_4_0": {
+      "ScorerVersion": "1.4.0",
+      "MicroConceptMetrics": {
+        "TruePositives": 23,
+        "FalsePositives": 299,
+        "FalseNegatives": 23,
+        "GoldCount": 46,
+        "PredictedCount": 322,
+        "Precision": 0.0714,
+        "Recall": 0.5,
+        "F1": 0.125
+      },
+      "MacroConceptMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.1003,
+        "Recall": 0.535,
+        "F1": 0.162
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 6,
+        "FalsePositives": 407,
+        "FalseNegatives": 18,
+        "GoldCount": 24,
+        "PredictedCount": 413,
+        "Precision": 0.0145,
+        "Recall": 0.25,
+        "F1": 0.0275
+      },
+      "MacroEdgeMetrics": {
+        "DocumentCount": 10,
+        "Precision": 0.0282,
+        "Recall": 0.27,
+        "F1": 0.049
+      },
+      "NameMatchedTypeDiffers": {
+        "Count": 5,
+        "Items": [
+          {
+            "DocumentID": "real-doc-01-agent-permissions",
+            "GoldCanonicalName": "Multi-Level Prototype Inheritance",
+            "CanonicalKey": "multi level prototype inheritance",
+            "GoldConceptType": "Term",
+            "PredictedConceptType": "Process",
+            "PredictedRawName": "Multi-Level Prototype Inheritance"
+          },
+          {
+            "DocumentID": "real-doc-02-base-entity-server-patterns",
+            "GoldCanonicalName": "Vectorized Entities",
+            "CanonicalKey": "vectorized entity",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "Vectorized Entity"
+          },
+          {
+            "DocumentID": "real-doc-05-agent-administrator",
+            "GoldCanonicalName": "Three-Table Configuration Cascade",
+            "CanonicalKey": "three table configuration cascade",
+            "GoldConceptType": "Process",
+            "PredictedConceptType": "Term",
+            "PredictedRawName": "IAgentConfiguration Cascade"
+          },
+          {
+            "DocumentID": "real-doc-07-canon-semantic-graphs",
+            "GoldCanonicalName": "Canon",
+            "CanonicalKey": "canon",
+            "GoldConceptType": "Term",
+            "PredictedConceptType": "Domain",
+            "PredictedRawName": "Canon"
+          },
+          {
+            "DocumentID": "real-doc-09-agent-memory",
+            "GoldCanonicalName": "Memory Write Guard Pipeline",
+            "CanonicalKey": "memory write guard pipeline",
+            "GoldConceptType": "Policy",
+            "PredictedConceptType": "Process",
+            "PredictedRawName": "Memory Write Guard Pipeline"
+          }
+        ]
+      }
+    }
+  },
+  "DraftVariance": {
+    "SourceArtifact": "wave1b-draft-tier-variance.json",
+    "RunCount": 5,
+    "V1_3_0": {
+      "ConceptRecallStats": {
+        "Min": 0.4783,
+        "Max": 0.5652,
+        "Mean": 0.5261,
+        "StdDev": 0.0319
+      },
+      "ConceptF1Stats": {
+        "Min": 0.1196,
+        "Max": 0.144,
+        "Mean": 0.1327,
+        "StdDev": 0.0086
+      },
+      "EdgeRecallStats": {
+        "Min": 0.25,
+        "Max": 0.3333,
+        "Mean": 0.2917,
+        "StdDev": 0.0373
+      },
+      "EdgeF1Stats": {
+        "Min": 0.0275,
+        "Max": 0.0371,
+        "Mean": 0.0328,
+        "StdDev": 0.004
+      }
+    },
+    "V1_4_0": {
+      "ConceptRecallStats": {
+        "Min": 0.5,
+        "Max": 0.587,
+        "Mean": 0.5478,
+        "StdDev": 0.032
+      },
+      "ConceptF1Stats": {
+        "Min": 0.125,
+        "Max": 0.1496,
+        "Mean": 0.1382,
+        "StdDev": 0.0087
+      },
+      "EdgeRecallStats": {
+        "Min": 0.25,
+        "Max": 0.3333,
+        "Mean": 0.3,
+        "StdDev": 0.0408
+      },
+      "EdgeF1Stats": {
+        "Min": 0.0275,
+        "Max": 0.0389,
+        "Mean": 0.0338,
+        "StdDev": 0.0047
+      }
+    },
+    "Runs": [
+      {
+        "RunIndex": 1,
+        "RecordedAtIso": "2026-11-30T20:00:58.373Z",
+        "V1_3_0": {
+          "ConceptPrecision": 0.0683,
+          "ConceptRecall": 0.4783,
+          "ConceptF1": 0.1196,
+          "EdgePrecision": 0.0145,
+          "EdgeRecall": 0.25,
+          "EdgeF1": 0.0275,
+          "NameMatchedTypeDiffersCount": 4
+        },
+        "V1_4_0": {
+          "ConceptPrecision": 0.0714,
+          "ConceptRecall": 0.5,
+          "ConceptF1": 0.125,
+          "EdgePrecision": 0.0145,
+          "EdgeRecall": 0.25,
+          "EdgeF1": 0.0275,
+          "NameMatchedTypeDiffersCount": 5,
+          "NameMatchedTypeDiffers": {
+            "Count": 5,
+            "Items": [
+              {
+                "DocumentID": "real-doc-01-agent-permissions",
+                "GoldCanonicalName": "Multi-Level Prototype Inheritance",
+                "CanonicalKey": "multi level prototype inheritance",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Multi-Level Prototype Inheritance"
+              },
+              {
+                "DocumentID": "real-doc-02-base-entity-server-patterns",
+                "GoldCanonicalName": "Vectorized Entities",
+                "CanonicalKey": "vectorized entity",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Vectorized Entity"
+              },
+              {
+                "DocumentID": "real-doc-05-agent-administrator",
+                "GoldCanonicalName": "Three-Table Configuration Cascade",
+                "CanonicalKey": "three table configuration cascade",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "IAgentConfiguration Cascade"
+              },
+              {
+                "DocumentID": "real-doc-07-canon-semantic-graphs",
+                "GoldCanonicalName": "Canon",
+                "CanonicalKey": "canon",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Domain",
+                "PredictedRawName": "Canon"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Memory Write Guard Pipeline",
+                "CanonicalKey": "memory write guard pipeline",
+                "GoldConceptType": "Policy",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Memory Write Guard Pipeline"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "RunIndex": 2,
+        "RecordedAtIso": "2026-11-30T20:08:07.859Z",
+        "V1_3_0": {
+          "ConceptPrecision": 0.0726,
+          "ConceptRecall": 0.5,
+          "ConceptF1": 0.1267,
+          "EdgePrecision": 0.0153,
+          "EdgeRecall": 0.25,
+          "EdgeF1": 0.0288,
+          "NameMatchedTypeDiffersCount": 5
+        },
+        "V1_4_0": {
+          "ConceptPrecision": 0.0757,
+          "ConceptRecall": 0.5217,
+          "ConceptF1": 0.1322,
+          "EdgePrecision": 0.0153,
+          "EdgeRecall": 0.25,
+          "EdgeF1": 0.0288,
+          "NameMatchedTypeDiffersCount": 5,
+          "NameMatchedTypeDiffers": {
+            "Count": 5,
+            "Items": [
+              {
+                "DocumentID": "real-doc-01-agent-permissions",
+                "GoldCanonicalName": "Multi-Level Prototype Inheritance",
+                "CanonicalKey": "multi level prototype inheritance",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Multi-Level Prototype Inheritance"
+              },
+              {
+                "DocumentID": "real-doc-05-agent-administrator",
+                "GoldCanonicalName": "Three-Table Configuration Cascade",
+                "CanonicalKey": "three table configuration cascade",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Policy",
+                "PredictedRawName": "IAgentConfiguration Cascade"
+              },
+              {
+                "DocumentID": "real-doc-06-agent-end-user",
+                "GoldCanonicalName": "Plan Mode",
+                "CanonicalKey": "plan mode",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Plan Mode"
+              },
+              {
+                "DocumentID": "real-doc-07-canon-semantic-graphs",
+                "GoldCanonicalName": "Canon",
+                "CanonicalKey": "canon",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Domain",
+                "PredictedRawName": "Canon"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Memory Write Guard Pipeline",
+                "CanonicalKey": "memory write guard pipeline",
+                "GoldConceptType": "Policy",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Memory Write Guard Pipeline"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "RunIndex": 3,
+        "RecordedAtIso": "2026-11-30T20:14:55.923Z",
+        "V1_3_0": {
+          "ConceptPrecision": 0.0794,
+          "ConceptRecall": 0.5435,
+          "ConceptF1": 0.1385,
+          "EdgePrecision": 0.0181,
+          "EdgeRecall": 0.2917,
+          "EdgeF1": 0.0341,
+          "NameMatchedTypeDiffersCount": 3
+        },
+        "V1_4_0": {
+          "ConceptPrecision": 0.0825,
+          "ConceptRecall": 0.5652,
+          "ConceptF1": 0.144,
+          "EdgePrecision": 0.0207,
+          "EdgeRecall": 0.3333,
+          "EdgeF1": 0.0389,
+          "NameMatchedTypeDiffersCount": 4,
+          "NameMatchedTypeDiffers": {
+            "Count": 4,
+            "Items": [
+              {
+                "DocumentID": "real-doc-01-agent-permissions",
+                "GoldCanonicalName": "Multi-Level Prototype Inheritance",
+                "CanonicalKey": "multi level prototype inheritance",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Multi-Level Prototype Inheritance"
+              },
+              {
+                "DocumentID": "real-doc-02-base-entity-server-patterns",
+                "GoldCanonicalName": "Vectorized Entities",
+                "CanonicalKey": "vectorized entity",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Vectorized Entity"
+              },
+              {
+                "DocumentID": "real-doc-06-agent-end-user",
+                "GoldCanonicalName": "Plan Mode",
+                "CanonicalKey": "plan mode",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Plan Mode"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Memory Write Guard Pipeline",
+                "CanonicalKey": "memory write guard pipeline",
+                "GoldConceptType": "Policy",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Memory Write Guard Pipeline"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "RunIndex": 4,
+        "RecordedAtIso": "2026-11-30T20:21:39.236Z",
+        "V1_3_0": {
+          "ConceptPrecision": 0.0825,
+          "ConceptRecall": 0.5652,
+          "ConceptF1": 0.144,
+          "EdgePrecision": 0.0197,
+          "EdgeRecall": 0.3333,
+          "EdgeF1": 0.0371,
+          "NameMatchedTypeDiffersCount": 4
+        },
+        "V1_4_0": {
+          "ConceptPrecision": 0.0857,
+          "ConceptRecall": 0.587,
+          "ConceptF1": 0.1496,
+          "EdgePrecision": 0.0197,
+          "EdgeRecall": 0.3333,
+          "EdgeF1": 0.0371,
+          "NameMatchedTypeDiffersCount": 5,
+          "NameMatchedTypeDiffers": {
+            "Count": 5,
+            "Items": [
+              {
+                "DocumentID": "real-doc-01-agent-permissions",
+                "GoldCanonicalName": "Multi-Level Prototype Inheritance",
+                "CanonicalKey": "multi level prototype inheritance",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Multi-Level Prototype Inheritance"
+              },
+              {
+                "DocumentID": "real-doc-02-base-entity-server-patterns",
+                "GoldCanonicalName": "Vectorized Entities",
+                "CanonicalKey": "vectorized entity",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Vectorized Entity"
+              },
+              {
+                "DocumentID": "real-doc-05-agent-administrator",
+                "GoldCanonicalName": "Three-Table Configuration Cascade",
+                "CanonicalKey": "three table configuration cascade",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "IAgentConfiguration Cascade"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Note Injection Strategy",
+                "CanonicalKey": "note injection strategy",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Note Injection Strategy"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Memory Write Guard Pipeline",
+                "CanonicalKey": "memory write guard pipeline",
+                "GoldConceptType": "Policy",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Memory Write Guard Pipeline"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "RunIndex": 5,
+        "RecordedAtIso": "2026-11-30T20:28:37.253Z",
+        "V1_3_0": {
+          "ConceptPrecision": 0.0769,
+          "ConceptRecall": 0.5435,
+          "ConceptF1": 0.1348,
+          "EdgePrecision": 0.0194,
+          "EdgeRecall": 0.3333,
+          "EdgeF1": 0.0367,
+          "NameMatchedTypeDiffersCount": 5
+        },
+        "V1_4_0": {
+          "ConceptPrecision": 0.08,
+          "ConceptRecall": 0.5652,
+          "ConceptF1": 0.1402,
+          "EdgePrecision": 0.0194,
+          "EdgeRecall": 0.3333,
+          "EdgeF1": 0.0367,
+          "NameMatchedTypeDiffersCount": 7,
+          "NameMatchedTypeDiffers": {
+            "Count": 7,
+            "Items": [
+              {
+                "DocumentID": "real-doc-02-base-entity-server-patterns",
+                "GoldCanonicalName": "Vectorized Entities",
+                "CanonicalKey": "vectorized entity",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Vectorized Entity"
+              },
+              {
+                "DocumentID": "real-doc-04-alternate-base-views",
+                "GoldCanonicalName": "Derivation Hierarchies",
+                "CanonicalKey": "derivation hierarchy",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "Derivation Hierarchy"
+              },
+              {
+                "DocumentID": "real-doc-05-agent-administrator",
+                "GoldCanonicalName": "Three-Table Configuration Cascade",
+                "CanonicalKey": "three table configuration cascade",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Term",
+                "PredictedRawName": "IAgentConfiguration Cascade"
+              },
+              {
+                "DocumentID": "real-doc-07-canon-semantic-graphs",
+                "GoldCanonicalName": "Executable Canon",
+                "CanonicalKey": "executable canon",
+                "GoldConceptType": "Domain",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Executable Canon"
+              },
+              {
+                "DocumentID": "real-doc-07-canon-semantic-graphs",
+                "GoldCanonicalName": "Canon",
+                "CanonicalKey": "canon",
+                "GoldConceptType": "Term",
+                "PredictedConceptType": "Domain",
+                "PredictedRawName": "Canon"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Note Injection Strategy",
+                "CanonicalKey": "note injection strategy",
+                "GoldConceptType": "Process",
+                "PredictedConceptType": "Policy",
+                "PredictedRawName": "Note Injection Strategy"
+              },
+              {
+                "DocumentID": "real-doc-09-agent-memory",
+                "GoldCanonicalName": "Memory Write Guard Pipeline",
+                "CanonicalKey": "memory write guard pipeline",
+                "GoldConceptType": "Policy",
+                "PredictedConceptType": "Process",
+                "PredictedRawName": "Memory Write Guard Pipeline"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

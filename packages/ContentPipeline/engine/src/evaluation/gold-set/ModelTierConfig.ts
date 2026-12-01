@@ -600,7 +600,11 @@ export function VerifyModelTierBaselineSnapshot(
         ExtractorName: baseline.ExtractorName,
         Documents: baseline.PredictedDocuments,
     };
-    const rescored = ScoreGoldSetExtraction(corpus, candidate, baseline.ScorerOptions);
+    const replayOptions: GoldSetScorerOptions =
+        baseline.ScorerVersion === '1.3.0'
+            ? { ...baseline.ScorerOptions, LegacyScorerVersion: '1.3.0' }
+            : baseline.ScorerOptions;
+    const rescored = ScoreGoldSetExtraction(corpus, candidate, replayOptions);
 
     const comparisons: ReadonlyArray<readonly [string, object, object]> = [
         ['MicroConceptMetrics', rescored.MicroConceptMetrics, baseline.ScoreReport.MicroConceptMetrics],

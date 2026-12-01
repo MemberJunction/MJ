@@ -25,19 +25,146 @@ import type {
 const SAME_AS_NORMALIZED_EDGE_TYPE = NormalizeGraphEdgeTypeName('Same As');
 
 /**
+ * Surface normalization rules version:
+ * - `'1.4.0'` (current, D73): singular/plural noun equivalence + arrows (`→`, `->`) counted as `"to"`.
+ * - `'1.3.0'` (legacy replay only): historical pre-D73 normalization used exclusively to replay archived `1.3.0` snapshots.
+ */
+export type SurfaceNormalizationVersion = '1.3.0' | '1.4.0';
+
+/** Standard irregular English noun plurals mapped strictly to their singular lemma (domain-neutral, no derivational stemming). */
+const IRREGULAR_PLURAL_TO_SINGULAR: ReadonlyMap<string, string> = new Map([
+    ['indices', 'index'],
+    ['matrices', 'matrix'],
+    ['vertices', 'vertex'],
+    ['appendices', 'appendix'],
+    ['analyses', 'analysis'],
+    ['theses', 'thesis'],
+    ['axes', 'axis'],
+    ['diagnoses', 'diagnosis'],
+    ['hypotheses', 'hypothesis'],
+    ['syntheses', 'synthesis'],
+    ['criteria', 'criterion'],
+    ['phenomena', 'phenomenon'],
+    ['corpora', 'corpus'],
+    ['schemata', 'schema'],
+    ['children', 'child'],
+    ['people', 'person'],
+    ['women', 'woman'],
+    ['leaves', 'leaf'],
+    ['shelves', 'shelf'],
+    ['halves', 'half'],
+    ['aliases', 'alias'],
+    ['biases', 'bias'],
+    ['canvases', 'canvas'],
+    ['statuses', 'status'],
+    ['buses', 'bus'],
+    ['viruses', 'virus'],
+    ['focuses', 'focus'],
+    ['bonuses', 'bonus'],
+    ['campuses', 'campus'],
+    ['corpuses', 'corpus'],
+    ['caches', 'cache'],
+    ['niches', 'niche'],
+    ['avalanches', 'avalanche'],
+]);
+
+/** Words ending in `s` whose singular and plural forms are invariant (never stripped). */
+const INVARIANT_S_TOKENS: ReadonlySet<string> = new Set([
+    'series',
+    'species',
+    'news',
+    'always',
+    'perhaps',
+    'whereas',
+    'across',
+    'besides',
+    'towards',
+    'afterwards',
+    'backwards',
+    'forwards',
+    'upwards',
+    'downwards',
+    'sometimes',
+    'nowadays',
+    'otherwise',
+]);
+
+const ENGLISH_VOWELS: ReadonlySet<string> = new Set(['a', 'e', 'i', 'o', 'u']);
+const MIN_PLURAL_STRIP_TOKEN_LENGTH = 4; // Protects short non-plural tokens ending in 's' (is, as, us, vs, ops, rls, aws, dns, tls, css, has, was, its)
+const MIN_CONSONANT_IES_LENGTH = 5; // Consonant + 'ies' requires at least 5 chars (e.g. 'flies', 'rules'!='ries', 'entities')
+
+/**
+ * Conservatively folds an English plural noun token to its singular form (D73).
+ *
+ * Strictly inflectional (singular/plural only): NEVER strips derivational suffixes such as `-ing`,
+ * `-ed`, `-er`, `-or`, `-ion`, `-tion`, `-ation`, `-ment`, `-ity`, `-ive`, `-al`, or `-ly`, so
+ * distinct words sharing a stem (e.g., `Configuration` vs `Configure`, `Derivation` vs `Derived`,
+ * `Governance` vs `Governs`, `Caching` vs `Cache`) never collapse to the same token.
+ */
+function singularizeEnglishToken(token: string): string {
+    if (token.length < MIN_PLURAL_STRIP_TOKEN_LENGTH || INVARIANT_S_TOKENS.has(token)) {
+        return token;
+    }
+    const irregular = IRREGULAR_PLURAL_TO_SINGULAR.get(token);
+    if (irregular) {
+        return irregular;
+    }
+    if (
+        token.length >= MIN_CONSONANT_IES_LENGTH &&
+        token.endsWith('ies') &&
+        !ENGLISH_VOWELS.has(token[token.length - 4])
+    ) {
+        return `${token.slice(0, -3)}y`;
+    }
+    if (
+        token.endsWith('sses') ||
+        token.endsWith('shes') ||
+        token.endsWith('xes') ||
+        token.endsWith('zzes') ||
+        (token.length > MIN_PLURAL_STRIP_TOKEN_LENGTH && token.endsWith('ches'))
+    ) {
+        return token.slice(0, -2);
+    }
+    if (
+        token.endsWith('ss') ||
+        token.endsWith('us') ||
+        token.endsWith('is') ||
+        token.endsWith('as') ||
+        token.endsWith('os')
+    ) {
+        return token;
+    }
+    if (token.endsWith('s')) {
+        return token.slice(0, -1);
+    }
+    return token;
+}
+
+/**
  * Normalizes a concept name, synonym, or grounding artifact label into a canonical lookup key.
  *
- * Lowercases, expands `&` to `and`, replaces punctuation/separators with spaces, and collapses
- * whitespace so minor casing, hyphenation, or spacing differences match deterministically.
+ * Under `'1.4.0'` (default, D73):
+ * 1. Counts an arrow (`→`, `->`) as the word `"to"`.
+ * 2. Lowercases, expands `&` to `"and"`, replaces punctuation/separators with spaces, and collapses whitespace.
+ * 3. Folds plural noun tokens to singular so singular and plural forms of a name count as the same.
  */
-export function NormalizeConceptSurfaceLabel(label: string): string {
-    return label
-        .trim()
-        .toLowerCase()
+export function NormalizeConceptSurfaceLabel(
+    label: string,
+    version: SurfaceNormalizationVersion = '1.4.0',
+): string {
+    const preNormalized =
+        version === '1.4.0'
+            ? label.trim().toLowerCase().replace(/\u2192|->/g, ' to ')
+            : label.trim().toLowerCase();
+    const cleaned = preNormalized
         .replace(/&/g, ' and ')
         .replace(/[^a-z0-9]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
+    if (version !== '1.4.0' || cleaned.length === 0) {
+        return cleaned;
+    }
+    return cleaned.split(' ').map(singularizeEnglishToken).join(' ');
 }
 
 /**
@@ -69,6 +196,11 @@ export class EquivalenceResolver {
     private readonly displayLabelByKey = new Map<string, string>();
     private readonly goldDisplayLabelByKey = new Map<string, string>();
     private readonly goldKeys = new Set<string>();
+    private readonly normalizationVersion: SurfaceNormalizationVersion;
+
+    public constructor(normalizationVersion: SurfaceNormalizationVersion = '1.4.0') {
+        this.normalizationVersion = normalizationVersion;
+    }
 
     /** Registers a gold concept and unions all of its synonyms with its canonical name. */
     public AddGoldConcept(concept: GoldConcept): void {
@@ -194,7 +326,7 @@ export class EquivalenceResolver {
             Collisions: collisions,
             Resolve: (rawLabel: string): ResolvedConceptIdentity => {
                 const trimmed = rawLabel.trim();
-                const normalized = NormalizeConceptSurfaceLabel(trimmed);
+                const normalized = NormalizeConceptSurfaceLabel(trimmed, this.normalizationVersion);
                 const resolved = keyToResolved.get(normalized);
                 if (resolved) {
                     return {
@@ -215,7 +347,7 @@ export class EquivalenceResolver {
 
     private ensureNode(rawLabel: string): string | null {
         const trimmed = rawLabel.trim();
-        const key = NormalizeConceptSurfaceLabel(trimmed);
+        const key = NormalizeConceptSurfaceLabel(trimmed, this.normalizationVersion);
         if (key.length === 0) {
             return null;
         }

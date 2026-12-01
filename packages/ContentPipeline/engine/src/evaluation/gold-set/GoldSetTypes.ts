@@ -220,6 +220,27 @@ export interface ConceptTypeMismatch {
     readonly PredictedRawName: string;
 }
 
+/**
+ * Corpus-level entry for a predicted concept whose normalized name matched an unmatched gold concept
+ * while its `ConceptType` differed (D73, non-gating).
+ */
+export interface NameMatchedTypeDiffersItem extends ConceptTypeMismatch {
+    readonly DocumentID: string;
+    readonly GoldCanonicalName: string;
+}
+
+/**
+ * Non-gating second figure reported beside strict concept metrics in every {@link GoldSetScoreReport} (D73):
+ * concepts whose normalized name matched a gold concept while their `ConceptType` differed.
+ * Never counts toward strict recall/precision/F1 and gates nothing.
+ */
+export interface NameMatchedTypeDiffersReport {
+    /** Number of distinct unmatched gold concepts whose name matched a predicted concept with a differing type. */
+    readonly Count: number;
+    /** Full per-document list of name-matched / type-differing concepts. */
+    readonly Items: readonly NameMatchedTypeDiffersItem[];
+}
+
 /** Detailed per-document error-analysis diff produced by the gold-set scorer. */
 export interface DocumentDiagnosticDiff {
     readonly MatchedConceptKeys: readonly string[];
@@ -266,6 +287,11 @@ export interface GoldSetScorerOptions {
     readonly ExcludeSameAsFromScoredEdges?: boolean;
     /** Optional list of provenance edge types (e.g. `SourcedFrom`, `Mentions`) excluded from semantic edge scoring. */
     readonly ExcludeProvenanceEdgeTypes?: readonly string[];
+    /**
+     * Strictly for deterministic replay of historical `'1.3.0'` baseline snapshots without modifying
+     * their stored predictions or archived scores. Omit for all current scoring (runs `'1.4.0'`).
+     */
+    readonly LegacyScorerVersion?: '1.3.0';
 }
 
 /** Fully resolved scorer configuration with defaults applied. */
@@ -290,6 +316,11 @@ export interface GoldSetScoreReport {
     readonly MacroConceptMetrics: MacroPrecisionRecallF1;
     readonly MicroEdgeMetrics: PrecisionRecallF1;
     readonly MacroEdgeMetrics: MacroPrecisionRecallF1;
+    /**
+     * Non-gating second figure reported beside strict concept metrics (D73): concepts whose name
+     * matched a gold concept and whose `ConceptType` differed, with the full list.
+     */
+    readonly NameMatchedTypeDiffers: NameMatchedTypeDiffersReport;
     readonly DomainBreakdown: readonly DomainScoreSummary[];
     readonly PerDocument: readonly DocumentScoreReport[];
     readonly EquivalenceCollisions: readonly EquivalenceCollision[];
@@ -322,6 +353,7 @@ export interface Wave0BaselineSnapshot {
     readonly MacroConceptMetrics: MacroPrecisionRecallF1;
     readonly MicroEdgeMetrics: PrecisionRecallF1;
     readonly MacroEdgeMetrics: MacroPrecisionRecallF1;
+    readonly NameMatchedTypeDiffers?: NameMatchedTypeDiffersReport;
     readonly DomainBreakdown: readonly DomainScoreSummary[];
     readonly EquivalenceCollisions: readonly EquivalenceCollision[];
     readonly PerDocumentSummary: readonly BaselineDocumentSummary[];
