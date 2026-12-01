@@ -24,7 +24,7 @@ import { FileStorageModule } from '@memberjunction/ng-file-storage';
 import { MJReactModule } from '@memberjunction/ng-react';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
-import { RichTextEditorComponent } from '@memberjunction/ng-rich-text-editor';
+import { HtmlEditorComponent } from '@memberjunction/ng-html-editor';
 import { MJSafeRichHtmlPipe, SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJViewToggleComponent, MjIconPickerComponent, MJBottomSheetComponent, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 import { InteractiveFormComponent } from './lib/interactive-form/interactive-form.component';
@@ -110,7 +110,7 @@ import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-
     MJReactModule,
     MarkdownModule,
     CodeEditorModule,
-    RichTextEditorComponent,
+    HtmlEditorComponent,
     MJSafeRichHtmlPipe,
     SharedGenericModule,
     MJButtonDirective,

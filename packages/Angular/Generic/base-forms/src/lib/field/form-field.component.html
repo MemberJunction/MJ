@@ -514,14 +514,17 @@
               (KeyChange)="SetHtmlEditorMode($event)"></mj-view-toggle>
           }
           @if (EditRichTextMode === 'html' && HtmlEditorMode === 'visual') {
-            <mj-rich-text-editor
+            <mj-html-editor
+              #htmlEditor
               class="mj-forms-field-input--rich"
               [Html]="FormatValue()"
+              [Config]="HtmlEditorConfig"
               [AriaLabel]="FieldInfo?.DisplayNameOrName ?? 'HTML'"
               MinHeight="160px"
               MaxHeight="480px"
-              ImagePaste="data-uri"
-              (ContentChange)="OnRichTextChange($event)"></mj-rich-text-editor>
+              ImagePaste="event"
+              (PasteImage)="OnHtmlEditorPasteImage($event, htmlEditor)"
+              (ContentChange)="OnHtmlEditorChange($event)"></mj-html-editor>
           } @else {
             <mj-code-editor
               class="mj-forms-field-input--code"

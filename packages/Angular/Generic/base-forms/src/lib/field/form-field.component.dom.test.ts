@@ -29,7 +29,7 @@ import { FormFieldEditCoordinator, type FormFieldEdit } from '../form-field-edit
  *   / `RunView` against related-entity metadata — that path is integration-shaped and
  *   is exercised against a live provider, not stubbed here.
  * - `AllowFKCreate` dialogs (`CanCreateFK` needs entity permissions off a real provider).
- * - Rich-text branches (`mj-markdown` / `mj-code-editor` / `mj-rich-text-editor` /
+ * - Rich-text branches (`mj-markdown` / `mj-code-editor` / `mj-html-editor` /
  *   `mjSafeRichHtml`): the child components are heavy (CodeMirror, marked, the rich-text
  *   engine); inert selector-matching stubs below keep the template compiling. The HTML
  *   edit-mode tests assert only which child is chosen and how the value flows; the rich
@@ -51,14 +51,17 @@ class StubCodeEditorComponent {
   @Output() change = new EventEmitter<string>();
 }
 
-@Component({ standalone: true, selector: 'mj-rich-text-editor', template: '<span class="stub-rich-text-editor">{{ Html }}</span>' })
-class StubRichTextEditorComponent {
+@Component({ standalone: true, selector: 'mj-html-editor', template: '<span class="stub-rich-text-editor">{{ Html }}</span>' })
+class StubHtmlEditorComponent {
   @Input() Html = '';
+  @Input() Config: Record<string, unknown> | null = null;
   @Input() AriaLabel = '';
   @Input() MinHeight = '';
   @Input() MaxHeight: string | null = null;
   @Input() ImagePaste = 'event';
   @Output() ContentChange = new EventEmitter<{ Html: string; IsUserChange: boolean }>();
+  @Output() PasteImage = new EventEmitter<{ File: File }>();
+  Engine: { InsertImage: (src: string, alt?: string) => void } = { InsertImage: vi.fn() };
 }
 
 @Pipe({ standalone: true, name: 'mjSafeRichHtml' })
@@ -104,7 +107,9 @@ function makeWidgetEntityInfo(): EntityInfo {
       },
       { ID: 'F8', Name: 'Email', Type: 'nvarchar', Length: 200, AllowsNull: true, AllowUpdateAPI: true },
       // An explicit HTML field: nvarchar(max) with ExtendedType 'HTML' → the WYSIWYG edit branch.
-      { ID: 'F10', Name: 'Body', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'HTML' },
+      { ID: 'F14', Name: 'Body', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'HTML' },
+      // An eligible long-text field without ExtendedType (e.g. Template Contents.TemplateText).
+      { ID: 'F15', Name: 'TemplateText', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true },
       { ID: 'F9', Name: 'Website', Type: 'nvarchar', Length: 400, AllowsNull: true, AllowUpdateAPI: true },
       { ID: 'F10', Name: 'PhotoURL', Type: 'nvarchar', Length: 8000, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'Image' },
       { ID: 'F11', Name: 'ThemeColor', Type: 'nvarchar', Length: 40, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'Color' },
@@ -127,7 +132,7 @@ function render(
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent, MjRecordLinkDirective],
-    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubRichTextEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe],
     inputs,
     setup,
   });
@@ -352,8 +357,10 @@ describe('MjFormFieldComponent (DOM)', () => {
       const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
       expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
 
-      const editor = f.debugElement.query((d) => d.name === 'mj-rich-text-editor');
-      const stub = editor.componentInstance as { ContentChange: EventEmitter<{ Html: string; IsUserChange: boolean }> };
+      const editor = f.debugElement.query((d) => d.name === 'mj-html-editor');
+      const stub = editor.componentInstance as StubHtmlEditorComponent;
+      expect(stub.Config).toEqual({ SanitizeProfile: 'email' });
+      expect(stub.ImagePaste).toBe('event');
       // A programmatic write is not an edit…
       stub.ContentChange.emit({ Html: '<div>ignored</div>', IsUserChange: false });
       expect(record.Get('Body')).toBe('<div>hello</div>');
@@ -363,13 +370,47 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(changes).toEqual([{ FieldName: 'Body', OldValue: '<div>hello</div>', NewValue: '<div>hello <b>there</b></div>' }]);
     });
 
-    it('opens a whole HTML document in Source, since a visual editor cannot hold its head', () => {
+    it('opens a whole HTML document in Source by default', () => {
       const record = makeWidget({ Body: '<!DOCTYPE html><html><head><style>p{}</style></head><body><p>x</p></body></html>' });
       const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
       expect(query(f, '.stub-rich-text-editor')).toBeNull();
       expect(query(f, '.stub-code-editor')).not.toBeNull();
       const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
       expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+
+    it('opens an HTML fragment containing <style> in Source by default so styles are not stripped', () => {
+      const record = makeWidget({ Body: '<style>.banner { color: red; }</style><div class="banner">Hi</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
+      expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+
+    it('opens auto-detected HTML (ExtendedType = null) in Source by default so template syntax is not rewritten', () => {
+      const record = makeWidget({ TemplateText: '<div><p>Hello {% if a < b %}world{% endif %}</p></div>' });
+      const f = render({ Record: record, FieldName: 'TemplateText', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      // The user can still opt into Visual mode via the toggle.
+      const [visual] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
+      visual.click();
+      f.detectChanges();
+      expect(query(f, '.stub-rich-text-editor')).not.toBeNull();
+    });
+
+    it('routes pasted images through MIME/size validation instead of uncapped inline data URIs', async () => {
+      const record = makeWidget({ Body: '<div>hello</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      const editor = f.debugElement.query((d) => d.name === 'mj-html-editor');
+      const stub = editor.componentInstance as StubHtmlEditorComponent;
+
+      // Unsupported MIME type is rejected with a validation error and never inserted.
+      const badFile = new File(['x'], 'bad.bmp', { type: 'image/bmp' });
+      await f.componentInstance.OnHtmlEditorPasteImage({ File: badFile }, stub);
+      expect(stub.Engine.InsertImage).not.toHaveBeenCalled();
+      expect(f.componentInstance.ShowErrors).toBe(true);
     });
 
     it('switches an HTML field between Visual and Source on request', () => {
