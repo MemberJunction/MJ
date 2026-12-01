@@ -2,6 +2,7 @@ import {
     BaseEntity,
     CompositeKey,
     EntityInfo,
+    FormatVisibilityNodeKey,
     GetDataHooks,
     IMetadataProvider,
     LogError,
@@ -10,16 +11,19 @@ import {
     PreRunViewHook,
     RegisterDataHook,
     RegisterPostRunViewProtectedEntity,
+    ResolveVisibility,
     RunView,
     RunViewParams,
     RunViewResult,
     UserInfo,
     WellKnownUserSource,
+    type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GraphEngine,
     GraphPermissionProvider,
+    LoadCoreVisibilityRules,
     MJRecordChangeEntity,
 } from '@memberjunction/core-entities';
 import {
@@ -204,22 +208,26 @@ export function ExtractSingleRecordIdFromChange(entity: EntityInfo, rawRecordId:
 
 interface GraphScopedEntityIndex {
     readonly GraphsEntityID: string | null;
+    readonly ConceptsEntityID: string | null;
     readonly ByEntityId: UUIDMap<EntityInfo>;
 }
 
 function buildGraphScopedEntityIndex(provider: IMetadataProvider): GraphScopedEntityIndex {
     const byId = new UUIDMap<EntityInfo>();
     let graphsEntityId: string | null = null;
+    let conceptsEntityId: string | null = null;
     for (const name of GRAPH_SCOPED_RECORD_CHANGE_ENTITIES) {
         const ent = provider.EntityByName(name);
         if (ent) {
             byId.Set(ent.ID, ent);
             if (name === 'MJ: Graphs') {
                 graphsEntityId = ent.ID;
+            } else if (name === 'MJ: Graph Concepts') {
+                conceptsEntityId = ent.ID;
             }
         }
     }
-    return { GraphsEntityID: graphsEntityId, ByEntityId: byId };
+    return { GraphsEntityID: graphsEntityId, ConceptsEntityID: conceptsEntityId, ByEntityId: byId };
 }
 
 async function loadReadableGraphIdsForUser(
@@ -285,16 +293,52 @@ async function lookupLiveGraphIdsByRecordIds(
     return out;
 }
 
+interface RecordChangeVisibilityEvaluation {
+    readonly Denied: Set<number>;
+    readonly Redacted: Set<number>;
+}
+
+const REDACTED_RECORD_CHANGE_PAYLOAD_FIELDS = new Set<string>([
+    'fullrecordjson',
+    'changesjson',
+    'changesdescription',
+]);
+
+function stripRecordChangeJsonPayloads(row: unknown): unknown {
+    if (!row || typeof row !== 'object') {
+        return row;
+    }
+    if (row instanceof BaseEntity) {
+        for (const fieldName of ['FullRecordJSON', 'ChangesJSON', 'ChangesDescription']) {
+            const field = row.GetFieldByName(fieldName);
+            if (field && field.Value != null) {
+                field.Value = null;
+                field.ResetOldValue();
+            }
+        }
+        return row;
+    }
+    const copy: Record<string, unknown> = { ...(row as Record<string, unknown>) };
+    for (const key of Object.keys(copy)) {
+        if (REDACTED_RECORD_CHANGE_PAYLOAD_FIELDS.has(key.trim().toLowerCase())) {
+            copy[key] = null;
+        }
+    }
+    return copy;
+}
+
 /**
  * Evaluates which rows in `rows` (`MJ: Record Changes` rows) belong to a graph-scoped entity
- * and fail the caller's per-graph `Read` check. Returns the set of 0-based indices to DROP.
+ * and fail either the caller's per-graph `Read` check (Finding 298) OR — for `MJ: Graph Concepts`
+ * rows — core `ResolveVisibility` (Finding 375: drop when `Hidden`, strip `FullRecordJSON` /
+ * `ChangesJSON` / `ChangesDescription` when `Redacted`).
  */
-async function findDeniedRecordChangeIndices(
+async function evaluateGraphRecordChangeRows(
     rows: readonly unknown[],
     index: GraphScopedEntityIndex,
     user: UserInfo,
     provider: IMetadataProvider,
-): Promise<Set<number>> {
+): Promise<RecordChangeVisibilityEvaluation> {
     const graphRows: Array<{
         RowIndex: number;
         Entity: EntityInfo;
@@ -331,7 +375,7 @@ async function findDeniedRecordChangeIndices(
     }
 
     if (graphRows.length === 0) {
-        return new Set<number>();
+        return { Denied: new Set<number>(), Redacted: new Set<number>() };
     }
 
     // Batch live lookups for any non-Graph rows whose JSON payloads omitted GraphID
@@ -375,6 +419,9 @@ async function findDeniedRecordChangeIndices(
     };
 
     const denied = new Set<number>();
+    const redacted = new Set<number>();
+    const survivingConceptRows: Array<{ RowIndex: number; RecordId: string }> = [];
+
     for (const item of graphRows) {
         let effectiveGraphIds = item.GraphIds;
         if (effectiveGraphIds.length === 0 && item.RecordId) {
@@ -397,9 +444,57 @@ async function findDeniedRecordChangeIndices(
         }
         if (!allReadable) {
             denied.add(item.RowIndex);
+            continue;
+        }
+        if (index.ConceptsEntityID && UUIDsEqual(item.Entity.ID, index.ConceptsEntityID)) {
+            if (!item.RecordId) {
+                denied.add(item.RowIndex);
+            } else {
+                survivingConceptRows.push({ RowIndex: item.RowIndex, RecordId: item.RecordId });
+            }
         }
     }
-    return denied;
+
+    // Finding 375: resolve provenance/source visibility for surviving MJ: Graph Concepts change rows.
+    // Hidden concepts drop their Record Changes rows; Redacted concepts strip FullRecordJSON/ChangesJSON.
+    if (survivingConceptRows.length > 0 && index.ConceptsEntityID) {
+        LoadCoreVisibilityRules();
+        const refs: VisibilityNodeRef[] = [];
+        const seenConceptIds = new Set<string>();
+        for (const entry of survivingConceptRows) {
+            const norm = entry.RecordId.toLowerCase();
+            if (!seenConceptIds.has(norm)) {
+                seenConceptIds.add(norm);
+                refs.push({
+                    EntityName: 'MJ: Graph Concepts',
+                    EntityID: index.ConceptsEntityID,
+                    RecordID: entry.RecordId,
+                });
+            }
+        }
+        const decisions = await ResolveVisibility(refs, user, {
+            Provider: provider,
+            Caller: 'GraphRecordChangesReadSecurityHook',
+        });
+        for (const entry of survivingConceptRows) {
+            const key = FormatVisibilityNodeKey(
+                {
+                    EntityName: 'MJ: Graph Concepts',
+                    EntityID: index.ConceptsEntityID,
+                    RecordID: entry.RecordId,
+                },
+                provider,
+            );
+            const decision = decisions.get(key);
+            if (!decision || decision.Outcome === 'Hidden') {
+                denied.add(entry.RowIndex);
+            } else if (decision.Outcome === 'Redacted') {
+                redacted.add(entry.RowIndex);
+            }
+        }
+    }
+
+    return { Denied: denied, Redacted: redacted };
 }
 
 /**
@@ -496,14 +591,19 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             return results;
         }
 
-        const denied = await findDeniedRecordChangeIndices(rows, index, contextUser, provider);
-        if (denied.size === 0) {
+        const { Denied: denied, Redacted: redacted } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
+        if (denied.size === 0 && redacted.size === 0) {
             return stripSyntheticFieldsIfNeeded(results, originalFields);
         }
 
-        const filteredRows = rows
-            .filter((_row, idx) => !denied.has(idx))
-            .map((row) => (originalFields ? stripRowSyntheticFields(row, originalFields) : row));
+        const filteredRows: unknown[] = [];
+        for (let idx = 0; idx < rows.length; idx++) {
+            if (denied.has(idx)) {
+                continue;
+            }
+            const row = redacted.has(idx) ? stripRecordChangeJsonPayloads(rows[idx]) : rows[idx];
+            filteredRows.push(originalFields ? stripRowSyntheticFields(row, originalFields) : row);
+        }
         const removedCount = rows.length - filteredRows.length;
         return {
             ...results,
@@ -575,7 +675,7 @@ async function adjustCountOnlyResult(
     if (graphRows.length === 0) {
         return results;
     }
-    const denied = await findDeniedRecordChangeIndices(graphRows, index, user, provider);
+    const { Denied: denied } = await evaluateGraphRecordChangeRows(graphRows, index, user, provider);
     if (denied.size === 0) {
         return results;
     }

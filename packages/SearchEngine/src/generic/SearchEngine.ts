@@ -3339,8 +3339,28 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         if (results.length === 0) return results;
         if (!this.requiresUnifiedVisibilityGate(entity)) return results;
         LoadCoreVisibilityRules();
+        // Derived content (`MJ: Content Items`, `MJ: Content Item Chunks` and subtypes) ALWAYS requires
+        // origin-record visibility verification even on self-evident RunView hits, because RunView on
+        // the content table does not check the origin record's permissions. For non-content entities,
+        // hits from a trusted RunView provider (`isSelfEvidentRow`) already executed RunView as
+        // `contextUser` (applying RLS and server RunView hooks) and preserve provider-trust behavior
+        // (`SPT1` / Finding 389); external-index, vector, SemanticGraph, promoted, and unattributed hits
+        // ALWAYS run through ResolveVisibility here (and FilterForAudience runs ResolveVisibility across
+        // all hits when multiple audience readers are present).
+        const isContentFamily = this.contentFamilyLevel(entity) !== null;
+        const verifyIndices: number[] = [];
+        const toVerify: SearchResultItem[] = [];
+        for (let i = 0; i < results.length; i++) {
+            if (isContentFamily || !this.isSelfEvidentRow(results[i])) {
+                verifyIndices.push(i);
+                toVerify.push(results[i]);
+            }
+        }
+        if (toVerify.length === 0) {
+            return results;
+        }
         try {
-            const refs: VisibilityNodeRef[] = results.map((r) => ({
+            const refs: VisibilityNodeRef[] = toVerify.map((r) => ({
                 EntityName: entity.Name,
                 EntityID: entity.ID,
                 RecordID: r.RecordID,
@@ -3352,20 +3372,31 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 AuditCollector: auditCollector,
                 RunViewFactory: (p) => RunView.FromMetadataProvider(p),
             });
-            const kept: SearchResultItem[] = [];
-            for (const item of results) {
+            const verifiedByIndex = new Map<number, SearchResultItem | null>();
+            for (let j = 0; j < toVerify.length; j++) {
+                const item = toVerify[j];
                 const key = FormatVisibilityNodeKey(
                     { EntityName: entity.Name, EntityID: entity.ID, RecordID: item.RecordID },
                     this.ProviderToUse,
                 );
                 const decision = decisions.get(key);
                 if (!decision || decision.Outcome === 'Hidden') {
-                    continue;
-                }
-                if (decision.Outcome === 'Redacted') {
-                    kept.push(this.redactSearchResultItem(entity, item));
+                    verifiedByIndex.set(verifyIndices[j], null);
+                } else if (decision.Outcome === 'Redacted') {
+                    verifiedByIndex.set(verifyIndices[j], this.redactSearchResultItem(entity, item));
                 } else {
-                    kept.push(item);
+                    verifiedByIndex.set(verifyIndices[j], item);
+                }
+            }
+            const kept: SearchResultItem[] = [];
+            for (let i = 0; i < results.length; i++) {
+                if (!verifiedByIndex.has(i)) {
+                    kept.push(results[i]);
+                } else {
+                    const resolved = verifiedByIndex.get(i);
+                    if (resolved) {
+                        kept.push(resolved);
+                    }
                 }
             }
             return kept;

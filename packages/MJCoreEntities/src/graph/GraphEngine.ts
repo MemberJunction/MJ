@@ -271,6 +271,11 @@ export interface GraphNodeFilterOptions {
      * window (D16 / MJ #6998). Defaults to the current instant when omitted.
      */
     AsOfDate?: Date | string;
+    /**
+     * Optional visibility audit collector for multi-call callers (such as `CanonDocumentRenderer`
+     * or `CanonGraphExpansionService.Expand`) so all filter calls emit ONE consolidated audit event (Finding 374).
+     */
+    AuditCollector?: Map<string, VisibilityDecision>;
 }
 
 /** Options for {@link GraphEngine.FilterEdgesForUser} (Finding 343: endpoint visibility is always resolved internally). */
@@ -466,6 +471,23 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
         LoadCoreCanonMemberAdapters();
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        // Finding 378: load the process-wide shared graph/concept cache as the server system user
+        // on Database providers so the first restricted caller never poisons `_concepts` via
+        // GraphConceptReadSecurityHook; every read API still enforces per-caller visibility.
+        let loadUser = contextUser;
+        if (resolvedProvider?.ProviderType === 'Database') {
+            try {
+                const systemUser = await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider);
+                if (systemUser) {
+                    loadUser = systemUser;
+                }
+            } catch (err: unknown) {
+                LogError(
+                    `GraphEngine.Config: failed resolving system user for shared cache load: ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
+        }
         const configs: Partial<BaseEnginePropertyConfig>[] = [
             { Type: 'entity', EntityName: 'MJ: Graphs', PropertyName: '_graphs', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Types', PropertyName: '_graphTypes', CacheLocal: true },
@@ -476,7 +498,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             { Type: 'entity', EntityName: 'MJ: Graph Concept Types', PropertyName: '_conceptTypes', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Authority Tiers', PropertyName: '_authorityTiers', CacheLocal: true },
         ];
-        await this.Load(configs, provider, forceRefresh, contextUser);
+        await this.Load(configs, provider, forceRefresh, loadUser);
     }
 
     /**
@@ -1179,6 +1201,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             options.IncludeProposed === true,
             stalePolicy,
             effectiveAsOf,
+            false,
+            options.AuditCollector,
         );
     }
 
@@ -1219,7 +1243,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         for (const edge of allowed) {
             endpoints.push(edge.Source, edge.Target);
         }
-        const visibleNodes = await this.resolveVisibleNodes(endpoints, principals, provider, includeProposed, stalePolicy, effectiveAsOf);
+        const visibleNodes = await this.resolveVisibleNodes(
+            endpoints,
+            principals,
+            provider,
+            includeProposed,
+            stalePolicy,
+            effectiveAsOf,
+            false,
+            options.AuditCollector,
+        );
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, provider);
         return allowed
             .filter((edge) => visibleNodes.has(keyFn(edge.Source)) && visibleNodes.has(keyFn(edge.Target)))
@@ -1275,7 +1308,20 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         for (const edge of rawEdges) {
             endpoints.push(edge.Source, edge.Target);
         }
-        const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true, stalePolicy, effectiveAsOf);
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
+        const visible = await this.resolveVisibleNodes(
+            endpoints,
+            principals,
+            dataProvider,
+            options.IncludeProposed === true,
+            stalePolicy,
+            effectiveAsOf,
+            false,
+            auditCollector,
+        );
+        if (!options.AuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('GraphEngine.GetEdgesForNodes', principals, auditCollector, dataProvider);
+        }
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         return rawEdges
             .filter((edge) => visible.has(keyFn(edge.Source)) && visible.has(keyFn(edge.Target)))
@@ -1315,7 +1361,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const effectiveOptions: GraphTraversalOptions = { ...options, AsOfDate: effectiveAsOf };
-        const auditCollector = new Map<string, VisibilityDecision>();
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
 
         const { discovered, visibleByKey, capped, maxNodes, principals, dataProvider } = await this.traverse(
             graph,
@@ -1326,7 +1372,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             provider,
             auditCollector,
         );
-        EmitConsolidatedVisibilityAuditEvent('GraphEngine.Subgraph', principals, auditCollector, dataProvider);
+        if (!options.AuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('GraphEngine.Subgraph', principals, auditCollector, dataProvider);
+        }
 
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         const edges = new Map(
@@ -1422,7 +1470,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const normalizedTo = this.normalizeNodeRef(to, dataProvider);
         const startKey = this.nodeKey(normalizedFrom, dataProvider);
         const stopAtKey = this.nodeKey(normalizedTo, dataProvider);
-        const auditCollector = new Map<string, VisibilityDecision>();
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
+        const emitAudit = (principalsList: UserInfo[], dp: GraphDataProvider): void => {
+            if (!options.AuditCollector) {
+                EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPath', principalsList, auditCollector, dp);
+            }
+        };
         const run = await this.traverse(
             graph,
             [normalizedFrom],
@@ -1433,7 +1486,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             auditCollector,
         );
         if (!run.visibleByKey.has(startKey)) {
-            EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPath', run.principals, auditCollector, run.dataProvider);
+            emitAudit(run.principals, run.dataProvider);
             return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
         }
         if (!run.discovered.has(stopAtKey)) {
@@ -1447,7 +1500,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 true,
                 auditCollector,
             );
-            EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPath', run.principals, auditCollector, run.dataProvider);
+            emitAudit(run.principals, run.dataProvider);
             if (!targetVisible.has(stopAtKey)) {
                 return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
             }
@@ -1457,7 +1510,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ...(run.capped ? { LimitReached: true } : {}),
             };
         }
-        EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPath', run.principals, auditCollector, run.dataProvider);
+        emitAudit(run.principals, run.dataProvider);
         const path = this.buildPath(stopAtKey, run);
         return run.capped ? { ...path, LimitReached: true } : path;
     }
@@ -1512,7 +1565,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const normalizedFrom = this.normalizeNodeRef(from, dataProvider);
         const normalizedTo = this.normalizeNodeRef(to, dataProvider);
 
-        const auditCollector = new Map<string, VisibilityDecision>();
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
         const detailed = await FindWeightedPathsDetailed({
             From: normalizedFrom,
             To: normalizedTo,
@@ -1530,7 +1583,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             LoadDisfavorEdges: (nodeRefs) =>
                 this.loadDisfavorEdgesForNodes(graph, nodeRefs, effectiveOptions, principals, dataProvider),
         });
-        EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPathsDetailed', principals, auditCollector, dataProvider);
+        if (!options.AuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPathsDetailed', principals, auditCollector, dataProvider);
+        }
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         const sanitizedPaths = detailed.Paths.map((p) => {
             const pathVisible = new Map<string, GraphNodeView>(p.Nodes.map((n) => [n.Key, n]));

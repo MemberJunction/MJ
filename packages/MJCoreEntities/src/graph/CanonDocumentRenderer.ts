@@ -1,4 +1,4 @@
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { EmitConsolidatedVisibilityAuditEvent, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
 import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { QueryEngine } from '../engines/QueryEngine';
 import {
@@ -100,6 +100,8 @@ export interface CanonDocumentOptions {
     AsOfDate?: Date | string;
     /** Optional metadata provider override (defaults to `GraphEngine.Instance.ProviderToUse`). */
     Provider?: IMetadataProvider;
+    /** Optional visibility audit collector shared across outer callers (Finding 374). */
+    AuditCollector?: Map<string, VisibilityDecision>;
 }
 
 interface ConceptRow {
@@ -187,6 +189,7 @@ export async function RenderCanonDocumentMarkdown(
         : null;
     const ownerIndex = buildMetadataOwnerIndex(provider);
 
+    const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
     let subgraph: GraphSubgraph | null = options.Subgraph ?? null;
     if (!subgraph && options.Question?.trim()) {
         subgraph = await resolveQuestionSubgraph(options.Question.trim(), graph.Name);
@@ -210,6 +213,7 @@ export async function RenderCanonDocumentMarkdown(
             options.AudienceReaders,
             provider,
             effectiveAsOf,
+            auditCollector,
         );
     } else {
         const storedRows = await readGraphStoredEdgesAsPrincipals(
@@ -228,6 +232,7 @@ export async function RenderCanonDocumentMarkdown(
             options.AudienceReaders,
             provider,
             effectiveAsOf,
+            auditCollector,
         );
         visibleConcepts = await readVisibleConcepts(
             graph,
@@ -239,6 +244,7 @@ export async function RenderCanonDocumentMarkdown(
             options.AudienceReaders,
             provider,
             effectiveAsOf,
+            auditCollector,
         );
     }
 
@@ -289,10 +295,13 @@ export async function RenderCanonDocumentMarkdown(
         principals,
         options.AudienceReaders,
         provider,
+        auditCollector,
     );
     if (queriesSection) {
         sections.push(queriesSection);
     }
+
+    EmitConsolidatedVisibilityAuditEvent('CanonDocumentRenderer', principals, auditCollector, provider);
 
     let document = sections.join('\n\n');
     if (options.MaxChars && options.MaxChars > 0 && document.length > options.MaxChars) {
@@ -358,6 +367,7 @@ async function resolveStoredEdgesForPrincipals(
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
     asOfDate?: Date | string,
+    auditCollector?: Map<string, VisibilityDecision>,
 ): Promise<ResolvedEdge[]> {
     const graphName = graph.Name;
     if (rows.length === 0) {
@@ -418,6 +428,7 @@ async function resolveStoredEdgesForPrincipals(
         IncludeProposed: includeProposed,
         StaleMemberPolicy: stalePolicy,
         Provider: provider,
+        AuditCollector: auditCollector,
         ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
     });
     const policyAllowedEdges = await engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
@@ -425,6 +436,7 @@ async function resolveStoredEdgesForPrincipals(
         IncludeProposed: includeProposed,
         StaleMemberPolicy: stalePolicy,
         Provider: provider,
+        AuditCollector: auditCollector,
         ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
     });
 
@@ -476,6 +488,7 @@ async function readVisibleConcepts(
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
     asOfDate?: Date | string,
+    auditCollector?: Map<string, VisibilityDecision>,
 ): Promise<ConceptRow[]> {
     const graphID = graph.ID;
     if (conceptIDs !== null && conceptIDs.length === 0) {
@@ -524,6 +537,7 @@ async function readVisibleConcepts(
         IncludeProposed: includeProposed,
         StaleMemberPolicy: stalePolicy,
         Provider: provider,
+        AuditCollector: auditCollector,
         ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
     });
 
@@ -913,6 +927,7 @@ async function renderGovernedQueriesSection(
     principals: readonly UserInfo[],
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
+    auditCollector?: Map<string, VisibilityDecision>,
 ): Promise<string | null> {
     const queryAdapter = CanonMemberAdapterRegistry.Instance.GetAdapter(ENTITY_QUERIES);
     const queries = [...(QueryEngine.Instance.Queries ?? [])].sort((a, b) => {
@@ -999,6 +1014,7 @@ async function renderGovernedQueriesSection(
                   IncludeProposed: includeProposed,
                   StaleMemberPolicy: stalePolicy,
                   Provider: provider,
+                  AuditCollector: auditCollector,
               })
             : null;
 

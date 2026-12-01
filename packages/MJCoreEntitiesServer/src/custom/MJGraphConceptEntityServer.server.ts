@@ -6,6 +6,7 @@ import {
     CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
+    FieldValueCollection,
     IMetadataProvider,
     LogError,
     RunView,
@@ -32,10 +33,7 @@ import {
     ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
-import {
-    EnforceGraphConceptDirectLoadVisibility,
-    EnsureGraphConceptReadHookRegistered,
-} from './GraphConceptReadSecurityHook';
+import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
 import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 
@@ -548,7 +546,18 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         return EnforceGraphConceptDirectLoadVisibility(this, this.ContextCurrentUser, provider);
     }
 
+    public override NewRecord(newValues?: FieldValueCollection): boolean {
+        MarkConceptEntityRedacted(this, false);
+        return super.NewRecord(newValues);
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
+        if (IsRedactedConceptEntity(this)) {
+            const res = new ValidationResult();
+            res.Success = false;
+            res.Errors.push(new ValidationErrorInfo('Name', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE, null, ValidationErrorType.Failure));
+            return res;
+        }
         const result = await super.ValidateAsync();
         if (!result.Success) {
             return result;
@@ -581,6 +590,9 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
 
     /** Enforces the same governance gate and D42 stamp lifecycle when `ReplayOnly` or `SkipAsyncValidation` would skip `ValidateAsync`. */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (IsRedactedConceptEntity(this)) {
+            return this.refuseOperation(this.IsSaved ? 'update' : 'create', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+        }
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
@@ -736,6 +748,9 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
      * to in-memory property values.
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (IsRedactedConceptEntity(this)) {
+            return this.refuseOperation('delete', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+        }
         const refusal = await this.CheckDeleteRefusalAsync();
         if (refusal) {
             return this.refuseOperation('delete', refusal);

@@ -228,7 +228,7 @@ export async function CreateThrowawayUser(
     });
 }
 
-/** Grants a `MJ: Graph Permissions` row on `graph` to a user or role. */
+/** Grants (or updates an existing creator-bootstrapped) `MJ: Graph Permissions` row on `graph` to a user or role. */
 export async function GrantGraphPermission(
     ctx: IntegrationCheckContext,
     cleanups: CleanupFn[],
@@ -236,6 +236,37 @@ export async function GrantGraphPermission(
     principal: { UserID: string } | { RoleID: string },
     level: MJGraphPermissionEntity['PermissionLevel'] = 'Read',
 ): Promise<MJGraphPermissionEntity> {
+    const principalFilter =
+        'UserID' in principal
+            ? `UserID = '${EscapeSQLString(principal.UserID)}'`
+            : `RoleID = '${EscapeSQLString(principal.RoleID)}'`;
+    const existingRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJGraphPermissionEntity>(
+        {
+            EntityName: 'MJ: Graph Permissions',
+            ExtraFilter: `GraphID = '${EscapeSQLString(graph.ID)}' AND ${principalFilter}`,
+            ResultType: 'entity_object',
+            MaxRows: 1,
+        },
+        ctx.User,
+    );
+    Assert(existingRes.Success, `Failed checking existing graph permission: ${existingRes.ErrorMessage}`);
+    if (existingRes.Results.length > 0) {
+        const existing = existingRes.Results[0];
+        const priorLevel = existing.PermissionLevel;
+        if (priorLevel !== level) {
+            existing.PermissionLevel = level;
+            Assert(await existing.Save(), `Failed updating existing graph permission: ${existing.LatestResult?.CompleteMessage}`);
+            cleanups.push(async () => {
+                const reload = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
+                if (await reload.Load(existing.ID)) {
+                    reload.PermissionLevel = priorLevel;
+                    await reload.Save();
+                }
+            });
+        }
+        return existing;
+    }
+
     const grant = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
     grant.NewRecord();
     grant.GraphID = graph.ID;

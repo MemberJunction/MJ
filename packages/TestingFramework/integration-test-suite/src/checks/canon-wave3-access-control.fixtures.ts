@@ -57,6 +57,7 @@ export const W3_STANDARD_READ_ENTITIES = [
     'MJ: Content Item Chunks',
     'MJ: Entity Record Documents',
     'MJ: Companies',
+    'MJ: Record Changes',
 ] as const;
 
 class Wave3SearchEngineHarness extends SearchEngine {

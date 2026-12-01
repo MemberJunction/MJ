@@ -16,6 +16,7 @@ import {
     RunViewResult,
     UserInfo,
     WellKnownUserSource,
+    type VisibilityDecision,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
@@ -30,19 +31,53 @@ import { EntityNamesMatch, ResolveTargetEntityNameAsync, StripSyntheticFieldsFro
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 
 /**
- * Columns redacted to `null` (with `Name` replaced by {@link NeutralGraphNodeLabel}) whenever
- * `ResolveVisibility` returns `'Redacted'` for a `MJ: Graph Concepts` row (D7 / 5c / MJ #6724).
+ * Explicit allow-list of non-sensitive structural columns preserved on a redacted
+ * `MJ: Graph Concepts` row (Finding 377 — allow-list, NOT deny-list). Every other column
+ * (including `Description`, `Specification`, `Synonyms`, `EffectiveFrom`, `EffectiveTo`,
+ * `Parent`, and any future text column) is blanked to `null`, and `Name` is replaced with
+ * {@link NeutralGraphNodeLabel}.
  */
-export const CONCEPT_REDACTED_NULL_FIELDS = [
-    'Synonyms',
-    'Description',
-    'Specification',
-    'EffectiveFrom',
-    'EffectiveTo',
+export const CONCEPT_REDACTED_ALLOWED_FIELDS = [
+    'ID',
+    'GraphID',
+    'Graph',
+    'ConceptTypeID',
+    'ConceptType',
+    'ParentID',
+    'Status',
+    'Origin',
+    'ApprovalMode',
+    'ApprovedByUserID',
+    'ApprovedAt',
+    'AuthorityTierID',
+    'AuthorityTier',
+    'Confidence',
+    'IsActive',
+    '__mj_CreatedAt',
+    '__mj_UpdatedAt',
 ] as const;
 
+const CONCEPT_REDACTED_ALLOWED_LOWER = new Set<string>(
+    CONCEPT_REDACTED_ALLOWED_FIELDS.map((f) => f.toLowerCase()),
+);
+
+/** Plain refusal message returned when a caller attempts to save or delete a redacted concept instance (Finding 379). */
+export const REDACTED_CONCEPT_WRITE_DENIED_MESSAGE =
+    'Cannot save or delete a redacted graph concept; full source access is required to modify it.';
+
+const REDACTED_CONCEPT_ENTITY_SYMBOL = Symbol.for('__MJ_REDACTED_GRAPH_CONCEPT_ENTITY__');
 const GLOBAL_KEY_CONCEPT_EVAL_ALS = '__MJ_GRAPH_CONCEPT_VISIBILITY_EVAL_ALS__';
 const GLOBAL_KEY_ORIGINAL_CONCEPT_FIELDS = '__MJ_ORIGINAL_GRAPH_CONCEPT_FIELDS_BY_PARAMS__';
+
+const SQL_CLAUSE_KEYWORDS = new Set<string>([
+    'and', 'or', 'not', 'in', 'is', 'null', 'like', 'ilike', 'asc', 'desc', 'between',
+    'case', 'when', 'then', 'else', 'end', 'cast', 'as', 'lower', 'upper', 'trim',
+    'ltrim', 'rtrim', 'btrim', 'coalesce', 'nullif', 'true', 'false', 'select', 'from',
+    'where', 'exists', 'distinct', 'top', 'limit', 'offset', 'order', 'by', 'group',
+    'having', 'union', 'all', 'join', 'inner', 'left', 'right', 'outer', 'on',
+    'nvarchar', 'varchar', 'text', 'int', 'bigint', 'bit', 'uuid', 'uniqueidentifier',
+    'datetime', 'datetimeoffset', 'date', 'n', 'escape', 'collate', 'nulls', 'first', 'last',
+]);
 
 function getConceptEvalALS(): AsyncLocalStorage<boolean> {
     const store = GetGlobalObjectStore();
@@ -69,6 +104,21 @@ function runInsideConceptVisibilityEval<T>(work: () => Promise<T>): Promise<T> {
     return getConceptEvalALS().run(true, work);
 }
 
+/** Marks or clears the server-side redacted-instance flag on an in-memory `MJGraphConceptEntity` (Finding 379). */
+export function MarkConceptEntityRedacted(entity: BaseEntity, redacted: boolean): void {
+    const tagged = entity as BaseEntity & { [REDACTED_CONCEPT_ENTITY_SYMBOL]?: boolean };
+    if (redacted) {
+        tagged[REDACTED_CONCEPT_ENTITY_SYMBOL] = true;
+    } else {
+        delete tagged[REDACTED_CONCEPT_ENTITY_SYMBOL];
+    }
+}
+
+/** True when `entity` was loaded in redacted form and therefore must never be saved or deleted (Finding 379). */
+export function IsRedactedConceptEntity(entity: BaseEntity): boolean {
+    return (entity as BaseEntity & { [REDACTED_CONCEPT_ENTITY_SYMBOL]?: boolean })[REDACTED_CONCEPT_ENTITY_SYMBOL] === true;
+}
+
 function isServerSystemUser(user: UserInfo | null | undefined): boolean {
     if (!user) {
         return false;
@@ -92,42 +142,129 @@ function resolveProvider(
     );
 }
 
-function readConceptRowId(row: unknown): string | null {
+function readRowStringField(row: unknown, fieldName: string): string | null {
     if (!row || typeof row !== 'object') {
         return null;
     }
     if (row instanceof BaseEntity) {
-        const val = row.GetFieldByName('ID')?.Value;
+        const val = row.GetFieldByName(fieldName)?.Value;
         return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
     }
-    const candidate = (row as Record<string, unknown>)['ID'];
-    return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate.trim() : null;
+    const record = row as Record<string, unknown>;
+    const direct = record[fieldName];
+    if (typeof direct === 'string' && direct.trim().length > 0) {
+        return direct.trim();
+    }
+    const targetLower = fieldName.toLowerCase();
+    for (const [k, v] of Object.entries(record)) {
+        if (k.trim().toLowerCase() === targetLower && typeof v === 'string' && v.trim().length > 0) {
+            return v.trim();
+        }
+    }
+    return null;
 }
 
 /**
- * Redacts an in-memory `MJGraphConceptEntity` (`BaseEntity`) instance in place and resets field
- * dirty tracking so direct `Load()` / `InnerLoad()` / `ResultType: 'entity_object'` callers
- * receive a clean, neutralized entity with zero source text leakage (D7 / 5c).
+ * Returns `true` when `params` filters, searches, or orders on any column that redaction blanks
+ * (Finding 376a), so redacted rows must be dropped from both results and counts rather than
+ * acting as a filter/sort oracle on hidden text.
+ */
+export function DoesConceptQueryProbeRedactedColumns(params: RunViewParams): boolean {
+    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
+        return true;
+    }
+    const clauses: string[] = [];
+    if (typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
+        clauses.push(params.ExtraFilter);
+    }
+    if (typeof params.OrderBy === 'string' && params.OrderBy.trim().length > 0) {
+        clauses.push(params.OrderBy);
+    }
+    for (const rawClause of clauses) {
+        // Strip single-quoted SQL string literals (including escaped '') so literal values do not trigger.
+        const withoutLiterals = rawClause.replace(/'(?:''|[^'])*'/g, ' ');
+        // Extract bracketed [Col], double-quoted "Col", or bare identifier tokens.
+        const tokenRe = /\[([^\]]+)\]|"([^"]+)"|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+        let match: RegExpExecArray | null;
+        while ((match = tokenRe.exec(withoutLiterals)) !== null) {
+            const rawIdent = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+            if (!rawIdent) {
+                continue;
+            }
+            const lower = rawIdent.toLowerCase();
+            if (SQL_CLAUSE_KEYWORDS.has(lower)) {
+                continue;
+            }
+            if (!CONCEPT_REDACTED_ALLOWED_LOWER.has(lower)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Redacts an in-memory `MJGraphConceptEntity` (`BaseEntity`) instance in place from the explicit
+ * allow-list {@link CONCEPT_REDACTED_ALLOWED_FIELDS}, resets field dirty tracking, and marks the
+ * instance redacted so `Save()` and `Delete()` are refused (Findings 377 & 379).
  */
 export function RedactConceptEntityInPlace(entity: BaseEntity, conceptId: string): void {
     const neutralName = NeutralGraphNodeLabel(GRAPH_CONCEPTS_ENTITY_NAME, conceptId);
-    const setAndClean = (fieldName: string, value: string | null): void => {
-        const field = entity.GetFieldByName(fieldName);
-        if (field) {
-            field.Value = value;
+    for (const field of entity.Fields) {
+        const lower = field.Name.trim().toLowerCase();
+        if (lower === 'name') {
+            field.Value = neutralName;
+            field.ResetOldValue();
+        } else if (!CONCEPT_REDACTED_ALLOWED_LOWER.has(lower)) {
+            field.Value = null;
             field.ResetOldValue();
         }
-    };
-    setAndClean('Name', neutralName);
-    for (const fieldName of CONCEPT_REDACTED_NULL_FIELDS) {
-        setAndClean(fieldName, null);
     }
+    MarkConceptEntityRedacted(entity, true);
 }
 
 /**
- * Returns a redacted clone of a plain `RunView` row (never mutates frozen cache rows), or redacts
- * a `BaseEntity` row in place. Only overwrites fields present on a plain projection so narrow
- * `Fields` queries preserve their exact key shape.
+ * Blanks the virtual `Parent` name column on an otherwise `'Allowed'` row when the parent concept
+ * itself did not resolve `'Allowed'` (Finding 377). Never mutates frozen cache rows.
+ */
+function blankParentNameOnRow(row: unknown): unknown {
+    if (!row || typeof row !== 'object') {
+        return row;
+    }
+    if (row instanceof BaseEntity) {
+        const field = row.GetFieldByName('Parent');
+        if (field && field.Value != null) {
+            field.Value = null;
+            field.ResetOldValue();
+        }
+        return row;
+    }
+    const record = row as Record<string, unknown>;
+    let hasNonNullParent = false;
+    for (const [k, v] of Object.entries(record)) {
+        if (k.trim().toLowerCase() === 'parent' && v != null) {
+            hasNonNullParent = true;
+            break;
+        }
+    }
+    if (!hasNonNullParent) {
+        return row;
+    }
+    const copy: Record<string, unknown> = { ...record };
+    for (const key of Object.keys(copy)) {
+        if (key.trim().toLowerCase() === 'parent') {
+            copy[key] = null;
+        }
+    }
+    return copy;
+}
+
+/**
+ * Builds a redacted clone of a plain `RunView` row from the explicit allow-list
+ * {@link CONCEPT_REDACTED_ALLOWED_FIELDS} (never mutates frozen cache rows), or redacts a
+ * `BaseEntity` row in place. Any column outside the allow-list (including `Description`,
+ * `Specification`, `Synonyms`, `EffectiveFrom`, `EffectiveTo`, `Parent`, and any future text
+ * column) is set to `null`, and `Name` is replaced with {@link NeutralGraphNodeLabel}.
  */
 export function RedactConceptRow(row: unknown, conceptId: string): unknown {
     if (!row || typeof row !== 'object') {
@@ -137,17 +274,20 @@ export function RedactConceptRow(row: unknown, conceptId: string): unknown {
         RedactConceptEntityInPlace(row, conceptId);
         return row;
     }
-    const copy: Record<string, unknown> = { ...(row as Record<string, unknown>) };
+    const source = row as Record<string, unknown>;
     const neutralName = NeutralGraphNodeLabel(GRAPH_CONCEPTS_ENTITY_NAME, conceptId);
-    for (const key of Object.keys(copy)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source)) {
         const lower = key.trim().toLowerCase();
         if (lower === 'name') {
-            copy[key] = neutralName;
-        } else if (CONCEPT_REDACTED_NULL_FIELDS.some((f) => f.toLowerCase() === lower)) {
-            copy[key] = null;
+            out[key] = neutralName;
+        } else if (CONCEPT_REDACTED_ALLOWED_LOWER.has(lower)) {
+            out[key] = source[key];
+        } else {
+            out[key] = null;
         }
     }
-    return copy;
+    return out;
 }
 
 function stripSyntheticFields(row: unknown, originalFields: string[] | undefined): unknown {
@@ -158,9 +298,10 @@ function stripSyntheticFields(row: unknown, originalFields: string[] | undefined
 }
 
 /**
- * Server-side `PreRunView` hook for `MJ: Graph Concepts` (D7 / 5c / MJ #6724).
- * Ensures `ID` is projected on narrow `Fields` queries for non-system callers so `PostRunView`
- * can invoke core `ResolveVisibility` and strip synthetic `ID` afterward.
+ * Server-side `PreRunView` hook for `MJ: Graph Concepts` (D7 / 5c / MJ #6724 / Finding 377).
+ * Ensures `ID` (and `ParentID` whenever `Parent` is requested) are projected on narrow `Fields`
+ * queries for non-system callers so `PostRunView` can enforce `ResolveVisibility` and blank
+ * `Parent` names for hidden/redacted parents before stripping synthetic columns.
  */
 export const GraphConceptPreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
@@ -181,23 +322,34 @@ export const GraphConceptPreRunViewHook: PreRunViewHook = async (
     if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
         return params;
     }
-    const hasId = params.Fields.some((f) => typeof f === 'string' && f.trim().toLowerCase() === 'id');
-    if (hasId) {
+    const lowerFields = new Set(params.Fields.map((f) => (typeof f === 'string' ? f.trim().toLowerCase() : '')));
+    const additions: string[] = [];
+    if (!lowerFields.has('id')) {
+        additions.push('ID');
+    }
+    if (lowerFields.has('parent') && !lowerFields.has('parentid')) {
+        additions.push('ParentID');
+    }
+    if (additions.length === 0) {
         return params;
     }
     getOriginalConceptFieldsMap().set(params, [...params.Fields]);
-    params.Fields = [...params.Fields, 'ID'];
+    params.Fields = [...params.Fields, ...additions];
     return params;
 };
 
 /**
- * Server-side `PostRunView` hook for `MJ: Graph Concepts` (D7 / 5c / MJ #6724).
- * Enforces core {@link ResolveVisibility} (including provenance origin walk, MJ 6970 delegated
- * document permissions, and D31 `PublishNonHumanApprovals`) on EVERY plain `RunView` query:
- * - `'Hidden'` rows are removed and counts adjusted (including `count_only`).
- * - `'Redacted'` rows have `Name` neutralized and `Synonyms`, `Description`, `Specification`,
- *   `EffectiveFrom`, and `EffectiveTo` set to `null` (without mutating frozen cache rows).
- * - `'Allowed'` rows are returned intact.
+ * Server-side `PostRunView` hook for `MJ: Graph Concepts` (D7 / 5c / MJ #6724 / Findings 376 & 377).
+ * Enforces core {@link ResolveVisibility} on EVERY plain `RunView` query:
+ * - `'Hidden'` rows are removed.
+ * - `'Redacted'` rows are dropped whenever `ExtraFilter`, `UserSearchString`, or `OrderBy` probes
+ *   a redacted column (Finding 376a), and otherwise rebuilt from {@link CONCEPT_REDACTED_ALLOWED_FIELDS}
+ *   (Finding 377).
+ * - On surviving `'Allowed'` rows, `Parent` is blanked to `null` unless the parent concept also
+ *   resolves `'Allowed'` in the same visibility batch (Finding 377).
+ * - `TotalRowCount` is computed accurately from the full set of visible matching IDs on paged,
+ *   empty-page (`StartRow` past end), and `count_only` queries so hidden/redacted counts never leak
+ *   (Finding 376b).
  */
 export const GraphConceptPostRunViewHook: PostRunViewHook = async (
     params: RunViewParams,
@@ -233,29 +385,60 @@ export const GraphConceptPostRunViewHook: PostRunViewHook = async (
     LoadCoreVisibilityRules();
 
     try {
+        const dropRedacted = DoesConceptQueryProbeRedactedColumns(params);
+
         if (params.ResultType === 'count_only') {
-            return await adjustConceptCountOnly(params, results, contextUser, provider);
+            const visibleCount = await computeVisibleConceptCount(params, contextUser, provider, dropRedacted);
+            return { ...results, TotalRowCount: visibleCount };
         }
 
         const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
-        if (rows.length === 0) {
-            return results;
-        }
-
         const conceptEntity = provider.EntityByName(GRAPH_CONCEPTS_ENTITY_NAME);
         if (!conceptEntity) {
             return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
 
-        const rowEntries = rows.map((row) => ({ Row: row, Id: readConceptRowId(row) }));
-        const refs: VisibilityNodeRef[] = [];
-        for (const entry of rowEntries) {
-            if (entry.Id) {
-                refs.push({ EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: entry.Id });
+        const rawTotal = results.TotalRowCount ?? results.RowCount ?? rows.length;
+        const isPagedOrEmptyWithTotal =
+            !params.SkipTotalRowCount &&
+            (rawTotal > rows.length ||
+                (typeof params.StartRow === 'number' && params.StartRow > 0) ||
+                (typeof params.MaxRows === 'number' && params.MaxRows > 0 && rows.length >= params.MaxRows));
+
+        if (rows.length === 0) {
+            if (!isPagedOrEmptyWithTotal || rawTotal <= 0) {
+                return results;
             }
+            // Finding 376b: an empty page (e.g. StartRow past the end) must never leak raw TotalRowCount.
+            const exactTotal = await computeVisibleConceptCount(params, contextUser, provider, dropRedacted);
+            return exactTotal === results.TotalRowCount ? results : { ...results, TotalRowCount: exactTotal };
         }
 
-        const decisions =
+        const rowEntries = rows.map((row) => ({
+            Row: row,
+            Id: readRowStringField(row, 'ID'),
+            ParentId: readRowStringField(row, 'ParentID'),
+        }));
+
+        // Resolve both row IDs AND non-null ParentIDs in ONE batched ResolveVisibility call (Finding 377).
+        const refs: VisibilityNodeRef[] = [];
+        const seenRefIds = new Set<string>();
+        const addRef = (id: string | null): void => {
+            if (!id) {
+                return;
+            }
+            const norm = id.toLowerCase();
+            if (!seenRefIds.has(norm)) {
+                seenRefIds.add(norm);
+                refs.push({ EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: id });
+            }
+        };
+        for (const entry of rowEntries) {
+            addRef(entry.Id);
+            addRef(entry.ParentId);
+        }
+
+        const decisions: ReadonlyMap<string, VisibilityDecision> =
             refs.length > 0
                 ? await runInsideConceptVisibilityEval(() =>
                       ResolveVisibility(refs, contextUser, {
@@ -268,46 +451,74 @@ export const GraphConceptPostRunViewHook: PostRunViewHook = async (
                   )
                 : new Map();
 
+        const decisionForId = (id: string): VisibilityDecision | undefined =>
+            decisions.get(
+                FormatVisibilityNodeKey(
+                    { EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: id },
+                    provider,
+                ),
+            );
+
         const nextRows: unknown[] = [];
         let changed = Boolean(originalFields);
 
         for (const entry of rowEntries) {
             if (!entry.Id) {
-                // Fail closed when ID cannot be established on a non-system query
                 changed = true;
                 continue;
             }
-            const key = FormatVisibilityNodeKey(
-                { EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: entry.Id },
-                provider,
-            );
-            const decision = decisions.get(key);
+            const decision = decisionForId(entry.Id);
             if (!decision || decision.Outcome === 'Hidden') {
                 changed = true;
                 continue;
             }
             if (decision.Outcome === 'Redacted') {
                 changed = true;
+                if (dropRedacted) {
+                    // Finding 376a: drop Redacted rows when filter/search/sort probed a redacted column.
+                    continue;
+                }
                 const redacted = RedactConceptRow(entry.Row, entry.Id);
                 nextRows.push(stripSyntheticFields(redacted, originalFields));
-            } else {
-                nextRows.push(stripSyntheticFields(entry.Row, originalFields));
+                continue;
             }
+            // Outcome === 'Allowed': blank Parent name if parent concept is NOT Allowed (Finding 377).
+            let outputRow = entry.Row;
+            if (entry.ParentId) {
+                const parentDecision = decisionForId(entry.ParentId);
+                if (!parentDecision || parentDecision.Outcome !== 'Allowed') {
+                    const blanked = blankParentNameOnRow(outputRow);
+                    if (blanked !== outputRow) {
+                        changed = true;
+                    }
+                    outputRow = blanked;
+                }
+            }
+            nextRows.push(stripSyntheticFields(outputRow, originalFields));
+        }
+
+        let exactTotalRowCount: number;
+        if (params.SkipTotalRowCount) {
+            exactTotalRowCount = nextRows.length;
+        } else if (isPagedOrEmptyWithTotal) {
+            // Finding 376b: compute exact TotalRowCount from the full matching visible ID set.
+            exactTotalRowCount = await computeVisibleConceptCount(params, contextUser, provider, dropRedacted);
+            if (exactTotalRowCount !== results.TotalRowCount) {
+                changed = true;
+            }
+        } else {
+            exactTotalRowCount = nextRows.length;
         }
 
         if (!changed) {
             return results;
         }
 
-        const removedCount = rows.length - nextRows.length;
         return {
             ...results,
             Results: nextRows,
             RowCount: nextRows.length,
-            TotalRowCount: Math.max(
-                nextRows.length,
-                (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount,
-            ),
+            TotalRowCount: exactTotalRowCount,
         };
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -316,19 +527,15 @@ export const GraphConceptPostRunViewHook: PostRunViewHook = async (
     }
 };
 
-async function adjustConceptCountOnly(
+async function computeVisibleConceptCount(
     params: RunViewParams,
-    results: RunViewResult,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<RunViewResult> {
-    const rawCount = results.TotalRowCount ?? 0;
-    if (rawCount <= 0) {
-        return results;
-    }
+    dropRedacted: boolean,
+): Promise<number> {
     const conceptEntity = provider.EntityByName(GRAPH_CONCEPTS_ENTITY_NAME);
     if (!conceptEntity) {
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        return 0;
     }
     const probeRes = await runInsideConceptVisibilityEval(() =>
         RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
@@ -344,12 +551,14 @@ async function adjustConceptCountOnly(
         ),
     );
     if (!probeRes.Success) {
-        LogError(`GraphConceptPostRunViewHook count_only probe failed; failing closed: ${probeRes.ErrorMessage}`);
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        LogError(`GraphConceptPostRunViewHook count probe failed; failing closed: ${probeRes.ErrorMessage}`);
+        return 0;
     }
-    const ids = (probeRes.Results ?? []).map((r) => r.ID).filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    const ids = (probeRes.Results ?? [])
+        .map((r) => r.ID)
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
     if (ids.length === 0) {
-        return { ...results, TotalRowCount: 0 };
+        return 0;
     }
     const refs: VisibilityNodeRef[] = ids.map((id) => ({
         EntityName: GRAPH_CONCEPTS_ENTITY_NAME,
@@ -359,7 +568,7 @@ async function adjustConceptCountOnly(
     const decisions = await runInsideConceptVisibilityEval(() =>
         ResolveVisibility(refs, contextUser, {
             Provider: provider,
-            Caller: 'GraphConceptReadSecurityHook.count_only',
+            Caller: 'GraphConceptReadSecurityHook.count',
             SkipBaseRowCheck: true,
         }),
     );
@@ -371,26 +580,29 @@ async function adjustConceptCountOnly(
                 provider,
             ),
         );
-        if (dec && dec.Outcome !== 'Hidden') {
-            visibleCount++;
+        if (!dec || dec.Outcome === 'Hidden') {
+            continue;
         }
+        if (dropRedacted && dec.Outcome === 'Redacted') {
+            continue;
+        }
+        visibleCount++;
     }
-    return {
-        ...results,
-        TotalRowCount: visibleCount,
-    };
+    return visibleCount;
 }
 
 /**
- * Direct-load enforcement invoked by `MJGraphConceptEntityServer.InnerLoad` (D7 / 5c).
- * Returns `false` (and resets entity via `NewRecord()`) when `'Hidden'`, redacts sensitive
- * columns in place when `'Redacted'`, and leaves intact when `'Allowed'`.
+ * Direct-load enforcement invoked by `MJGraphConceptEntityServer.InnerLoad` (D7 / 5c / Findings 377 & 379).
+ * - Returns `false` (and resets entity via `NewRecord()`) when `'Hidden'`.
+ * - Redacts sensitive columns from the allow-list and marks the instance unsaveable when `'Redacted'`.
+ * - Blanks `Parent` on `'Allowed'` rows whose parent concept is not `'Allowed'`.
  */
 export async function EnforceGraphConceptDirectLoadVisibility(
     concept: MJGraphConceptEntity,
     contextUser: UserInfo | undefined,
     provider: IMetadataProvider | null | undefined,
 ): Promise<boolean> {
+    MarkConceptEntityRedacted(concept, false);
     if (IsInsideGraphConceptVisibilityEval() || isServerSystemUser(contextUser)) {
         return true;
     }
@@ -410,12 +622,21 @@ export async function EnforceGraphConceptDirectLoadVisibility(
 
     LoadCoreVisibilityRules();
     try {
+        const refs: VisibilityNodeRef[] = [
+            { EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: concept.ID },
+        ];
+        const parentId = typeof concept.ParentID === 'string' && concept.ParentID.trim().length > 0
+            ? concept.ParentID.trim()
+            : null;
+        if (parentId && !UUIDsEqual(parentId, concept.ID)) {
+            refs.push({ EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: parentId });
+        }
+
         const decisions = await runInsideConceptVisibilityEval(() =>
-            ResolveVisibility(
-                [{ EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: concept.ID }],
-                contextUser,
-                { Provider: resolvedProvider, Caller: 'MJGraphConceptEntityServer.InnerLoad' },
-            ),
+            ResolveVisibility(refs, contextUser, {
+                Provider: resolvedProvider,
+                Caller: 'MJGraphConceptEntityServer.InnerLoad',
+            }),
         );
         const decision = decisions.get(
             FormatVisibilityNodeKey(
@@ -429,6 +650,16 @@ export async function EnforceGraphConceptDirectLoadVisibility(
         }
         if (decision.Outcome === 'Redacted') {
             RedactConceptEntityInPlace(concept, concept.ID);
+        } else if (parentId) {
+            const parentDecision = decisions.get(
+                FormatVisibilityNodeKey(
+                    { EntityName: GRAPH_CONCEPTS_ENTITY_NAME, EntityID: conceptEntity.ID, RecordID: parentId },
+                    resolvedProvider,
+                ),
+            );
+            if (!parentDecision || parentDecision.Outcome !== 'Allowed') {
+                blankParentNameOnRow(concept);
+            }
         }
         return true;
     } catch (err: unknown) {

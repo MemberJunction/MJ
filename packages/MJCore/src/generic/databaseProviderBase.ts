@@ -1193,8 +1193,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     public async GetRecordChanges(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): Promise<RecordChange[]> {
         try {
-            const safeEntityName = entityName.replace(/'/g, "''");
-            const safeRecordID = compositeKey.ToConcatenatedString().replace(/'/g, "''");
+            const safeEntityName = EscapeSQLString(entityName);
+            const safeRecordID = EscapeSQLString(compositeKey.ToConcatenatedString());
             const schema = this.MJCoreSchemaName;
             const sSQL = `SELECT * FROM ${this.QuoteSchemaAndView(schema, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('Entity')}='${safeEntityName}' AND ${this.QuoteIdentifier('RecordID')}='${safeRecordID}' ORDER BY ${this.QuoteIdentifier('ChangedAt')} DESC`;
             const rows = await this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
@@ -1211,9 +1211,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 ExtraFilter: `Entity='${safeEntityName}' AND RecordID='${safeRecordID}'`,
                 ResultType: 'simple' as const,
             };
-            let hookResult: RunViewResult = {
+            let hookResult: RunViewResult<RecordChange> = {
                 Success: true,
-                Results: rows as unknown[],
+                Results: rows,
                 RowCount: rows.length,
                 TotalRowCount: rows.length,
                 ExecutionTime: 0,
@@ -1221,12 +1221,15 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 UserViewRunID: '',
             };
             for (const hook of hooks) {
-                hookResult = await hook(hookParams, hookResult, effectiveUser, this);
+                hookResult = (await hook(hookParams, hookResult, effectiveUser, this)) as RunViewResult<RecordChange>;
                 if (!hookResult.Success) {
+                    LogError(
+                        `DatabaseProviderBase.GetRecordChanges: PostRunView hook failed for '${entityName}' (${compositeKey.ToConcatenatedString()}): ${hookResult.ErrorMessage || 'unknown error'}`,
+                    );
                     return [];
                 }
             }
-            return (hookResult.Results ?? []) as RecordChange[];
+            return hookResult.Results ?? [];
         } catch (e) {
             LogError(e);
             throw e;

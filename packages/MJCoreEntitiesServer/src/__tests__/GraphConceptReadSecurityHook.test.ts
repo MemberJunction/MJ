@@ -18,10 +18,14 @@ import {
 } from '@memberjunction/core';
 import { NeutralGraphNodeLabel, type MJGraphConceptEntity } from '@memberjunction/core-entities';
 import {
+    DoesConceptQueryProbeRedactedColumns,
     EnforceGraphConceptDirectLoadVisibility,
     GraphConceptPostRunViewHook,
     GraphConceptPreRunViewHook,
+    IsRedactedConceptEntity,
+    REDACTED_CONCEPT_WRITE_DENIED_MESSAGE,
 } from '../custom/GraphConceptReadSecurityHook';
+import { MJGraphConceptEntityServer } from '../custom/MJGraphConceptEntityServer.server';
 
 const ENT_CONCEPTS_ID = '22222222-2222-4000-8000-000000000001';
 const ENT_EDGES_ID = '22222222-2222-4000-8000-000000000002';
@@ -305,13 +309,14 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
         const provider = makeFixtureProvider(false);
 
         const makeMockConcept = (id: string) => {
-            const fields = new Map<string, { Value: unknown; ResetOldValue: ReturnType<typeof vi.fn> }>();
-            for (const name of ['Name', 'Synonyms', 'Description', 'Specification', 'EffectiveFrom', 'EffectiveTo']) {
-                fields.set(name, { Value: `initial-${name}`, ResetOldValue: vi.fn() });
+            const fields = new Map<string, { Name: string; Value: unknown; ResetOldValue: ReturnType<typeof vi.fn> }>();
+            for (const name of ['ID', 'GraphID', 'Status', 'Name', 'Synonyms', 'Description', 'Specification', 'EffectiveFrom', 'EffectiveTo', 'FutureSecretNotes']) {
+                fields.set(name, { Name: name, Value: name === 'ID' ? id : `initial-${name}`, ResetOldValue: vi.fn() });
             }
             const newRecordSpy = vi.fn();
             const concept = Object.create(BaseEntity.prototype) as MJGraphConceptEntity;
             Object.defineProperty(concept, 'ID', { get: () => id, configurable: true });
+            Object.defineProperty(concept, 'Fields', { get: () => Array.from(fields.values()), configurable: true });
             Object.defineProperty(concept, 'NewRecord', { value: newRecordSpy, configurable: true });
             Object.defineProperty(concept, 'GetFieldByName', {
                 value: (n: string) => fields.get(n),
@@ -325,20 +330,191 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
         expect(await EnforceGraphConceptDirectLoadVisibility(hidden.concept, reader, provider)).toBe(false);
         expect(hidden.newRecordSpy).toHaveBeenCalledTimes(1);
 
-        // Redacted -> returns true, neutralizes Name, nulls sensitive fields, and resets OldValue
+        // Redacted -> returns true, neutralizes Name, nulls all non-allow-listed fields (incl. future columns!), marks redacted
         const redacted = makeMockConcept(CONCEPT_REDACTED_ID);
         expect(await EnforceGraphConceptDirectLoadVisibility(redacted.concept, reader, provider)).toBe(true);
         expect(redacted.newRecordSpy).not.toHaveBeenCalled();
+        expect(IsRedactedConceptEntity(redacted.concept)).toBe(true);
         expect(redacted.fields.get('Name')!.Value).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_REDACTED_ID));
         expect(redacted.fields.get('Name')!.ResetOldValue).toHaveBeenCalledTimes(1);
         expect(redacted.fields.get('Synonyms')!.Value).toBeNull();
         expect(redacted.fields.get('Description')!.Value).toBeNull();
         expect(redacted.fields.get('Specification')!.Value).toBeNull();
+        expect(redacted.fields.get('FutureSecretNotes')!.Value).toBeNull();
+        expect(redacted.fields.get('Status')!.Value).toBe('initial-Status');
 
         // Allowed -> returns true untouched
         const allowed = makeMockConcept(CONCEPT_ALLOWED_ID);
         expect(await EnforceGraphConceptDirectLoadVisibility(allowed.concept, reader, provider)).toBe(true);
+        expect(IsRedactedConceptEntity(allowed.concept)).toBe(false);
         expect(allowed.fields.get('Name')!.Value).toBe('initial-Name');
+    });
+
+    it('Finding 376a: drops Redacted rows from results and TotalRowCount when ExtraFilter, UserSearchString, or OrderBy probes redacted columns', async () => {
+        const provider = makeFixtureProvider(false);
+
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${GRAPH_KNOWLEDGE_ID}' AND Status = 'Proposed'`, OrderBy: 'Confidence DESC' })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', UserSearchString: 'Mixed' })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `Description LIKE '%secret%'` })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', OrderBy: 'Name ASC' })).toBe(true);
+
+        const rawRows = [
+            { ID: CONCEPT_REDACTED_ID, Name: 'Mixed Source Concept', Description: 'Derived from secret + public' },
+            { ID: CONCEPT_ALLOWED_ID, Name: 'Public Billing Term', Description: 'Public doc concept' },
+        ];
+        const probingParams: RunViewParams = {
+            EntityName: 'MJ: Graph Concepts',
+            ExtraFilter: `Description LIKE '%Derived%'`,
+            ResultType: 'simple',
+        };
+        const out = await GraphConceptPostRunViewHook(
+            probingParams,
+            { Success: true, Results: rawRows, RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        expect((out.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual([CONCEPT_ALLOWED_ID]);
+        expect(out.RowCount).toBe(1);
+        expect(out.TotalRowCount).toBe(1);
+
+        const countOut = await GraphConceptPostRunViewHook(
+            { EntityName: 'MJ: Graph Concepts', UserSearchString: 'Mixed', ResultType: 'count_only' },
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        expect(countOut.TotalRowCount).toBe(1); // Only CONCEPT_ALLOWED_ID survives when probing redacted columns
+    });
+
+    it('Finding 376b: computes exact visible TotalRowCount for paged queries and empty pages past StartRow', async () => {
+        const provider = makeFixtureProvider(false);
+
+        // Paged query with MaxRows: 1 (DB returned 1 visible row out of 4 total rows -> exact visible count is 2: REDACTED + ALLOWED)
+        const pagedOut = await GraphConceptPostRunViewHook(
+            { EntityName: 'MJ: Graph Concepts', MaxRows: 1, StartRow: 0, ResultType: 'simple' },
+            {
+                Success: true,
+                Results: [{ ID: CONCEPT_ALLOWED_ID, Name: 'Public Billing Term' }],
+                RowCount: 1,
+                TotalRowCount: 4,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            reader,
+            provider,
+        );
+        expect(pagedOut.TotalRowCount).toBe(2);
+
+        // Empty page (StartRow past end) with DB TotalRowCount: 4 -> exact visible count is STILL 2, not 4!
+        const emptyPageOut = await GraphConceptPostRunViewHook(
+            { EntityName: 'MJ: Graph Concepts', MaxRows: 10, StartRow: 100, ResultType: 'simple' },
+            {
+                Success: true,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 4,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            reader,
+            provider,
+        );
+        expect(emptyPageOut.TotalRowCount).toBe(2);
+    });
+
+    it('Finding 377: allow-list blanks future text columns on Redacted rows and blanks virtual Parent when parent is Hidden or Redacted', async () => {
+        const provider = makeFixtureProvider(false);
+        const params: RunViewParams = {
+            EntityName: 'MJ: Graph Concepts',
+            Fields: ['Name', 'Parent', 'Status', 'FutureSecretNotes'],
+            ResultType: 'simple',
+        };
+        await GraphConceptPreRunViewHook(params, reader, provider);
+        expect(params.Fields).toContain('ID');
+        expect(params.Fields).toContain('ParentID');
+
+        const rawRows = [
+            // Allowed child pointing at Hidden parent -> Parent MUST be blanked to null
+            { ID: CONCEPT_ALLOWED_ID, ParentID: CONCEPT_HIDDEN_ID, Parent: 'Top Secret Parent Name', Name: 'Public Child 1', Status: 'Proposed', FutureSecretNotes: 'kept on allowed' },
+            // Allowed child pointing at Redacted parent -> Parent MUST be blanked to null
+            { ID: CONCEPT_ALLOWED_ID, ParentID: CONCEPT_REDACTED_ID, Parent: 'Mixed Secret Parent Name', Name: 'Public Child 2', Status: 'Proposed', FutureSecretNotes: 'kept on allowed' },
+            // Allowed child pointing at Allowed parent -> Parent preserved
+            { ID: CONCEPT_ALLOWED_ID, ParentID: CONCEPT_ALLOWED_ID, Parent: 'Public Parent Name', Name: 'Public Child 3', Status: 'Proposed', FutureSecretNotes: 'kept on allowed' },
+            // Redacted row with unknown future column -> unknown column blanked, Status kept
+            { ID: CONCEPT_REDACTED_ID, ParentID: CONCEPT_ALLOWED_ID, Parent: 'Public Parent Name', Name: 'Mixed Concept', Status: 'Proposed', FutureSecretNotes: 'FUTURE_SECRET_LEAK' },
+        ];
+        const out = await GraphConceptPostRunViewHook(
+            params,
+            {
+                Success: true,
+                Results: Object.freeze(rawRows.map((r) => Object.freeze({ ...r }))) as unknown[],
+                RowCount: rawRows.length,
+                TotalRowCount: rawRows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            reader,
+            provider,
+        );
+        const rows = out.Results as Array<Record<string, unknown>>;
+        expect(rows).toHaveLength(4);
+        expect(rows[0]['Parent']).toBeNull();
+        expect(rows[1]['Parent']).toBeNull();
+        expect(rows[2]['Parent']).toBe('Public Parent Name');
+        expect(rows[3]['FutureSecretNotes']).toBeNull();
+        expect(rows[3]['Parent']).toBeNull();
+        expect(rows[3]['Status']).toBe('Proposed');
+        const serialized = JSON.stringify(rows);
+        expect(serialized).not.toContain('Top Secret Parent Name');
+        expect(serialized).not.toContain('Mixed Secret Parent Name');
+        expect(serialized).not.toContain('FUTURE_SECRET_LEAK');
+    });
+
+    it('Finding 379: redacted MJGraphConceptEntityServer refuses ValidateAsync, Save (incl. SkipAsyncValidation), and Delete; NewRecord clears flag', async () => {
+        const provider = makeFixtureProvider(false);
+        const conceptEntity = new EntityInfo({
+            ID: ENT_CONCEPTS_ID,
+            Name: 'MJ: Graph Concepts',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fc-1', EntityID: ENT_CONCEPTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fc-2', EntityID: ENT_CONCEPTS_ID, Name: 'GraphID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'fc-3', EntityID: ENT_CONCEPTS_ID, Name: 'Name', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 3 }),
+                new EntityFieldInfo({ ID: 'fc-4', EntityID: ENT_CONCEPTS_ID, Name: 'Description', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 4 }),
+                new EntityFieldInfo({ ID: 'fc-5', EntityID: ENT_CONCEPTS_ID, Name: 'Status', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 5 }),
+            ],
+        });
+        const concept = new MJGraphConceptEntityServer(conceptEntity);
+        concept.ContextCurrentUser = reader;
+        Object.defineProperty(concept, 'ProviderToUse', { get: () => provider, configurable: true });
+        await concept.LoadFromData({
+            ID: CONCEPT_REDACTED_ID,
+            GraphID: GRAPH_KNOWLEDGE_ID,
+            Name: 'Mixed Source Concept',
+            Description: 'Secret text',
+            Status: 'Proposed',
+        });
+
+        expect(await EnforceGraphConceptDirectLoadVisibility(concept, reader, provider)).toBe(true);
+        expect(IsRedactedConceptEntity(concept)).toBe(true);
+
+        const val = await concept.ValidateAsync();
+        expect(val.Success).toBe(false);
+        expect(val.Errors[0]?.Message).toBe(REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+
+        expect(await concept.Save()).toBe(false);
+        expect(concept.LatestResult?.Message).toContain(REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+
+        expect(await concept.Save({ SkipAsyncValidation: true })).toBe(false);
+        expect(concept.LatestResult?.Message).toContain(REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+
+        expect(await concept.Delete()).toBe(false);
+        expect(concept.LatestResult?.Message).toContain(REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
+
+        concept.NewRecord();
+        expect(IsRedactedConceptEntity(concept)).toBe(false);
     });
 
     it('keeps FormatVisibilityNodeKey aligned between hook and core', () => {

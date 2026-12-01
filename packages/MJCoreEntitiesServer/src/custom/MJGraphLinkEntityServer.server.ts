@@ -147,9 +147,15 @@ async function defaultCheckGraphPermission(
     action: PermissionAction,
     provider?: IMetadataProvider,
 ): Promise<boolean> {
-    const permProvider = new GraphPermissionProvider();
-    const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
-    return res.Allowed;
+    try {
+        const permProvider = new GraphPermissionProvider();
+        const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
+        return res.Allowed;
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`MJGraphLinkEntityServer: graph permission check failed closed for user '${user.ID}' on graph '${graphId}' (${action}): ${msg}`);
+        return false;
+    }
 }
 
 /** Callback verifying that the linked target record exists and is readable by `user`. */

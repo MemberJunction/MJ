@@ -33,6 +33,9 @@ import {
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { SearchEngine } from '../generic/SearchEngine';
+import { FullTextSearchProvider } from '../generic/FullTextSearchProvider';
+import { AzureAISearchProvider } from '../providers/AzureAISearchProvider';
+import type { BaseSearchProvider } from '../generic/ISearchProvider';
 import type { SearchParams, SearchResultItem } from '../generic/search.types';
 
 const E_GRAPH_TYPES = '10000000-0000-4000-8000-000000000001';
@@ -590,7 +593,58 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
 
         const graphAlice = await GraphEngine.Instance.FilterNodesForUser(chunkRefs, USER_ALICE, undefined, { Provider: provider });
         const searchAlice = await searchEngine.RunSearchVisibility(chunkHits, USER_ALICE);
+        expect(graphAlice.size).toBe(2);
         expect(Array.from(graphAlice.values()).map((v) => v.RecordID).sort()).toEqual([CHUNK_PUBLIC, CHUNK_ALICE].sort());
         expect(searchAlice.map((r) => r.RecordID).sort()).toEqual([CHUNK_PUBLIC, CHUNK_ALICE].sort());
+    });
+
+    it('Finding 389 (SPT1): preserves trusted RunView provider hits on non-content entities while still verifying external indexes and derived content', async () => {
+        const NEVER_MINTED_AGENT_ID = '00000000-0000-4000-8000-00000000a122';
+        const FULLTEXT_PID = 'provider-fulltext';
+        const AZURE_PID = 'provider-azure';
+
+        class ProviderAwareSearchEngine extends SearchEngine {
+            private readonly _customProvider: IMetadataProvider;
+            private readonly _map = new Map<string, BaseSearchProvider>([
+                [FULLTEXT_PID, new FullTextSearchProvider()],
+                [AZURE_PID, new AzureAISearchProvider()],
+            ]);
+            public constructor(p: IMetadataProvider) {
+                super();
+                this._customProvider = p;
+            }
+            protected override get ProviderToUse(): IMetadataProvider {
+                return this._customProvider;
+            }
+            protected override ProviderForResult(item: SearchResultItem): BaseSearchProvider | undefined {
+                return item.ProviderId ? this._map.get(item.ProviderId) : undefined;
+            }
+            public async Filter(items: SearchResultItem[], user: UserInfo): Promise<SearchResultItem[]> {
+                return this.filterByPermissions(items, user);
+            }
+        }
+
+        const engine = new ProviderAwareSearchEngine(provider);
+
+        // 1. FullTextSearchProvider hit on MJ: AI Agents skips verification (SPT1 control)
+        const trustedAgentHit = makeSearchItem('MJ: AI Agents', NEVER_MINTED_AGENT_ID, 'Trusted FullText Agent', 'agent snippet', {
+            SourceType: 'fulltext',
+            ProviderId: FULLTEXT_PID,
+        });
+        expect((await engine.Filter([trustedAgentHit], USER_EXEC)).map((r) => r.RecordID)).toEqual([NEVER_MINTED_AGENT_ID]);
+
+        // 2. AzureAISearchProvider hit on MJ: AI Agents is verified and forged ID is dropped
+        const forgedAzureHit = makeSearchItem('MJ: AI Agents', NEVER_MINTED_AGENT_ID, 'Forged Azure Agent', 'agent snippet', {
+            SourceType: 'fulltext',
+            ProviderId: AZURE_PID,
+        });
+        expect(await engine.Filter([forgedAzureHit], USER_EXEC)).toEqual([]);
+
+        // 3. Derived content (MJ: Content Item Chunks) ALWAYS runs origin verification even from FullTextSearchProvider
+        const trustedHiddenChunkHit = makeSearchItem('MJ: Content Item Chunks', CHUNK_ALICE, 'Alice Private Chunk', 'chunk snippet', {
+            SourceType: 'fulltext',
+            ProviderId: FULLTEXT_PID,
+        });
+        expect(await engine.Filter([trustedHiddenChunkHit], USER_BOB)).toEqual([]);
     });
 });

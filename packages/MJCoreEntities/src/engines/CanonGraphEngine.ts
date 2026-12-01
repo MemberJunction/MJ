@@ -1,4 +1,4 @@
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { EmitConsolidatedVisibilityAuditEvent, IMetadataProvider, RunView, UserInfo, type VisibilityDecision } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
@@ -787,7 +787,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     public async ResolveReadableActiveGraphs(
         graphNames: readonly string[] | undefined,
         user: UserInfo,
-        options: { AudienceReaders?: readonly UserInfo[]; Provider?: IMetadataProvider } = {},
+        options: {
+            AudienceReaders?: readonly UserInfo[];
+            Provider?: IMetadataProvider;
+            AuditCollector?: Map<string, VisibilityDecision>;
+        } = {},
     ): Promise<MJGraphEntity[]> {
         if (!user) {
             return [];
@@ -816,7 +820,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
     private async filterReadableGraphs(
         graphs: readonly MJGraphEntity[],
         user: UserInfo,
-        options: { AudienceReaders?: readonly UserInfo[]; Provider?: IMetadataProvider },
+        options: {
+            AudienceReaders?: readonly UserInfo[];
+            Provider?: IMetadataProvider;
+            AuditCollector?: Map<string, VisibilityDecision>;
+        },
     ): Promise<MJGraphEntity[]> {
         if (graphs.length === 0) {
             return [];
@@ -837,7 +845,10 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
         const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, { Provider: provider });
+        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
+            Provider: provider,
+            AuditCollector: options.AuditCollector,
+        });
         const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
         const visibleGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
         return GraphEngine.Instance.FilterReadableGraphs(visibleGraphs, user, options.AudienceReaders, provider);
@@ -1324,19 +1335,25 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (options.GraphName !== undefined && options.GraphName.trim().length === 0) {
             return '';
         }
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
         const readableGraphs = await this.ResolveReadableActiveGraphs(
             options.GraphName ? [options.GraphName.trim()] : undefined,
             user,
-            { AudienceReaders: options.AudienceReaders, Provider: options.Provider },
+            { AudienceReaders: options.AudienceReaders, Provider: options.Provider, AuditCollector: auditCollector },
         );
         if (readableGraphs.length === 0) {
+            const effectiveProvider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
+            if (!options.AuditCollector && effectiveProvider) {
+                const principals = [user, ...(options.AudienceReaders ?? [])];
+                EmitConsolidatedVisibilityAuditEvent('CanonDocumentRenderer', principals, auditCollector, effectiveProvider);
+            }
             return '';
         }
         const graph = options.GraphName
             ? readableGraphs[0]
             : (readableGraphs.find((g) => g.Name.trim().toLowerCase() === PRIMARY_CANON_GRAPH_NAME.toLowerCase()) ?? readableGraphs[0]);
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
-        const effectiveOptions: CanonDocumentOptions = { ...options, AsOfDate: effectiveAsOf };
+        const effectiveOptions: CanonDocumentOptions = { ...options, AsOfDate: effectiveAsOf, AuditCollector: auditCollector };
         return RenderCanonDocumentMarkdown(
             graph.Name,
             user,
@@ -1367,6 +1384,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                         StaleMemberPolicy: options.StaleMemberPolicy,
                         AudienceReaders: options.AudienceReaders,
                         AsOfDate: effectiveAsOf,
+                        AuditCollector: auditCollector,
                     },
                     user,
                     options.Provider,
@@ -1688,6 +1706,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             params.GraphNames && params.GraphNames.length > 0
                 ? params.GraphNames
                 : this.resolveDefaultExpansionGraphs(params.Seeds, conceptById, activeGraphsById);
+        const auditCollector = new Map<string, VisibilityDecision>();
         const options: GraphTraversalOptions = {
             Depth: ClampGraphDepth(params.MaxDepth),
             MaxNodes: ClampGraphMaxNodes(params.MaxNodes, 25),
@@ -1695,6 +1714,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             EdgeTypes: params.EdgeTypeFilter ? [...params.EdgeTypeFilter] : undefined,
             Direction: 'Both',
             AudienceReaders: params.AudienceReaders,
+            AuditCollector: auditCollector,
         };
         const seedIndex = new Map(params.Seeds.map((s, i) => [GraphEngine.Instance.GetNodeKey(s), { Seed: s, Rank: i + 1 }]));
         const nodes = new Map<string, GraphExpandedNode>();
@@ -1716,6 +1736,11 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
                 messages.push(subgraph.Message);
             }
             this.addSubgraph(subgraph, graph.Name, seedIndex, nodes, edges, admittedSeeds);
+        }
+        const effectiveProvider = provider ?? GraphEngine.Instance.ProviderToUse;
+        if (effectiveProvider) {
+            const principals = [contextUser, ...(params.AudienceReaders ?? [])];
+            EmitConsolidatedVisibilityAuditEvent('CanonGraphExpansionService.Expand', principals, auditCollector, effectiveProvider);
         }
         return {
             Nodes: Array.from(nodes.values()),

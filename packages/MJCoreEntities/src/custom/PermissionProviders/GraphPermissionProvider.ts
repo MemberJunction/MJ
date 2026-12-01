@@ -248,8 +248,11 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             runViewUser
         );
         if (!result.Success) {
-            LogError(`${this.constructor.name}.${methodName}: ${result.ErrorMessage}`);
-            return [];
+            const errMsg = `${this.constructor.name}.${methodName}: ${result.ErrorMessage || 'RunView failed'}`;
+            LogError(errMsg);
+            // Finding 373: fail closed loudly so callers (explicit None deny checks, allow checks,
+            // and graph guards) never mistake a transient read error for "no deny / empty table".
+            throw new Error(errMsg);
         }
         return result.Results ?? [];
     }

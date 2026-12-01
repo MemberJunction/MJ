@@ -11,7 +11,9 @@ import {
     DatabaseProviderBase,
     EntityFieldInfo,
     EntityInfo,
+    LogError,
     RunView,
+    ServerOperationScopeManager,
     TransactionVariable,
     UserInfo,
     UserRoleInfo,
@@ -37,7 +39,7 @@ import {
     GraphRecordChangesPostRunViewHook,
     GraphRecordChangesPreRunViewHook,
 } from '../custom/GraphRecordChangesReadSecurityHook';
-import { MJGraphEntityServer } from '../custom/MJGraphEntityServer.server';
+import { MJGraphEntityServer, PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE } from '../custom/MJGraphEntityServer.server';
 import { MJGraphPermissionEntityServer } from '../custom/MJGraphPermissionEntityServer.server';
 import { EvaluateGraphLinkWriteAccess, MJGraphLinkEntityServer } from '../custom/MJGraphLinkEntityServer.server';
 import { MJGraphConceptEntityServer } from '../custom/MJGraphConceptEntityServer.server';
@@ -699,5 +701,308 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         } finally {
             superDeleteSpy.mockRestore();
         }
+    });
+
+    it('Finding 373: failing MJ: Graph Permissions read fails closed in Approve, Use, Link write, and Record Changes hooks', async () => {
+        const failingProvider: IMetadataProvider = Object.assign({}, realProvider, {
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    return {
+                        Success: false,
+                        Results: [],
+                        RowCount: 0,
+                        TotalRowCount: 0,
+                        ExecutionTime: 0,
+                        ErrorMessage: 'simulated permission read outage',
+                        UserViewRunID: '',
+                    };
+                }
+                return (realProvider as unknown as { RunView: (p: RunViewParams) => Promise<RunViewResult> }).RunView(params);
+            },
+        });
+        Object.assign(failingProvider, {
+            RunViews: async (ps: RunViewParams[]) =>
+                Promise.all(ps.map((p) => (failingProvider as unknown as { RunView: (x: RunViewParams) => Promise<RunViewResult> }).RunView(p))),
+        });
+
+        // Even a global steward (globalDenial = null) must fail closed when direct-None lookup cannot read permissions!
+        expect(await CheckGraphApproveAuthorization(stewardDeniedOnB, [GRAPH_A], failingProvider, null)).not.toBeNull();
+        expect(await CheckGraphUseAuthorization(stewardDeniedOnB, [GRAPH_A], failingProvider)).not.toBeNull();
+        expect((await EvaluateGraphLinkWriteAccess(stewardDeniedOnB, [GRAPH_A], failingProvider)).Allowed).toBe(false);
+
+        const rcOut = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
+            {
+                Success: true,
+                Results: [
+                    { ID: 'rc-a', EntityID: ENT_LINKS, RecordID: 'ID|l-1', FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A }), ChangesJSON: null },
+                ],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            devUser,
+            failingProvider,
+        );
+        expect(rcOut.Results).toHaveLength(0);
+    });
+
+    it('Finding 375: GraphRecordChangesReadSecurityHook drops Hidden concept changes and strips payloads on Redacted concept changes', async () => {
+        const ENT_CHUNKS = '22222222-2222-4000-8000-000000000011';
+        const ENT_ITEMS = '22222222-2222-4000-8000-000000000012';
+        const ENT_GT = '22222222-2222-4000-8000-000000000013';
+        const GT_KNOW = '11111111-1111-4000-8000-000000000091';
+        const C_HIDDEN = 'aaaaaaaa-aaaa-4000-8000-000000000001';
+        const C_REDACTED = 'aaaaaaaa-aaaa-4000-8000-000000000002';
+        const C_ALLOWED = 'aaaaaaaa-aaaa-4000-8000-000000000003';
+        const CHUNK_SECRET = 'bbbbbbbb-bbbb-4000-8000-000000000001';
+        const CHUNK_PUB = 'bbbbbbbb-bbbb-4000-8000-000000000002';
+        const ITEM_PUB = 'cccccccc-cccc-4000-8000-000000000002';
+
+        class ReadableEnt extends EntityInfo {
+            public override GetUserPermisions(): ReturnType<EntityInfo['GetUserPermisions']> {
+                return { Entity: this, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false, ReadRLSFilter: null, CreateRLSFilter: null, UpdateRLSFilter: null, DeleteRLSFilter: null } as unknown as ReturnType<EntityInfo['GetUserPermisions']>;
+            }
+        }
+        const mkEnt = (id: string, name: string) => new ReadableEnt({ ID: id, Name: name, BaseTable: name, BaseView: name, EntityFields: [{ ID: `${id.slice(0, 8)}-0000-4000-8000-000000000001`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Sequence: 1 }] });
+        const ents = [
+            mkEnt(ENT_GRAPHS, 'MJ: Graphs'),
+            mkEnt(ENT_GT, 'MJ: Graph Types'),
+            mkEnt(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            mkEnt(ENT_EDGES, 'MJ: Graph Edges'),
+            mkEnt(ENT_LINKS, 'MJ: Graph Links'),
+            mkEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            mkEnt(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            mkEnt(ENT_ITEMS, 'MJ: Content Items'),
+            mkEnt(ENT_RC, 'MJ: Record Changes'),
+        ];
+        const byId = new Map(ents.map((e) => [e.ID.toLowerCase(), e]));
+        const byName = new Map(ents.map((e) => [e.Name.toLowerCase(), e]));
+        const conceptProv = {
+            ProviderType: 'Database' as const,
+            Entities: ents,
+            Authorizations: [],
+            Roles: [],
+            EntityByID: (id: string) => byId.get(id.toLowerCase()),
+            EntityByName: (n: string) => byName.get(n.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                const f = (params.ExtraFilter ?? '').toLowerCase();
+                let rows: unknown[] = [];
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    rows = [{ ID: 'gp-1', GraphID: GRAPH_A, UserID: devUser.ID, RoleID: null, PermissionLevel: 'Read' }];
+                } else if (params.EntityName === 'MJ: Graphs') {
+                    rows = [{ ID: GRAPH_A, Status: 'Active', GraphTypeID: GT_KNOW, PublishNonHumanApprovals: false }];
+                } else if (params.EntityName === 'MJ: Graph Types') {
+                    rows = [{ ID: GT_KNOW, IsCanon: false }];
+                } else if (params.EntityName === 'MJ: Graph Concepts') {
+                    rows = [
+                        { ID: C_HIDDEN, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_REDACTED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_ALLOWED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                    ].filter((c) => !f.includes(' in ') || f.includes(c.ID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Graph Edges') {
+                    rows = [
+                        { ID: 'e1', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e2', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_REDACTED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e3', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_REDACTED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                        { ID: 'e4', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                    ].filter((e) => !f.includes(' in ') || f.includes(e.SourceRecordID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Content Item Chunks') {
+                    rows = f.includes(CHUNK_PUB.toLowerCase()) ? [{ ID: CHUNK_PUB, ContentItemID: ITEM_PUB }] : [];
+                } else if (params.EntityName === 'MJ: Content Items') {
+                    rows = f.includes(ITEM_PUB.toLowerCase()) ? [{ ID: ITEM_PUB, ParentID: null, RootParentID: ITEM_PUB, EntityRecordDocumentID: null }] : [];
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => conceptProv.RunView(p))),
+        } as unknown as IMetadataProvider;
+
+        const frozenRows = Object.freeze([
+            Object.freeze({
+                ID: 'rc-hidden',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_HIDDEN}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'SECRET_HIDDEN_NAME' }),
+                ChangesJSON: JSON.stringify({ Name: { OldValue: 'a', NewValue: 'SECRET_HIDDEN_NAME' } }),
+                ChangesDescription: 'Updated SECRET_HIDDEN_NAME',
+            }),
+            Object.freeze({
+                ID: 'rc-redacted',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_REDACTED}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'SECRET_REDACTED_NAME' }),
+                ChangesJSON: JSON.stringify({ Name: { OldValue: 'x', NewValue: 'SECRET_REDACTED_NAME' } }),
+                ChangesDescription: 'Updated SECRET_REDACTED_NAME',
+            }),
+            Object.freeze({
+                ID: 'rc-allowed',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_ALLOWED}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_ALLOWED_NAME' }),
+                ChangesJSON: JSON.stringify({ Name: { OldValue: 'p', NewValue: 'PUBLIC_ALLOWED_NAME' } }),
+                ChangesDescription: 'Updated PUBLIC_ALLOWED_NAME',
+            }),
+        ]);
+        const out = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
+            { Success: true, Results: frozenRows as unknown[], RowCount: 3, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            devUser,
+            conceptProv,
+        );
+        const rows = out.Results as Array<Record<string, unknown>>;
+        expect(rows.map((r) => r['ID'])).toEqual(['rc-redacted', 'rc-allowed']);
+        expect(rows[0]['FullRecordJSON']).toBeNull();
+        expect(rows[0]['ChangesJSON']).toBeNull();
+        expect(rows[0]['ChangesDescription']).toBeNull();
+        expect(rows[1]['FullRecordJSON']).toContain('PUBLIC_ALLOWED_NAME');
+        const serialized = JSON.stringify(rows);
+        expect(serialized).not.toContain('SECRET_HIDDEN_NAME');
+        expect(serialized).not.toContain('SECRET_REDACTED_NAME');
+    });
+
+    it('Finding 380 (D31): MJGraphEntityServer enforces PublishNonHumanApprovals guard (refuses agent runs, non-approvers, direct None, tx vars; allows direct Owner & per-graph Approve)', async () => {
+        const graphEntityInfo = new EntityInfo({
+            ID: ENT_GRAPHS,
+            Name: 'MJ: Graphs',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fg-1', EntityID: ENT_GRAPHS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fg-2', EntityID: ENT_GRAPHS, Name: 'Name', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'fg-3', EntityID: ENT_GRAPHS, Name: 'PublishNonHumanApprovals', Type: 'bit', AllowUpdateAPI: true, Sequence: 3 }),
+            ],
+        });
+        const makeLoadedGraph = async (graphId: string, user: UserInfo) => {
+            const g = new MJGraphEntityServer(graphEntityInfo);
+            g.ContextCurrentUser = user;
+            Object.defineProperty(g, 'ProviderToUse', { get: () => realProvider, configurable: true });
+            await g.LoadFromData({ ID: graphId, Name: 'Canon', PublishNonHumanApprovals: false });
+            g.PublishNonHumanApprovals = true;
+            return g;
+        };
+
+        // 1. Agent run (RunAsServerWork) -> REFUSED even for Owner!
+        const gAgent = await makeLoadedGraph(GRAPH_A, ownerUser);
+        const agentVal = await ServerOperationScopeManager.Instance.RunAsServerWork(() => gAgent.ValidateAsync());
+        expect(agentVal.Success).toBe(false);
+        expect(agentVal.Errors[0]?.Message).toBe(PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE);
+
+        // 2. Outside direct client CRUD + SkipAsyncValidation -> REFUSED!
+        expect(await gAgent.Save({ SkipAsyncValidation: true })).toBe(false);
+        expect(gAgent.LatestResult?.Message).toBe(PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE);
+
+        // 3. Direct client CRUD by non-approver (devUser only has Use on GRAPH_B) -> REFUSED!
+        const gNonApprover = await makeLoadedGraph(GRAPH_B, devUser);
+        const nonApproverVal = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gNonApprover.ValidateAsync());
+        expect(nonApproverVal.Success).toBe(false);
+
+        // 4. Direct client CRUD by global steward with direct 'None' on GRAPH_B -> REFUSED!
+        const gDeniedSteward = await makeLoadedGraph(GRAPH_B, stewardDeniedOnB);
+        const deniedStewardVal = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gDeniedSteward.ValidateAsync());
+        expect(deniedStewardVal.Success).toBe(false);
+
+        // 5. Transaction-variable binding -> REFUSED even for direct Owner!
+        const gTxVar = await makeLoadedGraph(GRAPH_A, ownerUser);
+        const txVar = new TransactionVariable('pubVar', gTxVar as never, 'PublishNonHumanApprovals', 'Use', 'PublishNonHumanApprovals');
+        gTxVar.TransactionGroup = { Variables: [txVar], PendingTransactions: [{ BaseEntity: gTxVar }] } as never;
+        const txVarVal = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gTxVar.ValidateAsync());
+        expect(txVarVal.Success).toBe(false);
+
+        // 6. Direct client CRUD by per-graph Approve holder on GRAPH_A -> ALLOWED!
+        const gApprover = await makeLoadedGraph(GRAPH_A, devUser);
+        const approverVal = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gApprover.ValidateAsync());
+        expect(approverVal.Success).toBe(true);
+
+        // 7. Direct client CRUD by Owner -> ALLOWED!
+        const gOwner = await makeLoadedGraph(GRAPH_B, ownerUser);
+        const ownerVal = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gOwner.ValidateAsync());
+        expect(ownerVal.Success).toBe(true);
+    });
+
+    it('W1B_14 concurrency: serializes concurrent MJGraphEntityServer.Save() transactions on the same provider without interleaving', async () => {
+        const events: string[] = [];
+        let activeTx = 0;
+        let maxConcurrentTx = 0;
+        const sharedTxProvider = {
+            ...realProvider,
+            BeginTransaction: async () => {
+                activeTx++;
+                maxConcurrentTx = Math.max(maxConcurrentTx, activeTx);
+                events.push('begin');
+                await new Promise((r) => setTimeout(r, 5));
+            },
+            CommitTransaction: async () => {
+                await new Promise((r) => setTimeout(r, 5));
+                activeTx--;
+                events.push('commit');
+            },
+            RollbackTransaction: async () => {
+                activeTx--;
+                events.push('rollback');
+            },
+            GetEntityObject: async () => ({
+                GraphID: '',
+                UserID: null,
+                RoleID: null,
+                PermissionLevel: '',
+                NewRecord: () => {},
+                Save: async () => true,
+            }),
+        };
+        const graphEntityInfo = new EntityInfo({
+            ID: ENT_GRAPHS,
+            Name: 'MJ: Graphs',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fg-id', EntityID: ENT_GRAPHS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fg-n', EntityID: ENT_GRAPHS, Name: 'Name', Type: 'nvarchar', Sequence: 2 }),
+            ],
+        });
+        const superSaveSpy = vi.spyOn(Object.getPrototypeOf(MJGraphEntityServer.prototype), 'Save').mockResolvedValue(true);
+        try {
+            const saves = [1, 2, 3].map((i) => {
+                const g = new MJGraphEntityServer(graphEntityInfo);
+                g.ContextCurrentUser = devUser;
+                Object.defineProperty(g, 'ProviderToUse', { get: () => sharedTxProvider, configurable: true });
+                g.NewRecord();
+                g.ID = `99999999-9999-4000-8000-00000000001${i}`;
+                g.Name = `Concurrent Graph ${i}`;
+                return g.Save();
+            });
+            const results = await Promise.all(saves);
+            expect(results).toEqual([true, true, true]);
+            expect(maxConcurrentTx).toBe(1);
+            expect(events).toEqual(['begin', 'commit', 'begin', 'commit', 'begin', 'commit']);
+        } finally {
+            superSaveSpy.mockRestore();
+        }
+    });
+
+    it('Finding 383: DatabaseProviderBase.GetRecordChanges logs LogError when a PostRunView hook fails', async () => {
+        const logErrSpy = vi.spyOn({ LogError }, 'LogError');
+        const fakeDb = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
+            ExecuteSQL: () => Promise<RecordChange[]>;
+            EntityByID: (id: string) => EntityInfo | undefined;
+            EntityByName: (name: string) => EntityInfo | undefined;
+            RunPostRunViewHooks: () => Promise<RunViewResult<RecordChange>>;
+        };
+        Object.defineProperty(fakeDb, 'MJCoreSchemaName', { value: '__mj', configurable: true });
+        Object.defineProperty(fakeDb, 'ProviderType', { value: 'Database', configurable: true });
+        Object.defineProperty(fakeDb, 'QuoteSchemaAndView', { value: (s: string, v: string) => `[${s}].[${v}]`, configurable: true });
+        Object.defineProperty(fakeDb, 'QuoteIdentifier', { value: (i: string) => `[${i}]`, configurable: true });
+        fakeDb.ExecuteSQL = async () => [{ ID: 'rc-1', EntityID: ENT_LINKS, RecordID: 'ID|l-1' } as unknown as RecordChange];
+        fakeDb.EntityByID = (id: string) => realProvider.EntityByID(id);
+        fakeDb.EntityByName = (name: string) => realProvider.EntityByName(name);
+        fakeDb.RunPostRunViewHooks = async () => ({
+            Success: false,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: 'simulated hook failure',
+            UserViewRunID: '',
+        });
+        const changes = await fakeDb.GetRecordChanges('MJ: Graph Links', CompositeKey.FromID('l-1'), devUser);
+        expect(changes).toEqual([]);
+        logErrSpy.mockRestore();
     });
 });

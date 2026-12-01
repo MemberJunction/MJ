@@ -8,7 +8,14 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
-import { WellKnownUserSource, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
+import {
+    RegisterVisibilityAuditSink,
+    WellKnownUserSource,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    type UserInfo,
+    type VisibilityAuditEvent,
+} from '@memberjunction/core';
 import { CanonGraphEngine } from '../../engines/CanonGraphEngine';
 import { GraphEngine } from '../../graph/GraphEngine';
 import {
@@ -982,6 +989,97 @@ describe('Graph access policies', () => {
                 emptyMetadataProvider,
             );
             expect(missingSkillRes?.Size).toBe(0);
+        });
+
+        it('Finding 373: GraphEngine.CheckGraphPermission fails closed when MJ: Graph Permissions RunView fails', async () => {
+            const { engine, provider } = await engineWith(provenanceRows());
+            const graphPermEntity = { ID: 'a0000000-0000-4000-8000-000000000099', Name: 'MJ: Graph Permissions' };
+            const failingProvider: IMetadataProvider & IRunViewProvider = Object.assign(
+                Object.create(Object.getPrototypeOf(provider)),
+                provider,
+                {
+                    EntityByName: (name: string) =>
+                        name.trim().toLowerCase() === 'mj: graph permissions'
+                            ? graphPermEntity
+                            : provider.EntityByName(name),
+                    RunView: async (params: { EntityName: string }) => {
+                        if (params.EntityName === 'MJ: Graph Permissions') {
+                            return {
+                                Success: false,
+                                Results: [],
+                                RowCount: 0,
+                                TotalRowCount: 0,
+                                ExecutionTime: 0,
+                                ErrorMessage: 'simulated graph permission DB outage',
+                                UserViewRunID: '',
+                            };
+                        }
+                        return provider.RunView(params as never);
+                    },
+                },
+            );
+            expect(await engine.CanUserReadGraph(analyst, IDS.GraphCanon, failingProvider)).toBe(false);
+            expect(await engine.CanUserApproveGraph(analyst, IDS.GraphCanon, failingProvider)).toBe(false);
+        });
+
+        it('Finding 374: CanonDocumentRenderer and CanonGraphExpansionService.Expand emit ONE consolidated visibility audit event', async () => {
+            const { provider } = await engineWith(provenanceRows());
+            const events: VisibilityAuditEvent[] = [];
+            const unregister = RegisterVisibilityAuditSink((evt) => {
+                events.push(evt);
+            });
+            try {
+                // 1. CanonDocumentRenderer consolidates all internal FilterNodesForUser / FilterEdgesForUser calls into 1 event
+                events.length = 0;
+                await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
+                    GraphName: 'MJ Canon',
+                    Provider: provider,
+                });
+                expect(events.map((e) => e.Caller)).toEqual(['CanonDocumentRenderer']);
+
+                // 2. CanonGraphExpansionService.Expand consolidates multi-graph Subgraph calls into 1 event
+                events.length = 0;
+                const expansionSvc = CanonGraphEngine.Instance.AsExpansionService();
+                await expansionSvc.Expand(
+                    {
+                        Seeds: [
+                            {
+                                EntityName: 'MJ: Graph Concepts',
+                                RecordID: P.ConceptCanonPrivate,
+                                SeedScore: 1,
+                                GraphName: 'MJ Canon',
+                            },
+                        ],
+                        GraphNames: ['MJ Canon', 'Library Knowledge'],
+                        MaxDepth: 1,
+                        MaxNodes: 10,
+                    },
+                    analyst,
+                    provider,
+                );
+                expect(events.map((e) => e.Caller)).toEqual(['CanonGraphExpansionService.Expand']);
+            } finally {
+                unregister();
+            }
+        });
+
+        it('Finding 378: GraphEngine.Config loads shared _concepts cache as system user so a restricted first caller cannot poison it for Owner', async () => {
+            const rows = provenanceRows();
+            const provider = sharedProvider.Reset(rows, provenanceSpecs());
+            // Hide ConceptPrivate from analyst on MJ: Graph Concepts (simulating RLS / PostRunView hiding it from analyst)
+            provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${P.ConceptPrivate}`, `Documents|${P.DocPrivate}`];
+            const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+            try {
+                // Restricted analyst configures GraphEngine FIRST
+                await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+                // Shared cache must STILL contain ConceptPrivate because Config loaded as systemUser
+                expect(GraphEngine.Instance.Concepts.some((c) => c.ID === P.ConceptPrivate)).toBe(true);
+                // Owner/Executive can resolve it, while analyst STILL cannot see it
+                expect(await visibleRecordIds(GraphEngine.Instance, [conceptRef(P.ConceptPrivate)], executive)).toEqual([P.ConceptPrivate]);
+                expect(await visibleRecordIds(GraphEngine.Instance, [conceptRef(P.ConceptPrivate)], analyst)).toEqual([]);
+            } finally {
+                sysSpy.mockRestore();
+            }
         });
     });
 });

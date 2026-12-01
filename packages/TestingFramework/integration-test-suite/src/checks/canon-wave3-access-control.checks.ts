@@ -11,25 +11,30 @@ import {
     FormatVisibilityNodeKey,
     ResolveVisibility,
     RunView,
+    ServerOperationScopeManager,
     UserInfo,
     UserRoleInfo,
     VISIBILITY_AUDIT_LOG_TYPE_NAME,
 } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    GetRegisteredGraphExpansionService,
     GraphEngine,
     MJCompanyEntity,
     MJEntityPermissionEntity,
     MJGraphConceptEntity,
+    MJGraphEntity,
     MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJRoleEntity,
     MJUserEntity,
     MJUserRoleEntity,
     NeutralGraphNodeLabel,
+    RegisterGraphExpansionService,
 } from '@memberjunction/core-entities';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
+import { SearchEngine } from '@memberjunction/search-engine';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -131,13 +136,13 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     { EntityID: companiesEntity.ID, RecordID: hostVisible.ID },
                 );
 
-                const secretToken = `SECRET_ALPHA_${suffix}`;
-                const secretSyn = `SECRET_SYN_${suffix}`;
-                const secretSpec = `SECRET_SPEC_${suffix}`;
-                const partialToken = `PARTIAL_BETA_${suffix}`;
-                const partialSpec = `PARTIAL_SPEC_${suffix}`;
-                const delegHiddenToken = `DELEG_HIDDEN_${suffix}`;
-                const delegVisibleToken = `DELEG_VISIBLE_${suffix}`;
+                const secretToken = `SecretAlpha${suffix}`;
+                const secretSyn = `SecretSyn${suffix}`;
+                const secretSpec = `SecretSpec${suffix}`;
+                const partialToken = `PartialBeta${suffix}`;
+                const partialSpec = `PartialSpec${suffix}`;
+                const delegHiddenToken = `DelegHidden${suffix}`;
+                const delegVisibleToken = `DelegVisible${suffix}`;
 
                 const cHidden = await CreateConceptWithSources(
                     ctx,
@@ -269,37 +274,139 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
 
                 await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
                 const getCtxAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Get Graph Context');
-                if (getCtxAction) {
-                    const actionParams = new RunActionParams();
-                    actionParams.Action = getCtxAction;
-                    actionParams.ContextUser = alice.User;
-                    actionParams.Params = [
-                        { Name: 'Question', Value: secretToken, Type: 'Input' },
-                        { Name: 'GraphName', Value: graph.Name, Type: 'Input' },
-                    ];
-                    const actionRes = await ActionEngineServer.Instance.RunAction(actionParams);
-                    cleanups.push(async () => {
-                        await ExecDialectSQL(
-                            ctx,
-                            `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(alice.User.ID)}'`,
-                        );
-                    });
-                    const outputParams = (actionRes.Params ?? []).filter((p) => p.Type !== 'Input');
-                    const actionJson = JSON.stringify({ OutputParams: outputParams, Message: actionRes.Message ?? '' });
-                    Assert(!actionJson.includes(secretToken) && !actionJson.includes(secretSpec), 'Get Graph Context must never leak hidden concept text');
+                Assert(getCtxAction != null, 'Finding 381: seeded Get Graph Context action must exist and be exercised');
+                const actionParams = new RunActionParams();
+                actionParams.Action = getCtxAction!;
+                actionParams.ContextUser = alice.User;
+                actionParams.Params = [
+                    { Name: 'Question', Value: secretToken, Type: 'Input' },
+                    { Name: 'GraphName', Value: graph.Name, Type: 'Input' },
+                ];
+                const actionRes = await ActionEngineServer.Instance.RunAction(actionParams);
+                cleanups.push(async () => {
+                    await ExecDialectSQL(
+                        ctx,
+                        `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(alice.User.ID)}'`,
+                    );
+                });
+                const outputParams = (actionRes.Params ?? []).filter((p) => p.Type !== 'Input');
+                const actionJson = JSON.stringify({ OutputParams: outputParams, Message: actionRes.Message ?? '' });
+                Assert(!actionJson.includes(secretToken) && !actionJson.includes(secretSpec), 'Get Graph Context must never leak hidden concept text');
+
+                // 6. Finding 375: MJ: Record Changes enforces per-concept visibility (Hidden dropped, Redacted JSON stripped)
+                const hiddenRc = await rv.RunView<{ ID: string; FullRecordJSON: string | null; ChangesJSON: string | null }>(
+                    {
+                        EntityName: 'MJ: Record Changes',
+                        ExtraFilter: `EntityID = '${EscapeSQLString(conceptEntity.ID)}' AND RecordID LIKE '%${EscapeSQLString(cHidden.ID)}%'`,
+                        Fields: ['ID', 'FullRecordJSON', 'ChangesJSON'],
+                        ResultType: 'simple',
+                    },
+                    alice.User,
+                );
+                Assert(hiddenRc.Success && hiddenRc.Results.length === 0, 'Finding 375: Record Changes must hide hidden-source concept history');
+                const partialRc = await rv.RunView<{
+                    ID: string;
+                    FullRecordJSON: string | null;
+                    ChangesJSON: string | null;
+                    ChangesDescription: string | null;
+                }>(
+                    {
+                        EntityName: 'MJ: Record Changes',
+                        ExtraFilter: `EntityID = '${EscapeSQLString(conceptEntity.ID)}' AND RecordID LIKE '%${EscapeSQLString(cPartial.ID)}%'`,
+                        Fields: ['ID', 'FullRecordJSON', 'ChangesJSON', 'ChangesDescription'],
+                        ResultType: 'simple',
+                    },
+                    alice.User,
+                );
+                Assert(partialRc.Success, `Record Changes lookup for partial concept failed: ${partialRc.ErrorMessage}`);
+                const partialRcJson = JSON.stringify(partialRc.Results);
+                Assert(
+                    !partialRcJson.includes(partialToken) && !partialRcJson.includes(partialSpec),
+                    'Finding 375: Record Changes must never leak redacted concept text',
+                );
+                for (const row of partialRc.Results) {
+                    AssertEqual(row.FullRecordJSON, null, 'Finding 375: Redacted concept Record Change must null FullRecordJSON');
+                    AssertEqual(row.ChangesJSON, null, 'Finding 375: Redacted concept Record Change must null ChangesJSON');
+                    AssertEqual(row.ChangesDescription, null, 'Finding 375: Redacted concept Record Change must null ChangesDescription');
                 }
 
-                // 6. SearchEngine parity
+                // 7. Finding 381: Real SearchEngine.Search(...) over live DB + GraphSearchProvider + EntitySearchProvider
+                const priorExpansionSvc = GetRegisteredGraphExpansionService();
+                RegisterGraphExpansionService(CanonGraphEngine.Instance.AsExpansionService());
+                cleanups.push(async () => {
+                    RegisterGraphExpansionService(priorExpansionSvc);
+                    await ExecDialectSQL(
+                        ctx,
+                        `DELETE FROM ${QuoteTable(ctx, 'SearchExecutionLog')} WHERE ${QuoteIdent(ctx, 'Query')} LIKE '%${EscapeSQLString(suffix)}%'`,
+                    );
+                });
+                await SearchEngine.Instance.Config({}, ctx.User);
+                const searchFilters = { EntityNames: ['MJ: Graph Concepts'], SourceTypes: ['entity', 'SemanticGraph'] };
+
+                // Control: Owner finds hidden concept via real SearchEngine.Search (proves search is non-vacuous)
+                const ownerSecretSearch = await SearchEngine.Instance.Search(
+                    { Query: secretToken, Filters: searchFilters, MaxResults: 10 },
+                    ctx.User,
+                );
+                Assert(
+                    ownerSecretSearch.Success && ownerSecretSearch.Results.some((r) => UUIDsEqual(r.RecordID, cHidden.ID)),
+                    `Finding 381 control: Owner real SearchEngine.Search must find '${secretToken}' (got ${ownerSecretSearch.Results.length} hits)`,
+                );
+
+                // Alice real SearchEngine.Search on hidden concept -> 0 hits, 0 leaked text
+                const aliceHiddenSearch = await SearchEngine.Instance.Search(
+                    { Query: secretToken, Filters: searchFilters, MaxResults: 10 },
+                    alice.User,
+                );
+                Assert(aliceHiddenSearch.Success, `Alice hidden SearchEngine.Search failed: ${aliceHiddenSearch.ErrorMessage}`);
+                const aliceHiddenSearchJson = JSON.stringify(aliceHiddenSearch.Results);
+                Assert(
+                    !aliceHiddenSearch.Results.some((r) => UUIDsEqual(r.RecordID, cHidden.ID)),
+                    'Finding 381: real SearchEngine.Search must hide hidden-source concept from Alice',
+                );
+                Assert(
+                    !aliceHiddenSearchJson.includes(secretToken) && !aliceHiddenSearchJson.includes(secretSpec),
+                    'Finding 381: real SearchEngine.Search must not leak hidden concept text',
+                );
+
+                // Alice real SearchEngine.Search on partial/redacted concept -> 0 leaked text
+                const alicePartialSearch = await SearchEngine.Instance.Search(
+                    { Query: partialToken, Filters: searchFilters, MaxResults: 10 },
+                    alice.User,
+                );
+                Assert(alicePartialSearch.Success, `Alice partial SearchEngine.Search failed: ${alicePartialSearch.ErrorMessage}`);
+                const alicePartialSearchJson = JSON.stringify(alicePartialSearch.Results);
+                Assert(
+                    !alicePartialSearchJson.includes(partialToken) && !alicePartialSearchJson.includes(partialSpec),
+                    'Finding 381: real SearchEngine.Search must not leak redacted concept text',
+                );
+
+                // Alice real SearchEngine.Search on visible delegated concept -> succeeds and returns cDelegVisible
+                const aliceVisibleSearch = await SearchEngine.Instance.Search(
+                    { Query: delegVisibleToken, Filters: searchFilters, MaxResults: 10 },
+                    alice.User,
+                );
+                Assert(
+                    aliceVisibleSearch.Success && aliceVisibleSearch.Results.some((r) => UUIDsEqual(r.RecordID, cDelegVisible.ID)),
+                    `Finding 381: real SearchEngine.Search must return visible delegated concept '${delegVisibleToken}' to Alice`,
+                );
+
+                // Plus external-provider hit redaction parity (Frozen #1, #2, #3)
                 const filteredHits = await FilterSearchHitsForAudience(
-                    [cHidden, cDelegHidden, cDelegVisible].map(MakeConceptSearchHit),
+                    [cHidden, cPartial, cDelegHidden, cDelegVisible].map(MakeConceptSearchHit),
                     alice.User,
                     undefined,
                     ctx.Provider,
                 );
-                const keptHitIds = new Set(filteredHits.map((h) => h.RecordID.toLowerCase()));
-                Assert(!keptHitIds.has(cHidden.ID.toLowerCase()), 'SearchEngine must hide hidden-source concept');
-                Assert(!keptHitIds.has(cDelegHidden.ID.toLowerCase()), 'SearchEngine must hide MJ 6970 hidden-host concept');
-                Assert(keptHitIds.has(cDelegVisible.ID.toLowerCase()), 'SearchEngine must keep MJ 6970 visible-host concept');
+                const keptHitById = new Map(filteredHits.map((h) => [h.RecordID.toLowerCase(), h]));
+                Assert(!keptHitById.has(cHidden.ID.toLowerCase()), 'SearchEngine must hide hidden-source concept');
+                Assert(!keptHitById.has(cDelegHidden.ID.toLowerCase()), 'SearchEngine must hide MJ 6970 hidden-host concept');
+                Assert(keptHitById.has(cDelegVisible.ID.toLowerCase()), 'SearchEngine must keep MJ 6970 visible-host concept');
+                const redactedHit = keptHitById.get(cPartial.ID.toLowerCase());
+                Assert(redactedHit != null, 'SearchEngine keeps partial-source concept in redacted form');
+                AssertEqual(redactedHit!.Title, NeutralGraphNodeLabel('MJ: Graph Concepts', cPartial.ID), 'SearchEngine neutralizes Title on redacted concept');
+                AssertEqual(redactedHit!.Snippet, '', 'SearchEngine blanks Snippet on redacted concept');
+                AssertEqual(redactedHit!.Tags.length, 0, 'SearchEngine clears Tags on redacted concept');
             } catch (err) {
                 failed = true;
                 throw err;
@@ -782,8 +889,22 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 );
                 Assert(beforePlain.Success && beforePlain.Results.length === 0, 'D31 + D7: plain RunView must return 0 rows while PublishNonHumanApprovals=false');
 
+                // Finding 380 (D31): Agent runs (RunAsServerWork) and non-approvers MUST be refused toggling PublishNonHumanApprovals.
                 canonGraph.PublishNonHumanApprovals = true;
-                Assert(await canonGraph.Save(), `Failed enabling PublishNonHumanApprovals: ${canonGraph.LatestResult?.CompleteMessage}`);
+                const savedInServerWork = await ServerOperationScopeManager.Instance.RunAsServerWork(() => canonGraph.Save());
+                AssertEqual(savedInServerWork, false, 'Finding 380 / D31: agent run (RunAsServerWork) MUST be refused enabling PublishNonHumanApprovals');
+
+                const aliceGraph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', alice.User);
+                if (await aliceGraph.Load(canonGraph.ID)) {
+                    aliceGraph.PublishNonHumanApprovals = true;
+                    const aliceSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => aliceGraph.Save());
+                    AssertEqual(aliceSaved, false, 'Finding 380 / D31: non-approver MUST be refused enabling PublishNonHumanApprovals');
+                }
+
+                // Direct person request from Owner enables PublishNonHumanApprovals cleanly
+                canonGraph.PublishNonHumanApprovals = true;
+                const enabledByOwner = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => canonGraph.Save());
+                Assert(enabledByOwner, `Failed enabling PublishNonHumanApprovals: ${canonGraph.LatestResult?.CompleteMessage}`);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const afterVis = await ResolveVisibility([refs[0]], alice.User, { Provider: ctx.Provider, Caller: `IT211.W3A4.After.${suffix}` });
