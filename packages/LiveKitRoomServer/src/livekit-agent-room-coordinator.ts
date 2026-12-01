@@ -98,6 +98,8 @@ interface RoomAgentEntry {
   SessionBridgeID: string;
   /** The names this agent answers to (display name + aliases) — used to build its addressing matcher. */
   Names: string[];
+  /** The room name as the caller gave it (the roster key is lowercased). */
+  RoomName: string;
 }
 
 /** The result of starting an agent room session. */
@@ -196,8 +198,13 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
 
   /** Adds or removes an in-flight start for a room. */
   private markStarting(roomKey: string, agentSessionID: string, starting: boolean): void {
-    const current = this.startingRooms.get(roomKey) ?? [];
-    const next = starting ? [...current, agentSessionID] : current.filter((id) => id !== agentSessionID);
+    const next = [...(this.startingRooms.get(roomKey) ?? [])];
+    if (starting) {
+      next.push(agentSessionID);
+    } else {
+      const at = next.indexOf(agentSessionID);
+      if (at >= 0) next.splice(at, 1); // one start ends: drop one hold, not every hold for this session
+    }
     if (next.length === 0) {
       this.startingRooms.delete(roomKey);
     } else {
@@ -215,11 +222,12 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     return [...seated, ...(this.startingRooms.get(roomKey) ?? [])];
   }
 
-  /** The room (lowercased) whose roster holds this bridge, or undefined. */
+  /** The room (as its caller named it) whose roster holds this bridge, or undefined. */
   public GetRoomForBridge(sessionBridgeID: string): string | undefined {
-    for (const [roomKey, roster] of this.roomRosters) {
-      if (roster.some((e) => e.SessionBridgeID === sessionBridgeID)) {
-        return roomKey;
+    for (const roster of this.roomRosters.values()) {
+      const entry = roster.find((e) => e.SessionBridgeID === sessionBridgeID);
+      if (entry) {
+        return entry.RoomName;
       }
     }
     return undefined;
@@ -305,7 +313,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
       MetadataProvider: params.MetadataProvider,
     });
 
-    this.addToRoster(roomKey, { AgentSessionID: params.AgentSessionID, SessionBridgeID: active.SessionBridgeID, Names: selfNames });
+    this.addToRoster(roomKey, { AgentSessionID: params.AgentSessionID, SessionBridgeID: active.SessionBridgeID, Names: selfNames, RoomName: params.RoomName.trim() });
 
     // The room just became (or stayed) multi-agent → retroactively re-gate the agents already in it into
     // meeting mode so the whole room takes turns, not just the newcomers. Capability-gated in the engine:

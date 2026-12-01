@@ -77,6 +77,12 @@ describe('IsInviteForRoom', () => {
         expect(IsInviteForRoom(cfg('mj-1', sig('mj-1', 'u1')), 'mj-1', 'u1', '')).toBe(false);
     });
 
+    it('treats JSON that is not an object as no invite, without throwing', () => {
+        for (const raw of ['null', '5', '"meet-room"', 'true']) {
+            expect(IsInviteForRoom(raw, 'mj-1', 'u1', SECRET)).toBe(false);
+        }
+    });
+
     it('cannot sign without a secret', () => {
         expect(() => SignRoomInvite('mj-1', 'u1', '')).toThrow(/LIVEKIT_API_SECRET/);
     });
@@ -116,6 +122,13 @@ describe('AuthorizeRoomAccess', () => {
     it('refuses anonymous magic-link guests', async () => {
         const guest = { ID: 'anon', IsMagicLinkAnonymous: true } as unknown as UserInfo;
         expect((await AuthorizeRoomAccess('mj-adhoc', guest, provider)).Authorized).toBe(false);
+    });
+
+    it('still admits an invitee when another of their invite rows is not an object', async () => {
+        mocks.byEntity[BRIDGES] = { Success: true, Results: [{ AgentSessionID: 'sess-1' }] };
+        mocks.byEntity[SESSIONS] = { Success: true, Results: [{ UserID: 'user-alice' }] };
+        mocks.byEntity[NOTES] = { Success: true, Results: [{ ResourceConfiguration: 'null' }, invite('mj-room')] };
+        expect((await AuthorizeRoomAccess('mj-room', bob, provider)).Authorized).toBe(true);
     });
 
     it('refuses an invite row the user wrote without a server signature', async () => {

@@ -63,11 +63,14 @@ export function IsInviteForRoom(resourceConfiguration: string | null, roomName: 
   if (!resourceConfiguration || !secret) {
     return false;
   }
-  let config: { type?: unknown; room?: unknown; sig?: unknown };
+  let config: { type?: unknown; room?: unknown; sig?: unknown } | null;
   try {
-    config = JSON.parse(resourceConfiguration) as { type?: unknown; room?: unknown; sig?: unknown };
+    config = JSON.parse(resourceConfiguration) as { type?: unknown; room?: unknown; sig?: unknown } | null;
   } catch {
     return false; // not JSON, so not an invite this check can honour
+  }
+  if (!config || typeof config !== 'object') {
+    return false; // JSON, but not an object (null, a number, a string)
   }
   if (config.type !== 'meet-room' || config.room !== roomName || typeof config.sig !== 'string') {
     return false;

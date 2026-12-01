@@ -105,10 +105,37 @@ describe('LiveKitAgentRoomCoordinator', () => {
     release();
     await started;
     expect(coordinator.GetAgentSessionIDsInRoom(room)).toEqual(['held-1']);
-    expect(coordinator.GetRoomForBridge('bridge-held')).toBe('room-held');
+    expect(coordinator.GetRoomForBridge('bridge-held')).toBe('Room-Held');
     await coordinator.StopAgentRoomSession('bridge-held');
     expect(coordinator.GetAgentSessionIDsInRoom(room)).toEqual([]);
     expect(coordinator.GetRoomForBridge('bridge-held')).toBeUndefined();
+  });
+
+  it('keeps a room held until every concurrent start for the same session has ended', async () => {
+    const { ops } = makeBridgeOps(true);
+    let releaseFirst: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { releaseFirst = r; });
+    ops.StartBridgeSession.mockImplementationOnce(async () => {
+      await gate;
+      throw new Error('first start fails');
+    });
+    let releaseSecond: () => void = () => undefined;
+    const gate2 = new Promise<void>((r) => { releaseSecond = r; });
+    ops.StartBridgeSession.mockImplementationOnce(async () => {
+      await gate2;
+      return { SessionBridgeID: 'bridge-dup' } as any;
+    });
+    coordinator.SetBridgeOps(ops);
+    const first = coordinator.StartAgentRoomSession({ AgentSessionID: 'dup-1', RoomName: 'room-dup' });
+    const second = coordinator.StartAgentRoomSession({ AgentSessionID: 'dup-1', RoomName: 'room-dup' });
+    await vi.waitFor(() => expect(coordinator.GetAgentSessionIDsInRoom('room-dup')).toEqual(['dup-1', 'dup-1']));
+    releaseFirst();
+    await expect(first).rejects.toThrow(/first start fails/);
+    expect(coordinator.GetAgentSessionIDsInRoom('room-dup')).toEqual(['dup-1']);
+    releaseSecond();
+    await second;
+    await coordinator.StopAgentRoomSession('bridge-dup');
+    expect(coordinator.GetAgentSessionIDsInRoom('room-dup')).toEqual([]);
   });
 
   it('releases a room whose agent start fails', async () => {
@@ -221,6 +248,9 @@ describe('LiveKitEgressService', () => {
     expect(client.listEgress).toHaveBeenCalledWith({ egressId: 'eg-1' });
     client.listEgress.mockResolvedValueOnce([]);
     expect(await svc.GetRoomForEgress('eg-x')).toBeNull();
+    client.listEgress.mockClear();
+    expect(await svc.GetRoomForEgress('  ')).toBeNull();
+    expect(client.listEgress).not.toHaveBeenCalled();
   });
 
   it('lists active recordings', async () => {
