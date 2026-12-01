@@ -26,6 +26,13 @@ import {
     GraphStageExecutionSummary,
     IGraphOverlayStore,
 } from '../stages/GraphStage.js';
+import { EntityGraphOverlayStore } from '../stages/EntityGraphOverlayStore.js';
+import {
+    GRAPH_FATAL_REASON_ATTRIBUTE,
+    GRAPH_RETRY_COUNT_ATTRIBUTE,
+    GRAPH_STATE_ATTRIBUTE,
+    SaveGraphItemRetry,
+} from '../stages/GraphStageItemState.js';
 import { TAG_STAGE } from '../stages/TagStage.js';
 
 const CANON_GRAPH_TYPE: GraphTypeDescriptor = {
@@ -833,35 +840,136 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(fatalSpy).toHaveBeenCalledTimes(1);
         expect(fatalSpy).toHaveBeenCalledWith('ITEM-180', expect.anything(), expect.anything(), expect.stringContaining('Max retries (2) exceeded'), undefined);
 
-        // Failed loadItemState also persists RetryCount via SaveGraphItemRetry (Finding 186)
-        const stateFailRetrySpy = vi.fn(async () => 60);
-        const stateFailStore: IGraphOverlayStore = {
+        // Failed loadItemState increments stored RetryCount via IncrementGraphItemRetry and transitions to Fatal past maxRetries (Findings 186, 192)
+        const attrRows: Array<{ ID: string; ContentItemID: string; Name: string; Value: string }> = [];
+        let attrSeq = 0;
+        const makeAttrEntity = (row?: { ID: string; ContentItemID: string; Name: string; Value: string }) => {
+            const obj = {
+                ID: row?.ID ?? '', ContentItemID: row?.ContentItemID ?? '', Name: row?.Name ?? '', Value: row?.Value ?? '',
+                LatestResult: { CompleteMessage: '' }, NewRecord: () => true,
+                Save: async () => {
+                    if (row) { row.Value = obj.Value; }
+                    else { attrRows.push({ ID: `a-${++attrSeq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value }); }
+                    return true;
+                },
+                Delete: async () => {
+                    const idx = attrRows.findIndex((r) => r.ID === obj.ID);
+                    if (idx >= 0) attrRows.splice(idx, 1);
+                    return true;
+                },
+            };
+            return obj;
+        };
+        const attrProvider = {
+            Entities: [],
+            RunView: async (params: MJCore.RunViewParams): Promise<MJCore.RunViewResult> => {
+                if (params.EntityName !== 'MJ: Content Item Attributes') {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+                }
+                const filter = params.ExtraFilter ?? '';
+                const matched = attrRows.filter((r) => {
+                    if (!filter.includes(r.ContentItemID)) return false;
+                    const nameMatch = filter.match(/Name\s*=\s*'([^']+)'/);
+                    return nameMatch ? r.Name === nameMatch[1] : true;
+                });
+                const results = params.ResultType === 'entity_object' ? matched.map((r) => makeAttrEntity(r)) : matched.map((r) => ({ ...r }));
+                return { Success: true, Results: results, RowCount: results.length, TotalRowCount: results.length, ExecutionTime: 0, ErrorMessage: '' };
+            },
+            GetEntityObject: async () => makeAttrEntity(),
+        } as unknown as MJCore.IMetadataProvider;
+        const attrMap = () => new Map(attrRows.map((r) => [r.Name, r.Value]));
+
+        const runWithFailingStateRead = async (maxRetries: number, itemRecord: WorkingRecord) => {
+            const realStore = new EntityGraphOverlayStore();
+            const stateFailStore: IGraphOverlayStore = {
+                ...store,
+                LoadGraphItemState: async () => { throw new Error('item attributes table unavailable'); },
+                IncrementGraphItemRetry: realStore.IncrementGraphItemRetry.bind(realStore),
+                SaveGraphItemRetry: realStore.SaveGraphItemRetry.bind(realStore),
+                SaveGraphItemFatal: realStore.SaveGraphItemFatal.bind(realStore),
+                LoadConceptTypes: store.LoadConceptTypes.bind(store),
+                LoadAuthorityTiers: store.LoadAuthorityTiers.bind(store),
+                LoadGraphType: store.LoadGraphType.bind(store),
+                LoadItemChunks: store.LoadItemChunks.bind(store),
+                LoadRejectedConceptIDs: store.LoadRejectedConceptIDs.bind(store),
+                LookupRejectedConceptsByNameOrSynonym: store.LookupRejectedConceptsByNameOrSynonym.bind(store),
+                UpsertConcept: store.UpsertConcept.bind(store),
+                UpsertEdges: store.UpsertEdges.bind(store),
+            };
+            const ctx = buildStageContext({
+                GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-186' },
+                GraphOverlayStore: stateFailStore,
+                GraphMaxRetries: maxRetries,
+                ModelExtractor: makeStubExtractor(() => ({ Concepts: [], Edges: [] })),
+                CanonVectorAdapter: { FetchChunkVectors: async () => new Map(), QueryConceptCandidates: async () => [], SyncConceptVector: async () => [] },
+            });
+            ctx.Provider = attrProvider;
+            // Fresh GraphStage instance each run proves no retry count is held in memory.
+            return new GraphStage().Run(itemRecord, ctx);
+        };
+
+        const stateFailRecord = buildWorkingItemWithChunks([{ recordId: 'CHUNK-186', text: 'Some policy text.' }]);
+        const sf1 = await runWithFailingStateRead(2, stateFailRecord);
+        expect(sf1.Status).toBe('Retry');
+        expect(sf1.Message).toContain('item attributes table unavailable');
+        expect(attrMap().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+
+        const sf2 = await runWithFailingStateRead(2, stateFailRecord);
+        expect(sf2.Status).toBe('Retry');
+        expect(attrMap().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
+
+        // Third run exceeds GraphMaxRetries=2 and transitions to Fatal instead of looping at 1 forever
+        const sf3 = await runWithFailingStateRead(2, stateFailRecord);
+        expect(sf3.Status).toBe('Failed');
+        expect(sf3.Message).toContain('Max retries (2) exceeded');
+        expect(attrMap().get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+        expect(attrMap().get(GRAPH_FATAL_REASON_ATTRIBUTE)).toContain('Max retries (2) exceeded');
+        expect(attrMap().has(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(false);
+
+        // Pre-existing stored RetryCount (3) is NOT lowered to 1 when LoadGraphItemState fails (Finding 192)
+        const existingCountRecord = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://canon.test/f192.pdf', 'ITEM-192-EXISTING'));
+        existingCountRecord.Propose('Title', 'Existing Retry Item', 0.9, 'Extract');
+        const existingChunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'https://canon.test/f192.pdf#0', 'CHUNK-192'));
+        existingChunk.SetExtension('Pipeline', 'columns', { Sequence: 0 });
+        existingChunk.Propose('Text', 'Policy content.', 0.9, 'Segment');
+        existingCountRecord.AddChild(existingChunk);
+        attrRows.length = 0;
+        await SaveGraphItemRetry('ITEM-192-EXISTING', 3, attrProvider, buildStageContext().ContextUser);
+        expect(attrMap().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('3');
+
+        const sfExisting1 = await runWithFailingStateRead(4, existingCountRecord);
+        expect(sfExisting1.Status).toBe('Retry');
+        expect(attrMap().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('4');
+        const sfExistingFatal = await runWithFailingStateRead(4, existingCountRecord);
+        expect(sfExistingFatal.Status).toBe('Failed');
+        expect(sfExistingFatal.Message).toContain('Max retries (4) exceeded');
+        expect(attrMap().get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+
+        // Finding 192 & 198: swallowed state-read error inside persistRetryOutcome AND persist errors log via context.Log.Error (never Warning)
+        const errorLogs: string[] = [];
+        const warningLogs: string[] = [];
+        const persistErrStore: IGraphOverlayStore = {
             ...store,
-            LoadGraphItemState: async () => { throw new Error('item attributes table unavailable'); },
-            SaveGraphItemRetry: stateFailRetrySpy,
-            SaveGraphItemFatal: vi.fn(async () => {}),
-            LoadConceptTypes: store.LoadConceptTypes.bind(store),
-            LoadAuthorityTiers: store.LoadAuthorityTiers.bind(store),
-            LoadGraphType: store.LoadGraphType.bind(store),
-            LoadItemChunks: store.LoadItemChunks.bind(store),
+            LoadGraphItemState: async () => { throw new Error('inner state read boom'); },
+            IncrementGraphItemRetry: async () => { throw new Error('retry write boom'); },
             LoadRejectedConceptIDs: store.LoadRejectedConceptIDs.bind(store),
             LookupRejectedConceptsByNameOrSynonym: store.LookupRejectedConceptsByNameOrSynonym.bind(store),
             UpsertConcept: store.UpsertConcept.bind(store),
             UpsertEdges: store.UpsertEdges.bind(store),
         };
-        const stateFailRecord = buildWorkingItemWithChunks([{ recordId: 'CHUNK-186', text: 'Some policy text.' }]);
-        const stateFailCtx = buildStageContext({
-            GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-186' },
-            GraphOverlayStore: stateFailStore,
-            GraphMaxRetries: 2,
-            ModelExtractor: makeStubExtractor(() => ({ Concepts: [], Edges: [] })),
-            CanonVectorAdapter: { FetchChunkVectors: async () => new Map(), QueryConceptCandidates: async () => [], SyncConceptVector: async () => [] },
-        });
-        const stateFailOutcome = await stage.Run(stateFailRecord, stateFailCtx);
-        expect(stateFailOutcome.Status).toBe('Retry');
-        expect(stateFailOutcome.Message).toContain('item attributes table unavailable');
-        expect(stateFailRetrySpy).toHaveBeenCalledTimes(1);
-        expect(stateFailRetrySpy).toHaveBeenCalledWith(stateFailRecord.Identity.RecordID, 1, expect.anything(), expect.anything());
+        const errCtx = buildStageContext({ GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-198' }, GraphOverlayStore: persistErrStore, GraphMaxRetries: 2 });
+        errCtx.Log = { Info: () => {}, Warning: (m) => warningLogs.push(m), Error: (m) => errorLogs.push(m) };
+        errCtx.Provider = {
+            RunView: async (params: { EntityName: string }) =>
+                params.EntityName === 'MJ: Content Sources'
+                    ? { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'source read boom' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' },
+        } as never;
+        const errOutcome = await new GraphStage().Run(record, errCtx);
+        expect(errOutcome.Status).toBe('Retry');
+        expect(errorLogs.some((m) => m.includes('inner state read boom'))).toBe(true);
+        expect(errorLogs.some((m) => m.includes('retry write boom'))).toBe(true);
+        expect(warningLogs.some((m) => m.includes('retry write boom'))).toBe(false);
         logErrSpy.mockRestore();
     });
 });

@@ -53,7 +53,6 @@ import {
     NormalizeFatalSectionKey,
     NormalizeSkippedSectionKey,
     PersistGraphItemOutcome,
-    ResolveLiveExtractionPromptFingerprint,
     SaveFatalSectionHashes,
     SaveGraphItemComplete,
     SaveGraphItemFatal,
@@ -61,6 +60,7 @@ import {
     SaveGraphItemSkipped,
     SaveSkippedSectionHashes,
 } from '../../stages/GraphStageItemState.js';
+import { ResolveLiveExtractionPromptFingerprint } from '../../stages/GraphStagePromptFingerprint.js';
 import type { GraphStageExecutionSummary } from '../../stages/GraphStage.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed } from './graph-stage-test-helpers.js';

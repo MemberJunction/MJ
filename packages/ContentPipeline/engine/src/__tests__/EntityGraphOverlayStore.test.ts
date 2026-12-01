@@ -621,4 +621,33 @@ describe('EntityGraphOverlayStore item-state persistence (Findings 144, 154, 155
         expect(attrs.get(GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE)).toBe(GRAPH_ID.toLowerCase());
         expect(attrs.has(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE)).toBe(false);
     });
+
+    it('IncrementGraphItemRetry increments stored RetryCount without lowering it and transitions to Fatal past maxRetries (Finding 192)', async () => {
+        const { provider, map } = makeAttributeProvider();
+        const store = new EntityGraphOverlayStore();
+
+        // Starting from no row: 0 -> 1 -> 2 -> Fatal (maxRetries = 2)
+        const r1 = await store.IncrementGraphItemRetry(CONTENT_ITEM_ID, 2, 'state read failed', runUser, provider);
+        expect(r1.TransitionedToFatal).toBe(false);
+        expect(map().get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+        expect(map().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+
+        const r2 = await store.IncrementGraphItemRetry(CONTENT_ITEM_ID, 2, 'state read failed', runUser, provider);
+        expect(r2.TransitionedToFatal).toBe(false);
+        expect(map().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
+
+        const r3 = await store.IncrementGraphItemRetry(CONTENT_ITEM_ID, 2, 'state read failed', runUser, provider);
+        expect(r3.TransitionedToFatal).toBe(true);
+        expect(r3.FatalReason).toContain('Max retries (2) exceeded');
+        expect(map().get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+        expect(map().get(GRAPH_FATAL_REASON_ATTRIBUTE)).toContain('Max retries (2) exceeded');
+        expect(map().has(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(false);
+
+        // Pre-existing RetryCount = 3 must increment to 4, NEVER lowered to 1
+        await store.SaveGraphItemRetry(CONTENT_ITEM_ID, 3, runUser, provider);
+        expect(map().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('3');
+        const r4 = await store.IncrementGraphItemRetry(CONTENT_ITEM_ID, 5, 'state read failed', runUser, provider);
+        expect(r4.TransitionedToFatal).toBe(false);
+        expect(map().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('4');
+    });
 });

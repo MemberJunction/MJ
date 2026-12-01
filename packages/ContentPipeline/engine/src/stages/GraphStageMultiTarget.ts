@@ -45,8 +45,8 @@ import {
     PersistGraphItemOutcome,
     type PersistItemOutcomeParams,
     type PersistItemOutcomeResult,
-    ResolveLiveExtractionPromptFingerprint,
 } from './GraphStageItemState.js';
+import { ResolveLiveExtractionPromptFingerprint } from './GraphStagePromptFingerprint.js';
 export { IsFatalModelExtractionError, PersistGraphItemOutcome, type PersistItemOutcomeParams, type PersistItemOutcomeResult };
 import {
     AugmentPromptFingerprintWithModels,

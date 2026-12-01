@@ -57,7 +57,9 @@ import type { GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js
 import {
     type GraphItemState,
     type GraphSourceConfigSnapshot,
+    IncrementGraphItemRetry as IncrementGraphItemRetryInAttributes,
     LoadGraphItemState as LoadGraphItemStateFromAttributes,
+    type PersistItemOutcomeResult,
     SaveFatalSectionHashes as SaveFatalSectionHashesToAttributes,
     SaveGraphItemComplete as SaveGraphItemCompleteToAttributes,
     SaveGraphItemFatal as SaveGraphItemFatalToAttributes,
@@ -752,33 +754,27 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     }
 
     /** Marks `GraphOverlay:State = 'Retry'` with exponential backoff and `RetryNotBefore` in `MJ: Content Item Attributes` (findings 116, 144). */
-    public SaveGraphItemRetry(
-        contentItemID: string,
-        nextRetryCount: number,
-        contextUser: UserInfo,
-        provider: IMetadataProvider,
-    ): Promise<number> {
+    public SaveGraphItemRetry(contentItemID: string, nextRetryCount: number, contextUser: UserInfo, provider: IMetadataProvider): Promise<number> {
         return SaveGraphItemRetryToAttributes(contentItemID, nextRetryCount, provider, contextUser);
+    }
+
+    /** Reads and increments `GraphOverlay:RetryCount` directly in storage, marking `Fatal` past `maxRetries` (Finding 192). */
+    public IncrementGraphItemRetry(
+        contentItemID: string, maxRetries: number, detail: string, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null,
+    ): Promise<PersistItemOutcomeResult> {
+        return IncrementGraphItemRetryInAttributes(contentItemID, maxRetries, detail, provider, contextUser, sourceSnapshot);
     }
 
     /** Marks `GraphOverlay:State = 'Fatal'`, persists `GraphOverlay:FatalReason` + source config snapshot, and clears Graph retry attributes (findings 116, 154). */
     public SaveGraphItemFatal(
-        contentItemID: string,
-        contextUser: UserInfo,
-        provider: IMetadataProvider,
-        reason?: string | null,
-        sourceSnapshot?: GraphSourceConfigSnapshot | null,
+        contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, reason?: string | null, sourceSnapshot?: GraphSourceConfigSnapshot | null,
     ): Promise<void> {
         return SaveGraphItemFatalToAttributes(contentItemID, provider, contextUser, reason, sourceSnapshot);
     }
 
     /** Marks `GraphOverlay:State = 'Skipped'` with `GraphOverlay:SkipReason` and source config snapshot (findings 139, 147, 155). */
     public SaveGraphItemSkipped(
-        contentItemID: string,
-        reason: string | null | undefined,
-        contextUser: UserInfo,
-        provider: IMetadataProvider,
-        sourceSnapshot?: GraphSourceConfigSnapshot | null,
+        contentItemID: string, reason: string | null | undefined, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null,
     ): Promise<void> {
         return SaveGraphItemSkippedToAttributes(contentItemID, reason, provider, contextUser, sourceSnapshot);
     }

@@ -21,7 +21,7 @@ import { BuildMediaBlockFromBytes, ContentMediaLoader } from '../ContentMediaLoa
 import { LoadChunksForGraphRecord } from '../graph/GraphStageSectionLoader.js';
 import { KNOWN_GRAPH_EDGE_TYPES, ManagedPromptConceptSynthesizer } from '../ManagedPromptConceptSynthesizer.js';
 import { PipelineProcessor, PipelineProcessorConfig, ResolvePipelineRunScope } from '../PipelineProcessor.js';
-import { ResolveLiveExtractionPromptFingerprint } from '../stages/GraphStageItemState.js';
+import { ResolveLiveExtractionPromptFingerprint } from '../stages/GraphStagePromptFingerprint.js';
 import type { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
 import type { WorkingRecordHydrator } from '../WorkingRecordHydrator.js';
 

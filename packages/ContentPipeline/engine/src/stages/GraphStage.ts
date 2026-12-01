@@ -67,8 +67,9 @@ import {
     NormalizeFatalSectionKey,
     NormalizeSkippedSectionKey,
     PersistGraphItemOutcome,
-    ResolveLiveExtractionPromptFingerprint,
+    type PersistItemOutcomeResult,
 } from './GraphStageItemState.js';
+import { ResolveLiveExtractionPromptFingerprint } from './GraphStagePromptFingerprint.js';
 import { ExecuteMultiTargetExtraction } from './GraphStageMultiTarget.js';
 import {
     AugmentPromptFingerprintWithModels,
@@ -204,6 +205,8 @@ export interface IGraphOverlayStore {
     SaveGraphItemComplete?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
     /** Optional writer recording `GraphOverlay:State = 'Retry'` and exponential backoff delay (finding 116). */
     SaveGraphItemRetry?(contentItemID: string, nextRetryCount: number, contextUser: UserInfo, provider: IMetadataProvider): Promise<number>;
+    /** Optional writer incrementing persisted `RetryCount` directly from storage, transitioning to `Fatal` past `maxRetries` (Finding 192). */
+    IncrementGraphItemRetry?(contentItemID: string, maxRetries: number, detail: string, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<PersistItemOutcomeResult>;
     /** Optional writer marking `GraphOverlay:State = 'Fatal'` with optional reason and clearing Graph retry attributes (findings 116, 140). */
     SaveGraphItemFatal?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, reason?: string | null, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
     /** Optional writer marking `GraphOverlay:State = 'Skipped'` with optional reason so permanently skipped items are not endlessly re-selected (findings 139, 147). */
@@ -935,18 +938,29 @@ export class GraphStage extends BasePipelineStage {
 
     private async persistRetryOutcome(
         record: WorkingRecord, store: IGraphOverlayStore | null, context: StageContext, message: string,
-        existingItemState?: GraphItemState,
+        existingItemState?: GraphItemState | null,
     ): Promise<StageOutcome> {
         const retryOutcome = Outcome.Retry(message);
-        let itemState = existingItemState ?? { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() };
-        if (!existingItemState && !context.IsTest && store?.LoadGraphItemState && record.Identity.RecordID) {
-            try { itemState = await store.LoadGraphItemState(record.Identity.RecordID, context.ContextUser, context.Provider); } catch { /* default state */ }
+        let itemState: GraphItemState | null;
+        if (existingItemState !== undefined) {
+            itemState = existingItemState;
+        } else if (!context.IsTest && store?.LoadGraphItemState && record.Identity.RecordID) {
+            try {
+                itemState = await store.LoadGraphItemState(record.Identity.RecordID, context.ContextUser, context.Provider);
+            } catch (loadErr) {
+                context.Log.Error(
+                    `GraphStage could not read Graph item state while persisting retry for '${record.Identity.RecordID}': ${loadErr instanceof Error ? loadErr.message : String(loadErr)}`,
+                );
+                itemState = null;
+            }
+        } else {
+            itemState = { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() };
         }
         try {
             const persisted = await PersistGraphItemOutcome({ Record: record, Store: store, Context: context, ItemState: itemState, NewFatalSectionHashes: new Map(), Outcome: retryOutcome, FirstError: null, HasRemainingWork: true });
             return persisted.TransitionedToFatal ? Outcome.Fatal(persisted.FatalReason ?? message) : retryOutcome;
         } catch (persistErr) {
-            context.Log.Warning(`GraphStage could not persist retry outcome for '${record.Identity.RecordID ?? record.Identity.EphemeralID}': ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
+            context.Log.Error(`GraphStage could not persist retry outcome for '${record.Identity.RecordID ?? record.Identity.EphemeralID}': ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
             return retryOutcome;
         }
     }
@@ -960,7 +974,7 @@ export class GraphStage extends BasePipelineStage {
         } catch (err) {
             const message = `GraphStage could not read Graph item state for '${record.Identity.RecordID}': ${err instanceof Error ? err.message : String(err)}`;
             context.Log.Error(message); context.ReportProgress(message);
-            return this.persistRetryOutcome(record, store, context, message, { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() });
+            return this.persistRetryOutcome(record, store, context, message, null);
         }
     }
 
