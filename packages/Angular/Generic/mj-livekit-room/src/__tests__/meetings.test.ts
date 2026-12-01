@@ -2,6 +2,8 @@ import '@angular/compiler';
 import { describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef, createEnvironmentInjector, EnvironmentInjector, runInInjectionContext } from '@angular/core';
 import type { MeetingInfo, MeetingParticipantInput } from '@memberjunction/graphql-dataprovider';
+import type { IMetadataProvider } from '@memberjunction/core';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { MJMeetingListComponent } from '../lib/meetings/meeting-list.component';
 import { MJMeetingScheduleFormComponent } from '../lib/meetings/meeting-schedule-form.component';
 import { MJMeetingParticipantPickerComponent } from '../lib/meetings/meeting-participant-picker.component';
@@ -144,6 +146,42 @@ describe('MJMeetingParticipantPickerComponent', () => {
     expect(comp.Participants.length).toBe(1);
     expect(comp.Participants[0].ExternalName).toBe('David Guest');
     expect(emitSpy).toHaveBeenCalledTimes(3);
+  });
+
+  // The picker used to read MJ: AI Agents with MaxRows 50, so the 51st agent by name could not be invited (#7091).
+  it('offers every active agent, sorted by name, from the agent cache', async () => {
+    const agents = Array.from({ length: 60 }, (_, i) => ({ ID: `agent-${i}`, Name: `Agent ${String(59 - i).padStart(2, '0')}`, Status: 'Active' }));
+    agents.push({ ID: 'agent-off', Name: 'Retired Agent', Status: 'Disabled' });
+    const engine = { EnsureLoaded: vi.fn(async () => undefined), Agents: agents };
+    const getInstance = vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue(engine as unknown as AIEngineBase);
+    const provider = { CurrentUser: { ID: 'u-1' } } as unknown as IMetadataProvider;
+    const comp = instantiate(() => new MJMeetingParticipantPickerComponent());
+    Object.assign(comp, { cdr: cdrMock });
+    comp.Provider = provider;
+
+    await comp.LoadAgents();
+
+    expect(getInstance).toHaveBeenCalledWith(provider, AIEngineBase);
+    expect(comp.AgentOptions).toHaveLength(60);
+    expect(comp.AgentOptions[0].Name).toBe('Agent 00');
+    expect(comp.AgentOptions[59].Name).toBe('Agent 59');
+    expect(comp.AgentOptions.some((a) => a.ID === 'agent-off')).toBe(false);
+    expect(comp.AgentLoadError).toBeNull();
+    getInstance.mockRestore();
+  });
+
+  it('says so when the agents cannot be loaded', async () => {
+    const engine = { EnsureLoaded: vi.fn(async () => { throw new Error('network down'); }), Agents: [] };
+    const getInstance = vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue(engine as unknown as AIEngineBase);
+    const comp = instantiate(() => new MJMeetingParticipantPickerComponent());
+    Object.assign(comp, { cdr: cdrMock });
+    comp.Provider = { CurrentUser: { ID: 'u-1' } } as unknown as IMetadataProvider;
+
+    await comp.LoadAgents();
+
+    expect(comp.AgentOptions).toEqual([]);
+    expect(comp.AgentLoadError).toContain('network down');
+    getInstance.mockRestore();
   });
 
   it('switches active tabs', () => {

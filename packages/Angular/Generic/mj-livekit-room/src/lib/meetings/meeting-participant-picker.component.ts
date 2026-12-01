@@ -1,8 +1,10 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RunView, Metadata, type IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { RunView, Metadata, LogError, type IMetadataProvider } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { MJComboboxComponent } from '@memberjunction/ng-ui-components';
 import type { MeetingParticipantInput } from '@memberjunction/graphql-dataprovider';
 
 interface SelectableOption {
@@ -15,7 +17,7 @@ interface SelectableOption {
   selector: 'mj-meeting-participant-picker',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MJComboboxComponent],
   template: `
     <div class="mj-mtg-picker">
       <div class="mj-mtg-picker__tabs">
@@ -90,12 +92,19 @@ interface SelectableOption {
           @case ('agent') {
             <div class="mj-mtg-picker__field">
               <label class="mj-mtg-picker__label">Select AI Agent</label>
-              <select class="mj-input mj-mtg-picker__select" [(ngModel)]="SelectedAgentID">
-                <option value="">-- Choose Agent --</option>
-                @for (a of AgentOptions; track a.ID) {
-                  <option [value]="a.ID">{{ a.Name }}</option>
-                }
-              </select>
+              <mj-combobox
+                AriaLabel="AI agent"
+                [Data]="AgentOptions"
+                TextField="Name"
+                ValueField="ID"
+                [ValuePrimitive]="true"
+                [Filterable]="true"
+                Placeholder="Type to search agents..."
+                [(ngModel)]="SelectedAgentID">
+              </mj-combobox>
+              @if (AgentLoadError) {
+                <div class="mj-mtg-picker__selected-note">{{ AgentLoadError }}</div>
+              }
             </div>
             <div class="mj-mtg-picker__row">
               <button
@@ -395,7 +404,9 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
 
   // Agent tab
   public AgentOptions: SelectableOption[] = [];
-  public SelectedAgentID: string = '';
+  public SelectedAgentID: string | null = null;
+  /** Why the agent list could not be loaded, shown under the picker. */
+  public AgentLoadError: string | null = null;
 
   // Guest tab
   public GuestName: string = '';
@@ -422,7 +433,7 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const escaped = q.replace(/'/g, "''");
+      const escaped = EscapeSQLString(q);
       const res = await rv.RunView<{ ID: string; Name: string; Email: string }>({
         EntityName: 'MJ: Users',
         ExtraFilter: `Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%'`,
@@ -435,8 +446,12 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
           Name: u.Name,
           Secondary: u.Email,
         }));
+      } else {
+        LogError(`MJMeetingParticipantPickerComponent: user search for '${q}' failed: ${res.ErrorMessage ?? 'unknown error'}`);
+        this.UserOptions = [];
       }
-    } catch {
+    } catch (error) {
+      LogError(`MJMeetingParticipantPickerComponent: user search for '${q}' failed: ${error instanceof Error ? error.message : String(error)}`);
       this.UserOptions = [];
     }
     this.cdr?.markForCheck();
@@ -460,25 +475,25 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
     this.emitChange();
   }
 
+  /**
+   * Loads every active agent the user can invite, sorted by name, from the provider's AI engine cache (already loaded in
+   * most sessions, so usually no query). The combobox filters the list as the user types.
+   */
   public async LoadAgents(): Promise<void> {
+    this.AgentLoadError = null;
     try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const res = await rv.RunView<{ ID: string; Name: string }>({
-        EntityName: 'MJ: AI Agents',
-        MaxRows: 50,
-        OrderBy: 'Name ASC',
-        ResultType: 'simple',
-      });
-      if (res.Success && res.Results) {
-        this.AgentOptions = res.Results.map((a) => ({
-          ID: a.ID,
-          Name: a.Name,
-        }));
-        this.cdr?.markForCheck();
-      }
-    } catch {
+      const engine = AIEngineBase.GetProviderInstance(this.ProviderToUse, AIEngineBase) as AIEngineBase;
+      await engine.EnsureLoaded(undefined, this.ProviderToUse);
+      this.AgentOptions = engine.Agents.filter((a) => a.Status === 'Active')
+        .map((a) => ({ ID: a.ID, Name: a.Name ?? a.ID }))
+        .sort((a, b) => a.Name.localeCompare(b.Name));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      LogError(`MJMeetingParticipantPickerComponent: could not load agents: ${reason}`);
       this.AgentOptions = [];
+      this.AgentLoadError = `Could not load agents: ${reason}`;
     }
+    this.cdr?.markForCheck();
   }
 
   public AddAgentParticipant(): void {
@@ -487,7 +502,7 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
       AgentID: this.SelectedAgentID,
       Role: 'Agent',
     });
-    this.SelectedAgentID = '';
+    this.SelectedAgentID = null;
     this.emitChange();
   }
 
