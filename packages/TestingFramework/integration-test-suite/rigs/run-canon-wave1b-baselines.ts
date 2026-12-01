@@ -33,6 +33,7 @@ import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/
 import type { MJAIPromptRunEntity, MJTemplateContentEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
+import { DEFAULT_GRAPH_OVERLAY_MAX_COST_USD } from '@memberjunction/content-pipeline-base';
 import {
     AssertNoEphemeralConceptIDsInDocuments,
     BuildDraftTierVarianceReport,
@@ -75,7 +76,7 @@ interface RunnerCliOptions {
     readonly AuditRequestID: string | undefined;
 }
 
-/** Composite cache-key metadata preventing stale cache reuse across config, resolved model, active bindings, effort, or active DB template changes (Findings 145 & 157). */
+/** Composite cache-key metadata preventing stale cache reuse across config, resolved model, active bindings, effort, cost cap, or active DB template changes (Findings 145, 157, 222). */
 interface TierCacheKey {
     readonly ConfigurationID: string;
     readonly ConfigurationName: string;
@@ -83,20 +84,39 @@ interface TierCacheKey {
     readonly ActiveBindingsSha256: string;
     readonly EffortLevel: number | null;
     readonly ActiveDbTemplateSha256: string;
+    readonly MaxCostPerDocUSD: number;
     readonly ActualRuntimeModelIDs?: readonly string[];
+}
+
+/** Per-attempt execution record so dropped retry attempts and their spend are never hidden (Finding 221). */
+interface DocExtractionAttemptRecord {
+    readonly Attempt: number;
+    readonly Status: string;
+    readonly CostUSD: number;
+    readonly Message: string | null;
 }
 
 interface CachedDocExtraction {
     readonly CacheKey?: TierCacheKey;
     readonly CompletedAtIso?: string;
+    readonly MaxCostPerDocUSD?: number;
+    readonly Attempts?: readonly DocExtractionAttemptRecord[];
+    readonly TotalAttemptSpendUSD?: number;
     readonly Document: CandidateDocumentExtraction;
     readonly RawOutput: RawDocumentExtractionOutput;
+}
+
+/** Fatal evaluation-rig stop raised when a document hits its per-document cost cap (never retried; Finding 221). */
+class CostCapStopError extends Error {
+    public constructor(message: string) {
+        super(message);
+        this.name = 'CostCapStopError';
+    }
 }
 
 const DRAFT_RUN_COUNT = 5; // D59 mandates at least five draft-tier runs to measure variance and spread
 const DOC_CONCURRENCY = 10; // Parallelism across the 10 independent gold-set guides
 const MAX_DOC_ATTEMPTS = 3; // Retry budget for transient LLM/provider errors per document
-const STAGE_DEFAULT_COST_CAP_USD = 5; // Default GraphStage MaxCostPerRunUSD when --max-cost-per-doc is not passed
 const RETRY_BASE_BACKOFF_MS = 5_000; // Linear backoff multiplier (5s, 10s) between transient retries
 const DEFAULT_MAX_CONCEPTS_PER_DOC = 5; // 5 concepts * 10 docs = 50 sampled concepts for D49 judge
 const DEFAULT_MAX_EDGES_PER_DOC = 5; // 5 semantic edges * 10 docs = 50 sampled edges for D49 judge
@@ -287,7 +307,11 @@ async function resolveActualRuntimeModelIDs(
     return [...modelIDs].sort();
 }
 
-function buildTierCacheKey(tierConfig: ResolvedExtractionTierConfig, activeDbTemplateSha256: string): TierCacheKey {
+function buildTierCacheKey(
+    tierConfig: ResolvedExtractionTierConfig,
+    activeDbTemplateSha256: string,
+    maxCostPerDocUSD: number,
+): TierCacheKey {
     const bindingSignature = JSON.stringify(
         tierConfig.AllBindings.map((b) => ({
             modelID: NormalizeUUID(b.ModelID),
@@ -303,6 +327,7 @@ function buildTierCacheKey(tierConfig: ResolvedExtractionTierConfig, activeDbTem
         ActiveBindingsSha256: activeBindingsSha256,
         EffortLevel: tierConfig.PrimaryBinding.EffortLevel,
         ActiveDbTemplateSha256: activeDbTemplateSha256,
+        MaxCostPerDocUSD: maxCostPerDocUSD,
     };
 }
 
@@ -310,6 +335,7 @@ function formatTierCacheDirName(key: TierCacheKey): string {
     const modelSlug = NormalizeUUID(key.ResolvedModelID).replace(/[^a-z0-9-]+/g, '-');
     const effortSlug = key.EffortLevel === null ? 'default' : String(key.EffortLevel);
     const tplPrefix = key.ActiveDbTemplateSha256.slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
+    const capSlug = String(key.MaxCostPerDocUSD).replace(/[^0-9.]+/g, '');
     const compositeHash = createHash('sha256')
         .update(
             JSON.stringify([
@@ -318,11 +344,12 @@ function formatTierCacheDirName(key: TierCacheKey): string {
                 key.ActiveBindingsSha256,
                 key.EffortLevel,
                 key.ActiveDbTemplateSha256,
+                key.MaxCostPerDocUSD,
             ]),
         )
         .digest('hex')
         .slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
-    return `model-${modelSlug}__effort-${effortSlug}__dbtpl-${tplPrefix}__${compositeHash}`;
+    return `model-${modelSlug}__effort-${effortSlug}__cap-${capSlug}__dbtpl-${tplPrefix}__${compositeHash}`;
 }
 
 function cacheKeyMatches(actual: TierCacheKey | undefined, expected: TierCacheKey): boolean {
@@ -334,7 +361,8 @@ function cacheKeyMatches(actual: TierCacheKey | undefined, expected: TierCacheKe
         !UUIDsEqual(actual.ResolvedModelID, expected.ResolvedModelID) ||
         actual.ActiveBindingsSha256 !== expected.ActiveBindingsSha256 ||
         actual.EffortLevel !== expected.EffortLevel ||
-        actual.ActiveDbTemplateSha256 !== expected.ActiveDbTemplateSha256
+        actual.ActiveDbTemplateSha256 !== expected.ActiveDbTemplateSha256 ||
+        actual.MaxCostPerDocUSD !== expected.MaxCostPerDocUSD
     ) {
         return false;
     }
@@ -425,6 +453,7 @@ async function runSingleDocWithRetry(
     }
 
     let lastErr: Error | null = null;
+    const attempts: DocExtractionAttemptRecord[] = [];
     for (let attempt = 1; attempt <= MAX_DOC_ATTEMPTS; attempt++) {
         const t0 = Date.now();
         try {
@@ -439,6 +468,13 @@ async function runSingleDocWithRetry(
             });
             const d = out.Documents[0];
             const raw = out.RawModelOutputs?.[0] ?? { DocumentID: doc.DocumentID, Sections: [] };
+            const attemptCost = typeof d.AccumulatedCostUSD === 'number' && Number.isFinite(d.AccumulatedCostUSD) ? d.AccumulatedCostUSD : 0;
+            attempts.push({
+                Attempt: attempt,
+                Status: d.GraphStageStatus ?? 'Unknown',
+                CostUSD: attemptCost,
+                Message: d.GraphStageMessage ?? null,
+            });
             if (d.GraphStageStatus === 'Complete' && !d.CostUnknown) {
                 AssertNoEphemeralConceptIDsInDocuments([d], `${label}/${doc.DocumentID}`);
                 const runtimeModelIDs = await resolveActualRuntimeModelIDs(d.PromptRunIDs ?? [], user, provider);
@@ -449,27 +485,38 @@ async function runSingleDocWithRetry(
                     ResolvedModelID: resolvedRuntimeModelID,
                     ...(runtimeModelIDs.length > 0 ? { ActualRuntimeModelIDs: runtimeModelIDs } : {}),
                 };
+                const totalAttemptSpendUSD = attempts.reduce((acc, a) => acc + a.CostUSD, 0);
                 const entry: CachedDocExtraction = {
                     CacheKey: persistedCacheKey,
                     CompletedAtIso: new Date().toISOString(),
+                    MaxCostPerDocUSD: cacheKey.MaxCostPerDocUSD,
+                    Attempts: attempts,
+                    TotalAttemptSpendUSD: totalAttemptSpendUSD,
                     Document: d,
                     RawOutput: raw,
                 };
                 writeFileAtomically(cacheFile, JSON.stringify(entry, null, 2) + '\n');
                 console.log(
-                    `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
+                    `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} attemptSpend=$${totalAttemptSpendUSD.toFixed(4)} attempts=${attempts.length} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
                 );
                 return entry;
             }
             if (d.GraphStageMessage?.toLowerCase().includes('cost cap')) {
-                throw new Error(`Stopped at cost cap for '${doc.DocumentID}': ${d.GraphStageMessage}`);
+                // Finding 221: never swallow or retry a cost-cap stop; rethrow immediately so capped docs are not re-rolled.
+                throw new CostCapStopError(
+                    `Stopped at cost cap ($${cacheKey.MaxCostPerDocUSD}) for '${doc.DocumentID}' after attempt ${attempt} (spend=$${attemptCost.toFixed(4)}): ${d.GraphStageMessage}`,
+                );
             }
             console.warn(
                 `  [${label}] (${index + 1}/${total}) ${doc.DocumentID} attempt ${attempt}: status=${d.GraphStageStatus} unknown=${d.CostUnknown} msg=${d.GraphStageMessage} — retrying...`,
             );
             lastErr = new Error(`Non-complete status=${d.GraphStageStatus}: ${d.GraphStageMessage ?? 'none'}`);
         } catch (err) {
+            if (err instanceof CostCapStopError) {
+                throw err;
+            }
             lastErr = err instanceof Error ? err : new Error(String(err));
+            attempts.push({ Attempt: attempt, Status: 'Error', CostUSD: 0, Message: lastErr.message });
             console.warn(`  [${label}] (${index + 1}/${total}) ${doc.DocumentID} attempt ${attempt} threw: ${lastErr.message}`);
         }
         if (attempt < MAX_DOC_ATTEMPTS) {
@@ -538,7 +585,7 @@ async function main(): Promise<void> {
     const goldDir = join(repoRoot, 'packages/ContentPipeline/engine/src/evaluation/gold-set');
     const cli = parseCliArgs(process.argv.slice(2), repoRoot);
 
-    const effectiveMaxCostPerDocUSD = cli.MaxCostPerDocUSD ?? STAGE_DEFAULT_COST_CAP_USD;
+    const effectiveMaxCostPerDocUSD = cli.MaxCostPerDocUSD ?? DEFAULT_GRAPH_OVERLAY_MAX_COST_USD;
     console.log(
         `Canon Wave 1b Baseline Runner: tier=${cli.Tier} judgeOnly=${cli.JudgeOnly} skipJudge=${cli.SkipJudge} maxCostPerDoc=$${effectiveMaxCostPerDocUSD} cacheDir=${cli.CacheDir}`,
     );
@@ -564,7 +611,7 @@ async function main(): Promise<void> {
 
     // 1. STRONG tier baseline
     if (!cli.JudgeOnly && (cli.Tier === 'STRONG' || cli.Tier === 'ALL')) {
-        const strongCacheKey = buildTierCacheKey(strongConfig, activeDbTemplateSha256);
+        const strongCacheKey = buildTierCacheKey(strongConfig, activeDbTemplateSha256, effectiveMaxCostPerDocUSD);
         console.log('\n=== [1/3] Running STRONG tier baseline (concurrency=10, cached) ===');
         console.log(
             `STRONG resolved: ${strongConfig.ConfigurationName} -> ${strongConfig.PrimaryBinding.ModelName} (modelID=${strongCacheKey.ResolvedModelID}, effort=${String(strongConfig.PrimaryBinding.EffortLevel)}, vendor=${strongConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(strongCacheKey)})`,
@@ -604,7 +651,7 @@ async function main(): Promise<void> {
         const draftTemplateSha256 = UUIDsEqual(draftConfig.PromptID, strongConfig.PromptID)
             ? activeDbTemplateSha256
             : await computeActiveDbPromptTemplateSha256(draftConfig.PromptID, user, provider);
-        const draftCacheKey = buildTierCacheKey(draftConfig, draftTemplateSha256);
+        const draftCacheKey = buildTierCacheKey(draftConfig, draftTemplateSha256, effectiveMaxCostPerDocUSD);
         console.log(
             `DRAFT resolved: ${draftConfig.ConfigurationName} -> ${draftConfig.PrimaryBinding.ModelName} (modelID=${draftCacheKey.ResolvedModelID}, effort=${String(draftConfig.PrimaryBinding.EffortLevel)}, vendor=${draftConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(draftCacheKey)})`,
         );

@@ -2930,11 +2930,19 @@ export class AIPromptRunner extends BaseModelRunner {
           }
         }
       }
-      const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, probeKey, 'capability-probe');
-      if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
-        return empty;
+      // Finding 195: prefer a static `GetFileCapabilities()` descriptor when present so probing avoids
+      // constructing a driver with a dummy key; fall back to `TryCreateInstance` for existing BaseLLM drivers.
+      const declaringCtorObj = (declaringProto as { constructor?: { GetFileCapabilities?: () => ReturnType<BaseLLM['GetFileCapabilities']> } } | null)?.constructor;
+      let caps: ReturnType<BaseLLM['GetFileCapabilities']> = null;
+      if (typeof declaringCtorObj?.GetFileCapabilities === 'function') {
+        caps = declaringCtorObj.GetFileCapabilities();
+      } else {
+        const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, probeKey, 'capability-probe');
+        if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+          return empty;
+        }
+        caps = resolved.Instance.GetFileCapabilities();
       }
-      const caps = resolved.Instance.GetFileCapabilities();
       if (!caps) {
         return {
           ...empty,

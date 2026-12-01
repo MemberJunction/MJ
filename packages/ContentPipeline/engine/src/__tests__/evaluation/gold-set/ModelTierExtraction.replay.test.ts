@@ -534,6 +534,21 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
                 preD72Archive.DraftVariance,
                 PRE_D72_ARCHIVE_FILENAME,
             );
+
+            // Finding 225: positive replay assertion that a recorded Policy whose section explicitly names its
+            // target MJ entity emits a Governs edge (concept -> MJ: Entities) in committed D72 v2 output.
+            const doc01Pred = strongBaseline.PredictedDocuments.find((d) => d.DocumentID === 'real-doc-01-agent-permissions');
+            expect(doc01Pred).toBeDefined();
+            const doc01Raw = strongBaseline.RawModelOutputs?.find((d) => d.DocumentID === 'real-doc-01-agent-permissions');
+            expect(doc01Raw).toBeDefined();
+            const positiveGovernsRaw = (doc01Raw?.Sections ?? []).flatMap((s) => s.Edges ?? []).filter(
+                (e) => e.EdgeTypeName === 'Governs' && e.TargetEntityName === 'MJ: Entities' && e.TargetRecordID === 'ent-ai-agents',
+            );
+            expect(positiveGovernsRaw.length, 'Recorded real-doc-01 output must contain positive Policy -> MJ: Entities Governs edge (Finding 225)').toBeGreaterThan(0);
+            const positiveGovernsPred = (doc01Pred?.Edges ?? []).filter(
+                (e) => e.EdgeTypeName === 'Governs' && e.TargetName === 'MJ: AI Agents',
+            );
+            expect(positiveGovernsPred.length, 'Converted real-doc-01 predictions must preserve Governs -> MJ: AI Agents edge (Finding 225)').toBeGreaterThan(0);
         },
     );
 });

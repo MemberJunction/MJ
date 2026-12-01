@@ -10,7 +10,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { EntitySaveOptions, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { EntitySaveOptions, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
     MJApplicationSettingEntity,
     MJContentItemAttributeEntity,
@@ -316,10 +316,11 @@ export async function SaveGraphItemRetry(
 /**
  * Reads `GraphOverlay:RetryCount` directly from `MJ: Content Item Attributes`, increments it by 1
  * without ever lowering an existing stored count, and transitions the item to `Fatal` once
- * `nextRetryCount > maxRetries` (Finding 192).
+ * `nextRetryCount > maxRetries` (Findings 192, 200, 202).
  *
- * Throws if `GraphOverlay:RetryCount` cannot be read or contains a non-integer value so an
- * existing stored count is never silently overwritten with `1`.
+ * Matches `LoadGraphItemState` by treating missing or malformed non-integer stored counts as `0`
+ * (logging a warning once) before incrementing, so malformed rows converge to `Fatal` instead of
+ * throwing forever.
  */
 export async function IncrementGraphItemRetry(
     itemID: string,
@@ -339,17 +340,17 @@ export async function IncrementGraphItemRetry(
         if (raw.length > 0) {
             const parsed = Number.parseInt(raw, 10);
             if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(Number(raw))) {
-                const message = `GraphStageItemState.IncrementGraphItemRetry found non-integer RetryCount '${existing.Value}' for ContentItem '${itemID}'; refusing to overwrite stored count.`;
-                LogError(message);
-                throw new Error(message);
+                LogStatus(
+                    `GraphStageItemState.IncrementGraphItemRetry found malformed RetryCount '${existing.Value}' for ContentItem '${itemID}'; treating as 0 (matching LoadGraphItemState) and incrementing.`,
+                );
+            } else {
+                storedCount = parsed;
             }
-            storedCount = parsed;
         }
     }
     const nextRetryCount = storedCount + 1;
     if (nextRetryCount > maxRetries) {
         const fatalReason = `Max retries (${maxRetries}) exceeded: ${detail}`;
-        LogError(`GraphStage: item '${itemID}' reached max retries (${maxRetries}); marking Fatal: ${detail}`);
         await SaveGraphItemFatal(itemID, provider, contextUser, fatalReason, sourceSnapshot);
         return { TransitionedToFatal: true, FatalReason: fatalReason };
     }
@@ -691,10 +692,10 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
             }
             return { TransitionedToFatal: false };
         }
-        // Finding 154 & 163: clean cost-cap stop OR stopping before this item attempted any extraction
-        // (including CostUnknown carried over from an earlier item/backfill) preserves RetryCount unchanged and never goes Fatal.
-        if (!isFailure && itemState !== null && (params.StoppedAtCostCap || params.StoppedBeforeExtraction)) {
-            if (store.SaveGraphItemRetry) {
+        // Findings 154, 163, 201: clean cost-cap stop OR stopping before this item attempted any extraction
+        // preserves RetryCount unchanged and never goes Fatal; when itemState is null, return early with no write.
+        if (!isFailure && (params.StoppedAtCostCap || params.StoppedBeforeExtraction)) {
+            if (itemState !== null && store.SaveGraphItemRetry) {
                 await store.SaveGraphItemRetry(recordID, itemState.RetryCount, context.ContextUser, context.Provider);
             }
             return { TransitionedToFatal: false };

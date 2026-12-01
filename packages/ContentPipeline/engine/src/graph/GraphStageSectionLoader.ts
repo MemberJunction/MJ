@@ -40,7 +40,9 @@ import {
     CANON_MEDIA_SETTING_KEYS,
     ContentMediaLoadError,
     ContentMediaLoader,
+    HasLoggedMediaLimitFallback,
     IsNonTextModality,
+    MarkMediaLimitFallbackLogged,
     type LoadMediaOptions,
     type MediaLoaderLimits,
     NormalizeGraphModality,
@@ -272,9 +274,6 @@ async function readConfiguredMediaLimitSettings(context: StageContext): Promise<
     };
 }
 
-/** Run-scoped deduplication set keyed by {@link ResolvePipelineRunScope} so fallback media-limit notices log once per run, not once per process or record (Finding 139). */
-const loggedFallbackMediaLimitsRuns = new WeakSet<object>();
-
 /**
  * Resolves effective media limits with precedence:
  *   `context.Configuration['MediaLimits']` -> `Math.min(primary driver cap, canon.media.* setting)` -> code defaults (Finding 139).
@@ -321,8 +320,8 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
     }
     const detailed = ResolveMediaLoaderLimitsDetailed(driverCaps, explicitLimits, appSettingLimits);
     const runScopeKey: object = ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context;
-    if (detailed.UsedFallbackDefaults && !loggedFallbackMediaLimitsRuns.has(runScopeKey)) {
-        loggedFallbackMediaLimitsRuns.add(runScopeKey);
+    if (detailed.UsedFallbackDefaults && !HasLoggedMediaLimitFallback(runScopeKey)) {
+        MarkMediaLimitFallbackLogged(runScopeKey);
         const reasonDetail = fallbackReason ?? `missing driver/setting field(s): [${detailed.FallbackFields.join(', ')}]`;
         const notice =
             `[GraphStageSectionLoader] Driver and canon.media.* limits unavailable (${reasonDetail}); ` +

@@ -671,10 +671,13 @@ describe('PipelineProcessor — true per-run scope token across multiple records
             // Finding 137: Active AI Models & AI Model Vendors queried ONCE across both records in Run 1.
             expect(queryCounts.get('MJ: AI Models')).toBe(1);
             expect(queryCounts.get('MJ: AI Model Vendors')).toBe(1);
-            // Finding 139: Fallback media-limit notices logged ONCE across both records in Run 1.
-            expect(countLogsContaining('[GraphStageSectionLoader] Driver and canon.media.* limits unavailable')).toBe(1);
-            expect(countLogsContaining('[ContentMediaLoader] Driver/configured media limits unavailable')).toBe(1);
-            expect(countLogsContaining('FallbackRunScopeDriver')).toBe(1);
+            // Findings 139 & 195: One shared fallback media-limit notice across GraphStageSectionLoader,
+            // ContentMediaLoader, and ManagedPromptConceptSynthesizer per run scope (1 total in Run 1, 2 total after Run 2).
+            const countAllFallbackNotices = () =>
+                countLogsContaining('[GraphStageSectionLoader] Driver and canon.media.* limits unavailable') +
+                countLogsContaining('[ContentMediaLoader] Driver/configured media limits unavailable') +
+                countLogsContaining('FallbackRunScopeDriver');
+            expect(countAllFallbackNotices()).toBe(1);
 
             // Mutate underlying model row, then execute Run 2 (new PipelineProcessor passing the SAME sharedInputConfig object!).
             modelPowerRank = 99;
@@ -689,10 +692,8 @@ describe('PipelineProcessor — true per-run scope token across multiple records
             // Finding 137: Refreshed ONCE on Run 2 (total = 2 across 4 records in 2 runs).
             expect(queryCounts.get('MJ: AI Models')).toBe(2);
             expect(queryCounts.get('MJ: AI Model Vendors')).toBe(2);
-            // Finding 139: Logged again ONCE on Run 2 (total = 2 across 4 records in 2 runs).
-            expect(countLogsContaining('[GraphStageSectionLoader] Driver and canon.media.* limits unavailable')).toBe(2);
-            expect(countLogsContaining('[ContentMediaLoader] Driver/configured media limits unavailable')).toBe(2);
-            expect(countLogsContaining('FallbackRunScopeDriver')).toBe(2);
+            // Findings 139 & 195: Logged again ONCE on Run 2 (total = 2 across 4 records in 2 runs).
+            expect(countAllFallbackNotices()).toBe(2);
         } finally {
             aiLoadedSpy.mockRestore();
             appLoadedSpy.mockRestore();

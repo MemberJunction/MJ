@@ -890,14 +890,31 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
             await runSourceFilter(`${guardedTag} = 'alpha'`, ['scalarStr'], 'CASE WHEN ISJSON/JSON_VALUE nested string tag');
             await runSourceFilter(`${guardedEnabled} IS NULL`, nullLabels, 'CASE WHEN ISJSON/JSON_VALUE IS NULL for object/array/json-null/missing/malformed/NULL');
 
-            // Finding 187: valid literal operand + exact Graph ScopeFilter subquery shape on both SQL Server & PostgreSQL
+            // Finding 187 & 194: valid literal operand + exact Graph ScopeFilter subquery shape on both SQL Server & PostgreSQL,
+            // asserting the actual MJ: Content Items rows returned (not just Success).
             await runSourceFilter(`CASE WHEN ISJSON('{"a":"ok"}') = 1 THEN JSON_VALUE('{"a":"ok"}', '$.a') ELSE NULL END = 'ok'`, allLabels, 'Finding 187: literal valid JSON_VALUE guarded by ISJSON');
             await runSourceFilter(`ID IN (SELECT [ID] FROM [${schema}].[ContentSource] WHERE ${guardedEnabled} = 'true')`, ['scalarStr', 'scalarBool'], 'Finding 187: Graph ScopeFilter subquery shape on MJ: Content Sources');
+            const makeItemForSource = async (label: string): Promise<string> => {
+                const item = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+                item.NewRecord();
+                item.Name = `W1B15 Item ${label} ${s} ${FIXTURE_TAG}`;
+                item.ContentSourceID = idByLabel.get(label)!;
+                item.ContentTypeID = ctId; item.ContentSourceTypeID = cstId; item.ContentFileTypeID = cftId;
+                item.URL = `https://canon.integration.test/w1b15-${s}/item-${label}`;
+                item.Checksum = `w1b15-${s}-${label}`;
+                Assert(await item.Save(), `Failed saving W1B15 ContentItem for '${label}': ${item.LatestResult?.CompleteMessage}`);
+                cleanups.unshift(async () => { await DeleteRecordChangesForRecord(ctx, 'MJ: Content Items', item.ID); await item.Delete(); });
+                return item.ID;
+            };
+            const matchedItemId = await makeItemForSource('scalarStr');
+            const unmatchedItemId = await makeItemForSource('objVal');
             const itemSubqRes = await rv.RunView<{ ID: string }>(
                 { EntityName: 'MJ: Content Items', Fields: ['ID'], ExtraFilter: `ContentSourceID IN (SELECT [ID] FROM [${schema}].[ContentSource] WHERE ${guardedEnabled} = 'true') AND ContentSourceID IN (${allIdsSql})`, ResultType: 'simple' },
                 ctx.User,
             );
             Assert(itemSubqRes.Success, `Finding 187: ContentSourceID IN subquery on MJ: Content Items failed: ${itemSubqRes.ErrorMessage}`);
+            const returnedItemIds = (itemSubqRes.Results ?? []).map((r) => r.ID.toLowerCase());
+            AssertEqual(JSON.stringify(returnedItemIds), JSON.stringify([matchedItemId.toLowerCase()]), `Finding 194: ContentSourceID IN subquery must return ONLY scalarStr item '${matchedItemId}' (excluding objVal item '${unmatchedItemId}'), got ${JSON.stringify(returnedItemIds)}`);
 
             if (isPg) {
                 // Finding 187: PG translateJsonValue guards (expr)::text inside CASE BEFORE ::jsonb so even constant-folded malformed literals never fail at plan time

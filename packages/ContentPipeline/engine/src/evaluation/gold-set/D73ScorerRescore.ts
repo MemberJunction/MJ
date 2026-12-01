@@ -1,6 +1,7 @@
 /**
- * @fileoverview Deterministic D73 scorer re-score helper & verifier for comparing `1.3.0` vs `1.4.0`
- * on unchanged stored STRONG, DRAFT, and 5-run DRAFT predictions before any D72 prompt run.
+ * @fileoverview Deterministic D73 scorer re-score helper & verifier for comparing `1.3.0` vs the
+ * current D73 scorer (`RescoredScorerVersion`, currently `'1.4.1'`) on unchanged archived pre-D72
+ * STRONG, DRAFT, and 5-run DRAFT predictions before any D72 prompt run (Findings 216, 224).
  *
  * @module @memberjunction/content-pipeline
  */
@@ -45,7 +46,7 @@ export interface ScorerVersionResultSummary {
     readonly NameMatchedTypeDiffers: NameMatchedTypeDiffersReport;
 }
 
-/** Side-by-side comparison of one unchanged baseline snapshot scored under `1.3.0` and `1.4.0`. */
+/** Side-by-side comparison of one archived pre-D72 baseline snapshot scored under `1.3.0` and `RescoredScorerVersion`. */
 export interface TierScorerComparisonEntry {
     readonly Tier: 'STRONG' | 'DRAFT';
     readonly SourceArtifact: string;
@@ -53,10 +54,10 @@ export interface TierScorerComparisonEntry {
     readonly PrimaryModelName: string;
     readonly EffortLevel: number | null;
     readonly V1_3_0: ScorerVersionResultSummary;
-    readonly V1_4_0: ScorerVersionResultSummary;
+    readonly Rescored: ScorerVersionResultSummary;
 }
 
-/** Side-by-side `1.3.0` vs `1.4.0` scores for one run inside the 5-run DRAFT variance artifact. */
+/** Side-by-side `1.3.0` vs `RescoredScorerVersion` scores for one run inside the 5-run DRAFT variance archive. */
 export interface DraftVarianceRunScorerComparison {
     readonly RunIndex: number;
     readonly RecordedAtIso: string;
@@ -69,7 +70,7 @@ export interface DraftVarianceRunScorerComparison {
         readonly EdgeF1: number;
         readonly NameMatchedTypeDiffersCount: number;
     };
-    readonly V1_4_0: {
+    readonly Rescored: {
         readonly ConceptPrecision: number;
         readonly ConceptRecall: number;
         readonly ConceptF1: number;
@@ -81,7 +82,7 @@ export interface DraftVarianceRunScorerComparison {
     };
 }
 
-/** Committed artifact comparing `1.3.0` vs `1.4.0` on unchanged pre-D72 stored predictions (D73). */
+/** Committed artifact comparing `1.3.0` vs `RescoredScorerVersion` on unchanged archived pre-D72 predictions (D73 / Finding 224). */
 export interface D73ScorerRescoreArtifact {
     readonly SchemaVersion: 'canon-wave1b-d73-scorer-rescore/v1';
     readonly CorpusName: string;
@@ -99,7 +100,7 @@ export interface D73ScorerRescoreArtifact {
             readonly EdgeRecallStats: MetricDistributionStats;
             readonly EdgeF1Stats: MetricDistributionStats;
         };
-        readonly V1_4_0: {
+        readonly Rescored: {
             readonly ConceptRecallStats: MetricDistributionStats;
             readonly ConceptF1Stats: MetricDistributionStats;
             readonly EdgeRecallStats: MetricDistributionStats;
@@ -146,7 +147,7 @@ function scoreUnchangedBaseline(
         PrimaryModelName: baseline.PrimaryModelName,
         EffortLevel: baseline.EffortLevel,
         V1_3_0: summarizeReport(r13),
-        V1_4_0: summarizeReport(rCurrent),
+        Rescored: summarizeReport(rCurrent),
     };
 }
 
@@ -189,7 +190,7 @@ export function BuildD73ScorerRescoreArtifact(
                 EdgeF1: r13.MicroEdgeMetrics.F1,
                 NameMatchedTypeDiffersCount: r13.NameMatchedTypeDiffers.Count,
             },
-            V1_4_0: {
+            Rescored: {
                 ConceptPrecision: rCurrent.MicroConceptMetrics.Precision,
                 ConceptRecall: rCurrent.MicroConceptMetrics.Recall,
                 ConceptF1: rCurrent.MicroConceptMetrics.F1,
@@ -219,11 +220,11 @@ export function BuildD73ScorerRescoreArtifact(
                 EdgeRecallStats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_3_0.EdgeRecall)),
                 EdgeF1Stats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_3_0.EdgeF1)),
             },
-            V1_4_0: {
-                ConceptRecallStats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_4_0.ConceptRecall)),
-                ConceptF1Stats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_4_0.ConceptF1)),
-                EdgeRecallStats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_4_0.EdgeRecall)),
-                EdgeF1Stats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_4_0.EdgeF1)),
+            Rescored: {
+                ConceptRecallStats: ComputeMetricDistribution(varianceRuns.map((r) => r.Rescored.ConceptRecall)),
+                ConceptF1Stats: ComputeMetricDistribution(varianceRuns.map((r) => r.Rescored.ConceptF1)),
+                EdgeRecallStats: ComputeMetricDistribution(varianceRuns.map((r) => r.Rescored.EdgeRecall)),
+                EdgeF1Stats: ComputeMetricDistribution(varianceRuns.map((r) => r.Rescored.EdgeF1)),
             },
             Runs: varianceRuns,
         },

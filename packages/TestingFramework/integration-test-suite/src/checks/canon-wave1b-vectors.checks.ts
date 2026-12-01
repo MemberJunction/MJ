@@ -599,10 +599,6 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 Assert(adminPromptRuns.Results.some((r) => String(r.Messages ?? '').includes(hiddenRejectedName)), 'Admin control read must see stored isolated prompt text (hiddenRejectedName in Messages), proving UI: Own AI Prompt Runs RLS (E1AF0003-...) is what protects UI authors');
                 Assert(uiReadableRuns.Success, `RunView MJ: AI Prompt Runs as UI author failed: ${uiReadableRuns.ErrorMessage}`);
                 AssertEqual(uiReadableRuns.Results.length, 0, `D50: UI-role author must receive ZERO rows for standalone isolated MJ: AI Prompt Runs under UI: Own AI Prompt Runs RLS (E1AF0003-0000-4000-B000-000000000003), got ${uiReadableRuns.Results.length}`);
-                for (const row of uiReadableRuns.Results) {
-                    const serialized = `${row.Messages ?? ''} ${row.Result ?? ''} ${row.ErrorMessage ?? ''} ${row.ErrorDetails ?? ''} ${row.ValidationSummary ?? ''}`.toLowerCase();
-                    for (const token of secretTokens) Assert(!serialized.includes(token.toLowerCase()), `D50: UI-role author view of MJ: AI Prompt Runs row '${row.ID}' leaked hidden rejected token '${token}'`);
-                }
             } catch (err) {
                 failed = true;
                 throw err;

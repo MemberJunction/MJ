@@ -628,6 +628,38 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             });
             expect(hyphenPredReport.MicroConceptMetrics.TruePositives).toBe(1);
 
+            // Finding 226: a predicted label with an arrow ('X → Y') must NEVER union two distinct gold concepts ('X to Y' and 'X-Y').
+            const twoGoldDistinctCorpus = buildMinimalCorpus([
+                {
+                    DocumentID: 'doc-no-pred-union',
+                    Title: 'Two Distinct Gold Concepts',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-226',
+                    ContentSourceName: 'Source 226',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [
+                        { CanonicalName: 'Alpha to Beta', ConceptType: 'Process', Synonyms: [] },
+                        { CanonicalName: 'Alpha-Beta', ConceptType: 'Process', Synonyms: [] },
+                    ],
+                    Edges: [],
+                },
+            ]);
+            const predArrowReport = ScoreGoldSetExtraction(twoGoldDistinctCorpus, {
+                ExtractorName: 'ArrowPredictor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-no-pred-union',
+                        Concepts: [{ Name: 'Alpha → Beta', ConceptType: 'Process' }],
+                        Edges: [],
+                    },
+                ],
+            });
+            expect(predArrowReport.EquivalenceCollisions).toHaveLength(0);
+            expect(predArrowReport.MicroConceptMetrics.GoldCount).toBe(2);
+            expect(predArrowReport.MicroConceptMetrics.TruePositives).toBe(1);
+            expect(predArrowReport.MicroConceptMetrics.FalseNegatives).toBe(1);
+
             // Finding 210: when the same gold key is BOTH strictly matched AND also emitted with a wrong type,
             // it must NOT be double-counted in NameMatchedTypeDiffers.
             const strictPlusMismatchReport = ScoreGoldSetExtraction(d73Corpus, {

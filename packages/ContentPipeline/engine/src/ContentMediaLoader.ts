@@ -116,8 +116,10 @@ export interface ContentMediaLoaderOptions extends MediaLoaderLimits {
     readonly RunScope?: object | null;
 }
 
-/** Run-scoped deduplication set for fallback media-limit notices (Finding 139). */
+/** Shared run-scoped deduplication set for fallback media-limit notices across ContentMediaLoader, GraphStageSectionLoader, and ManagedPromptConceptSynthesizer (Findings 139, 195). */
 const loggedFallbackLimitsByScope = new WeakSet<object>();
+export function HasLoggedMediaLimitFallback(scope: object): boolean { return loggedFallbackLimitsByScope.has(scope); }
+export function MarkMediaLimitFallbackLogged(scope: object): void { loggedFallbackLimitsByScope.add(scope); }
 
 /**
  * Resolves effective per-block, per-section, and per-call media limits (Finding 139):
@@ -517,8 +519,8 @@ export class ContentMediaLoader {
             MaxTotalBytesPerCall: options.MaxTotalBytesPerCall ?? this.configuredLimits.MaxTotalBytesPerCall,
         });
         const scopeKey = this.runScope ?? this.inferredRunScope ?? this;
-        if (detailed.UsedFallbackDefaults && !loggedFallbackLimitsByScope.has(scopeKey)) {
-            loggedFallbackLimitsByScope.add(scopeKey);
+        if (detailed.UsedFallbackDefaults && !HasLoggedMediaLimitFallback(scopeKey)) {
+            MarkMediaLimitFallbackLogged(scopeKey);
             LogStatus(
                 `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}]; ` +
                     `applying fallback ceilings (${detailed.Limits.MaxBytesPerBlock} bytes/block, ${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`,

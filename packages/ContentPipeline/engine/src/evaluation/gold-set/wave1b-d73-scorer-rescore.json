@@ -82,7 +82,7 @@
         ]
       }
     },
-    "V1_4_0": {
+    "Rescored": {
       "ScorerVersion": "1.4.1",
       "MicroConceptMetrics": {
         "TruePositives": 23,
@@ -249,7 +249,7 @@
         ]
       }
     },
-    "V1_4_0": {
+    "Rescored": {
       "ScorerVersion": "1.4.1",
       "MicroConceptMetrics": {
         "TruePositives": 23,
@@ -359,7 +359,7 @@
         "StdDev": 0.004
       }
     },
-    "V1_4_0": {
+    "Rescored": {
       "ConceptRecallStats": {
         "Min": 0.5,
         "Max": 0.587,
@@ -398,7 +398,7 @@
           "EdgeF1": 0.0275,
           "NameMatchedTypeDiffersCount": 4
         },
-        "V1_4_0": {
+        "Rescored": {
           "ConceptPrecision": 0.0714,
           "ConceptRecall": 0.5,
           "ConceptF1": 0.125,
@@ -465,7 +465,7 @@
           "EdgeF1": 0.0288,
           "NameMatchedTypeDiffersCount": 5
         },
-        "V1_4_0": {
+        "Rescored": {
           "ConceptPrecision": 0.0757,
           "ConceptRecall": 0.5217,
           "ConceptF1": 0.1322,
@@ -532,7 +532,7 @@
           "EdgeF1": 0.0341,
           "NameMatchedTypeDiffersCount": 3
         },
-        "V1_4_0": {
+        "Rescored": {
           "ConceptPrecision": 0.0825,
           "ConceptRecall": 0.5652,
           "ConceptF1": 0.144,
@@ -591,7 +591,7 @@
           "EdgeF1": 0.0371,
           "NameMatchedTypeDiffersCount": 4
         },
-        "V1_4_0": {
+        "Rescored": {
           "ConceptPrecision": 0.0857,
           "ConceptRecall": 0.587,
           "ConceptF1": 0.1496,
@@ -658,7 +658,7 @@
           "EdgeF1": 0.0367,
           "NameMatchedTypeDiffersCount": 5
         },
-        "V1_4_0": {
+        "Rescored": {
           "ConceptPrecision": 0.08,
           "ConceptRecall": 0.5652,
           "ConceptF1": 0.1402,

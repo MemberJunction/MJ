@@ -14,7 +14,8 @@ import tempfile
 from pathlib import Path
 import numpy as np
 import soundfile as sf
-from kokoro import KPipeline
+from huggingface_hub import hf_hub_download
+from kokoro import KModel, KPipeline
 
 SPOKEN_TEXT = (
     "Operations Paging Rotation. "
@@ -22,6 +23,7 @@ SPOKEN_TEXT = (
     "with a fifteen minute escalation window to the secondary engineer."
 )
 REPO_ID = "hexgrad/Kokoro-82M"
+HF_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987"
 VOICE = "af_heart"
 LANG_CODE = "a"  # American English
 SPEED = 1.0
@@ -30,9 +32,13 @@ SAMPLE_RATE_NATIVE = 24000
 
 def main() -> None:
     out_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "sample-audio-clip.mp3"
-    pipeline = KPipeline(lang_code=LANG_CODE, repo_id=REPO_ID)
+    config_path = hf_hub_download(repo_id=REPO_ID, filename="config.json", revision=HF_REVISION)
+    weights_path = hf_hub_download(repo_id=REPO_ID, filename="kokoro-v1_0.pth", revision=HF_REVISION)
+    voice_path = hf_hub_download(repo_id=REPO_ID, filename=f"voices/{VOICE}.pt", revision=HF_REVISION)
+    model = KModel(repo_id=REPO_ID, config=config_path, model=weights_path)
+    pipeline = KPipeline(lang_code=LANG_CODE, repo_id=REPO_ID, model=model)
     chunks = []
-    for _, _, audio in pipeline(SPOKEN_TEXT, voice=VOICE, speed=SPEED):
+    for _, _, audio in pipeline(SPOKEN_TEXT, voice=voice_path, speed=SPEED):
         chunks.append(np.asarray(audio, dtype=np.float32))
     if not chunks:
         raise RuntimeError("Kokoro KPipeline returned no audio chunks")

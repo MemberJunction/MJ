@@ -31,6 +31,7 @@ import {
     GRAPH_FATAL_REASON_ATTRIBUTE,
     GRAPH_RETRY_COUNT_ATTRIBUTE,
     GRAPH_STATE_ATTRIBUTE,
+    PersistGraphItemOutcome,
     SaveGraphItemRetry,
 } from '../stages/GraphStageItemState.js';
 import { TAG_STAGE } from '../stages/TagStage.js';
@@ -810,14 +811,24 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         const stage = new GraphStage();
         const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://canon.test/f180.pdf', 'ITEM-180'));
         record.SetExtension('Pipeline', 'contentSourceID', '00000000-0000-4000-8000-000000000180');
+        const makeRunViewProvider = (
+            runView: (params: MJCore.RunViewParams) => Promise<MJCore.RunViewResult>,
+            getEntityObject?: (entityName: string, user?: MJCore.UserInfo) => Promise<object>,
+        ): MJCore.IMetadataProvider => {
+            const base = buildStageContext().Provider;
+            return Object.assign(Object.create(Object.getPrototypeOf(base) as object), base, {
+                Entities: [],
+                RunView: runView,
+                ...(getEntityObject ? { GetEntityObject: getEntityObject } : {}),
+            });
+        };
         const makeFailingSourceCtx = () => {
             const ctx = buildStageContext({ GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-180' }, GraphOverlayStore: trackedStore, GraphMaxRetries: 2 });
-            ctx.Provider = {
-                RunView: async (params: { EntityName: string }) =>
-                    params.EntityName === 'MJ: Content Sources'
-                        ? { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'content source table unavailable' }
-                        : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' },
-            } as never;
+            ctx.Provider = makeRunViewProvider(async (params) =>
+                params.EntityName === 'MJ: Content Sources'
+                    ? { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'content source table unavailable', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            );
             return ctx;
         };
 
@@ -860,11 +871,10 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             };
             return obj;
         };
-        const attrProvider = {
-            Entities: [],
-            RunView: async (params: MJCore.RunViewParams): Promise<MJCore.RunViewResult> => {
+        const attrProvider = makeRunViewProvider(
+            async (params: MJCore.RunViewParams): Promise<MJCore.RunViewResult> => {
                 if (params.EntityName !== 'MJ: Content Item Attributes') {
-                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 const filter = params.ExtraFilter ?? '';
                 const matched = attrRows.filter((r) => {
@@ -873,10 +883,10 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
                     return nameMatch ? r.Name === nameMatch[1] : true;
                 });
                 const results = params.ResultType === 'entity_object' ? matched.map((r) => makeAttrEntity(r)) : matched.map((r) => ({ ...r }));
-                return { Success: true, Results: results, RowCount: results.length, TotalRowCount: results.length, ExecutionTime: 0, ErrorMessage: '' };
+                return { Success: true, Results: results, RowCount: results.length, TotalRowCount: results.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
-            GetEntityObject: async () => makeAttrEntity(),
-        } as unknown as MJCore.IMetadataProvider;
+            async () => makeAttrEntity(),
+        );
         const attrMap = () => new Map(attrRows.map((r) => [r.Name, r.Value]));
 
         const runWithFailingStateRead = async (maxRetries: number, itemRecord: WorkingRecord) => {
@@ -959,17 +969,57 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         };
         const errCtx = buildStageContext({ GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-198' }, GraphOverlayStore: persistErrStore, GraphMaxRetries: 2 });
         errCtx.Log = { Info: () => {}, Warning: (m) => warningLogs.push(m), Error: (m) => errorLogs.push(m) };
-        errCtx.Provider = {
-            RunView: async (params: { EntityName: string }) =>
-                params.EntityName === 'MJ: Content Sources'
-                    ? { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'source read boom' }
-                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' },
-        } as never;
+        errCtx.Provider = makeRunViewProvider(async (params) =>
+            params.EntityName === 'MJ: Content Sources'
+                ? { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'source read boom', UserViewRunID: '' }
+                : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+        );
         const errOutcome = await new GraphStage().Run(record, errCtx);
         expect(errOutcome.Status).toBe('Retry');
         expect(errorLogs.some((m) => m.includes('inner state read boom'))).toBe(true);
         expect(errorLogs.some((m) => m.includes('retry write boom'))).toBe(true);
         expect(warningLogs.some((m) => m.includes('retry write boom'))).toBe(false);
+
+        // Findings 200 & 202: malformed stored RetryCount ('bad-int') is treated as 0 (matching LoadGraphItemState),
+        // increments cleanly to 1 and converges to Fatal past maxRetries with a single Fatal log.
+        attrRows.length = 0;
+        attrRows.push({ ID: 'a-malformed', ContentItemID: existingCountRecord.Identity.RecordID, Name: GRAPH_RETRY_COUNT_ATTRIBUTE, Value: 'bad-int' });
+        logErrSpy.mockClear();
+        const mf1 = await runWithFailingStateRead(1, existingCountRecord);
+        expect(mf1.Status).toBe('Retry');
+        expect(attrMap().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+        const mf2 = await runWithFailingStateRead(1, existingCountRecord);
+        expect(mf2.Status).toBe('Failed');
+        expect(attrMap().get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+        expect(logErrSpy.mock.calls.filter((c) => String(c[0] ?? '').includes('reached max retries')).length).toBe(0);
+
+        // Finding 201: null itemState with a clean cost-cap stop returns early without writing or incrementing RetryCount.
+        const capStore: IGraphOverlayStore = {
+            ...store,
+            IncrementGraphItemRetry: vi.fn(async () => ({ TransitionedToFatal: false })),
+            SaveGraphItemRetry: vi.fn(async () => 60),
+            SaveGraphItemFatal: vi.fn(async () => {}),
+            LoadRejectedConceptIDs: store.LoadRejectedConceptIDs.bind(store),
+            LookupRejectedConceptsByNameOrSynonym: store.LookupRejectedConceptsByNameOrSynonym.bind(store),
+            UpsertConcept: store.UpsertConcept.bind(store),
+            UpsertEdges: store.UpsertEdges.bind(store),
+        };
+        const capRes = await PersistGraphItemOutcome({
+            Record: existingCountRecord,
+            ItemState: null,
+            Store: capStore,
+            Context: buildStageContext({ GraphMaxRetries: 1 }),
+            NewFatalSectionHashes: new Map(),
+            Outcome: { Status: 'Retry', Message: 'cost cap reached' },
+            FirstError: null,
+            HasRemainingWork: true,
+            MadeProgress: false,
+            StoppedAtCostCap: true,
+        });
+        expect(capRes.TransitionedToFatal).toBe(false);
+        expect(capStore.IncrementGraphItemRetry).not.toHaveBeenCalled();
+        expect(capStore.SaveGraphItemRetry).not.toHaveBeenCalled();
+        expect(capStore.SaveGraphItemFatal).not.toHaveBeenCalled();
         logErrSpy.mockRestore();
     });
 });

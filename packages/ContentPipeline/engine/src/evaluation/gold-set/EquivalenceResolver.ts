@@ -361,9 +361,9 @@ export class EquivalenceResolver {
         this.normalizationVersion = normalizationVersion;
     }
 
-    /** Registers a gold concept and unions all of its synonyms with its canonical name. */
+    /** Registers a gold concept and unions all of its synonyms (and gold arrow variants) with its canonical name. */
     public AddGoldConcept(concept: GoldConcept): void {
-        const canonicalKey = this.ensureNode(concept.CanonicalName);
+        const canonicalKey = this.ensureNode(concept.CanonicalName, true);
         if (!canonicalKey) {
             return;
         }
@@ -372,7 +372,7 @@ export class EquivalenceResolver {
             this.goldDisplayLabelByKey.set(canonicalKey, concept.CanonicalName.trim());
         }
         for (const synonym of concept.Synonyms) {
-            const synKey = this.ensureNode(synonym);
+            const synKey = this.ensureNode(synonym, true);
             if (synKey) {
                 this.unionKeys(canonicalKey, synKey);
             }
@@ -507,9 +507,11 @@ export class EquivalenceResolver {
         };
     }
 
-    private ensureNode(rawLabel: string): string | null {
+    private ensureNode(rawLabel: string, allowArrowUnion = false): string | null {
         const trimmed = rawLabel.trim();
-        const keys = GetEquivalentConceptSurfaceKeys(trimmed, this.normalizationVersion);
+        const keys = allowArrowUnion
+            ? GetEquivalentConceptSurfaceKeys(trimmed, this.normalizationVersion)
+            : [NormalizeConceptSurfaceLabel(trimmed, this.normalizationVersion)].filter((k) => k.length > 0);
         if (keys.length === 0) {
             return null;
         }
@@ -520,7 +522,7 @@ export class EquivalenceResolver {
                 this.rank.set(key, 0);
                 this.displayLabelByKey.set(key, trimmed);
             }
-            if (key !== primaryKey) {
+            if (allowArrowUnion && key !== primaryKey) {
                 this.unionKeys(primaryKey, key);
             }
         }

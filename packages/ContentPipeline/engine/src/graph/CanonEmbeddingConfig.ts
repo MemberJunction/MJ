@@ -652,6 +652,8 @@ export async function LookupRejectedConceptsByNameOrSynonym(
     }
     const rv = RunView.FromMetadataProvider(provider);
     const isPostgres = (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
+    // Finding 197: SQL Server `TRIM(chars FROM [Name])` requires compatibility level 140+ (SQL Server 2017+);
+    // fails closed if a database is pinned below compat 140. Preserves internal tabs/newlines while stripping outer whitespace.
     const nameCol = isPostgres
         ? 'LOWER(BTRIM("Name", E\' \\t\\r\\n\'))'
         : "LOWER(TRIM(CHAR(9) + CHAR(10) + CHAR(13) + ' ' FROM [Name]))";
