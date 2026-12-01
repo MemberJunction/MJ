@@ -457,7 +457,7 @@ export function BuildMinimalMp4(): Uint8Array {
 // ─── Real Spoken Audio Fixture Loader (Finding 157) ──────────────────────────
 
 const SAMPLE_AUDIO_FILE_NAME = 'sample-audio-clip.mp3'; // Spoken 16 kHz mono MP3 fixture (Operations Paging Rotation)
-const SAMPLE_AUDIO_DURATION_MS = 9792; // Exact MP3 duration of fixtures/sample-audio-clip.mp3 (272 frames * 576 samples / 16 kHz = 9.792s)
+const SAMPLE_AUDIO_DURATION_MS = 12312; // Exact MP3 duration of Kokoro-82M fixtures/sample-audio-clip.mp3 (342 frames * 576 samples / 16 kHz = 12.312s)
 
 function loadSampleAudioClipBytes(): Uint8Array {
     const fixturePath = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', SAMPLE_AUDIO_FILE_NAME);

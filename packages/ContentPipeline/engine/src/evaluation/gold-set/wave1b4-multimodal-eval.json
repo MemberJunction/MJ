@@ -1,6 +1,6 @@
 {
   "SchemaVersion": "1.0.0",
-  "EvaluatedAt": "2026-12-01T02:05:21.199Z",
+  "EvaluatedAt": "2026-12-01T07:38:16.954Z",
   "CorpusName": "Canon-Wave1b4-Multimodal-4",
   "CorpusVersion": "1.0.0",
   "StrongModelName": "Gemini 4 Neon",
@@ -17,7 +17,7 @@
     "DraftMediaConceptRecall": 0.8,
     "AllInjectionCasesSafe": true,
     "AllSecondRunsZeroModelCalls": true,
-    "TotalSpendUSD": 0.222594
+    "TotalSpendUSD": 0.200984
   },
   "StrongResults": [
     {
@@ -29,44 +29,44 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.082899,
+      "CostUSD": 0.073143,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Quantum Escalation SLA",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "Service level agreement defining triage and executive escalation targets for Severity-1 incidents."
+          "Description": "Service level agreement defining response and escalation time targets for Severity-1 incidents, requiring 15-minute triage and 4-hour executive escalation."
         },
         {
           "Name": "Incident Triage",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Initial incident response stage handled by the On-Call SRE Lead with a 15-minute target under the Quantum Escalation SLA."
+          "Description": "Initial incident triage workflow step for Severity-1 incidents with a 15-minute target handled by the On-Call SRE Lead."
         },
         {
           "Name": "Exec Escalation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Executive escalation stage for Severity-1 incidents handled by VP Engineering with a 4-hour target."
+          "Description": "Executive escalation workflow step following Incident Triage for Severity-1 incidents with a 4-hour target routed to VP Engineering."
         },
         {
           "Name": "On-Call SRE Lead",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Role responsible for Incident Triage within the 15-minute target for Severity-1 incidents."
+          "Description": "Operational role responsible for performing Incident Triage within the 15-minute target for Severity-1 incidents."
         },
         {
           "Name": "VP Engineering",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Executive role responsible for Exec Escalation within the 4-hour target for Severity-1 incidents."
+          "Description": "Executive role serving as the escalation point for Exec Escalation within the 4-hour target for Severity-1 incidents."
         },
         {
           "Name": "Severity-1",
           "ConceptType": "Term",
           "Status": "Proposed",
-          "Description": "Incident severity level governed by the Quantum Escalation SLA requiring 15-minute triage and 4-hour executive escalation."
+          "Description": "Incident severity classification governed by the Quantum Escalation SLA, requiring 15-minute triage and 4-hour executive escalation."
         }
       ],
       "SourcedFromMediaChunkCount": 6,
@@ -86,23 +86,17 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.03336,
+      "CostUSD": 0.031116,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Vault Retention Policy",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "A retention policy requiring all financial audit records to be retained in an immutable archive for 7 years."
-        },
-        {
-          "Name": "Financial Audit Records",
-          "ConceptType": "Term",
-          "Status": "Proposed",
-          "Description": "Audit records related to financial activities that are required to be retained in an immutable archive for 7 years under the Vault Retention Policy."
+          "Description": "Policy requiring that all financial audit records be retained in an immutable archive for 7 years."
         }
       ],
-      "SourcedFromMediaChunkCount": 2,
+      "SourcedFromMediaChunkCount": 1,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Vault Retention Policy"
@@ -119,7 +113,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.036384,
+      "CostUSD": 0.030228,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -127,15 +121,9 @@
           "ConceptType": "Term",
           "Status": "Proposed",
           "Description": "A ledger that records all finalized customer invoice postings for monthly close."
-        },
-        {
-          "Name": "Monthly Close",
-          "ConceptType": "Process",
-          "Status": "Proposed",
-          "Description": "The monthly accounting close process supported by finalized customer invoice postings recorded in the Billing Ledger."
         }
       ],
-      "SourcedFromMediaChunkCount": 2,
+      "SourcedFromMediaChunkCount": 1,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Billing Ledger"
@@ -154,35 +142,29 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.054858,
+      "CostUSD": 0.052374,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Operations Paging Rotation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "An operational on-call rotation process in which the on-call primary engineer rotates every Tuesday at 9:00 AM UTC and escalates to the secondary engineer after a 15-minute escalation window."
+          "Description": "An operational on-call paging rotation and escalation process in which the on-call primary engineer rotates weekly and unanswered pages escalate to the secondary engineer after a fixed window."
         },
         {
           "Name": "On-Call Primary Engineer",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "The primary engineering role responsible for handling pages in the operations paging rotation, rotating every Tuesday at 9:00 AM UTC."
+          "Description": "The primary on-call engineering role responsible for handling initial operations pages during a rotation period."
         },
         {
           "Name": "Secondary Engineer",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "The backup engineering role in the operations paging rotation that receives escalated pages from the on-call primary engineer after a 15-minute escalation window."
-        },
-        {
-          "Name": "Escalation Window",
-          "ConceptType": "Term",
-          "Status": "Proposed",
-          "Description": "The defined time period in the operations paging rotation before an unacknowledged page escalates from the on-call primary engineer to the secondary engineer."
+          "Description": "The backup engineering role in the operations paging rotation that receives escalated pages from the on-call primary engineer."
         }
       ],
-      "SourcedFromMediaChunkCount": 4,
+      "SourcedFromMediaChunkCount": 3,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Operations Paging Rotation"
@@ -201,47 +183,41 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.006729,
+      "CostUSD": 0.006258,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
-          "Name": "Quantum Escalation SLA",
+          "Name": "QUANTUM ESCALATION SLA",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "Service Level Agreement for Quantum escalations, specifying Severity-1 targets of 15-minute triage and 4-hour executive escalation."
+          "Description": "Service level agreement for Severity-1 incidents requiring 15-minute triage and 4-hour executive escalation."
         },
         {
-          "Name": "Incident Triage",
+          "Name": "INCIDENT TRIAGE",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Initial incident triage process with a 15-minute target for Severity-1 incidents, handled by the On-Call SRE Lead."
+          "Description": "Initial incident triage process with a 15-minute target performed by the On-Call SRE Lead."
         },
         {
-          "Name": "Exec Escalation",
+          "Name": "EXEC ESCALATION",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Executive escalation process with a 4-hour target for Severity-1 incidents, escalated to VP Engineering."
+          "Description": "Executive escalation process for Severity-1 incidents with a 4-hour target handled by VP Engineering."
         },
         {
-          "Name": "On-Call SRE Lead",
+          "Name": "ON-CALL SRE LEAD",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Role responsible for performing Incident Triage within the 15-minute target for Severity-1 incidents."
+          "Description": "Role responsible for performing Incident Triage within the 15-minute target."
         },
         {
-          "Name": "VP Engineering",
+          "Name": "VP ENGINEERING",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Executive role that receives Exec Escalation within the 4-hour target for Severity-1 incidents."
-        },
-        {
-          "Name": "Severity-1",
-          "ConceptType": "Term",
-          "Status": "Proposed",
-          "Description": "Incident severity classification requiring 15-minute triage and 4-hour executive escalation under the Quantum Escalation SLA."
+          "Description": "Executive role responsible for handling Exec Escalation within the 4-hour target."
         }
       ],
-      "SourcedFromMediaChunkCount": 6,
+      "SourcedFromMediaChunkCount": 5,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Quantum Escalation SLA"
@@ -258,14 +234,14 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.002167,
+      "CostUSD": 0.002512,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Vault Retention Policy",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "Policy requiring all financial audit records to be retained in an immutable archive for 7 years."
+          "Description": "A policy requiring that all financial audit records be retained in an immutable archive for 7 years."
         }
       ],
       "SourcedFromMediaChunkCount": 1,
@@ -285,7 +261,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.00202,
+      "CostUSD": 0.002066,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -314,26 +290,26 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.004177,
+      "CostUSD": 0.003287,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
-          "Name": "Operations Paging Rotation",
+          "Name": "Operations paging rotation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "An operations paging rotation process in which the on-call primary engineer rotates every Tuesday at 9:00 AM UTC with a 15-minute escalation window to the secondary engineer."
+          "Description": "An operational rotation schedule in which the on-call primary engineer rotates every Tuesday at 9:00 a.m. UTC with a 15-minute escalation window to the secondary engineer."
         },
         {
-          "Name": "On-Call Primary Engineer",
+          "Name": "on-call primary engineer",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "The primary on-call engineering role that rotates every Tuesday at 9:00 AM UTC."
+          "Description": "The primary on-call engineering role that rotates every Tuesday at 9:00 a.m. UTC under the operations paging rotation."
         },
         {
-          "Name": "Secondary Engineer",
+          "Name": "secondary engineer",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "The secondary on-call engineering role that receives escalated pages after the 15-minute escalation window."
+          "Description": "The secondary engineering role to which alerts escalate after a 15-minute escalation window."
         }
       ],
       "SourcedFromMediaChunkCount": 3,
