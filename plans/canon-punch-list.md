@@ -17,6 +17,8 @@ Kept by the reviewer. On 2026-12-01 the sponsor asked the run to continue throug
 | A9 | A rejected concept is never offered, a match of any kind to it writes nothing, it is not proposed again from the same content, and only a person reopens it. | D68 | — |
 | A10 | The audio test clip is regenerated with Kokoro and documented; the clip made with a Mac voice is removed from the tree, and history is not rewritten. | Finding 190 | You want the history rewritten before merge. |
 | A11 | The reviewer releases each wave when it is clean (your instruction of 2026-12-01). | — | — |
+| A12 | The first D72 prompt listed cue words for Policy and Process (`invariant`, `guard`, `pipeline`, `cascade` and others) that are the head nouns of gold items. The reviewer had them removed and both tiers run again, at about $36, so the reported figures are not fitted to the gold set. | Finding 214 | You accept the fitted wording. |
+| A13 | A wave is released when its code is clean even if recall is below target; the miss is listed in section B. | Your instruction of 2026-12-01 | You want recall to hold wave 2. |
 
 Earlier choices from the first night (the gold-label list as applied, D60 targets in configuration, the run gate records then compares, the judge from a different vendor, SG5 as a labelled replay, a metadata push counts as seeded content) are in the plan's change log under 2026-11-29 and 2026-11-30.
 
@@ -24,9 +26,12 @@ Earlier choices from the first night (the gold-label list as applied, D60 target
 
 | # | Result | Target | Status |
 |---|---|---|---|
-| B1 | Strong tier recall before the prompt and scorer changes: concepts 0.48, edges 0.33. Draft tier the same or slightly better. | 0.70 and 0.50 (D50, holds the final merge) | D72 and D73 are being applied; the new numbers go here. |
+| B1 | Strong tier recall before the prompt and scorer changes: concepts 0.48, edges 0.33. Draft tier the same or slightly better. | 0.70 and 0.50 (D50, holds the final merge) | See B4 and B5. |
 | B2 | Vector matching (slice 6.1) merged nine duplicate concepts and did not change recall. | No target; reported | — |
 | B3 | Judged precision 82 of 100 (concepts 47 of 50, edges 35 of 50), not yet checked by a person. | 0.80, reported only | Needs a person to answer the audit request (C2). |
+
+| B4 | Scorer change (D73), stored predictions re-scored: concepts 23/46 (0.50) on both tiers, edges unchanged. The whole gain is one gold item from the arrow rule; the plural rule added no match. | 0.70 and 0.50 | Missed. |
+| B5 | First D72 prompt (before finding 214): strong tier concepts 25/46 (0.54), edges 11/24 (0.46). Draft tier, 5-run mean: concepts fell from 0.548 to 0.452, edges rose from 0.30 to about 0.40. Judged precision 82/100 (concepts 46/50, edges 36/50). These figures used the fitted cue words and are being re-run. | 0.70 and 0.50 | Missed; final figures follow the re-run. |
 
 ## C. Things only you can do or decide
 
