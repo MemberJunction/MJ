@@ -253,6 +253,22 @@ describe('MeetingsResource', () => {
     expect(resource.LiveRoomName).toBe('');
   });
 
+  it("shows why 'End meeting for everyone' failed once the user is back on the list (#7091)", () => {
+    resource.ActiveMeeting = sampleMeeting;
+    resource.Phase = 'live';
+
+    resource.OnLiveRoomError({ Kind: 'end-meeting', Message: "Couldn't end the meeting: Unauthorized." });
+    resource.OnLiveRoomLeft();
+
+    expect(resource.Phase).toBe('list');
+    expect(resource.EndError).toBe("Couldn't end the meeting: Unauthorized.");
+  });
+
+  it('ignores room errors that are not about ending the meeting', () => {
+    resource.OnLiveRoomError({ Kind: 'device', Message: 'No camera.' });
+    expect(resource.EndError).toBeNull();
+  });
+
   it('computes display name and icon based on active meeting state', async () => {
     const dummyData = new ResourceData({});
 

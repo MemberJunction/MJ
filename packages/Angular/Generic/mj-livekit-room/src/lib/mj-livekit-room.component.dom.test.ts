@@ -460,11 +460,6 @@ describe('MJLiveKitRoomComponent: the preview room (DOM)', () => {
   });
 });
 
-/**
- * DOM spec for the agent-vision switch in a meeting: the binding asks MJAPI to record the user's choice for the room,
- * and when MJAPI can't, says why in a notice over the room, which stays open. The room is the real one, on a fake
- * controller whose agent watches; MJAPI is a stand-in for `GraphQLLiveKitClient.SetAgentVision`.
- */
 describe('MJLiveKitRoomComponent: End meeting for everyone (DOM)', () => {
   beforeEach(() => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
@@ -508,17 +503,25 @@ describe('MJLiveKitRoomComponent: End meeting for everyone (DOM)', () => {
     expect(endMeeting).not.toHaveBeenCalled();
   });
 
-  it('reports a failed end, and still takes the user out of the room', async () => {
+  it("reports a failed end, still stops the room's agents, and still takes the user out of the room", async () => {
     vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting').mockResolvedValue({ Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may end this meeting.' });
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
     const f = render('mtg-1');
     const errors: string[] = [];
     f.componentInstance.ErrorOccurred.subscribe((e: { Kind: string; Message: string }) => errors.push(`${e.Kind}: ${e.Message}`));
     await f.componentInstance.EndMeeting();
     expect(errors).toEqual(["end-meeting: Couldn't end the meeting: Unauthorized: only the host or co-host may end this meeting."]);
+    // The meeting record did not end, but its agents must not keep running in an empty room.
+    expect(endRoom).toHaveBeenCalledWith('room-1');
     expect(f.componentInstance.EndingMeeting).toBe(false);
   });
 });
 
+/**
+ * DOM spec for the agent-vision switch in a meeting: the binding asks MJAPI to record the user's choice for the room,
+ * and when MJAPI can't, says why in a notice over the room, which stays open. The room is the real one, on a fake
+ * controller whose agent watches; MJAPI is a stand-in for `GraphQLLiveKitClient.SetAgentVision`.
+ */
 describe('MJLiveKitRoomComponent: what the agent sees, in a meeting (DOM)', () => {
   const LET = 'button[title="Let the agent, and any agent that joins later, see your camera and screen"]';
 

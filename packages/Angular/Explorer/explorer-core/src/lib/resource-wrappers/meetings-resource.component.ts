@@ -8,6 +8,10 @@ import {
   GraphQLMeetingClient,
   type MeetingInfo,
 } from '@memberjunction/graphql-dataprovider';
+import type { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
+
+/** An error the meeting room reports (its `ErrorOccurred` output). */
+type LiveRoomError = Parameters<MJLiveKitRoomComponent['ErrorOccurred']['emit']>[0];
 
 /**
  * Meetings Resource — multi-party scheduled and ad-hoc meeting hub in Explorer (the Meet app's "Meetings").
@@ -44,6 +48,7 @@ import {
             [EnableLeaveControl]="true"
             [EnableEndForAll]="IsHostOrCoHost"
             [MeetingID]="IsHostOrCoHost ? ActiveMeeting?.ID ?? null : null"
+            (ErrorOccurred)="OnLiveRoomError($event)"
             (Disconnected)="OnLiveRoomLeft()"
           ></mj-livekit-agent-room>
         </div>
@@ -81,6 +86,9 @@ import {
       }
       @default {
         <div class="mj-mtg-resource-wrapper">
+          @if (EndError) {
+            <mj-alert Variant="error" Title="The meeting did not end" [Message]="EndError" [Dismissible]="true"></mj-alert>
+          }
           <mj-meeting-list
             [Provider]="ProviderToUse"
             (JoinMeeting)="OnJoinMeetingFromList($event)"
@@ -141,6 +149,8 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public StartWithCam: boolean = false;
   /** Why the last attempt to start the meeting on join failed, shown in the lobby. */
   public StartError: string | null = null;
+  /** Why the last "End meeting for everyone" failed, shown on the list the user returns to. */
+  public EndError: string | null = null;
   /** True while the host's join is starting the meeting. A second Join is ignored until it settles. */
   public Starting = false;
 
@@ -206,6 +216,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   }
 
   public OnJoinMeetingFromList(meeting: MeetingInfo): void {
+    this.EndError = null;
     this.ActiveMeeting = meeting;
     this.Phase = 'lobby';
   }
@@ -258,6 +269,17 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.StartError = null;
     this.ActiveMeeting = null;
     this.Phase = 'list';
+  }
+
+  /**
+   * Keeps a failed "End meeting for everyone" for the list: the room still disconnects the user, so without this the
+   * meeting would stay Live with nothing on screen saying so. Other room errors are the room's own to show.
+   */
+  public OnLiveRoomError(error: LiveRoomError): void {
+    if (error.Kind === 'end-meeting') {
+      this.EndError = error.Message;
+      this.cdr.markForCheck();
+    }
   }
 
   public OnLiveRoomLeft(): void {

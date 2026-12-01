@@ -1369,20 +1369,27 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Ends the meeting on the server: `EndMeeting` for a scheduled meeting (which also stops its agents), else
-   * `EndRoom` for the bare room. Throws with the server's reason when it refuses.
+   * `EndRoom` for the bare room. When `EndMeeting` refuses, the room's agents are still stopped with `EndRoom`, so they
+   * do not keep running in a room everyone is leaving; then it throws with the server's reason.
    */
   private async endMeetingOnServer(): Promise<void> {
     const provider = this.ProviderToUse as unknown as GraphQLDataProvider;
     if (this.MeetingID) {
       const result = await new GraphQLMeetingClient(provider).EndMeeting(this.MeetingID);
-      if (!result.Success) {
-        throw new Error(result.ErrorMessage || 'the server did not say why');
+      if (result.Success) {
+        return;
       }
-      return;
+      await this.endRoomOnServer(provider);
+      throw new Error(result.ErrorMessage || 'the server did not say why');
     }
-    if (this.ResolvedRoomName && !(await new GraphQLLiveKitClient(provider).EndRoom(this.ResolvedRoomName))) {
+    if (!(await this.endRoomOnServer(provider))) {
       throw new Error('the server could not stop the agents in the room');
     }
+  }
+
+  /** Stops every agent in the resolved room (`EndRoom`). `true` when there is no room or the server stopped them. */
+  private async endRoomOnServer(provider: GraphQLDataProvider): Promise<boolean> {
+    return !this.ResolvedRoomName || (await new GraphQLLiveKitClient(provider).EndRoom(this.ResolvedRoomName));
   }
 
   /** Enables or disables the local user's microphone (e.g., when placing a contact-center call on hold). */
