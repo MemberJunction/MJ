@@ -840,10 +840,10 @@ function buildMissingOrStaleEntityFilter(
     const safeIndexID = EscapeSQLString(vectorIndexID);
     if (isPostgresProvider(provider)) {
         const idTxt = `LOWER(CAST("${outerView}"."ID" AS TEXT))`;
-        return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM "${erdSchema}"."${erdView}" erd WHERE erd."EntityDocumentID" = '${safeDocID}' AND erd."VectorIndexID" = '${safeIndexID}' AND LOWER(erd."RecordID") IN (${idTxt}, 'id|' || ${idTxt}) AND erd."EntityRecordUpdatedAt" >= "${outerView}"."__mj_UpdatedAt"))`;
+        return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM "${erdSchema}"."${erdView}" erd WHERE erd."EntityDocumentID" = '${safeDocID}' AND erd."VectorIndexID" = '${safeIndexID}' AND LOWER(erd."RecordID") IN (${idTxt}, 'id|' || ${idTxt}) AND (erd."EntityRecordUpdatedAt" >= "${outerView}"."__mj_UpdatedAt" OR erd."__mj_UpdatedAt" >= "${outerView}"."__mj_UpdatedAt")))`;
     }
     const idTxt = `LOWER(CAST([${outerView}].[ID] AS NVARCHAR(100)))`;
-    return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM [${erdSchema}].[${erdView}] erd WHERE erd.[EntityDocumentID] = '${safeDocID}' AND erd.[VectorIndexID] = '${safeIndexID}' AND LOWER(erd.[RecordID]) IN (${idTxt}, 'id|' + ${idTxt}) AND erd.[EntityRecordUpdatedAt] >= [${outerView}].[__mj_UpdatedAt]))`;
+    return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM [${erdSchema}].[${erdView}] erd WHERE erd.[EntityDocumentID] = '${safeDocID}' AND erd.[VectorIndexID] = '${safeIndexID}' AND LOWER(erd.[RecordID]) IN (${idTxt}, 'id|' + ${idTxt}) AND (erd.[EntityRecordUpdatedAt] >= [${outerView}].[__mj_UpdatedAt] OR erd.[__mj_UpdatedAt] >= [${outerView}].[__mj_UpdatedAt])))`;
 }
 
 const FALLBACK_BASE_VIEWS: Readonly<Record<string, string>> = {

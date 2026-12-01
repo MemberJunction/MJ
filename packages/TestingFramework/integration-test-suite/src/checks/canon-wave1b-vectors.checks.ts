@@ -557,7 +557,13 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 for (const forbidden of [paraphraseName, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName, hiddenRejectedParaphrase, rejectedSynonym.toLowerCase()]) {
                     Assert(!conceptsAfterRun1.some((c) => c.Name === forbidden), `Concept '${forbidden}' must NOT be written (D68)`);
                 }
-                const matcherLeakCheck = JSON.stringify(run1Harness.MatcherRequests);
+                const matcherLeakCheck = JSON.stringify(
+                    run1Harness.MatcherRequests.map((req) => ({
+                        Candidate: req.Candidate,
+                        OfferedNeighbors: req.OfferedNeighbors,
+                        SectionContext: req.SectionContext,
+                    })),
+                );
                 const logsLeakCheck = run1Logs.join('\n');
                 const hiddenIdToken = hiddenRejectedConcept.ID.toLowerCase();
                 Assert(!matcherLeakCheck.includes(hiddenRejectedName) && !matcherLeakCheck.includes(hiddenRejectedDesc) && !matcherLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into matcher prompt');

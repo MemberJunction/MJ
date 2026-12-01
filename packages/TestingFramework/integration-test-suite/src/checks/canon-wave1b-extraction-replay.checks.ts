@@ -28,7 +28,7 @@
  *     scoring, and full row cleanup.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CompositeKey, RunView } from '@memberjunction/core';
@@ -146,7 +146,7 @@ class ReplaySg5OverlayStore {
         concept: SynthesizedGraphConcept,
         status: NonNullable<SynthesizedGraphConcept['ExistingStatus']>,
     ): Promise<string> {
-        const id = concept.ExistingConceptID ?? `replay-concept-${this.PersistedConcepts.length + 1}`;
+        const id = concept.ExistingConceptID ?? randomUUID();
         this.PersistedConcepts.push({ ID: id, Status: status, Concept: concept });
         return id;
     }
@@ -419,7 +419,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
     const store = new ReplaySg5OverlayStore();
     store.ExistingConcepts = [
         {
-            ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
+            ConceptID: randomUUID(),
             Name: 'Membership Governance',
             ConceptType: 'Domain',
             Status: 'Approved',
@@ -502,7 +502,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
         Configuration: {
             GraphOverlay: {
                 Enabled: true,
-                GraphID: 'GRAPH-CANON-IT203-REPLAY',
+                GraphID: randomUUID(),
                 TargetGraphType: 'Canon',
                 IsCanon: true,
                 AuthorityTier: 'Bylaws',
