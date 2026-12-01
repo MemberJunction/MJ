@@ -132,13 +132,25 @@ export function NormalizeHref(input: string): string {
  */
 function isBareHostWithPort(value: string): boolean {
     const colon = value.indexOf(':');
-    if (colon <= 0) {
+    if (colon <= 0 || !isValidBareHost(value.slice(0, colon))) {
         return false;
     }
-    const host = value.slice(0, colon);
-    const lowerHost = host.toLowerCase();
-    const isLocalhost = lowerHost === 'localhost';
-    if (!isLocalhost) {
+    const portEnd = scanPortDigitsEnd(value, colon + 1);
+    if (portEnd < 0) {
+        return false;
+    }
+    if (portEnd < value.length) {
+        const next = value.charCodeAt(portEnd);
+        if (next !== 47 && next !== 63 && next !== 35) { // '/', '?', '#'
+            return false;
+        }
+    }
+    return !containsAsciiWhitespace(value, portEnd);
+}
+
+/** True for `localhost` or a dotted hostname/IPv4 string using only `[A-Za-z0-9.-]`. */
+function isValidBareHost(host: string): boolean {
+    if (host.toLowerCase() !== 'localhost') {
         if (!host.includes('.') || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
             return false;
         }
@@ -155,31 +167,30 @@ function isBareHostWithPort(value: string): boolean {
             return false;
         }
     }
-    // Port must be 1..5 ASCII digits, followed by end-of-string or `/`, `?`, `#`.
-    let portEnd = colon + 1;
-    while (portEnd < value.length) {
-        const ch = value.charCodeAt(portEnd);
+    return true;
+}
+
+/** Return the index after 1..5 ASCII port digits starting at `start`, or `-1` if invalid. */
+function scanPortDigitsEnd(value: string, start: number): number {
+    let end = start;
+    while (end < value.length) {
+        const ch = value.charCodeAt(end);
         if (ch < 48 || ch > 57) {
             break;
         }
-        portEnd += 1;
+        end += 1;
     }
-    const portLen = portEnd - (colon + 1);
-    if (portLen === 0 || portLen > 5) {
-        return false;
-    }
-    if (portEnd < value.length) {
-        const next = value.charCodeAt(portEnd);
-        if (next !== 47 && next !== 63 && next !== 35) { // '/', '?', '#'
-            return false;
-        }
-    }
-    for (let i = portEnd; i < value.length; i += 1) {
+    const count = end - start;
+    return count >= 1 && count <= 5 ? end : -1;
+}
+
+function containsAsciiWhitespace(value: string, start: number): boolean {
+    for (let i = start; i < value.length; i += 1) {
         if (value.charCodeAt(i) <= 32) {
-            return false;
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
 /** Linear-time check for a bare email address (`local@domain.tld`) with no whitespace or `/`. */

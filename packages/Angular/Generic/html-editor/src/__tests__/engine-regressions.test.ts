@@ -578,6 +578,29 @@ describe('engine review regressions', () => {
             engine.Destroy();
         });
 
+        it('I1: document starting with <hr> does not place initial caret inside <hr> and Bold+typing lands in a block', () => {
+            const root = createRoot();
+            const engine = new HtmlEditorEngine(root);
+            engine.SetHTML('<hr><div>a</div>');
+            const sel = engine.GetSelection();
+            expect(sel.startContainer.nodeName).not.toBe('HR');
+            expect(root.querySelector('div')?.contains(sel.startContainer)).toBe(true);
+
+            engine.ExecuteCommand('bold');
+            const afterBold = engine.GetSelection();
+            expect(afterBold.startContainer.nodeType).toBe(Node.TEXT_NODE);
+            (afterBold.startContainer as Text).insertData(afterBold.startOffset, 'X');
+            expect(root.querySelector('div > b')?.textContent).toContain('X');
+            expect(root.querySelector('hr')?.childNodes).toHaveLength(0);
+
+            // A document consisting solely of `<hr>` places the caret in front of `<hr>` in `root`, never inside `<hr>`.
+            engine.SetHTML('<hr>');
+            const hrOnlySel = engine.GetSelection();
+            expect(hrOnlySel.startContainer).toBe(root);
+            expect(hrOnlySel.startOffset).toBe(0);
+            engine.Destroy();
+        });
+
         it('preserves target="_blank" on the load path under both strict and email profiles', () => {
             for (const Profile of ['strict', 'email'] as const) {
                 const frag = SanitizeToFragment('<a href="https://example.com" target="_blank">link</a>', {

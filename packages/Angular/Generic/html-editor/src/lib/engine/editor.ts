@@ -43,8 +43,8 @@ import { HandleEnter, InsertLineBreak } from './keyboard/enter';
 import { EditingHost } from './keyboard/host';
 import { DetectMacPlatform, KeyStringFor } from './keyboard/keys';
 import { DefaultBlockSpec, CreateDefaultBlock, FixCursor } from './node/block';
-import { ResetNodeCategoryCache } from './node/category';
-import { GetNearest, IsElement, IsTextNode, OwnerDocumentOf } from './node/utils';
+import { IsOpaqueOrNonTextElement, ResetNodeCategoryCache } from './node/category';
+import { GetNearest, IndexOfNode, IsElement, IsTextNode, OwnerDocumentOf } from './node/utils';
 import { DeserializeSelection, SerializeSelection } from './path';
 import { GetStartBlockOfRange } from './range/block-range';
 import { MoveRangeBoundariesDownTree } from './range/boundaries';
@@ -735,17 +735,27 @@ export class HtmlEditorEngine implements ClipboardHost {
 
     /**
      * Initial caret at the start of the first editable block, skipping leading root-level
-     * indentation whitespace, comments, or `<style>` nodes preserved on load.
+     * indentation whitespace, comments, `<style>` nodes, and leading leaf/opaque elements
+     * (e.g. `<hr>`). Falls back to sitting in front of a leading leaf/opaque element inside
+     * `this.Root` when no editable block follows, never inside a void element.
      */
     private startOfDocumentRange(): Range {
+        let firstOpaque: Node | null = null;
         let child: Node | null = this.Root.firstChild;
         while (child) {
             if (IsElement(child) && child.nodeName !== 'STYLE') {
-                const range = CreateRange(child, 0);
-                MoveRangeBoundariesDownTree(range);
-                return range;
+                if (IsOpaqueOrNonTextElement(child)) {
+                    firstOpaque ??= child;
+                } else {
+                    const range = CreateRange(child, 0);
+                    MoveRangeBoundariesDownTree(range);
+                    return range;
+                }
             }
             child = child.nextSibling;
+        }
+        if (firstOpaque) {
+            return CreateRange(this.Root, IndexOfNode(firstOpaque));
         }
         const range = CreateRange(this.Root, 0);
         MoveRangeBoundariesDownTree(range);

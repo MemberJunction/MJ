@@ -144,63 +144,92 @@ function isLocalImageOnlyHtml(html: string, plainText: string): boolean {
         return false;
     }
     const lower = html.toLowerCase();
-    const len = html.length;
     let hasLocalImg = false;
     let i = 0;
 
-    while (i < len) {
-        const ch = html.charCodeAt(i);
-        if (ch === 60) { // '<'
-            if (lower.startsWith('<!--', i)) {
-                const endComment = lower.indexOf('-->', i + 4);
-                i = endComment >= 0 ? endComment + 3 : len;
-                continue;
+    while (i < html.length) {
+        if (html.charCodeAt(i) === 60) { // '<'
+            const step = scanHtmlTagOrBlock(html, lower, i);
+            if (step.Abort) {
+                return false;
             }
-            const tagEnd = findHtmlTagEnd(html, i + 1);
-            if (tagEnd < 0) {
-                break;
+            if (step.FoundLocalImg) {
+                hasLocalImg = true;
             }
-            const rawTag = html.slice(i + 1, tagEnd);
-            const tagName = readHtmlTagName(rawTag);
-            if (tagName === 'img') {
-                const src = readHtmlAttribute(rawTag, 'src');
-                if (src !== null) {
-                    const normalized = src.trim().toLowerCase();
-                    if (normalized.startsWith('file:') || normalized.startsWith('webkit-fake-url:')) {
-                        hasLocalImg = true;
-                    } else {
-                        return false;
-                    }
-                }
-                i = tagEnd + 1;
-                continue;
-            }
-            if (SKIPPED_HTML_BLOCKS.has(tagName) && !rawTag.trimEnd().endsWith('/')) {
-                const closeToken = `</${tagName}`;
-                const closeStart = lower.indexOf(closeToken, tagEnd + 1);
-                if (closeStart < 0) {
-                    i = len;
-                } else {
-                    const closeEnd = html.indexOf('>', closeStart + closeToken.length);
-                    i = closeEnd >= 0 ? closeEnd + 1 : len;
-                }
-                continue;
-            }
-            i = tagEnd + 1;
+            i = step.NextIndex;
             continue;
         }
-        if (ch === 38) { // '&'
-            if (lower.startsWith('&nbsp;', i) || lower.startsWith('&#160;', i) || lower.startsWith('&#xa0;', i)) {
-                i += 6;
-                continue;
-            }
-        }
-        if (ch > 32 && ch !== 160 && ch !== 0xfeff && ch !== 0x200b) {
+        const textStep = skipIgnorableTextAt(html, lower, i);
+        if (textStep < 0) {
             return false;
         }
-        i += 1;
+        i = textStep;
     }
     return hasLocalImg;
+}
+
+interface TagScanStep {
+    NextIndex: number;
+    FoundLocalImg: boolean;
+    Abort: boolean;
+}
+
+/** Advance past one comment, `<img ...>`, skipped metadata block, or generic tag; abort on unterminated tags. */
+function scanHtmlTagOrBlock(html: string, lower: string, start: number): TagScanStep {
+    if (lower.startsWith('<!--', start)) {
+        const endComment = lower.indexOf('-->', start + 4);
+        return { NextIndex: endComment >= 0 ? endComment + 3 : html.length, FoundLocalImg: false, Abort: false };
+    }
+    const tagEnd = findHtmlTagEnd(html, start + 1);
+    if (tagEnd < 0) {
+        // Unterminated tag or stray quote: fail safe toward the HTML sanitization path.
+        return { NextIndex: html.length, FoundLocalImg: false, Abort: true };
+    }
+    const rawTag = html.slice(start + 1, tagEnd);
+    const tagName = readHtmlTagName(rawTag);
+    if (tagName === 'img') {
+        const kind = classifyImgTagSrc(rawTag);
+        return { NextIndex: tagEnd + 1, FoundLocalImg: kind === 'local', Abort: kind === 'other' };
+    }
+    if (SKIPPED_HTML_BLOCKS.has(tagName) && !rawTag.trimEnd().endsWith('/')) {
+        return { NextIndex: skipRawHtmlBlock(html, lower, tagName, tagEnd + 1), FoundLocalImg: false, Abort: false };
+    }
+    return { NextIndex: tagEnd + 1, FoundLocalImg: false, Abort: false };
+}
+
+/** Classify an `<img>` tag's `src` attribute as local (`file:`/`webkit-fake-url:`), non-local, or absent. */
+function classifyImgTagSrc(rawTag: string): 'local' | 'other' | 'none' {
+    const src = readHtmlAttribute(rawTag, 'src');
+    if (src === null) {
+        return 'none';
+    }
+    const normalized = src.trim().toLowerCase();
+    return normalized.startsWith('file:') || normalized.startsWith('webkit-fake-url:') ? 'local' : 'other';
+}
+
+/** Advance past a skipped block element (`<head>`, `<style>`, `<script>`, `<title>`, `<xml>`, `<noscript>`). */
+function skipRawHtmlBlock(html: string, lower: string, tagName: string, afterOpenEnd: number): number {
+    const closeToken = `</${tagName}`;
+    const closeStart = lower.indexOf(closeToken, afterOpenEnd);
+    if (closeStart < 0) {
+        return html.length;
+    }
+    const closeEnd = html.indexOf('>', closeStart + closeToken.length);
+    return closeEnd >= 0 ? closeEnd + 1 : html.length;
+}
+
+/** Advance past whitespace or `&nbsp;`/`&#160;`/`&#xa0;`; return `-1` if real visible text starts at `index`. */
+function skipIgnorableTextAt(html: string, lower: string, index: number): number {
+    const ch = html.charCodeAt(index);
+    if (ch === 38) { // '&'
+        if (lower.startsWith('&nbsp;', index) || lower.startsWith('&#160;', index) || lower.startsWith('&#xa0;', index)) {
+            return index + 6;
+        }
+    }
+    if (ch > 32 && ch !== 160 && ch !== 0xfeff && ch !== 0x200b) {
+        return -1;
+    }
+    return index + 1;
 }
 
 /** Find the closing `>` of a tag starting at `start`, ignoring `>` inside quoted attribute values. */
@@ -223,84 +252,85 @@ function findHtmlTagEnd(html: string, start: number): number {
 
 /** Extract the lowercase tag name from the interior of `<...>` (empty string for closing/special tags). */
 function readHtmlTagName(rawTag: string): string {
-    let i = 0;
-    while (i < rawTag.length && rawTag.charCodeAt(i) <= 32) {
-        i += 1;
-    }
+    let i = skipAsciiWhitespace(rawTag, 0);
     const start = i;
-    while (i < rawTag.length) {
-        const ch = rawTag.charCodeAt(i);
-        const isAlphaNum =
-            (ch >= 65 && ch <= 90) ||
-            (ch >= 97 && ch <= 122) ||
-            (ch >= 48 && ch <= 57) ||
-            ch === 58 || // ':'
-            ch === 45; // '-'
-        if (!isAlphaNum) {
-            break;
-        }
+    while (i < rawTag.length && isTagNameChar(rawTag.charCodeAt(i))) {
         i += 1;
     }
     return rawTag.slice(start, i).toLowerCase();
 }
 
+function isTagNameChar(ch: number): boolean {
+    return (
+        (ch >= 65 && ch <= 90) ||
+        (ch >= 97 && ch <= 122) ||
+        (ch >= 48 && ch <= 57) ||
+        ch === 58 || // ':'
+        ch === 45 // '-'
+    );
+}
+
+function skipAsciiWhitespace(text: string, index: number): number {
+    let i = index;
+    while (i < text.length && text.charCodeAt(i) <= 32) {
+        i += 1;
+    }
+    return i;
+}
+
 /** Read a single attribute value from the interior of an HTML start tag without regexes. */
 function readHtmlAttribute(rawTag: string, targetName: string): string | null {
-    const len = rawTag.length;
-    let i = 0;
-    // Skip tag name.
-    while (i < len && rawTag.charCodeAt(i) <= 32) {
+    let i = skipAsciiWhitespace(rawTag, 0);
+    while (i < rawTag.length && rawTag.charCodeAt(i) > 32 && rawTag.charCodeAt(i) !== 47) {
         i += 1;
     }
-    while (i < len && rawTag.charCodeAt(i) > 32 && rawTag.charCodeAt(i) !== 47) {
-        i += 1;
-    }
-    while (i < len) {
-        while (i < len && (rawTag.charCodeAt(i) <= 32 || rawTag.charCodeAt(i) === 47)) {
+    while (i < rawTag.length) {
+        while (i < rawTag.length && (rawTag.charCodeAt(i) <= 32 || rawTag.charCodeAt(i) === 47)) {
             i += 1;
         }
-        const nameStart = i;
-        while (i < len) {
-            const ch = rawTag.charCodeAt(i);
-            if (ch <= 32 || ch === 61 || ch === 47) { // whitespace, '=', '/'
-                break;
-            }
-            i += 1;
-        }
-        const attrName = rawTag.slice(nameStart, i).toLowerCase();
-        while (i < len && rawTag.charCodeAt(i) <= 32) {
-            i += 1;
-        }
-        let value = '';
-        if (i < len && rawTag.charCodeAt(i) === 61) { // '='
-            i += 1;
-            while (i < len && rawTag.charCodeAt(i) <= 32) {
-                i += 1;
-            }
-            if (i < len && (rawTag.charCodeAt(i) === 34 || rawTag.charCodeAt(i) === 39)) {
-                const quote = rawTag.charCodeAt(i);
-                i += 1;
-                const valStart = i;
-                while (i < len && rawTag.charCodeAt(i) !== quote) {
-                    i += 1;
-                }
-                value = rawTag.slice(valStart, i);
-                if (i < len) {
-                    i += 1;
-                }
-            } else {
-                const valStart = i;
-                while (i < len && rawTag.charCodeAt(i) > 32) {
-                    i += 1;
-                }
-                value = rawTag.slice(valStart, i);
-            }
-        }
+        const nameEnd = scanAttrNameEnd(rawTag, i);
+        const attrName = rawTag.slice(i, nameEnd).toLowerCase();
+        i = skipAsciiWhitespace(rawTag, nameEnd);
+        const parsed = parseAttrValue(rawTag, i);
+        i = parsed.NextIndex;
         if (attrName === targetName) {
-            return value;
+            return parsed.Value;
         }
     }
     return null;
+}
+
+function scanAttrNameEnd(rawTag: string, start: number): number {
+    let i = start;
+    while (i < rawTag.length) {
+        const ch = rawTag.charCodeAt(i);
+        if (ch <= 32 || ch === 61 || ch === 47) { // whitespace, '=', '/'
+            break;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+function parseAttrValue(rawTag: string, start: number): { Value: string; NextIndex: number } {
+    if (start >= rawTag.length || rawTag.charCodeAt(start) !== 61) { // '='
+        return { Value: '', NextIndex: start };
+    }
+    let i = skipAsciiWhitespace(rawTag, start + 1);
+    if (i < rawTag.length && (rawTag.charCodeAt(i) === 34 || rawTag.charCodeAt(i) === 39)) {
+        const quote = rawTag.charCodeAt(i);
+        i += 1;
+        const valStart = i;
+        while (i < rawTag.length && rawTag.charCodeAt(i) !== quote) {
+            i += 1;
+        }
+        return { Value: rawTag.slice(valStart, i), NextIndex: i < rawTag.length ? i + 1 : i };
+    }
+    const valStart = i;
+    while (i < rawTag.length && rawTag.charCodeAt(i) > 32) {
+        i += 1;
+    }
+    return { Value: rawTag.slice(valStart, i), NextIndex: i };
 }
 
 /**

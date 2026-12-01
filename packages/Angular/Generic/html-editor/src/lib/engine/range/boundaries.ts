@@ -1,4 +1,4 @@
-import { IsLeaf } from '../node/category';
+import { IsLeaf, IsOpaqueOrNonTextElement } from '../node/category';
 import { IndexOfNode, IsTextNode } from '../node/utils';
 import { GetEndBlockOfRange, GetStartBlockOfRange } from './block-range';
 
@@ -78,7 +78,7 @@ function descendStart(container: Node, offset: number): Position {
     let index = offset;
     while (!IsTextNode(node)) {
         const child: Node | null = node.childNodes[index] ?? null;
-        if (!child || IsLeaf(child)) {
+        if (!child || IsLeaf(child) || IsOpaqueOrNonTextElement(child)) {
             // Nothing to descend into going forward. A text node just behind the position
             // is still a better home for the caret than a parent-and-index pair.
             const previous = index > 0 ? node.childNodes[index - 1] : null;
@@ -100,14 +100,14 @@ function descendEnd(container: Node, offset: number): Position {
     while (!IsTextNode(node)) {
         if (index === 0) {
             const first: Node | null = node.firstChild;
-            if (!first || IsLeaf(first)) {
+            if (!first || IsLeaf(first) || IsOpaqueOrNonTextElement(first)) {
                 break;
             }
             node = first;
             continue;
         }
         const child: Node | null = node.childNodes[index - 1] ?? null;
-        if (!child || IsLeaf(child)) {
+        if (!child || IsLeaf(child) || IsOpaqueOrNonTextElement(child)) {
             break;
         }
         node = child;

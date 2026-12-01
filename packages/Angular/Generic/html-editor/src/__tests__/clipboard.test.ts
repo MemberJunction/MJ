@@ -314,6 +314,15 @@ describe('clipboard', () => {
             withWebImg.files = [file];
             root.dispatchEvent(clipboardEvent('paste', withWebImg));
             expect(received).toHaveLength(0);
+
+            // Unterminated tag / stray quote after a local image must fail safe toward the HTML path.
+            const malformed = new FakeClipboardData({
+                'text/html': '<img src="file:///tmp/a.png"><p title="unterminated>Important text</p>',
+                'text/plain': '',
+            });
+            malformed.files = [file];
+            root.dispatchEvent(clipboardEvent('paste', malformed));
+            expect(received).toHaveLength(0);
             engine.Destroy();
         });
     });

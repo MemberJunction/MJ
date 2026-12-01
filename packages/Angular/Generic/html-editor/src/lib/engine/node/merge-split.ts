@@ -229,17 +229,6 @@ function remapBoundary(
 // mergeWithBlock
 // ---------------------------------------------------------------------------
 
-/**
- * Pull the contents of block `next` into block `block`, leaving the caret at the seam.
- *
- * This is what Backspace at the start of a block does, and what paste does when joining a
- * pasted first block onto the caret's block. The filler `<br>` at the end of `block` is
- * stripped first — it was there to hold an empty line open, and there is now real content
- * following it.
- *
- * The now-empty ancestor chain above `next` is detached too, so merging the only item out
- * of a list doesn't leave a stray empty `<ul>` behind.
- */
 /** Options for {@link MergeWithBlock}. */
 export interface MergeWithBlockOptions {
     /**
@@ -251,6 +240,17 @@ export interface MergeWithBlockOptions {
     PreserveTrailingBreak?: boolean;
 }
 
+/**
+ * Pull the contents of block `next` into block `block`, leaving the caret at the seam.
+ *
+ * This is what Backspace at the start of a block does, and what paste does when joining a
+ * pasted first block onto the caret's block. The filler `<br>` at the end of `block` is
+ * stripped first — it was there to hold an empty line open, and there is now real content
+ * following it.
+ *
+ * The now-empty ancestor chain above `next` is detached too, so merging the only item out
+ * of a list doesn't leave a stray empty `<ul>` behind.
+ */
 export function MergeWithBlock(
     block: Node,
     next: Node,
