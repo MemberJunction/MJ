@@ -676,7 +676,7 @@
         "--mj-metric-min-height",
         "--mj-metric-sm-font-size",
         "--mj-metric-text",
-        "--mj-metric-value-size",
+        "--mj-metric-value-font-size",
         "--mj-metric-xs-font-size"
       ],
       "tagName": "mj-metric"
@@ -1877,7 +1877,7 @@
       "component": "metric",
       "description": "Metric value font size override",
       "fallsBackTo": "--mj-text-2xl",
-      "name": "--mj-metric-value-size",
+      "name": "--mj-metric-value-font-size",
       "tier": "component"
     },
     {

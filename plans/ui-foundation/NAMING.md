@@ -163,9 +163,12 @@ Property vocabulary. Fixed list; a new word needs a reason and goes in the index
 | `border-style` | border-style | completes the border split: `border` is the color, `border-width` the stroke, `border-style` solid or dashed. Agreed with Colin when the surface border stopped being a `1px solid` shorthand (`--mj-surface-border-style`) |
 | `radius` | border-radius | matches `--mj-radius-*` |
 | `shadow` | box-shadow | matches `--mj-shadow-*`; a custom focus ring is `-shadow-focus`, no separate `ring` word |
-| `height` / `min-height` | height / min-height | `height` on fixed controls (`--mj-button-height`), `min-height` on content-growing rows (`--mj-row-min-height`) |
+| `height` | height | fixed controls (`--mj-button-height`) |
+| `min-height` | min-height | content-growing rows and tiles that expand when text wraps (`--mj-row-min-height`) |
 | `width` / `max-width` | width / max-width | `max-width` on bounded containers and overlays (`--mj-layer-max-width`) |
-| `padding` | padding (all sides, or `-x` / `-y` / `-inline` / `-block`) | `--mj-card-body-padding-x`, `--mj-row-padding-inline` |
+| `padding` | padding (all sides, or `-x` / `-y`) | shorthand padding when all sides or physical axes move together (`--mj-surface-padding`, `--mj-card-body-padding-x`) |
+| `padding-inline` | padding-inline | logical horizontal padding on rows and controls (`--mj-row-padding-inline`) |
+| `padding-block` | padding-block | logical vertical padding on rows and controls (`--mj-row-padding-block`) |
 | `gap` | gap | between children |
 | `font-size` | font-size | `--mj-chart-font-size` is the one existing precedent |
 | `font-weight` | font-weight |  |
@@ -236,6 +239,13 @@ Parts vocabulary. Shared across components so `header` means the same thing on a
 | `actions` | buttons, usually in the footer | `[mjCardActions]`, `[mjAccordionActions]`, `mj-dialog-actions` |
 | `media` | image or illustration | nothing yet (`mj-card-image` in the call, same idea) |
 | `icon` | leading icon |  |
+| `leading` | start-aligned slot in a row or control for an icon, avatar or checkbox | `[mjRowLeading]` |
+| `content` | main text and detail column inside a row | `[mjRowContent]` |
+| `trailing` | end-aligned slot in a row or control for a badge, value or action | `[mjRowTrailing]` |
+| `indicator` | small status dot or state marker inside a badge or row | `.mj-badge-dot` |
+| `sparkline` | inline trend chart slot inside a stat tile | `[mjStatTileSparkline]` |
+| `delta` | change or trend readout beside a metric value | `[mj-metric-delta]` |
+| `unit` | unit or currency label beside a metric value | `[mj-metric-unit]` |
 
 Two shapes exist for parts today and both stay valid; new primitives pick one per component and the convention is the word, not the shape:
 
@@ -271,7 +281,7 @@ Region override, one directive for every component:
 
 The region name is the part word. `mjRegion="footer"` on a card replaces what `mj-card-footer` would render. The five existing slot systems (`[mjChatSlot]`, `[mjLoginSlot]`, form panel slots, card-grid directives, accordion directives) converge on this as their host components are converted; the old directives keep working and forward to the new part with a dev-mode deprecation warning.
 
-Title and tools live inside header; actions live inside footer. A component that wants a region with none of these words asks what it is that the eight don't cover before adding one.
+Title and tools live inside header; actions live inside footer. A component that wants a region with none of these words asks what it is that the table doesn't cover before adding one.
 
 ## Rules
 
