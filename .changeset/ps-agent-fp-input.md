@@ -20,7 +20,9 @@
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/sql-converter": minor
 "@memberjunction/sql-parser": minor
+"@memberjunction/sqlglot-ts": minor
 "@memberjunction/sqlserver-dataprovider": minor
 ---
 
