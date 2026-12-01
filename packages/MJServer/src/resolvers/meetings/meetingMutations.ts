@@ -13,11 +13,10 @@ import type {
 import {
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
-  LiveKitEgressService,
   LiveKitUserIdentity,
 } from '@memberjunction/livekit-room-server';
 import { SessionManager } from '../../agentSessions/SessionManager.js';
-import { CorrelateRecordingStart } from '../meetingRecordingRegistration.js';
+import { StartMeetingRoomRecording } from '../meetingRecordingStorage.js';
 import {
   MeetingResult,
   StartMeetingResult,
@@ -422,9 +421,8 @@ export async function ExecuteStartMeeting(
     // 3. Initiate recording if RecordingPolicy is 'Automatic'
     if (meeting.RecordingPolicy === 'Automatic') {
       try {
-        const egress = await new LiveKitEgressService().StartRoomRecording({ RoomName: meeting.RoomName });
+        const egress = await StartMeetingRoomRecording(meeting.RoomName, user, provider);
         if (egress && egress.EgressID) {
-          void CorrelateRecordingStart(meeting.RoomName, egress.EgressID, user, provider);
           if (interaction) {
             await h.RecordInteractionEvent(interaction.ID, 'RecordingStarted', user, provider, { EgressID: egress.EgressID });
           }

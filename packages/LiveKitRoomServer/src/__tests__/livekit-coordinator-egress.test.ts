@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- test mocks return minimal cast fixtures for the SDK/engine seams */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { LiveKitAgentRoomCoordinator, LIVEKIT_BRIDGE_DRIVER_CLASS, type BridgeOps } from '../livekit-agent-room-coordinator';
-import { LiveKitEgressService, WsToHttpUrl, type EgressClientLike } from '../livekit-egress-service';
+import { EncodedFileOutput } from 'livekit-server-sdk';
+import { LiveKitEgressService, WsToHttpUrl, type EgressClientLike, type EgressStorageSink } from '../livekit-egress-service';
 import { LiveKitTokenService } from '../livekit-token-service';
 
 const CONFIG = { ServerUrl: 'wss://test.livekit.cloud', ApiKey: 'devkey', ApiSecret: 'devsecretdevsecretdevsecret123456' };
@@ -168,14 +169,79 @@ describe('LiveKitEgressService', () => {
     return { client, calls };
   }
 
+  const S3_SINK: EgressStorageSink = {
+    Kind: 'S3',
+    Bucket: 'meeting-recordings',
+    Region: 'us-east-1',
+    AccessKey: 'AKIA-TEST',
+    Secret: 'secret-test',
+  };
+
+  /** The file output the service handed to `startRoomCompositeEgress` on its first call. */
+  function startedFileOutput(calls: { method: string; args: unknown[] }[]): EncodedFileOutput {
+    const output = calls[0].args[1] as { file: EncodedFileOutput };
+    return output.file;
+  }
+
   it('starts a composite recording and maps the egress info', async () => {
     const { client, calls } = makeClient();
     const svc = new LiveKitEgressService(CONFIG, client);
-    const info = await svc.StartRoomRecording({ RoomName: 'room-1', Layout: 'grid' });
+    const info = await svc.StartRoomRecording({ RoomName: 'room-1', Layout: 'grid', Storage: S3_SINK });
     expect(info.EgressID).toBe('eg-1');
     expect(info.Status).toBe('EGRESS_ACTIVE');
     expect(calls[0].args[0]).toBe('room-1');
     expect(calls[0].args[2]).toEqual({ layout: 'grid' });
+  });
+
+  // LiveKit Cloud has no server-side storage, so a file output that names no upload is refused with
+  // "request has missing or invalid field: output" (#7091). Every request must carry the sink it writes to.
+  it('names the S3 sink on the file output', async () => {
+    const { client, calls } = makeClient();
+    const svc = new LiveKitEgressService(CONFIG, client);
+    await svc.StartRoomRecording({ RoomName: 'room-1', Filepath: '/room-1/1.mp4', Storage: { ...S3_SINK, Endpoint: 'http://localhost:4566', ForcePathStyle: true } });
+    const file = startedFileOutput(calls);
+    expect(file.filepath).toBe('/room-1/1.mp4');
+    expect(file.output.case).toBe('s3');
+    expect(file.output.value).toMatchObject({
+      bucket: 'meeting-recordings',
+      region: 'us-east-1',
+      accessKey: 'AKIA-TEST',
+      secret: 'secret-test',
+      endpoint: 'http://localhost:4566',
+      forcePathStyle: true,
+    });
+  });
+
+  it('names a GCS sink on the file output', async () => {
+    const { client, calls } = makeClient();
+    const svc = new LiveKitEgressService(CONFIG, client);
+    await svc.StartRoomRecording({ RoomName: 'room-1', Storage: { Kind: 'GCP', Bucket: 'gcs-bucket', CredentialsJSON: '{"type":"service_account"}' } });
+    const file = startedFileOutput(calls);
+    expect(file.output.case).toBe('gcp');
+    expect(file.output.value).toMatchObject({ bucket: 'gcs-bucket', credentials: '{"type":"service_account"}' });
+  });
+
+  it('names an Azure sink on the file output', async () => {
+    const { client, calls } = makeClient();
+    const svc = new LiveKitEgressService(CONFIG, client);
+    await svc.StartRoomRecording({ RoomName: 'room-1', Storage: { Kind: 'Azure', AccountName: 'acct', AccountKey: 'key', ContainerName: 'recs' } });
+    const file = startedFileOutput(calls);
+    expect(file.output.case).toBe('azure');
+    expect(file.output.value).toMatchObject({ accountName: 'acct', accountKey: 'key', containerName: 'recs' });
+  });
+
+  it('leaves the upload empty only when the caller says the egress server has its own storage', async () => {
+    const { client, calls } = makeClient();
+    const svc = new LiveKitEgressService(CONFIG, client);
+    await svc.StartRoomRecording({ RoomName: 'room-1', Storage: { Kind: 'ServerConfigured' } });
+    expect(startedFileOutput(calls).output.case).toBeUndefined();
+  });
+
+  it('refuses a sink with a blank required field before calling LiveKit', async () => {
+    const { client, calls } = makeClient();
+    const svc = new LiveKitEgressService(CONFIG, client);
+    await expect(svc.StartRoomRecording({ RoomName: 'room-1', Storage: { ...S3_SINK, Bucket: ' ' } })).rejects.toThrow(/Bucket/);
+    expect(calls).toHaveLength(0);
   });
 
   it('stops a recording and maps the egress info', async () => {

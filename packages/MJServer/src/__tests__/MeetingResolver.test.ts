@@ -57,6 +57,11 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
   LiveKitUserIdentity: (id: string) => `user_${id.toLowerCase()}`,
 }));
 
+// The recording start resolves storage through MJStorage; its own behavior is covered by meetingRecordingStorage.test.ts.
+vi.mock('../resolvers/meetingRecordingStorage.js', () => ({
+  StartMeetingRoomRecording: (roomName: string) => mocks.startRoomRecording({ RoomName: roomName }),
+}));
+
 vi.mock('@memberjunction/notifications', () => ({
   NotificationEngine: {
     Instance: {
