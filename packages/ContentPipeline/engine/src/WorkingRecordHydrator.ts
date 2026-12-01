@@ -49,10 +49,15 @@ const PIPELINE_NUMERIC_COLUMN_EXTENSIONS: readonly (readonly [string, string])[]
 
 /** Builds working records from persisted rows. */
 export class WorkingRecordHydrator {
+    /** One for the hydrator's life, so a run's lookup misses refresh the metadata cache at most once. */
+    private readonly lookupNames: LookupNames;
+
     constructor(
         private readonly provider: IMetadataProvider,
         private readonly contextUser: UserInfo,
-    ) {}
+    ) {
+        this.lookupNames = new LookupNames(provider, contextUser);
+    }
 
     public async Hydrate(entity: WorkingRecordEntity, recordID: string): Promise<WorkingRecord> {
         const entityObject = await this.provider.GetEntityObject<BaseEntity>(GetEntityName(entity), this.contextUser);
@@ -158,7 +163,7 @@ export class WorkingRecordHydrator {
                 continue;
             }
             const id = this.readString(entityObject, mapping.Column);
-            const name = id ? await new LookupNames(this.provider, this.contextUser).Name(mapping.LookupEntity, id) : null;
+            const name = id ? await this.lookupNames.Name(mapping.LookupEntity, id) : null;
             if (name) {
                 confidence ??= this.readConfidence(entityObject);
                 record.Restore(field, name, confidence[field]?.Score ?? 0, confidence[field]?.SetBy ?? 'Hydrate');

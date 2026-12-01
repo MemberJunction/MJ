@@ -45,6 +45,22 @@ describe('LookupNames: a name to its ID (the committer)', () => {
         expect(config).toHaveBeenCalledWith(true, expect.anything(), expect.anything());
     });
 
+    it('refreshes at most once per instance, however many values miss', async () => {
+        const lookups = names();
+        for (const value of ['nope-1', 'nope-2', 'nope-3']) {
+            expect(await lookups.ID('MJ: Content File Types', value)).toBeNull();
+        }
+        expect(await lookups.Name('MJ: Content Types', 'CT-GONE')).toBeNull();
+        expect(config.mock.calls.filter(([force]) => force === true)).toHaveLength(1);
+    });
+
+    it("prefers a row's name over another row's alias, whatever their order", async () => {
+        // An earlier row whose extension is 'html', and a later row actually NAMED 'html'.
+        fileTypes = [{ ID: 'FT-WEB', Name: 'Web Page', FileExtension: '.html' }, { ID: 'FT-NAMED', Name: 'html', FileExtension: null as never }];
+        expect(await names().ID('MJ: Content File Types', 'html')).toBe('FT-NAMED');
+        expect(await names().ID('MJ: Content File Types', '.html')).toBe('FT-NAMED');
+    });
+
     it('gives null for a name nothing matches (the column is left unset)', async () => {
         expect(await names().ID('MJ: Content File Types', 'nope')).toBeNull();
         expect(await names().ID('MJ: Content File Types', '   ')).toBeNull();

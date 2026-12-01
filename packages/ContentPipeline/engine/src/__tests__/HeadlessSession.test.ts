@@ -480,6 +480,11 @@ describe('restoring a session into a render, and following a redirect', () => {
         expect([...origins].sort()).toEqual(['http://plain.example.com', 'https://app.example.com']);
     });
 
+    it('names the origins restored cookies go to whatever the case of the state it is handed', () => {
+        const state = { Cookies: [{ ...cookie, Name: 'sid', Value: '1', Domain: 'App.Example.com', Secure: false }], Origins: [] };
+        expect([...RestoredCookieOrigins(state, ['https://app.example.com'])]).toEqual(['https://app.example.com']);
+    });
+
     it('drops credentials on a hop to another origin, and never puts a body back once a redirect made it a GET', () => {
         const first = { URL: 'https://site.test/a', Method: 'POST', Body: Buffer.from('pw=1'), Headers: { Authorization: 'Bearer t', 'Content-Type': 'text/plain', accept: '*/*' } };
         const get = NextHopRequest(first, 302, 'https://site.test/b');

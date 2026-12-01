@@ -5,8 +5,10 @@
  * no denormalized name column to read it from (an IS-A extension of Content Items: its base view carries the inherited
  * foreign keys but not the parent view's joined names).
  *
- * Both directions read `KnowledgeHubMetadataEngine`'s cached rows (never a query per record), and refresh it once on a
- * miss, so a row created since the cache loaded is still found. A new lookup entity is one entry in
+ * Both directions read `KnowledgeHubMetadataEngine`'s cached rows (never a query per record). A miss refreshes the cache
+ * so a row created since it loaded is still found, but at most ONCE per `LookupNames` instance: a batch with many
+ * unknown values (an unseeded file type, an orphaned foreign key) reloads the engine once, not once per item. Hold one
+ * instance for a run (the hydrator and the committer each do). A new lookup entity is one entry in
  * {@link LOOKUP_SOURCES}: where its rows are cached and which names besides its own a value may use.
  *
  * @module @memberjunction/content-pipeline
@@ -39,14 +41,18 @@ const LOOKUP_SOURCES: Record<LookupEntityName, (engine: KnowledgeHubMetadataEngi
 
 /** Resolves a `Lookup` field's value in either direction, from the cached lookup rows. */
 export class LookupNames {
+    /** Whether this instance has already refreshed the cache after a miss (it does so at most once). */
+    private refreshed = false;
+
     public constructor(
         private readonly provider: IMetadataProvider,
         private readonly contextUser: UserInfo,
     ) {}
 
     /**
-     * The ID of the row a value names: by name (case-insensitive), then by alias (a file type's extension, with or
-     * without its dot). Null when nothing matches; that is reported, and the caller leaves the column unset.
+     * The ID of the row a value names: by name (case-insensitive) across every row first, then by alias (a file type's
+     * extension, with or without its dot), so one row's alias never beats another row's name. Null when nothing
+     * matches; that is reported, and the caller leaves the column unset.
      */
     public async ID(entityName: LookupEntityName, value: string): Promise<string | null> {
         const key = value.trim().toLowerCase();
@@ -54,11 +60,12 @@ export class LookupNames {
             return null;
         }
         const bare = key.replace(/^\./, '');
-        const matches = (row: LookupRow): boolean => {
+        const byName = (row: LookupRow): boolean => {
             const name = row.Name.trim().toLowerCase();
-            return name === key || name === bare || row.Aliases.includes(bare);
+            return name === key || name === bare;
         };
-        const row = await this.find(entityName, matches);
+        const byAlias = (row: LookupRow): boolean => row.Aliases.includes(bare);
+        const row = await this.find(entityName, [byName, byAlias]);
         if (!row) {
             LogStatus(`LookupNames: no '${entityName}' row named '${value}'; leaving the column unset.`);
         }
@@ -70,18 +77,33 @@ export class LookupNames {
         if (!id.trim()) {
             return null;
         }
-        return (await this.find(entityName, (row) => UUIDsEqual(row.ID, id)))?.Name ?? null;
+        return (await this.find(entityName, [(row) => UUIDsEqual(row.ID, id)]))?.Name ?? null;
     }
 
-    /** The first cached row that matches, refreshing the cache once when none does. */
-    private async find(entityName: LookupEntityName, matches: (row: LookupRow) => boolean): Promise<LookupRow | null> {
+    /**
+     * The first cached row the first matching rule finds (each rule is tried across every row before the next), with
+     * the cache refreshed on a miss if this instance has not refreshed it yet.
+     */
+    private async find(entityName: LookupEntityName, rules: readonly ((row: LookupRow) => boolean)[]): Promise<LookupRow | null> {
         const engine = KnowledgeHubMetadataEngine.Instance;
         await engine.Config(false, this.contextUser, this.provider);
-        let row = LOOKUP_SOURCES[entityName](engine).find(matches);
-        if (!row) {
+        let row = FirstMatch(LOOKUP_SOURCES[entityName](engine), rules);
+        if (!row && !this.refreshed) {
+            this.refreshed = true;
             await engine.Config(true, this.contextUser, this.provider);
-            row = LOOKUP_SOURCES[entityName](engine).find(matches);
+            row = FirstMatch(LOOKUP_SOURCES[entityName](engine), rules);
         }
-        return row ?? null;
+        return row;
     }
+}
+
+/** The first row the first rule that matches anything finds: rules in order of precedence, each across every row. */
+function FirstMatch(rows: readonly LookupRow[], rules: readonly ((row: LookupRow) => boolean)[]): LookupRow | null {
+    for (const rule of rules) {
+        const row = rows.find(rule);
+        if (row) {
+            return row;
+        }
+    }
+    return null;
 }

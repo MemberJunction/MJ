@@ -556,7 +556,8 @@ function SchemeSafeCookie(cookie: SessionStorageCookie, host: string, origins: r
 export function RestoredCookieOrigins(storage: SessionStorageState | null, accessOrigins: readonly string[]): ReadonlySet<string> {
     const restored = new Set<string>();
     for (const origin of accessOrigins.map((o) => OriginOrNull(o)).filter((o): o is URL => o !== null)) {
-        if (storage?.Cookies.some((c) => c.Domain === origin.hostname && (!c.Secure || origin.protocol === 'https:'))) {
+        // Domains match without regard to case: an exported helper may be handed state no restore has normalized.
+        if (storage?.Cookies.some((c) => c.Domain.toLowerCase() === origin.hostname && (!c.Secure || origin.protocol === 'https:'))) {
             restored.add(origin.origin);
         }
     }
