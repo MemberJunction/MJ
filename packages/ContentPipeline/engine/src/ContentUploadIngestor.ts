@@ -17,11 +17,10 @@ import {
     MJContentSourceEntity,
     MJEntityDocumentEntity,
     MJEntityRecordDocumentEntity,
-    ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
 import { ConfidenceScale, FieldConfidenceMap } from '@memberjunction/content-pipeline-base';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
-import { SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
 import { ContentPipelineDeleteMarker } from './ContentPipelineDeleteMarker.js';
 import { ContentSourceConfigurationResolver } from './ContentSourceConfigurationResolver.js';
@@ -923,11 +922,7 @@ export class ContentUploadIngestor {
             provider,
         );
 
-        const parsedConfig = source.Configuration
-            ? (SafeJSONParse<Record<string, unknown>>(source.Configuration) ?? undefined)
-            : undefined;
-        const targetGraphIDs = ResolveGraphOverlayTargetGraphIDs(source.GraphID ?? null, parsedConfig);
-        if (IsGraphBuildingEnabled(parsedConfig) && targetGraphIDs.length > 0) {
+        if (IsGraphBuildingEnabled(source.Configuration)) {
             await this.executeProcessStage(
                 CONTENT_PIPELINE_GRAPH_PROCESS_ID,
                 'Graph',

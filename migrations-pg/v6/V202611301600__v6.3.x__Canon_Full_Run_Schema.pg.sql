@@ -655,7 +655,7 @@ ALTER TABLE __mj."GraphConcept"
 DROP CONSTRAINT "CK_GraphConcept_Status" /* ============================================================================= */ /* 6. Extend GraphConcept.Status & GraphEdge.Status to include 'Provisional' */ /* ============================================================================= */;
 
 ALTER TABLE __mj."GraphConcept"
-  ADD CONSTRAINT "CK_GraphConcept_Status" CHECK ("Status" IN ('Draft', 'Proposed', 'Provisional', 'Approved', 'Deprecated'));
+  ADD CONSTRAINT "CK_GraphConcept_Status" CHECK ("Status" IN ('Draft', 'Proposed', 'Provisional', 'Approved', 'Deprecated', 'Rejected'));
 
 ALTER TABLE __mj."GraphEdge"
 DROP CONSTRAINT "CK_GraphEdge_Status";
@@ -913,7 +913,7 @@ COMMENT ON COLUMN __mj."GraphEdge"."ApprovedByUserID" IS 'Server-governed user I
 COMMENT ON COLUMN __mj."GraphEdge"."ApprovedAt" IS 'Server-governed timestamp when this edge entered Approved or Provisional status.';
 
 
-COMMENT ON COLUMN __mj."GraphConcept"."Status" IS 'Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, or Deprecated.';
+COMMENT ON COLUMN __mj."GraphConcept"."Status" IS 'Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, Deprecated, or Rejected.';
 
 COMMENT ON COLUMN __mj."GraphEdge"."Status" IS 'Governance lifecycle status of the edge: Proposed, Provisional, Approved, or Rejected. Default graph traversal includes Approved edges only.';
 
@@ -6493,7 +6493,7 @@ VALUES
 UPDATE __mj."EntityField" SET "ValueListType" = 'List'
 WHERE
   "ID" = 'CF08E234-5E71-4954-A8DA-B9D7C00B7254';
-/* SQL text to sync 1 entity field value row(s) for entity field ID CA124920-B79D-4D01-BB93-C3E46A8E7DAC */
+/* SQL text to sync 2 entity field value row(s) for entity field ID CA124920-B79D-4D01-BB93-C3E46A8E7DAC */
 INSERT INTO __mj."EntityFieldValue" (
   "ID",
   "EntityFieldID",
@@ -6511,6 +6511,27 @@ VALUES
     5,
     'Provisional',
     'Provisional',
+    'Check',
+    NOW(),
+    NOW()
+  );
+INSERT INTO __mj."EntityFieldValue" (
+  "ID",
+  "EntityFieldID",
+  "Sequence",
+  "Value",
+  "Code",
+  "Source",
+  "__mj_CreatedAt",
+  "__mj_UpdatedAt"
+)
+VALUES
+  (
+    '2B34ACF5-7A62-4106-A1C4-7E0AAEF161FC',
+    'CA124920-B79D-4D01-BB93-C3E46A8E7DAC',
+    6,
+    'Rejected',
+    'Rejected',
     'Check',
     NOW(),
     NOW()

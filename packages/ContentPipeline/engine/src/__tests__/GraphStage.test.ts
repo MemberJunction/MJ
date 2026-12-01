@@ -249,12 +249,13 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             { text: 'Members must renew within 30 days.', decorator: 'Section 1 > Grace Period' },
         ]);
 
-        const disabledOutcome = await stage.Run(record, buildStageContext({}));
+        const disabledOutcome = await stage.Run(record, buildStageContext({ GraphOverlayStore: store }));
         expect(disabledOutcome.Status).toBe('Skipped');
 
         const missingGraphIdOutcome = await stage.Run(
             record,
             buildStageContext({
+                GraphOverlayStore: store,
                 GraphOverlay: {
                     Enabled: true,
                 },

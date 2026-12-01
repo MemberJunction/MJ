@@ -20,10 +20,11 @@ import {
     type SemanticConceptSearchResult,
 } from '@memberjunction/core-entities';
 import type { QueryResponse, ScoredRecord, SharedIndexFilterOptions } from '@memberjunction/ai-vectordb';
-import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     CanonEmbeddingConfigResolver,
     IsCanonEmbeddingConfigResolved,
+    LoadRejectedConceptIDs,
     NotifyAdminsCanonEmbeddingUnconfigured,
 } from './CanonEmbeddingConfig.js';
 import {
@@ -140,7 +141,38 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
             hits.push({ ConceptID: conceptID, GraphID: rawGraphID, Score: score });
         }
 
-        return { Ok: true, Hits: hits };
+        if (hits.length === 0) {
+            return { Ok: true, Hits: [] };
+        }
+
+        // D68: Exclude Rejected concepts via the single isolated check so rejected tombstones
+        // (which retain their vectors for paraphrase blocking during extraction) are NEVER offered in search.
+        const conceptIDsByGraph = new UUIDMap<string[]>();
+        for (const hit of hits) {
+            const existing = conceptIDsByGraph.Get(hit.GraphID);
+            if (existing) {
+                existing.push(hit.ConceptID);
+            } else {
+                conceptIDsByGraph.Set(hit.GraphID, [hit.ConceptID]);
+            }
+        }
+        const rejectedIDs = new UUIDSet();
+        try {
+            for (const [graphID, conceptIDs] of conceptIDsByGraph) {
+                const graphRejected = await LoadRejectedConceptIDs(graphID, conceptIDs, params.Provider, params.ContextUser);
+                for (const id of graphRejected) {
+                    rejectedIDs.Add(id);
+                }
+            }
+        } catch (err) {
+            return {
+                Ok: false,
+                Hits: [],
+                UnavailableReason: err instanceof Error ? err.message : String(err),
+            };
+        }
+
+        return { Ok: true, Hits: hits.filter((h) => !rejectedIDs.Has(h.ConceptID)) };
     }
 }
 

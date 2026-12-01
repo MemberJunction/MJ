@@ -11,6 +11,7 @@ import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ContentSourceGraphOverlayConfig,
+    DEFAULT_GRAPH_OVERLAY_MAX_COST_USD,
     ExistingGraphConceptSeed,
     FatalStageError,
     GraphAuthorityTierDescriptor,
@@ -20,6 +21,7 @@ import {
     ResolveTargetGraphConfigs,
     SchemaGroundingTarget,
     StageContext,
+    SynthesizedGraphConcept,
     UnknownAuthorityTierError,
 } from '@memberjunction/content-pipeline-base';
 import {
@@ -31,15 +33,19 @@ import {
     type CanonEmbeddingConfigResolved,
 } from '../graph/CanonEmbeddingConfig.js';
 import {
+    BuildConceptTemplateData,
     EmbedSingleTextForCanon,
     FetchStoredVectors,
     QueryConceptCandidatesByVector,
     QueryGroundingCandidatesByVector,
+    RenderCanonTemplateText,
     ResolveCanonConceptsEntityDocument,
     ResolveCanonGroundingEntityDocuments,
+    ResolveCanonTemplateForEntityDocument,
     SyncConceptVector,
     type CanonEmbeddingSpend,
     type ResolvedCanonEntityDocument,
+    type ResolvedCanonTemplate,
 } from '../graph/CanonVectorStore.js';
 import {
     EnsureCanonConceptsIndexedForGraph,
@@ -105,9 +111,12 @@ export function BuildProductionCanonVectorAdapter(
     store: IGraphOverlayStore | null,
     context: StageContext,
     spendKey?: string,
+    defaultMaxCostPerRunUSD?: number,
 ): ICanonVectorPipelineAdapter {
     const costTracker = ResolveGraphCostTracker(context.Configuration);
+    const fallbackMaxCostUSD = defaultMaxCostPerRunUSD ?? readConfiguredMaxCostPerRunUSD(context.Configuration);
     let conceptsDocPromise: Promise<ResolvedCanonEntityDocument | null> | null = null;
+    let conceptsTemplatePromise: Promise<ResolvedCanonTemplate | null> | null = null;
     const groundingDocsByMode = new Map<string, Promise<ResolvedCanonEntityDocument[]>>();
     const conceptSyncByGraphID = new Map<string, Promise<void>>();
     const groundingSyncByMode = new Map<string, Promise<void>>();
@@ -127,6 +136,14 @@ export function BuildProductionCanonVectorAdapter(
         return conceptsDocPromise;
     };
 
+    const getConceptsTemplate = async (): Promise<ResolvedCanonTemplate | null> => {
+        conceptsTemplatePromise ??= (async () => {
+            const doc = await getConceptsDoc();
+            return doc ? ResolveCanonTemplateForEntityDocument(doc, context.ContextUser, context.Provider) : null;
+        })();
+        return conceptsTemplatePromise;
+    };
+
     const getGroundingDocs = (mode: ResolvedGraphOverlayConfig['GroundingMode']): Promise<ResolvedCanonEntityDocument[]> => {
         let pending = groundingDocsByMode.get(mode);
         if (!pending) {
@@ -136,7 +153,7 @@ export function BuildProductionCanonVectorAdapter(
         return pending;
     };
 
-    const ensureGraphConceptsIndexed = (graphID: string): Promise<void> => {
+    const ensureGraphConceptsIndexed = (graphID: string, maxCostPerRunUSD?: number): Promise<void> => {
         const key = NormalizeUUID(graphID);
         let pending = conceptSyncByGraphID.get(key);
         if (!pending) {
@@ -146,10 +163,13 @@ export function BuildProductionCanonVectorAdapter(
                 context.ContextUser,
                 context.Provider,
                 context.Signal,
+                {
+                    CostTracker: costTracker,
+                    SpendKey: spendKey ?? graphID,
+                    MaxCostPerRunUSD: maxCostPerRunUSD ?? fallbackMaxCostUSD,
+                },
             )
-                .then((res) => {
-                    recordSpend(spendKey ?? graphID, res);
-                })
+                .then(() => undefined)
                 .catch((err) => {
                     conceptSyncByGraphID.delete(key);
                     throw err;
@@ -159,7 +179,10 @@ export function BuildProductionCanonVectorAdapter(
         return pending;
     };
 
-    const ensureGroundingTargetsIndexed = (mode: ResolvedGraphOverlayConfig['GroundingMode']): Promise<void> => {
+    const ensureGroundingTargetsIndexed = (
+        mode: ResolvedGraphOverlayConfig['GroundingMode'],
+        maxCostPerRunUSD?: number,
+    ): Promise<void> => {
         if (mode === 'none') {
             return Promise.resolve();
         }
@@ -171,14 +194,13 @@ export function BuildProductionCanonVectorAdapter(
                 context.ContextUser,
                 context.Provider,
                 context.Signal,
+                {
+                    CostTracker: costTracker,
+                    SpendKey: spendKey ?? 'canon-grounding-sync',
+                    MaxCostPerRunUSD: maxCostPerRunUSD ?? fallbackMaxCostUSD,
+                },
             )
-                .then((res) => {
-                    if (spendKey) {
-                        recordSpend(spendKey, res);
-                    } else {
-                        recordSpend('canon-grounding-sync', res);
-                    }
-                })
+                .then(() => undefined)
                 .catch((err) => {
                     groundingSyncByMode.delete(mode);
                     throw err;
@@ -193,8 +215,8 @@ export function BuildProductionCanonVectorAdapter(
         ResolutionModel: resolveConceptResolutionModel(context.Configuration),
         FetchChunkVectors: (vectorRecordIDs) =>
             FetchStoredVectors(config.VectorDB, config.IndexName, vectorRecordIDs, config.ProviderConfig),
-        QueryConceptCandidates: async (graphID, vector, topK, overfetchFactor, minScore, inRunConceptVectors) => {
-            await ensureGraphConceptsIndexed(graphID);
+        QueryConceptCandidates: async (graphID, vector, topK, overfetchFactor, minScore, inRunConceptVectors, maxCostPerRunUSD) => {
+            await ensureGraphConceptsIndexed(graphID, maxCostPerRunUSD);
             const conceptsDoc = await getConceptsDoc();
             return QueryConceptCandidatesByVector({
                 GraphID: graphID,
@@ -210,8 +232,8 @@ export function BuildProductionCanonVectorAdapter(
                 Provider: context.Provider,
             });
         },
-        QueryGroundingCandidates: async (chunkVector, groundingMode, topK, overfetchFactor, minScore) => {
-            await ensureGroundingTargetsIndexed(groundingMode);
+        QueryGroundingCandidates: async (chunkVector, groundingMode, topK, overfetchFactor, minScore, maxCostPerRunUSD) => {
+            await ensureGroundingTargetsIndexed(groundingMode, maxCostPerRunUSD);
             const groundingDocs = await getGroundingDocs(groundingMode);
             return QueryGroundingCandidatesByVector({
                 Vector: chunkVector,
@@ -235,6 +257,13 @@ export function BuildProductionCanonVectorAdapter(
         },
         EmbedConceptTextWithSpend: (text) =>
             EmbedSingleTextForCanon(text, config, context.ContextUser, context.Provider, context.Signal),
+        RenderConceptText: async (concept: SynthesizedGraphConcept): Promise<string> => {
+            const resolvedTemplate = await getConceptsTemplate();
+            if (!resolvedTemplate) {
+                throw new Error("Canon Graph Concepts Entity Document template is not available in 'MJ: Entity Documents'.");
+            }
+            return RenderCanonTemplateText(resolvedTemplate, BuildConceptTemplateData(concept), context.ContextUser);
+        },
         SyncConceptVector: async (graphID, concept, status, existingVector, inRunConceptVectors) => {
             const conceptsDoc = await getConceptsDoc();
             return SyncConceptVector({
@@ -281,6 +310,7 @@ export async function SelectVectorPromptCandidates(
         vectorAdapter.Settings.PromptConceptOverfetchFactor,
         vectorAdapter.Settings.PromptConceptMinScore,
         run.InRunConceptVectors,
+        overlayConfig.MaxCostPerRunUSD,
     );
     const costTracker = ResolveGraphCostTracker(context.Configuration);
     if (costTracker.IsCostUnknown?.(section.ContentSourceID) || costTracker.IsCostUnknown?.(graphID)) {
@@ -341,11 +371,20 @@ export async function SelectLegacyInMemoryCandidates(
     if (cap <= 0 || legacyConcepts.length === 0) {
         return [];
     }
+    // D68: Exclude Rejected concepts via the single isolated check so rejected concepts are never offered as candidates.
+    const rejectedIDs = await LoadRejectedConceptIDs(
+        overlayConfig.GraphID ?? '',
+        legacyConcepts.map((c) => c.ConceptID),
+        context.Provider,
+        context.ContextUser,
+        legacyConcepts,
+    );
+    const nonRejected = legacyConcepts.filter((c) => !rejectedIDs.Has(c.ConceptID));
     const isCreated = (c: ExistingGraphConceptSeed): boolean => run.CreatedConceptIDs.Has(c.ConceptID);
-    const readable = await FilterReadableConcepts(section, legacyConcepts.filter((c) => !isCreated(c)), overlayConfig, run, store, context);
+    const readable = await FilterReadableConcepts(section, nonRejected.filter((c) => !isCreated(c)), overlayConfig, run, store, context);
     const readableByID = new Map(readable.map((c) => [c.ConceptID.toLowerCase(), c]));
     const allReadable: ExistingGraphConceptSeed[] = [];
-    for (const c of legacyConcepts) {
+    for (const c of nonRejected) {
         const pick = isCreated(c) ? c : readableByID.get(c.ConceptID.toLowerCase());
         if (pick) {
             allReadable.push(pick);
@@ -389,6 +428,18 @@ export function SelectLegacyInMemoryGroundingTargets(
         );
     }
     return selected;
+}
+
+function readConfiguredMaxCostPerRunUSD(configuration: StageContext['Configuration']): number {
+    const rawOverlay = configuration['GraphOverlay'];
+    if (rawOverlay && typeof rawOverlay === 'object' && !Array.isArray(rawOverlay)) {
+        const overlay = rawOverlay as Record<string, unknown>;
+        const rawCap = overlay['MaxCostPerRunUSD'] ?? overlay['CostCapUSD'];
+        if (typeof rawCap === 'number' && Number.isFinite(rawCap) && rawCap >= 0) {
+            return rawCap;
+        }
+    }
+    return DEFAULT_GRAPH_OVERLAY_MAX_COST_USD;
 }
 
 function resolveConceptResolutionModel(configuration: StageContext['Configuration']): IConceptResolutionModel {

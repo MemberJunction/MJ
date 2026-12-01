@@ -48,6 +48,86 @@ import { ExtractLeadingJSONValue } from './jsonRecovery';
 const BASE64_BYTES_PER_GROUP = 3; // 3 raw bytes decoded from every 4 base64 characters
 const BASE64_CHARS_PER_GROUP = 4; // 4 base64 characters encode every 3 raw bytes
 const OMITTED_MEDIA_PREFIX = '[omitted media payload:';
+const MIN_RAW_BASE64_CHARS = 4; // Shortest valid standard base64 group is 4 characters (1-3 raw bytes)
+
+/** True when `value` starts with a URI scheme such as `http://`, `https://`, `gs://`, or `s3://`. */
+function hasUriScheme(value: string): boolean {
+  const sepIdx = value.indexOf('://');
+  if (sepIdx <= 0) {
+    return false;
+  }
+  const firstCode = value.charCodeAt(0);
+  const isFirstAlpha = (firstCode >= 65 && firstCode <= 90) || (firstCode >= 97 && firstCode <= 122);
+  if (!isFirstAlpha) {
+    return false;
+  }
+  for (let i = 1; i < sepIdx; i++) {
+    const code = value.charCodeAt(i);
+    const valid =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 43 || // '+'
+      code === 45 || // '-'
+      code === 46; // '.'
+    if (!valid) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** True when `value` looks like an external/provider file reference rather than an inline base64 payload. */
+function isProviderFileReference(value: string): boolean {
+  if (hasUriScheme(value)) {
+    return true;
+  }
+  const lower = value.toLowerCase();
+  return (
+    lower.startsWith('files/') ||
+    lower.startsWith('file-') ||
+    lower.startsWith('file_') ||
+    lower.startsWith('projects/') ||
+    lower.startsWith('urn:') ||
+    value.startsWith('/')
+  );
+}
+
+/** Linear-time check for raw standard base64 content (no regex backtracking). */
+function isRawBase64Payload(value: string): boolean {
+  let nonWhitespaceChars = 0;
+  let seenPadding = false;
+  let paddingCount = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) {
+      continue;
+    }
+    if (code === 61) { // '='
+      seenPadding = true;
+      paddingCount++;
+      if (paddingCount > 2) {
+        return false;
+      }
+      nonWhitespaceChars++;
+      continue;
+    }
+    if (seenPadding) {
+      return false;
+    }
+    const isBase64Char =
+      (code >= 65 && code <= 90) || // A-Z
+      (code >= 97 && code <= 122) || // a-z
+      (code >= 48 && code <= 57) || // 0-9
+      code === 43 || // '+'
+      code === 47; // '/'
+    if (!isBase64Char) {
+      return false;
+    }
+    nonWhitespaceChars++;
+  }
+  return nonWhitespaceChars >= MIN_RAW_BASE64_CHARS && nonWhitespaceChars % BASE64_CHARS_PER_GROUP === 0;
+}
 
 /** Estimates decoded byte length from a base64 payload without decoding it into memory. */
 function estimateBase64PayloadBytes(base64Body: string): number {
@@ -2847,7 +2927,8 @@ export class AIPromptRunner extends BaseModelRunner {
         MaxFilesPerRequest: caps.MaxFilesPerRequest,
         HasFileAPI: caps.HasFileAPI,
       };
-    } catch {
+    } catch (error) {
+      LogError(`AIPromptRunner.InspectDriverFileCapabilities failed while probing driver "${key}"`, null, error);
       return empty;
     }
   }
@@ -2869,10 +2950,12 @@ export class AIPromptRunner extends BaseModelRunner {
   }
 
   /**
-   * Returns a shallow copy of `messages` with inline base64 media payloads (`data:<mime>;base64,...`
-   * or raw base64 in `image_url`/`audio_url`/`video_url`/`file_url` blocks) redacted to a compact
-   * placeholder (`[omitted media payload: <mimeType>, <byteLength> bytes]`) for `AIPromptRun.Messages`
-   * persistence without mutating the caller's messages or the bytes sent to the LLM (Finding 138).
+   * Returns a shallow copy of `messages` with inline media payloads (`data:...` URLs or raw base64
+   * in `image_url`/`audio_url`/`video_url`/`file_url` blocks) redacted to a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) for `AIPromptRun.Messages`
+   * persistence without mutating the caller's messages or the bytes sent to the LLM (Findings 138, 151).
+   * Preserves URL and provider file references (`http://`, `https://`, `gs://`, `s3://`, `files/...`,
+   * `file-...`, `file_...`) intact in the audit log.
    */
   public static RedactMediaPayloadsInMessages(messages: readonly ChatMessage[]): ChatMessage[] {
     return messages.map((msg): ChatMessage => {
@@ -2889,32 +2972,41 @@ export class AIPromptRunner extends BaseModelRunner {
         ) {
           return block;
         }
-        const raw = typeof block.content === 'string' ? block.content : '';
+        const raw = typeof block.content === 'string' ? block.content.trim() : '';
         if (
           raw.length === 0 ||
-          raw.startsWith('http://') ||
-          raw.startsWith('https://') ||
-          raw.startsWith(OMITTED_MEDIA_PREFIX)
+          raw.startsWith(OMITTED_MEDIA_PREFIX) ||
+          isProviderFileReference(raw)
         ) {
           return block;
         }
-        let mimeType = block.mimeType ?? mimeFromBlockType(block.type);
-        let base64Body = raw;
-        if (raw.startsWith('data:')) {
-          const marker = ';base64,';
-          const markerIdx = raw.indexOf(marker);
-          if (markerIdx > 5) {
-            const headerMime = raw.slice(5, markerIdx).split(';')[0].trim();
-            if (headerMime.length > 0) {
-              mimeType = headerMime;
-            }
-            base64Body = raw.slice(markerIdx + marker.length);
-          }
+        const isDataUrl = raw.toLowerCase().startsWith('data:');
+        if (!isDataUrl && !isRawBase64Payload(raw)) {
+          return block;
         }
-        const byteLength =
-          typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
-            ? block.fileSize
-            : estimateBase64PayloadBytes(base64Body);
+        let mimeType = block.mimeType ?? mimeFromBlockType(block.type);
+        let byteLength: number;
+        if (isDataUrl) {
+          const commaIdx = raw.indexOf(',');
+          const header = commaIdx > 5 ? raw.slice(5, commaIdx) : '';
+          const payload = commaIdx >= 0 ? raw.slice(commaIdx + 1) : '';
+          const headerMime = header.split(';')[0].trim();
+          if (headerMime.length > 0) {
+            mimeType = headerMime;
+          }
+          const isBase64DataUrl = header.toLowerCase().includes(';base64');
+          byteLength =
+            typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+              ? block.fileSize
+              : isBase64DataUrl
+                ? estimateBase64PayloadBytes(payload)
+                : Buffer.byteLength(payload, 'utf8');
+        } else {
+          byteLength =
+            typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+              ? block.fileSize
+              : estimateBase64PayloadBytes(raw);
+        }
         changed = true;
         return {
           ...block,
@@ -4546,7 +4638,10 @@ export class AIPromptRunner extends BaseModelRunner {
     messages: ChatMessage[],
     parallelExecution?: StoredParallelExecutionInfo,
   ): string {
-    const sanitizedMessages = AIPromptRunner.RedactMediaPayloadsInMessages(messages);
+    const storedMessages =
+      params?.OmitMediaPayloadsInRunLog === true
+        ? AIPromptRunner.RedactMediaPayloadsInMessages(messages)
+        : messages;
     try {
       const mode = ResolveTemplateDataCaptureMode(
         params.TemplateDataCapture,
@@ -4557,13 +4652,13 @@ export class AIPromptRunner extends BaseModelRunner {
         Mode: mode,
         Data: params.data,
         TemplateData: params.templateData,
-        Messages: sanitizedMessages,
+        Messages: storedMessages,
         GetReferencedVariables: () => this.collectReferencedVariables(prompt, params),
         ParallelExecution: parallelExecution,
       }));
     } catch (error) {
       LogError(`Template data capture failed for prompt "${prompt.Name}"; the run stores no template data`, null, error);
-      return JSON.stringify(BuildCaptureFailedPromptRunMessages(sanitizedMessages, parallelExecution));
+      return JSON.stringify(BuildCaptureFailedPromptRunMessages(storedMessages, parallelExecution));
     }
   }
 

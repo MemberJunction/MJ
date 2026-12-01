@@ -28911,7 +28911,7 @@ export const MJGraphConceptSchema = z.object({
         * * Display Name: Synonyms
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON array of alternative names, acronyms, and surface forms that resolve to this concept.`),
-    Status: z.union([z.literal('Approved'), z.literal('Deprecated'), z.literal('Draft'), z.literal('Proposed'), z.literal('Provisional')]).describe(`
+    Status: z.union([z.literal('Approved'), z.literal('Deprecated'), z.literal('Draft'), z.literal('Proposed'), z.literal('Provisional'), z.literal('Rejected')]).describe(`
         * * Field Name: Status
         * * Display Name: Status
         * * SQL Data Type: nvarchar(20)
@@ -28923,7 +28923,8 @@ export const MJGraphConceptSchema = z.object({
     *   * Draft
     *   * Proposed
     *   * Provisional
-        * * Description: Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, or Deprecated.`),
+    *   * Rejected
+        * * Description: Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, Deprecated, or Rejected.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At

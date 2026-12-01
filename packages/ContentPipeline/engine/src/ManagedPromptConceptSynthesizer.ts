@@ -13,8 +13,13 @@
  * runs neutralized first ({@link NeutralizeDataBlockMarkers}), so a document can never close the
  * block it sits in.
  *
- * Unsupported media is blocked fail-closed BEFORE the model call via driver `GetFileCapabilities()`
- * AND detected AFTER the call via `AIPromptRunResult.StrippedMediaAttachments` (Finding 137).
+ * Pre-call capability checks inspect the actual selected primary execution model and track failover
+ * candidates in priority order via {@link ResolveOrderedPromptModelCandidates} (shared with
+ * `GraphStageSectionLoader` media limit resolution, Findings 137 & 139). If the primary candidate
+ * cannot handle a media MIME type (or strips it at runtime), execution fails over to the highest-priority
+ * supporting candidate; if NO candidate supports the media type, returns a structured permanent skip
+ * (`MediaUnsupportedPermanent: true`, `SkipReason`) so `GraphStage` marks the item `Skipped` instead
+ * of retrying on every run.
  *
  * @module @memberjunction/content-pipeline
  */
@@ -30,7 +35,6 @@ import {
     ExtractSectionConceptsRequest,
     ExtractSectionConceptsResult,
     GraphExtractionEdgeTypeRule,
-    GraphExtractionMediaBlockType,
     GraphModelExtractionError,
     IGraphModelExtractor,
     ModelResolutionCheckResult,
@@ -58,6 +62,15 @@ export const LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER = 'Deterministic';
  */
 export const NO_MODEL_FOUND_MESSAGE_PREFIX = 'No suitable model found for prompt';
 
+/** Bounds inline transcript snippet length per timed chunk inside the untrusted media section wrapper (Finding 153). */
+const MAX_TIMED_CHUNK_SNIPPET_CHARS = 240; // Keeps timed chunk reference hints concise inside the media prompt wrapper
+
+/** Sentinel rank placing null-configuration prompt models after every explicit configuration-chain entry. */
+const UNIVERSAL_CONFIG_CHAIN_RANK = 1000; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
+
+/** Sentinel rank for a configuration ID not present in the active configuration chain. */
+const UNMATCHED_CONFIG_CHAIN_RANK = 999; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
+
 /** Canonical MJ edge-type contracts advertised to the extraction prompt when metadata rules are omitted. */
 export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
     { EdgeTypeName: 'SourcedFrom', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks'] },
@@ -79,18 +92,212 @@ type PromptConversationMessage = NonNullable<AIPromptParams['conversationMessage
 /** Typed content block derived from `AIPromptParams['conversationMessages']`. */
 type PromptContentBlock = Extract<PromptConversationMessage['content'], readonly unknown[]>[number];
 
-/** Maps a media block kind to the canonical `MJ: AI Modalities.Name` checked via `AIEngine.ModelSupportsModality`. */
-function aiModalityNameForBlockType(type: GraphExtractionMediaBlockType): string {
-    switch (type) {
-        case 'image_url':
-            return 'Image';
-        case 'audio_url':
-            return 'Audio';
-        case 'video_url':
-            return 'Video';
-        case 'file_url':
-            return 'File';
+/** Ordered execution candidate shared by pre-call capability checks and media loader limit resolution (Findings 137, 139). */
+export interface OrderedPromptModelCandidate {
+    readonly ModelID: string;
+    readonly ModelName: string;
+    readonly VendorID: string | null;
+    readonly VendorName: string | null;
+    readonly DriverClass: string;
+    readonly HasCredentials: boolean | null;
+}
+
+/** Evaluation of primary vs failover multimodal capability support for one extraction request. */
+export interface MultimodalSupportEvaluation {
+    readonly OrderedCandidates: readonly OrderedPromptModelCandidate[];
+    readonly PrimaryCandidate: OrderedPromptModelCandidate | null;
+    readonly PrimarySupported: boolean;
+    readonly SupportingCandidates: readonly OrderedPromptModelCandidate[];
+    readonly AllUnsupportedReason: string | null;
+}
+
+/**
+ * Resolves the ordered execution candidate list (primary execution model at index 0, failover
+ * candidates in priority order after) for `prompt` + `configurationId`. Shared by BOTH
+ * `ManagedPromptConceptSynthesizer.CheckMultimodalModelSupport` and `GraphStageSectionLoader`
+ * media-limit resolution so both inspect the exact same selected primary candidate (Findings 137, 139).
+ */
+export function ResolveOrderedPromptModelCandidates(
+    engine: AIEngine,
+    prompt: MJAIPromptEntityExtended,
+    configurationId?: string | null,
+    runner?: AIPromptRunner,
+): OrderedPromptModelCandidate[] {
+    const activeRunner = runner ?? new AIPromptRunner();
+    const hasFullCatalog = Array.isArray(engine.ModelTypes) && engine.ModelTypes.length > 0;
+    if (hasFullCatalog && typeof activeRunner.PreviewModelSelection === 'function') {
+        try {
+            const preview = activeRunner.PreviewModelSelection(prompt, configurationId ?? undefined);
+            if (Array.isArray(preview) && preview.length > 0) {
+                const vendors = Array.isArray(engine.Vendors) ? engine.Vendors : [];
+                const mapItem = (item: (typeof preview)[number]): OrderedPromptModelCandidate => {
+                    const vendor = item.VendorName
+                        ? vendors.find((v) => v.Name.trim().toLowerCase() === item.VendorName!.trim().toLowerCase())
+                        : undefined;
+                    return {
+                        ModelID: item.ModelID,
+                        ModelName: item.ModelName,
+                        VendorID: vendor?.ID ?? null,
+                        VendorName: item.VendorName ?? null,
+                        DriverClass: item.DriverClass,
+                        HasCredentials: item.HasCredentials,
+                    };
+                };
+                const mapped = preview.map(mapItem);
+                const runnable = mapped.filter((c) => c.HasCredentials === true);
+                return runnable.length > 0 ? runnable : mapped;
+            }
+        } catch (err) {
+            LogStatus(
+                `[ManagedPromptConceptSynthesizer] PreviewModelSelection fallback for prompt '${prompt.Name}': ${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
     }
+
+    return resolveCandidatesFromPromptModels(engine, prompt, configurationId ?? null);
+}
+
+/** Returns the single primary execution model candidate selected for `prompt` + `configurationId` (Findings 137, 139). */
+export function SelectPrimaryPromptModelCandidate(
+    engine: AIEngine,
+    prompt: MJAIPromptEntityExtended,
+    configurationId?: string | null,
+    runner?: AIPromptRunner,
+): OrderedPromptModelCandidate | null {
+    return ResolveOrderedPromptModelCandidates(engine, prompt, configurationId, runner)[0] ?? null;
+}
+
+function resolveCandidatesFromPromptModels(
+    engine: AIEngine,
+    prompt: MJAIPromptEntityExtended,
+    configurationId: string | null,
+): OrderedPromptModelCandidate[] {
+    const promptModelsList =
+        engine.PromptModelsByPromptID?.get(NormalizeUUID(prompt.ID)) ??
+        engine.PromptModelsByPromptID?.get(prompt.ID) ??
+        [];
+    const activePromptModels = promptModelsList.filter((pm) => pm.Status === 'Active' || pm.Status === 'Preview');
+    if (activePromptModels.length === 0) {
+        return [];
+    }
+
+    const chainIDs = configurationId ? resolveConfigurationChainIDs(engine, configurationId) : [];
+    const chainRank = new Map<string, number>(chainIDs.map((id, idx) => [NormalizeUUID(id), idx]));
+
+    const filtered = configurationId
+        ? activePromptModels.filter(
+              (pm) => (pm.ConfigurationID && chainRank.has(NormalizeUUID(pm.ConfigurationID))) || pm.ConfigurationID == null,
+          )
+        : activePromptModels.filter((pm) => pm.ConfigurationID == null);
+    const effective = filtered.length > 0 ? filtered : activePromptModels;
+
+    const sorted = [...effective].sort((a, b) => {
+        if (configurationId) {
+            const aPos = a.ConfigurationID ? (chainRank.get(NormalizeUUID(a.ConfigurationID)) ?? UNMATCHED_CONFIG_CHAIN_RANK) : UNIVERSAL_CONFIG_CHAIN_RANK;
+            const bPos = b.ConfigurationID ? (chainRank.get(NormalizeUUID(b.ConfigurationID)) ?? UNMATCHED_CONFIG_CHAIN_RANK) : UNIVERSAL_CONFIG_CHAIN_RANK;
+            if (aPos !== bPos) {
+                return aPos - bPos;
+            }
+        }
+        return (b.Priority || 0) - (a.Priority || 0);
+    });
+
+    const modelsByID = IndexByUUID(Array.isArray(engine.Models) ? engine.Models : [], (m) => m.ID);
+    const vendorsByID = IndexByUUID(Array.isArray(engine.Vendors) ? engine.Vendors : [], (v) => v.ID);
+    const out: OrderedPromptModelCandidate[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const pm of sorted) {
+        const modelID = typeof pm.ModelID === 'string' ? pm.ModelID.trim() : '';
+        if (!modelID) {
+            continue;
+        }
+        const model = modelsByID.Get(modelID);
+        const modelName = model?.Name ?? modelID;
+        const driverEntries = resolveCandidateDriverEntries(engine, model, pm.VendorID ?? null);
+        if (driverEntries.length === 0) {
+            const key = `${NormalizeUUID(modelID)}::`;
+            if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                out.push({
+                    ModelID: modelID,
+                    ModelName: modelName,
+                    VendorID: pm.VendorID ?? null,
+                    VendorName: pm.VendorID ? (vendorsByID.Get(pm.VendorID)?.Name ?? null) : null,
+                    DriverClass: '',
+                    HasCredentials: null,
+                });
+            }
+            continue;
+        }
+        for (const entry of driverEntries) {
+            const key = `${NormalizeUUID(modelID)}::${entry.VendorID ? NormalizeUUID(entry.VendorID) : ''}::${entry.DriverClass}`;
+            if (seenKeys.has(key)) {
+                continue;
+            }
+            seenKeys.add(key);
+            out.push({
+                ModelID: modelID,
+                ModelName: modelName,
+                VendorID: entry.VendorID,
+                VendorName: entry.VendorID ? (vendorsByID.Get(entry.VendorID)?.Name ?? null) : null,
+                DriverClass: entry.DriverClass,
+                HasCredentials: null,
+            });
+        }
+    }
+    return out;
+}
+
+function resolveConfigurationChainIDs(engine: AIEngine, configID: string): string[] {
+    if (typeof engine.GetConfigurationChain === 'function') {
+        const chain = engine.GetConfigurationChain(configID);
+        if (Array.isArray(chain) && chain.length > 0) {
+            return chain.map((c) => c.ID);
+        }
+    }
+    return [configID];
+}
+
+function resolveCandidateDriverEntries(
+    engine: AIEngine,
+    model: (typeof engine.Models)[number] | undefined,
+    vendorID: string | null,
+): Array<{ DriverClass: string; VendorID: string | null }> {
+    const entries: Array<{ DriverClass: string; VendorID: string | null }> = [];
+    const pushUnique = (dc: string | null | undefined, vID: string | null): void => {
+        const trimmed = typeof dc === 'string' ? dc.trim() : '';
+        if (trimmed.length === 0) {
+            return;
+        }
+        if (!entries.some((e) => e.DriverClass === trimmed && (e.VendorID ?? '') === (vID ?? ''))) {
+            entries.push({ DriverClass: trimmed, VendorID: vID });
+        }
+    };
+    if (model) {
+        const modelVendors = Array.isArray(model.ModelVendors)
+            ? model.ModelVendors
+            : (engine.ModelVendorsByModelID?.get(model.ID.toLowerCase()) ?? []);
+        const activeVendors = modelVendors.filter((mv) => mv.Status === 'Active');
+        if (vendorID) {
+            const vendorFilter = new UUIDSet([vendorID]);
+            for (const mv of activeVendors) {
+                if (vendorFilter.Has(mv.VendorID)) {
+                    pushUnique(mv.DriverClass, mv.VendorID);
+                }
+            }
+        } else {
+            const inferenceRows =
+                typeof engine.IsInferenceProvider === 'function'
+                    ? activeVendors.filter((mv) => engine.IsInferenceProvider(mv))
+                    : activeVendors;
+            for (const mv of inferenceRows) {
+                pushUnique(mv.DriverClass, mv.VendorID);
+            }
+        }
+        pushUnique(model.DriverClass, vendorID);
+    }
+    return entries;
 }
 
 /**
@@ -154,9 +361,11 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             return { Resolved: true };
         }
 
-        const promptModels = (engine.PromptModelsByPromptID.get(prompt.ID) ?? []).filter(
-            (pm) => pm.Status === 'Active',
-        );
+        const promptModels = (
+            engine.PromptModelsByPromptID.get(NormalizeUUID(prompt.ID)) ??
+            engine.PromptModelsByPromptID.get(prompt.ID) ??
+            []
+        ).filter((pm) => pm.Status === 'Active');
         if (promptModels.length === 0) {
             return {
                 Resolved: false,
@@ -172,13 +381,14 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
      * Validates untrusted JSON strictly and guarantees no document tags enter concept `Synonyms`.
      *
      * - No model configured → `ModelResolved: false` (the stage skips).
-     * - Unsupported media before call (driver `GetFileCapabilities()` null or missing MIME) → throws
-     *   {@link GraphModelExtractionError} fail-closed without invoking the LLM (Finding 137).
-     * - Media stripped during execution (e.g. after failover) → returns `ExtractionFailed: true`
-     *   with `RejectionReasons` naming model & MIME so NO section hash is saved (Finding 137).
+     * - Unsupported media across ALL configured candidates → returns `MediaUnsupportedPermanent: true`
+     *   with `SkipReason` without invoking the LLM (Finding 137).
+     * - Primary candidate unsupported (or strips media at runtime) with a supporting failover candidate
+     *   → fails over in priority order to the supporting candidate (Finding 137).
+     * - Stripped media with NO remaining multimodal failover candidate → returns
+     *   `MediaUnsupportedPermanent: true` + `SkipReason` so `GraphStage` marks `Skipped` permanently.
      * - Any other prompt failure → throws {@link GraphModelExtractionError} carrying the call's spend.
-     * - Unparseable payload, or every entry rejected → `ExtractionFailed: true` with `RejectionReasons`.
-     * - `CostUSD` is the prompt run's recorded cost, or `null` when the cost is unknown — never 0 by default.
+     * - `CostUSD` is the prompt run's recorded cost, or `null` when unknown — never 0 by default.
      */
     public async ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> {
         const resolution = await this.CanResolveModel(request);
@@ -202,76 +412,141 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             };
         }
 
-        const mediaBlocks = request.Section.MediaBlocks;
-        if (mediaBlocks && mediaBlocks.length > 0) {
-            const unsupportedReason = this.CheckMultimodalModelSupport(engine, prompt, request);
-            if (unsupportedReason) {
-                throw new GraphModelExtractionError(unsupportedReason, { PromptRunID: null });
-            }
-        }
-
-        const params = this.BuildPromptParams(prompt, request);
         const runner = this.CreatePromptRunner();
-        let runResult: AIPromptRunResult<ExtractionRawRecord>;
-        try {
-            runResult = await runner.ExecutePrompt<ExtractionRawRecord>(params);
-        } catch (error) {
-            // Finding 120: a thrown error from ExecutePrompt (network blip, abort, SDK timeout) is transient
-            // rather than a permanent failure on the item.
-            const message = error instanceof Error ? error.message : String(error);
-            throw new TransientGraphModelExtractionError(`Graph concept extraction prompt threw: ${message}`, {
-                PromptRunID: null,
-            });
+        const mediaBlocks = request.Section.MediaBlocks;
+        const hasMedia = Array.isArray(mediaBlocks) && mediaBlocks.length > 0;
+        let supportEval: MultimodalSupportEvaluation | null = null;
+        if (hasMedia) {
+            const unsupportedReason = this.CheckMultimodalModelSupport(engine, prompt, request, runner);
+            if (unsupportedReason) {
+                return {
+                    Concepts: [],
+                    Edges: [],
+                    PromptRunID: null,
+                    ModelResolved: true,
+                    ExtractionFailed: true,
+                    MediaUnsupportedPermanent: true,
+                    SkipReason: unsupportedReason,
+                };
+            }
+            supportEval = this.EvaluateMultimodalModelSupport(engine, prompt, request, runner);
         }
-        // Wait for the runner's queued prompt-run Save() so MJAIPromptRunEntityServer prices the run
-        // from MJ: AI Model Costs before ExtractPromptRunCostUSD reads Cost/TotalCost (finding 106).
-        if (typeof runner.FlushPendingSaves === 'function') {
-            await runner.FlushPendingSaves();
-        }
-        const promptRunID = runResult.promptRun?.ID ?? null;
 
-        if (!runResult.success) {
-            const msg = runResult.errorMessage ?? 'Model execution failed without error details';
-            // A prompt run exists only once a model was selected and called, so only then is there spend to report.
-            const spend = runResult.promptRun ? { CostUSD: ExtractPromptRunCostUSD(runResult.promptRun) } : {};
-            if (IsNoModelConfiguredError(msg)) {
+        const triedCandidates = new Set<string>();
+        const candidateKey = (c: Pick<OrderedPromptModelCandidate, 'ModelID' | 'VendorID'>): string =>
+            `${NormalizeUUID(c.ModelID)}::${c.VendorID ? NormalizeUUID(c.VendorID) : ''}`;
+
+        let activeOverride: { modelId: string; vendorId?: string } | undefined;
+        if (hasMedia && supportEval && !supportEval.PrimarySupported && supportEval.SupportingCandidates.length > 0) {
+            const fallback = supportEval.SupportingCandidates[0];
+            LogStatus(
+                `[ManagedPromptConceptSynthesizer] Primary model '${supportEval.PrimaryCandidate?.ModelName ?? 'unknown'}' ` +
+                    `does not support attached media for section '${request.Section.SectionID}'; failing over to '${fallback.ModelName}' (${fallback.DriverClass}).`,
+            );
+            activeOverride = {
+                modelId: fallback.ModelID,
+                ...(fallback.VendorID ? { vendorId: fallback.VendorID } : {}),
+            };
+            triedCandidates.add(candidateKey(fallback));
+        } else if (hasMedia && supportEval?.PrimaryCandidate) {
+            triedCandidates.add(candidateKey(supportEval.PrimaryCandidate));
+        }
+
+        let totalCostUSD: number | null | undefined = undefined;
+        let runResult: AIPromptRunResult<ExtractionRawRecord>;
+        let promptRunID: string | null = null;
+
+        while (true) {
+            const params = this.BuildPromptParams(prompt, request);
+            if (activeOverride) {
+                params.override = activeOverride;
+            }
+            try {
+                runResult = await runner.ExecutePrompt<ExtractionRawRecord>(params);
+            } catch (error) {
+                // Finding 120: a thrown error from ExecutePrompt (network blip, abort, SDK timeout) is transient
+                // rather than a permanent failure on the item.
+                const message = error instanceof Error ? error.message : String(error);
+                throw new TransientGraphModelExtractionError(`Graph concept extraction prompt threw: ${message}`, {
+                    PromptRunID: promptRunID,
+                    ...(totalCostUSD !== undefined ? { CostUSD: totalCostUSD } : {}),
+                });
+            }
+            // Wait for the runner's queued prompt-run Save() so MJAIPromptRunEntityServer prices the run
+            // from MJ: AI Model Costs before ExtractPromptRunCostUSD reads Cost/TotalCost (finding 106).
+            if (typeof runner.FlushPendingSaves === 'function') {
+                await runner.FlushPendingSaves();
+            }
+            promptRunID = runResult.promptRun?.ID ?? null;
+            const attemptCost = runResult.promptRun ? ExtractPromptRunCostUSD(runResult.promptRun) : undefined;
+            totalCostUSD = accumulateOptionalCost(totalCostUSD, attemptCost);
+
+            if (!runResult.success) {
+                const msg = runResult.errorMessage ?? 'Model execution failed without error details';
+                const spend = totalCostUSD !== undefined ? { CostUSD: totalCostUSD } : {};
+                if (IsNoModelConfiguredError(msg)) {
+                    return {
+                        Concepts: [],
+                        Edges: [],
+                        PromptRunID: promptRunID,
+                        ...spend,
+                        ModelResolved: false,
+                        UnavailableReason: msg,
+                    };
+                }
+                const failure = `Graph concept extraction prompt failed: ${msg}`;
+                // Finding 111: a rate limit, an unavailable provider, a network error or a cancellation may pass
+                // later, so the item is retried rather than failed for good.
+                if (IsTransientModelError(runResult.chatResult?.errorInfo?.errorType)) {
+                    throw new TransientGraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
+                }
+                throw new GraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
+            }
+
+            const strippedAttachments = runResult.StrippedMediaAttachments;
+            if (hasMedia && Array.isArray(strippedAttachments) && strippedAttachments.length > 0) {
+                if (runResult.modelInfo?.modelId) {
+                    triedCandidates.add(
+                        candidateKey({ ModelID: runResult.modelInfo.modelId, VendorID: runResult.modelInfo.vendorId ?? null }),
+                    );
+                }
+                const failedModelIDs = new UUIDSet(runResult.modelInfo?.modelId ? [runResult.modelInfo.modelId] : []);
+                const nextFailover = supportEval?.SupportingCandidates.find(
+                    (c) => !triedCandidates.has(candidateKey(c)) && !failedModelIDs.Has(c.ModelID),
+                );
+                if (nextFailover) {
+                    triedCandidates.add(candidateKey(nextFailover));
+                    LogStatus(
+                        `[ManagedPromptConceptSynthesizer] Model '${runResult.modelInfo?.modelName ?? strippedAttachments[0].ModelName}' ` +
+                            `stripped media for section '${request.Section.SectionID}'; retrying with multimodal failover candidate '${nextFailover.ModelName}'.`,
+                    );
+                    activeOverride = {
+                        modelId: nextFailover.ModelID,
+                        ...(nextFailover.VendorID ? { vendorId: nextFailover.VendorID } : {}),
+                    };
+                    continue;
+                }
+                const summary = strippedAttachments
+                    .map((item) => `'${item.FileName}' (${item.MimeType}) on model '${item.ModelName}'`)
+                    .join('; ');
+                const reason = `Extraction model permanently stripped unsupported media attachment(s) for section '${request.Section.SectionID}' with no multimodal failover candidate: ${summary}`;
                 return {
                     Concepts: [],
                     Edges: [],
                     PromptRunID: promptRunID,
-                    ...spend,
-                    ModelResolved: false,
-                    UnavailableReason: msg,
+                    CostUSD: totalCostUSD ?? ExtractPromptRunCostUSD(runResult.promptRun),
+                    ModelResolved: true,
+                    RejectedEntryCount: strippedAttachments.length,
+                    RejectionReasons: [reason],
+                    ExtractionFailed: true,
+                    MediaUnsupportedPermanent: true,
+                    SkipReason: reason,
                 };
             }
-            const failure = `Graph concept extraction prompt failed: ${msg}`;
-            // Finding 111: a rate limit, an unavailable provider, a network error or a cancellation may pass
-            // later, so the item is retried rather than failed for good.
-            if (IsTransientModelError(runResult.chatResult?.errorInfo?.errorType)) {
-                throw new TransientGraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
-            }
-            throw new GraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
+            break;
         }
 
-        const costUSD = ExtractPromptRunCostUSD(runResult.promptRun);
-        const strippedAttachments = runResult.StrippedMediaAttachments;
-        if (mediaBlocks && mediaBlocks.length > 0 && Array.isArray(strippedAttachments) && strippedAttachments.length > 0) {
-            const summary = strippedAttachments
-                .map((item) => `'${item.FileName}' (${item.MimeType}) on model '${item.ModelName}'`)
-                .join('; ');
-            const reason = `Extraction model stripped unsupported media attachment(s) for section '${request.Section.SectionID}': ${summary}`;
-            return {
-                Concepts: [],
-                Edges: [],
-                PromptRunID: promptRunID,
-                CostUSD: costUSD,
-                ModelResolved: true,
-                RejectedEntryCount: strippedAttachments.length,
-                RejectionReasons: [reason],
-                ExtractionFailed: true,
-            };
-        }
-
+        const costUSD = totalCostUSD ?? ExtractPromptRunCostUSD(runResult.promptRun);
         // Pass rawResult directly as a string when result is null so ValidateModelExtractionOutput can unwrap markdown fences.
         const rawPayload: ExtractionRawValue = runResult.result ?? runResult.rawResult ?? null;
         const validated = ValidateModelExtractionOutput(rawPayload, {
@@ -281,6 +556,12 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             SectionID: request.Section.SectionID,
             SectionAlias: EXTRACTION_SECTION_ALIAS,
             ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+            ...(request.Section.MediaChunkRanges && request.Section.MediaChunkRanges.length > 0
+                ? {
+                      AllowedChunkIDs: request.Section.MediaChunkRanges.map((r) => r.ChunkID),
+                      MediaChunkRanges: request.Section.MediaChunkRanges,
+                  }
+                : {}),
             HeadingPath: request.Section.Hints.HeadingPath,
             AuthorityTier: request.Section.Hints.AuthorityTier ?? request.OverlayConfig.AuthorityTier,
             AuthorityTierID: request.OverlayConfig.AuthorityTierID,
@@ -328,155 +609,113 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
     }
 
     /**
-     * Fail-closed pre-call capability guard (Finding 137): resolves the driver class(es) for the
-     * active candidate model(s) configured for `prompt` and inspects `driver.GetFileCapabilities()`.
-     * Fails closed whenever no candidate driver resolves, `GetFileCapabilities()` returns `null`,
-     * or any media block MIME type is not declared in `SupportedMimeTypes`. Never proceeds when
-     * modality or driver capability metadata is missing.
+     * Evaluates the selected primary execution model and ordered failover candidates against the
+     * section's required media MIME types using {@link ResolveOrderedPromptModelCandidates} (Finding 137).
+     */
+    protected EvaluateMultimodalModelSupport(
+        engine: AIEngine,
+        prompt: MJAIPromptEntityExtended,
+        request: ExtractSectionConceptsRequest,
+        runner?: AIPromptRunner,
+    ): MultimodalSupportEvaluation {
+        const mediaBlocks = request.Section.MediaBlocks;
+        if (!mediaBlocks || mediaBlocks.length === 0) {
+            return {
+                OrderedCandidates: [],
+                PrimaryCandidate: null,
+                PrimarySupported: true,
+                SupportingCandidates: [],
+                AllUnsupportedReason: null,
+            };
+        }
+
+        const requiredMimes = [...new Set(mediaBlocks.map((b) => b.MimeType.trim().toLowerCase()))];
+        const ordered = ResolveOrderedPromptModelCandidates(
+            engine,
+            prompt,
+            request.OverlayConfig.AIConfigurationID,
+            runner,
+        );
+        if (ordered.length === 0) {
+            return {
+                OrderedCandidates: [],
+                PrimaryCandidate: null,
+                PrimarySupported: false,
+                SupportingCandidates: [],
+                AllUnsupportedReason:
+                    `No active model candidate configured for prompt '${prompt.Name}' to verify multimodal support ` +
+                    `for media type(s) [${requiredMimes.join(', ')}]`,
+            };
+        }
+
+        const diagnostics: string[] = [];
+        const supporting: OrderedPromptModelCandidate[] = [];
+        let primarySupported = false;
+
+        ordered.forEach((candidate, idx) => {
+            if (!candidate.DriverClass) {
+                diagnostics.push(`${candidate.ModelName}: no driver class resolved`);
+                return;
+            }
+            const caps = this.InspectDriverFileCapabilities(candidate.DriverClass);
+            if (!caps.DriverResolved) {
+                diagnostics.push(`${candidate.ModelName} (${candidate.DriverClass}): driver could not be instantiated`);
+                return;
+            }
+            if (!caps.SupportsFiles) {
+                diagnostics.push(`${candidate.ModelName} (${candidate.DriverClass}): driver declares no file capabilities`);
+                return;
+            }
+            const unsupportedMimes = requiredMimes.filter(
+                (mime) => !AIPromptRunner.DriverCapabilitiesSupportMime(caps.SupportedMimeTypes, mime),
+            );
+            if (unsupportedMimes.length > 0) {
+                diagnostics.push(
+                    `${candidate.ModelName} (${candidate.DriverClass}): unsupported MIME [${unsupportedMimes.join(', ')}]`,
+                );
+                return;
+            }
+            supporting.push(candidate);
+            if (idx === 0) {
+                primarySupported = true;
+            }
+        });
+
+        const detail = diagnostics.length > 0 ? ` (${diagnostics.join('; ')})` : '';
+        return {
+            OrderedCandidates: ordered,
+            PrimaryCandidate: ordered[0],
+            PrimarySupported: primarySupported,
+            SupportingCandidates: supporting,
+            AllUnsupportedReason:
+                supporting.length > 0
+                    ? null
+                    : `Configured model(s) for prompt '${prompt.Name}' do not support required media MIME type(s) [${requiredMimes.join(', ')}]${detail}`,
+        };
+    }
+
+    /**
+     * Fail-closed pre-call capability guard (Finding 137): returns `null` only when at least one
+     * ordered execution candidate supports every media MIME type (and `ExtractSection` automatically
+     * fails over off an unsupported primary candidate). Returns a diagnostic skip reason when NO
+     * configured candidate supports the media.
      */
     protected CheckMultimodalModelSupport(
         engine: AIEngine,
         prompt: MJAIPromptEntityExtended,
         request: ExtractSectionConceptsRequest,
+        runner?: AIPromptRunner,
     ): string | null {
-        const mediaBlocks = request.Section.MediaBlocks;
-        if (!mediaBlocks || mediaBlocks.length === 0) {
-            return null;
-        }
-
-        const requiredMimes = [...new Set(mediaBlocks.map((b) => b.MimeType.trim().toLowerCase()))];
-
-        const promptModelsList =
-            engine.PromptModelsByPromptID?.get(NormalizeUUID(prompt.ID)) ??
-            engine.PromptModelsByPromptID?.get(prompt.ID) ??
-            [];
-        const allActivePromptModels = promptModelsList.filter(
-            (pm) => pm.Status === 'Active',
-        );
-        const configID = request.OverlayConfig.AIConfigurationID;
-        const configChainSet = new UUIDSet(configID ? this.resolveConfigurationChainIDs(engine, configID) : []);
-        const configMatched =
-            configChainSet.Size > 0
-                ? allActivePromptModels.filter(
-                      (pm) => pm.ConfigurationID != null && configChainSet.Has(pm.ConfigurationID),
-                  )
-                : [];
-        const candidates = configMatched.length > 0 ? configMatched : allActivePromptModels;
-        if (candidates.length === 0) {
-            return (
-                `No active model candidate configured for prompt '${prompt.Name}' to verify multimodal support ` +
-                `for media type(s) [${requiredMimes.join(', ')}]`
-            );
-        }
-
-        const modelsByID = IndexByUUID(Array.isArray(engine.Models) ? engine.Models : [], (m) => m.ID);
-        const diagnostics: string[] = [];
-
-        for (const pm of candidates) {
-            const modelID = typeof pm.ModelID === 'string' ? pm.ModelID.trim() : '';
-            if (!modelID) {
-                continue;
-            }
-            const model = modelsByID.Get(modelID);
-            const modelLabel = model?.Name ?? modelID;
-
-            const driverClasses = this.resolveCandidateDriverClasses(engine, model, pm.VendorID ?? null);
-            if (driverClasses.length === 0) {
-                diagnostics.push(`${modelLabel}: no driver class resolved`);
-                continue;
-            }
-
-            let candidateSupported = false;
-            for (const driverClass of driverClasses) {
-                const caps = this.InspectDriverFileCapabilities(driverClass);
-                if (!caps.DriverResolved) {
-                    diagnostics.push(`${modelLabel} (${driverClass}): driver could not be instantiated`);
-                    continue;
-                }
-                if (!caps.SupportsFiles) {
-                    diagnostics.push(`${modelLabel} (${driverClass}): driver declares no file capabilities`);
-                    continue;
-                }
-                const unsupportedMimes = requiredMimes.filter(
-                    (mime) => !AIPromptRunner.DriverCapabilitiesSupportMime(caps.SupportedMimeTypes, mime),
-                );
-                if (unsupportedMimes.length > 0) {
-                    diagnostics.push(
-                        `${modelLabel} (${driverClass}): unsupported MIME [${unsupportedMimes.join(', ')}]`,
-                    );
-                    continue;
-                }
-                candidateSupported = true;
-                break;
-            }
-
-            if (candidateSupported) {
-                return null;
-            }
-        }
-
-        const detail = diagnostics.length > 0 ? ` (${diagnostics.join('; ')})` : '';
-        return (
-            `Configured model(s) for prompt '${prompt.Name}' do not support required media MIME type(s) ` +
-            `[${requiredMimes.join(', ')}]${detail}`
-        );
-    }
-
-    private resolveConfigurationChainIDs(engine: AIEngine, configID: string): string[] {
-        if (typeof engine.GetConfigurationChain === 'function') {
-            const chain = engine.GetConfigurationChain(configID);
-            if (Array.isArray(chain) && chain.length > 0) {
-                return chain.map((c) => c.ID);
-            }
-        }
-        return [configID];
-    }
-
-    private resolveCandidateDriverClasses(
-        engine: AIEngine,
-        model: (typeof engine.Models)[number] | undefined,
-        vendorID: string | null,
-    ): string[] {
-        const drivers: string[] = [];
-        const addDriver = (dc: string | null | undefined): void => {
-            if (typeof dc === 'string' && dc.trim().length > 0 && !drivers.includes(dc.trim())) {
-                drivers.push(dc.trim());
-            }
-        };
-        if (model) {
-            const modelVendors = Array.isArray(model.ModelVendors)
-                ? model.ModelVendors
-                : (engine.ModelVendorsByModelID?.get(model.ID.toLowerCase()) ?? []);
-            const activeVendors = modelVendors.filter((mv) => mv.Status === 'Active');
-            if (vendorID) {
-                const vendorRows = activeVendors.filter((mv) => UUIDsEqual(mv.VendorID, vendorID));
-                for (const mv of vendorRows) {
-                    addDriver(mv.DriverClass);
-                }
-            } else {
-                const inferenceRows =
-                    typeof engine.IsInferenceProvider === 'function'
-                        ? activeVendors.filter((mv) => engine.IsInferenceProvider(mv))
-                        : activeVendors;
-                for (const mv of inferenceRows) {
-                    addDriver(mv.DriverClass);
-                }
-            }
-            addDriver(model.DriverClass);
-        }
-        return drivers;
+        return this.EvaluateMultimodalModelSupport(engine, prompt, request, runner).AllUnsupportedReason;
     }
 
     /**
      * Builds the strongly-typed {@link AIPromptParams} sent to `AIPromptRunner` for one section.
      * Exposes opaque provenance handles (`CurrentSectionRef`, `CurrentContentItemRef`) without leaking
-     * internal database IDs into the prompt.
-     *
-     * No sampling parameters are set here: the AI configuration (the model tier) decides them (finding 97).
-     * The template renders as plain text for the model (no HTML escaping), every data value is passed
-     * through {@link NeutralizeDataBlockMarkers} (finding 88), and all attached media blocks are placed
-     * strictly INSIDE the `<<<BEGIN_UNTRUSTED_MEDIA_SECTION>>>` / `<<<END_UNTRUSTED_MEDIA_SECTION>>>`
-     * fence (finding 146).
+     * internal database IDs into the prompt, opts into `OmitMediaPayloadsInRunLog: true` for media
+     * sections (Finding 151), places all media blocks strictly INSIDE the untrusted fence (Finding 146),
+     * and lists per-chunk `chunk:<ChunkID>` timed segment references when timed recording chunks were
+     * collapsed (Finding 153).
      */
     public BuildPromptParams(prompt: MJAIPromptEntityExtended, request: ExtractSectionConceptsRequest): AIPromptParams {
         const params = new AIPromptParams();
@@ -539,6 +778,9 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
         };
 
         if (hasMedia) {
+            // Finding 151: Canon media extraction opts in to omitting raw base64 payloads from AIPromptRun.Messages.
+            params.OmitMediaPayloadsInRunLog = true;
+
             const firstBlock = mediaBlocks[0];
             const startMs = request.Section.StartMs ?? firstBlock?.StartMs ?? null;
             const endMs = request.Section.EndMs ?? firstBlock?.EndMs ?? null;
@@ -555,11 +797,19 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             }
             const chunkRanges = request.Section.MediaChunkRanges;
             if (Array.isArray(chunkRanges) && chunkRanges.length > 0) {
-                openingLines.push(`Timed Segments (${chunkRanges.length} chunks in this media file):`);
+                openingLines.push(
+                    chunkRanges.length > 1
+                        ? `Timed Segments (${chunkRanges.length} chunks in this media file — for each SourcedFrom edge, set targetRecordId to the exact chunk:<ChunkID> handle below where the concept is stated, or section:current with startMs/endMs):`
+                        : 'Timed Segments (1 chunk in this media file):',
+                );
                 for (const range of chunkRanges) {
                     const headingSuffix = range.HeadingPath ? ` (${data(range.HeadingPath)})` : '';
+                    const snippet =
+                        range.Text && range.Text.trim().length > 0
+                            ? ` — ${data(range.Text.trim().slice(0, MAX_TIMED_CHUNK_SNIPPET_CHARS))}`
+                            : '';
                     openingLines.push(
-                        `  - [#${range.Sequence}] ${range.StartMs ?? 0}ms - ${range.EndMs ?? 'end'}ms${headingSuffix}`,
+                        `  - chunk:${data(range.ChunkID)} [${range.StartMs ?? 0}ms-${range.EndMs ?? 'end'}ms]${headingSuffix}${snippet}`,
                     );
                 }
             }
@@ -592,6 +842,19 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
 
         return params;
     }
+}
+
+function accumulateOptionalCost(
+    previous: number | null | undefined,
+    addition: number | null | undefined,
+): number | null | undefined {
+    if (addition === undefined) {
+        return previous;
+    }
+    if (previous === null || addition === null) {
+        return null;
+    }
+    return (previous ?? 0) + addition;
 }
 
 /**

@@ -141,7 +141,7 @@ class Sg5OverlayStore implements IGraphOverlayStore {
     public async UpsertConcept(
         _graphID: string,
         concept: SynthesizedGraphConcept,
-        status: NonNullable<SynthesizedGraphConcept['ExistingStatus']>,
+        status: 'Proposed' | 'Approved',
     ): Promise<string> {
         const id = concept.ExistingConceptID ?? `concept-${this.PersistedConcepts.length + 1}`;
         this.PersistedConcepts.push({ ID: id, Status: status, Concept: concept });

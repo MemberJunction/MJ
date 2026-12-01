@@ -814,16 +814,17 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         await expect(infra.Resolve(badKey!)).rejects.toThrow(/incompatible with Canon's shared vector index/);
     });
 
-    it('blocks ALL edges and ParentID to a rejected concept on broader, narrower, and conflicts verdicts (finding 123)', async () => {
+    it('drops candidates AND ALL edges when matched against a Rejected concept for same, broader, narrower, and conflicts verdicts (D68)', async () => {
         const store = new VectorBackedTestStore();
         const rejectedSeed = seed('91111111-1111-4111-8111-000000000001', 'Rejected Penalty Rule', {
-            Status: 'Proposed',
+            Status: 'Rejected',
             Description: 'Rejected rule.',
         });
         store.SeedConcept(rejectedSeed);
         store.RejectedIDs.Add(rejectedSeed.ConceptID);
 
         const verdictsByName = new Map<string, ConceptResolutionModelResponse>([
+            ['Penalty Same Alias', { RawPayload: { decision: 'same', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.92, reason: 'same' }, CostUSD: 0.001, PromptRunID: null }],
             ['Penalty Umbrella', { RawPayload: { decision: 'broader', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'broader' }, CostUSD: 0.001, PromptRunID: null }],
             ['Penalty Subtype', { RawPayload: { decision: 'narrower', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'narrower' }, CostUSD: 0.001, PromptRunID: null }],
             ['Penalty Counter Rule', { RawPayload: { decision: 'conflicts', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'conflicts' }, CostUSD: 0.001, PromptRunID: null }],
@@ -839,6 +840,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
 
         const extractor = extractorReturning((req) => ({
             Concepts: [
+                concept('Penalty Same Alias', { Description: 'Penalty policy alias.' }),
                 concept('Penalty Umbrella', { Description: 'Penalty policy umbrella.' }),
                 concept('Penalty Subtype', { Description: 'Penalty policy subtype.' }),
                 concept('Penalty Counter Rule', { Description: 'Penalty policy counter rule.' }),
@@ -855,6 +857,17 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
                     Origin: 'Inferred',
                     Description: 'provenance',
                 },
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Penalty Subtype',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
             ],
             ModelResolved: true,
             CostUSD: 0.002,
@@ -864,16 +877,140 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
         expect(outcome.Status).toBe('Complete');
 
-        // Candidates persist standalone with ParentID === null and ZERO edges touching rejectedSeed!
-        const subtype = store.SavedConcepts.find((c) => c.Concept.Name === 'Penalty Subtype');
-        expect(subtype).toBeDefined();
-        expect(subtype?.ParentID).toBeNull();
-        const touchingRejected = store.SavedEdges.filter(
-            (e) =>
-                UUIDsEqual(e.Edge.SourceRecordID, rejectedSeed.ConceptID) ||
-                UUIDsEqual(e.Edge.TargetRecordID, rejectedSeed.ConceptID),
+        // D68: ZERO concepts and ZERO edges written across ALL 4 verdicts against a Rejected concept!
+        expect(store.SavedConcepts).toHaveLength(0);
+        expect(store.SavedEdges).toHaveLength(0);
+    });
+
+    it('drops exact-name matches against a Rejected concept and all their edges on re-run of the same content (D68)', async () => {
+        const store = new VectorBackedTestStore();
+        const rejectedSeed = seed('91111111-1111-4111-8111-000000000010', 'Rejected Exact Policy', {
+            Status: 'Rejected',
+            Description: 'Previously rejected exact name.',
+        });
+        store.SeedConcept(rejectedSeed);
+        store.RejectedIDs.Add(rejectedSeed.ConceptID);
+
+        const harness = buildTestVectorHarness(
+            store,
+            () => ({ RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null }),
         );
-        expect(touchingRejected).toHaveLength(0);
+        const vec = harness.embedder.EmbedTextSync('Rejected Exact Policy text');
+        harness.chunkVectors.set('vec-rej-exact', vec);
+
+        const extractor = extractorReturning((req) => ({
+            Concepts: [concept('Rejected Exact Policy', { Description: 'Exact same name re-extracted.' })],
+            Edges: [
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Rejected Exact Policy',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
+            ],
+            ModelResolved: true,
+            CostUSD: 0.002,
+        }));
+
+        const rec = makeVectorRecord('item-rej-exact', [{ id: 'sec-rej-exact', text: 'Rejected Exact Policy text', vectorRecordID: 'vec-rej-exact' }]);
+        const outcome = await new GraphStage().Run(rec, makeVectorContext(store, harness.adapter, extractor));
+        expect(outcome.Status).toBe('Complete');
+        expect(store.SavedConcepts).toHaveLength(0);
+        expect(store.SavedEdges).toHaveLength(0);
+    });
+
+    it('drops self-loop edges produced when a same-concept merge rewrites endpoints onto the same concept ID (Finding 156)', async () => {
+        const store = new VectorBackedTestStore();
+        const existingActive = seed('93333333-3333-4333-8333-000000000001', 'Dues Grace Period', {
+            Status: 'Approved',
+            Description: '60-day renewal grace period.',
+        });
+        store.SeedConcept(existingActive);
+        const costTracker = CreateGraphExtractionCostTracker();
+        const run = NewExtractionRunState({});
+        const ctx = makeVectorContext(
+            store,
+            buildTestVectorHarness(store, () => ({ RawPayload: null, CostUSD: 0, PromptRunID: null })).adapter,
+            extractorReturning(() => ({ Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0 })),
+        );
+
+        const res = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-selfloop',
+                ContentItemID: 'item-selfloop',
+                ContentSourceID: 'src-selfloop',
+                Sequence: 0,
+                Text: 'Grace period and suspension window.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null, URL: null, FileType: null },
+                ContentHash: 'h-selfloop',
+            },
+            Concepts: [concept('Late Payment Window'), concept('Arrears Forbearance Span')],
+            Edges: [
+                {
+                    EdgeTypeName: 'RelatedTo',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Late Payment Window',
+                    TargetEntityName: 'MJ: Graph Concepts',
+                    TargetRecordID: existingActive.ConceptID,
+                    Weight: 0.8,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'direct self-loop after merge',
+                },
+                {
+                    EdgeTypeName: 'RelatedTo',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Late Payment Window',
+                    TargetEntityName: 'MJ: Graph Concepts',
+                    TargetRecordID: 'concept:Arrears Forbearance Span',
+                    Weight: 0.8,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'two-candidate self-loop after both merge to same concept',
+                },
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Late Payment Window',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: 'sec-selfloop',
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'non-self-loop provenance must remain',
+                },
+            ],
+            OfferedExistingConcepts: [existingActive],
+            OverlayConfig: { GraphID: GRAPH_ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
+            Run: run,
+            Store: store,
+            Context: ctx,
+            CostTracker: costTracker,
+            SpendKey: 'spend-selfloop',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            EmbedConceptText: async () => [1, 0],
+            QueryNearestConcepts: async () => [{ Seed: existingActive, Score: 0.95, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => ({
+                    RawPayload: { decision: 'same', matchedConceptId: existingActive.ConceptID, confidence: 0.95, reason: 'same concept' },
+                    CostUSD: 0.001,
+                    PromptRunID: null,
+                }),
+            },
+        });
+
+        expect(res.Failed).toBe(false);
+        // Both self-loops (existing -> existing) MUST be dropped; only SourcedFrom survives!
+        expect(res.Edges).toHaveLength(1);
+        expect(res.Edges[0].EdgeTypeName).toBe('SourcedFrom');
+        expect(UUIDsEqual(res.Edges[0].SourceRecordID, existingActive.ConceptID)).toBe(true);
     });
 
     it('preserves matcher CostUSD when resolutionModel.ResolveConcept throws GraphModelExtractionError (finding 130)', async () => {

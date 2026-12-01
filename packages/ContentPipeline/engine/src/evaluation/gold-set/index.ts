@@ -11,4 +11,5 @@ export * from './RealPipelineExtractionRunner.js';
 export * from './RealDocsGoldCorpus.js';
 export * from './ModelTierConfig.js';
 export * from './JudgedPrecisionEvaluator.js';
+export * from './JudgedPrecisionAuditRequest.js';
 export * from './MultimodalEvalCorpus.js';

@@ -9,6 +9,16 @@ import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams
 import { GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION, type MJGraphConceptEntity, type MJGraphEdgeEntity } from '@memberjunction/core-entities';
 import type { SynthesizedGraphConcept, SynthesizedGraphEdge } from '@memberjunction/content-pipeline-base';
 import { EntityGraphOverlayStore } from '../stages/EntityGraphOverlayStore.js';
+import {
+    GRAPH_FATAL_REASON_ATTRIBUTE,
+    GRAPH_RETRY_COUNT_ATTRIBUTE,
+    GRAPH_RETRY_DELAY_ATTRIBUTE,
+    GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE,
+    GRAPH_SKIP_REASON_ATTRIBUTE,
+    GRAPH_SOURCE_CONFIG_ATTRIBUTE,
+    GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE,
+    GRAPH_STATE_ATTRIBUTE,
+} from '../stages/GraphStageItemState.js';
 import { IsConceptVectorSyncSuppressed } from '../graph/CanonVectorSyncService.js';
 
 const GRAPH_ID = '9C1E2F00-0000-4000-8000-000000000001';
@@ -501,5 +511,114 @@ describe('EntityGraphOverlayStore.IsGraphReadableByAllTargetGraphReaders (Findin
         await expect(
             new EntityGraphOverlayStore().IsGraphReadableByAllTargetGraphReaders(GRAPH_A, [GRAPH_A, GRAPH_B], runUser, provider),
         ).rejects.toThrow('permissions db down');
+    });
+});
+
+describe('EntityGraphOverlayStore item-state persistence (Findings 144, 154, 155)', () => {
+    function makeAttributeProvider() {
+        interface AttrRow {
+            ID: string;
+            ContentItemID: string;
+            Name: string;
+            Value: string;
+        }
+        const rows: AttrRow[] = [];
+        let seq = 0;
+
+        const makeEntityObj = (row?: AttrRow) => {
+            const obj = {
+                ID: row?.ID ?? '',
+                ContentItemID: row?.ContentItemID ?? '',
+                Name: row?.Name ?? '',
+                Value: row?.Value ?? '',
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => true,
+                Save: async () => {
+                    if (row) {
+                        row.Value = obj.Value;
+                    } else {
+                        rows.push({ ID: `attr-${++seq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value });
+                    }
+                    return true;
+                },
+                Delete: async () => {
+                    const idx = rows.findIndex((r) => r.ID === obj.ID);
+                    if (idx >= 0) rows.splice(idx, 1);
+                    return true;
+                },
+            };
+            return obj;
+        };
+
+        const provider = {
+            Entities: [],
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName !== 'MJ: Content Item Attributes') {
+                    return viewResult([]);
+                }
+                const filter = params.ExtraFilter ?? '';
+                const matched = rows.filter((r) => {
+                    if (!filter.includes(r.ContentItemID)) return false;
+                    const nameMatch = filter.match(/Name\s*=\s*'([^']+)'/);
+                    return nameMatch ? r.Name === nameMatch[1] : true;
+                });
+                const results = params.ResultType === 'entity_object' ? matched.map((r) => makeEntityObj(r)) : matched.map((r) => ({ ...r }));
+                return viewResult(results);
+            },
+            GetEntityObject: async () => makeEntityObj(),
+        } as unknown as IMetadataProvider;
+
+        const map = () => new Map(rows.map((r) => [r.Name, r.Value]));
+        return { provider, map };
+    }
+
+    it('SaveGraphItemRetry writes GraphOverlay:RetryNotBefore as a fixed-width ISO-8601 UTC timestamp alongside RetryCount (Finding 144)', async () => {
+        const { provider, map } = makeAttributeProvider();
+        const store = new EntityGraphOverlayStore();
+        const before = Date.now();
+        const delay = await store.SaveGraphItemRetry(CONTENT_ITEM_ID, 1, runUser, provider);
+        expect(delay).toBe(60);
+
+        const attrs = map();
+        expect(attrs.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+        expect(attrs.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+        expect(attrs.get(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe('60');
+        const notBefore = attrs.get(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE) ?? '';
+        expect(notBefore).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        expect(Date.parse(notBefore)).toBeGreaterThanOrEqual(before + 59_000);
+    });
+
+    it('SaveGraphItemFatal persists BOTH GraphOverlay:FatalReason and sourceSnapshot while clearing retry attributes (Finding 154)', async () => {
+        const { provider, map } = makeAttributeProvider();
+        const store = new EntityGraphOverlayStore();
+        await store.SaveGraphItemRetry(CONTENT_ITEM_ID, 2, runUser, provider);
+
+        const snapshot = { GraphID: GRAPH_ID, Configuration: '{"GraphOverlay":{"Enabled":true}}' };
+        await store.SaveGraphItemFatal(CONTENT_ITEM_ID, runUser, provider, 'Max retries (5) exceeded: provider failed', snapshot);
+
+        const attrs = map();
+        expect(attrs.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
+        expect(attrs.get(GRAPH_FATAL_REASON_ATTRIBUTE)).toBe('Max retries (5) exceeded: provider failed');
+        expect(attrs.get(GRAPH_SOURCE_CONFIG_ATTRIBUTE)).toBe(snapshot.Configuration);
+        expect(attrs.get(GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE)).toBe(GRAPH_ID.toLowerCase());
+        expect(attrs.has(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(false);
+        expect(attrs.has(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
+        expect(attrs.has(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE)).toBe(false);
+    });
+
+    it('SaveGraphItemSkipped persists GraphOverlay:State=Skipped, SkipReason, and sourceSnapshot while clearing retry attributes (Finding 155)', async () => {
+        const { provider, map } = makeAttributeProvider();
+        const store = new EntityGraphOverlayStore();
+        await store.SaveGraphItemRetry(CONTENT_ITEM_ID, 1, runUser, provider);
+
+        const snapshot = { GraphID: GRAPH_ID, Configuration: '{"GraphOverlay":{"Enabled":true}}' };
+        await store.SaveGraphItemSkipped(CONTENT_ITEM_ID, 'Media type video/x-flv is unsupported by configured models', runUser, provider, snapshot);
+
+        const attrs = map();
+        expect(attrs.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
+        expect(attrs.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toBe('Media type video/x-flv is unsupported by configured models');
+        expect(attrs.get(GRAPH_SOURCE_CONFIG_ATTRIBUTE)).toBe(snapshot.Configuration);
+        expect(attrs.get(GRAPH_SOURCE_GRAPH_ID_ATTRIBUTE)).toBe(GRAPH_ID.toLowerCase());
+        expect(attrs.has(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE)).toBe(false);
     });
 });

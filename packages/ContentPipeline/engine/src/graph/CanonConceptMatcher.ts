@@ -307,6 +307,8 @@ export interface MatchSectionConceptsParams {
     readonly ConceptMatchMinScore: number;
     readonly ConceptMatchOverfetchFactor: number;
     readonly EmbedConceptText: (text: string) => Promise<number[]>;
+    /** Optional template renderer for concept embedding text (production adapter renders `mj-graph-concepts-canon.njk` via `TemplateEngineServer`). */
+    readonly RenderConceptText?: (concept: SynthesizedGraphConcept) => Promise<string>;
     readonly QueryNearestConcepts: (vector: readonly number[], topK: number, overfetchFactor: number, minScore: number) => Promise<ScoredConceptCandidate[]>;
     readonly ResolutionModel: IConceptResolutionModel;
     /** Optional override for rejected concept lookup (defaults to {@link LoadRejectedConceptIDs}). */
@@ -386,7 +388,9 @@ export async function MatchSectionConcepts(
         }
 
         // New concept: embed once and find nearest neighbors in Canon's vector space + in-run cache.
-        const conceptText = RenderConceptEmbeddingText(candidate);
+        const conceptText = params.RenderConceptText
+            ? await params.RenderConceptText(candidate)
+            : RenderConceptEmbeddingText(candidate);
         const candidateVector = await embedConceptText(conceptText);
         conceptVectorsByName.set(nameKey(candidate.Name), candidateVector);
 
@@ -527,13 +531,15 @@ export async function MatchSectionConcepts(
 
         const isMatchedRejected = rejectedNeighbors.Has(matchedSeed.ConceptID);
 
+        if (isMatchedRejected) {
+            // D68: ANY match verdict (same, broader, narrower, conflicts) against a Rejected concept
+            // drops the candidate AND drops ALL edges touching the candidate or the rejected concept (write NOTHING).
+            workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, matchedSeed.ConceptID);
+            notices.push(`concept '${candidate.Name}' matched rejected concept (${verdict.Decision}) and was not written`);
+            continue;
+        }
+
         if (verdict.Decision === 'same') {
-            if (isMatchedRejected) {
-                // Rejected concept match: write NOTHING (drop concept and all edges anchored on it).
-                workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, matchedSeed.ConceptID);
-                notices.push(`concept '${candidate.Name}' matched a rejected concept and was not written`);
-                continue;
-            }
             // Active concept match (finding 108): edges only, no new row, existing untouched.
             extraBoundConcepts.push(matchedSeed);
             const isDifferentSurfaceName = isNovelSurfaceName(candidate.Name, matchedSeed);
@@ -549,19 +555,6 @@ export async function MatchSectionConcepts(
                 matchedSeed.ConceptID,
                 isDifferentSurfaceName ? candidate.Name : null,
             );
-            continue;
-        }
-
-        if (isMatchedRejected) {
-            // Finding 123: NEVER write any edge or ParentID referencing a rejected concept.
-            // Strip any edge touching the rejected concept and emit the candidate as a standalone concept.
-            workingEdges = dropEdgesReferencingConceptID(workingEdges, matchedSeed.ConceptID);
-            const standaloneCandidate: SynthesizedGraphConcept =
-                candidate.ParentConceptName && nameKey(candidate.ParentConceptName) === nameKey(matchedSeed.Name)
-                    ? { ...candidate, ParentConceptName: null }
-                    : candidate;
-            outConcepts.push(standaloneCandidate);
-            notices.push(`concept '${candidate.Name}' was written standalone without linking to a rejected concept`);
             continue;
         }
 
@@ -724,12 +717,13 @@ function dropEdgesForConcept(
     });
 }
 
-function dropEdgesReferencingConceptID(
-    edges: readonly SynthesizedGraphEdge[],
-    conceptID: string,
-): SynthesizedGraphEdge[] {
-    return edges.filter(
-        (edge) => !UUIDsEqual(edge.SourceRecordID, conceptID) && !UUIDsEqual(edge.TargetRecordID, conceptID),
+function isSelfLoopEdge(edge: SynthesizedGraphEdge): boolean {
+    if (edge.SourceEntityName.trim().toLowerCase() !== edge.TargetEntityName.trim().toLowerCase()) {
+        return false;
+    }
+    return (
+        UUIDsEqual(edge.SourceRecordID, edge.TargetRecordID) ||
+        edge.SourceRecordID.trim().toLowerCase() === edge.TargetRecordID.trim().toLowerCase()
     );
 }
 
@@ -739,22 +733,31 @@ function rewriteEdgesForSameMatch(
     matchedConceptID: string,
     proposedSynonym: string | null,
 ): SynthesizedGraphEdge[] {
-    return edges.map((edge) => {
+    const rewritten: SynthesizedGraphEdge[] = [];
+    for (const edge of edges) {
         const srcIsCandidate = matchesPlaceholder(edge.SourceRecordID, candidateName);
         const tgtIsCandidate = matchesPlaceholder(edge.TargetRecordID, candidateName);
-        if (!srcIsCandidate && !tgtIsCandidate) {
-            return edge;
+        const nextEdge: SynthesizedGraphEdge =
+            !srcIsCandidate && !tgtIsCandidate
+                ? edge
+                : (() => {
+                      const isProvenanceEdge = edge.EdgeTypeName === 'SourcedFrom' || edge.EdgeTypeName === 'Mentions';
+                      const attributes =
+                          proposedSynonym && isProvenanceEdge
+                              ? { ...(edge.Attributes ?? {}), [PROPOSED_SYNONYM_ATTRIBUTE_KEY]: proposedSynonym }
+                              : edge.Attributes;
+                      return {
+                          ...edge,
+                          SourceRecordID: srcIsCandidate ? matchedConceptID : edge.SourceRecordID,
+                          TargetRecordID: tgtIsCandidate ? matchedConceptID : edge.TargetRecordID,
+                          ...(attributes ? { Attributes: attributes } : {}),
+                      };
+                  })();
+        // Finding 156: drop self-loop edges produced when a same-concept merge collapses endpoints onto one concept ID.
+        if (isSelfLoopEdge(nextEdge)) {
+            continue;
         }
-        const isProvenanceEdge = edge.EdgeTypeName === 'SourcedFrom' || edge.EdgeTypeName === 'Mentions';
-        const attributes =
-            proposedSynonym && isProvenanceEdge
-                ? { ...(edge.Attributes ?? {}), [PROPOSED_SYNONYM_ATTRIBUTE_KEY]: proposedSynonym }
-                : edge.Attributes;
-        return {
-            ...edge,
-            SourceRecordID: srcIsCandidate ? matchedConceptID : edge.SourceRecordID,
-            TargetRecordID: tgtIsCandidate ? matchedConceptID : edge.TargetRecordID,
-            ...(attributes ? { Attributes: attributes } : {}),
-        };
-    });
+        rewritten.push(nextEdge);
+    }
+    return rewritten;
 }

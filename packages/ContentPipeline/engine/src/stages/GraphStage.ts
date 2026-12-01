@@ -1,25 +1,11 @@
 /**
  * @fileoverview The `Graph` stage of the content pipeline (`GraphStage`).
  *
- * Runs as an opt-in GraphRAG / Canon overlay after `Segment`, `Tag`, and `Embed`:
- *   1. Resolves {@link ResolvedGraphOverlayConfig} from `ContentSource.Configuration` (`GraphOverlay`),
- *      `ContentSourceType.Configuration`, and `context.Configuration`.
- *   2. Preflights Canon's ONE configured embedding model and writable vector index (D64). When
- *      unconfigured on a real database, stops immediately with `Outcome.Fatal`, notifies
- *      administrators via `NotificationEngine`, writes zero rows, and makes zero LLM calls — never
- *      falling back to local embeddings or lexical word matching.
- *   3. Resolves a model-backed {@link IGraphModelExtractor} (default `'ManagedPrompt'`; legacy
- *      `'Deterministic'` maps to model extraction with zero rule-based fallback).
- *   4. Loads chunks (including `VectorRecordID`) and small lookup tables only — ZERO whole-graph
- *      concept loads and ZERO full grounding-catalog loads.
- *   5. Batch-fetches stored chunk vectors once per item (never re-embedding chunks). For each
- *      uncached section, selects concept and grounding candidates strictly by vector similarity in
- *      Canon's shared vector space (+ `run.InRunConceptVectors` for in-run visibility), then applies
- *      readability rules post-search ONLY to the returned IDs.
- *   6. Runs post-extraction semantic concept matching (`MatchSectionConcepts`) against Canon's
- *      vector index + `InRunConceptVectors`, executes all 5 model verdicts deterministically, writes
- *      ONLY `Status = 'Proposed'` rows, and syncs newly written concepts into Canon's vector index
- *      + `MJ: Entity Record Documents` + `run.InRunConceptVectors`.
+ * Opt-in GraphRAG / Canon overlay after `Segment`, `Tag`, and `Embed`: validates config via
+ * `IsGraphBuildingEnabled`, preflights Canon's embedding config (D64), loads chunks & small
+ * lookup tables (zero whole-graph scans), selects vector candidates with post-search readability
+ * filtering, runs `MatchSectionConcepts`, writes `Status = 'Proposed'` rows, and persists isolated
+ * per-item state in `MJ: Content Item Attributes` (Findings 116–155).
  *
  * @module @memberjunction/content-pipeline
  */
@@ -77,6 +63,7 @@ import {
     NormalizeFatalSectionKey,
     NormalizeSkippedSectionKey,
     PersistGraphItemOutcome,
+    ResolveLiveExtractionPromptFingerprint,
 } from './GraphStageItemState.js';
 import { ExecuteMultiTargetExtraction } from './GraphStageMultiTarget.js';
 import {
@@ -346,29 +333,32 @@ export class GraphStage extends BasePipelineStage {
             }
         }
 
-        // Finding 141: ONE canonical enablement decision (`IsGraphBuildingEnabled`); typeConfig never turns graph building on.
+        // Finding 141 & 155: ONE canonical enablement decision (`IsGraphBuildingEnabled`); typeConfig never turns graph building on.
         const sanitizedTypeConfig = StripEnablementFromTypeConfig(typeConfig);
         const runOverlayObj = context.Configuration['GraphOverlay'];
-        const hasRunOverlay = typeof runOverlayObj === 'object' && runOverlayObj !== null && !Array.isArray(runOverlayObj);
-        const enabled = hasRunOverlay
-            ? IsGraphBuildingEnabled(context.Configuration) ||
-              ((runOverlayObj as Record<string, unknown>)['Enabled'] === undefined && IsGraphBuildingEnabled(sourceConfig))
+        const hasExplicitRunEnabled =
+            typeof runOverlayObj === 'object' &&
+            runOverlayObj !== null &&
+            !Array.isArray(runOverlayObj) &&
+            'Enabled' in runOverlayObj &&
+            (runOverlayObj as Record<string, unknown>)['Enabled'] !== undefined;
+        const enabled = hasExplicitRunEnabled
+            ? IsGraphBuildingEnabled(context.Configuration)
             : IsGraphBuildingEnabled(sourceConfig);
 
         if (!enabled) {
-            return Outcome.Skipped('Graph overlay is disabled for this content source');
+            return this.persistTerminalOutcome(record, store, context, Outcome.Skipped('Graph overlay is disabled for this content source'));
         }
 
         const mergedConfig = MergeGraphOverlayConfig(explicitGraphID, sanitizedTypeConfig, sourceConfig, context.Configuration);
         mergedConfig.Enabled = true;
-        mergedConfig.EnableGraphOverlay = true;
         const targetGraphIDs = ResolveGraphOverlayTargetGraphIDs(
             explicitGraphID,
-            hasRunOverlay ? context.Configuration : sourceConfig,
+            hasExplicitRunEnabled ? context.Configuration : sourceConfig,
         );
         const primaryGraphID = targetGraphIDs[0] ?? explicitGraphID?.trim() ?? mergedConfig.GraphID?.trim() ?? null;
         if (!primaryGraphID && !(mergedConfig.TargetGraphs && mergedConfig.TargetGraphs.length > 0)) {
-            return Outcome.Skipped('Graph overlay is enabled but no GraphID is configured');
+            return this.persistTerminalOutcome(record, store, context, Outcome.Skipped('Graph overlay is enabled but no GraphID is configured'));
         }
 
         // D64: Check Canon's ONE embedding configuration FIRST (before loading chunks or calling any LLM).
@@ -384,7 +374,7 @@ export class GraphStage extends BasePipelineStage {
             : [];
         const targetConfigs = await ResolveGraphTargetOverlayConfigs(explicitGraphID, mergedConfig, authorityTiers, store, context);
         if (targetConfigs.length === 0) {
-            return Outcome.Skipped('Graph overlay is enabled but no GraphID is configured');
+            return this.persistTerminalOutcome(record, store, context, Outcome.Skipped('Graph overlay is enabled but no GraphID is configured'));
         }
         const primaryOverlayConfig: ResolvedGraphOverlayConfig = {
             ...targetConfigs[0],
@@ -393,8 +383,11 @@ export class GraphStage extends BasePipelineStage {
 
         const extractor = ResolveGraphModelExtractor(primaryOverlayConfig, context.Configuration);
         if (!extractor) {
-            return Outcome.Skipped(
-                `GraphStage skipped: no model-backed extractor resolved for SynthesizerKey '${primaryOverlayConfig.SynthesizerKey}'`,
+            return this.persistTerminalOutcome(
+                record,
+                store,
+                context,
+                Outcome.Skipped(`GraphStage skipped: no model-backed extractor resolved for SynthesizerKey '${primaryOverlayConfig.SynthesizerKey}'`),
             );
         }
 
@@ -514,10 +507,12 @@ export class GraphStage extends BasePipelineStage {
         const spendKey = sourceID ?? targetGraphID;
         const costTracker = ResolveGraphCostTracker(context.Configuration);
         const basePromptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
-        const promptFingerprint = AugmentPromptFingerprintWithModels(
+        const promptFingerprint = await ResolveLiveExtractionPromptFingerprint(
             basePromptFingerprint,
             overlayConfig.ExtractionPromptName,
             overlayConfig.AIConfigurationID,
+            context,
+            AugmentPromptFingerprintWithModels,
         );
         const sections = BuildGraphSectionInputs(record, chunks, overlayConfig, promptFingerprint);
 
@@ -600,7 +595,8 @@ export class GraphStage extends BasePipelineStage {
             !interruption &&
             loop.SkippedOverLimitCount > 0 &&
             loop.SkippedOverLimitCount >= sections.length &&
-            run.ModelCallCount === 0 &&
+            run.PersistedConceptCount === 0 &&
+            !run.HashesChanged &&
             run.CachedSectionCount === 0 &&
             run.FailedSections.length === 0 &&
             run.FatalSkippedSectionCount === 0;
@@ -608,7 +604,7 @@ export class GraphStage extends BasePipelineStage {
             ? null
             : allSectionsPermanentlySkipped
               ? Outcome.Skipped(
-                    `GraphStage skipped ${loop.SkippedOverLimitCount} over-limit media section(s)${loop.LastSkipReason ? `: ${loop.LastSkipReason}` : ''}`,
+                    `GraphStage skipped ${loop.SkippedOverLimitCount} section(s)${loop.LastSkipReason ? `: ${loop.LastSkipReason}` : ''}`,
                 )
               : (interruption ?? FinalGraphOutcome(run, overlayConfig, accumulatedCostUSD, targetGraphID, context));
         const hasRemainingWork =
@@ -632,6 +628,8 @@ export class GraphStage extends BasePipelineStage {
             Outcome: finalOutcome,
             FirstError: firstError,
             HasRemainingWork: hasRemainingWork,
+            StoppedAtCostCap: run.StoppedAtCostCap && run.FailedSections.length === 0 && !run.UnavailableReason,
+            MadeProgress: run.HashesChanged || run.PersistedConceptCount > 0,
         });
         if (firstError) {
             throw firstError;
@@ -822,6 +820,19 @@ export class GraphStage extends BasePipelineStage {
             loop.SpendKey,
         );
 
+        // Finding 137: permanently skip sections whose media type is unsupported by all configured models.
+        if (rawResult.MediaUnsupportedPermanent) {
+            const skipKey = NormalizeSkippedSectionKey(section.SectionID);
+            const skipTag = MediaSkipTagForSection(section);
+            const skipReason = rawResult.SkipReason ?? rawResult.UnavailableReason ?? 'Media type is permanently unsupported by all configured extraction models';
+            loop.SkippedOverLimitCount++;
+            loop.LastSkipReason = skipReason;
+            if (loop.ItemState.SkippedHashes?.get(skipKey) !== skipTag) {
+                loop.NewSkippedSectionHashes.set(skipKey, skipTag);
+                context.Log.Warning(`GraphStage: permanently skipping unsupported media section '${section.SectionID}': ${skipReason}`);
+            }
+            return 'next';
+        }
         if (!rawResult.ModelResolved) {
             if (rawResult.CostUSD !== undefined) {
                 run.ModelCallCount++;

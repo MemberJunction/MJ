@@ -677,12 +677,17 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         expect(curatedResult).toBe(false);
         expect(asInternal(curatedApproved).DeleteCalls).toBe(0);
 
-        // Deprecated tombstones remain protected even if Origin is Inferred
-        const deprecatedInferred = makeConcept('Deprecated', staff, makeApproveAuthorizations(), 'Inferred');
-        markSaved(deprecatedInferred, 'Deprecated', [], 'Inferred');
-        const deprecatedResult = await inConceptRetractionScope(staff, () => deprecatedInferred.Delete());
-        expect(deprecatedResult).toBe(false);
-        expect(asInternal(deprecatedInferred).DeleteCalls).toBe(0);
+        // Deprecated and Rejected tombstones remain protected even if Origin is Inferred (D68)
+        for (const tombstoneStatus of ['Deprecated', 'Rejected'] as const) {
+            const tombstoneInferred = makeConcept(tombstoneStatus, staff, makeApproveAuthorizations(), 'Inferred');
+            markSaved(tombstoneInferred, tombstoneStatus, [], 'Inferred');
+            expect(GraphConceptDeleteRefusal(tombstoneStatus, staff, makeApproveAuthorizations(), { InScope: true, Origin: 'Inferred' })).toContain(
+                GRAPH_APPROVE_EDGES_AUTHORIZATION,
+            );
+            const tombstoneResult = await inConceptRetractionScope(staff, () => tombstoneInferred.Delete());
+            expect(tombstoneResult).toBe(false);
+            expect(asInternal(tombstoneInferred).DeleteCalls).toBe(0);
+        }
 
         // Missing or NotLoaded Origin fails closed inside retraction scope
         const notLoadedOrigin = makeConcept('Approved', staff, makeApproveAuthorizations(), 'Inferred');
@@ -851,6 +856,14 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             expect(syncedIDs).toEqual(['concept-create-1', 'concept-edit-1']);
             expect(deletedPairs).toEqual([{ ID: 'concept-deprecated-1', GraphID: enabledGraphID }]);
 
+            // 7b. D68: Rejecting a concept does NOT delete its vector (keeps vector for paraphrase blocking)
+            const rejected = makeConcept('Rejected', curator);
+            rejected.ID = 'concept-rejected-1';
+            asInternal(rejected).ProviderToUse = enabledProvider;
+            markSaved(rejected, 'Proposed');
+            expect(await rejected.Save()).toBe(true);
+            expect(deletedPairs).toEqual([{ ID: 'concept-deprecated-1', GraphID: enabledGraphID }]);
+
             // 8. Delete() invokes the delete hook (finding 121)
             const toDelete = makeConcept('Proposed', staff);
             toDelete.ID = 'concept-delete-1';
@@ -873,6 +886,156 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         } finally {
             RegisterGraphConceptVectorSyncHandler(null);
             RegisterGraphConceptVectorDeleteHandler(null);
+            InvalidateGraphBuildingEnabledCache();
+        }
+    });
+
+    it('gates creating, transitioning into/out of, editing, and deleting Rejected concepts behind Graph: Approve Edges and clears approval stamps (D68)', async () => {
+        const auths = makeApproveAuthorizations();
+        // Creating Rejected requires Graph: Approve Edges and is never covered by pipeline approval scope
+        expect(GraphConceptSaveNeedsApproval(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Rejected', User: staff }))).toBe(true);
+        expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Rejected', User: staff, InPipelineApprovalScope: true }))).not.toBeNull();
+        expect(EvaluateGraphConceptApproval(approvalInput({ IsSaved: false, PreviousStatus: null, NextStatus: 'Rejected', User: curator }))).toBeNull();
+
+        // Setting Rejected or reopening from Rejected requires Graph: Approve Edges
+        const rejectedTransitions: Array<[MJGraphConceptEntity['Status'], MJGraphConceptEntity['Status']]> = [
+            ['Draft', 'Rejected'],
+            ['Proposed', 'Rejected'],
+            ['Approved', 'Rejected'],
+            ['Provisional', 'Rejected'],
+            ['Rejected', 'Draft'],
+            ['Rejected', 'Proposed'],
+            ['Rejected', 'Approved'],
+            ['Rejected', 'Provisional'],
+        ];
+        for (const [fromStatus, toStatus] of rejectedTransitions) {
+            const byStaff = makeConcept(toStatus, staff, auths);
+            markSaved(byStaff, fromStatus);
+            expect((await byStaff.ValidateAsync()).Success, `Expected ${fromStatus} -> ${toStatus} to be denied for staff`).toBe(false);
+
+            const byCurator = makeConcept(toStatus, curator, auths);
+            markSaved(byCurator, fromStatus);
+            expect((await byCurator.ValidateAsync()).Success, `Expected ${fromStatus} -> ${toStatus} to be allowed for curator`).toBe(true);
+        }
+
+        // Editing governed fields on a Rejected concept requires Graph: Approve Edges
+        const editByStaff = makeConcept('Rejected', staff, auths);
+        markSaved(editByStaff, 'Rejected', ['Description']);
+        expect((await editByStaff.ValidateAsync()).Success).toBe(false);
+        const editByCurator = makeConcept('Rejected', curator, auths);
+        markSaved(editByCurator, 'Rejected', ['Description']);
+        expect((await editByCurator.ValidateAsync()).Success).toBe(true);
+
+        // Transitioning Approved -> Rejected clears D42 approval stamps
+        const approvedToRejected = makeConcept('Rejected', curator, auths);
+        approvedToRejected.ApprovalMode = 'Person';
+        approvedToRejected.ApprovedByUserID = curator.ID;
+        approvedToRejected.ApprovedAt = new Date('2026-11-28T00:00:00Z');
+        markSaved(approvedToRejected, 'Approved');
+        expect((await approvedToRejected.ValidateAsync()).Success).toBe(true);
+        expect(approvedToRejected.ApprovalMode).toBeNull();
+        expect(approvedToRejected.ApprovedByUserID).toBeNull();
+        expect(approvedToRejected.ApprovedAt).toBeNull();
+
+        // Deleting Rejected requires Graph: Approve Edges (even for curator only)
+        const deleteByStaff = makeConcept('Rejected', staff, auths);
+        markSaved(deleteByStaff, 'Rejected');
+        expect(await deleteByStaff.Delete()).toBe(false);
+        const deleteByCurator = makeConcept('Rejected', curator, auths);
+        markSaved(deleteByCurator, 'Rejected');
+        expect(await deleteByCurator.Delete()).toBe(true);
+    });
+
+    it('paginates MJ: Content Sources probe past 200 rows and does not cache false on failed read (Finding 142)', async () => {
+        const syncedIDs: string[] = [];
+        const graphID = 'E0000001-0000-0000-0000-000000000201';
+        const auths = makeApproveAuthorizations();
+        const startRowsSeen: number[] = [];
+
+        const paginatedProvider = {
+            Entities: [],
+            Authorizations: auths,
+            EntityByName: () => undefined,
+            EntityByID: () => undefined,
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                if (params?.EntityName === 'MJ: Content Sources') {
+                    const start = params.StartRow ?? 0;
+                    startRowsSeen.push(start);
+                    if (start === 0) {
+                        const page1 = Array.from({ length: 200 }, (_, i) => ({
+                            ID: `src-disabled-${i}`,
+                            GraphID: graphID,
+                            Configuration: JSON.stringify({ GraphOverlay: { Enabled: false } }),
+                        }));
+                        return { Success: true, Results: page1, RowCount: 200, TotalRowCount: 201, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    const page2 = [{ ID: 'src-enabled-201', GraphID: graphID, Configuration: JSON.stringify({ GraphOverlay: { Enabled: true } }) }];
+                    return { Success: true, Results: page2, RowCount: 1, TotalRowCount: 201, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (): Promise<RunViewResult[]> => [],
+            RunQuery: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
+        };
+
+        let shouldFailRead = true;
+        const flakyProvider = {
+            Entities: [],
+            Authorizations: auths,
+            EntityByName: () => undefined,
+            EntityByID: () => undefined,
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                if (params?.EntityName === 'MJ: Content Sources') {
+                    if (shouldFailRead) {
+                        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'transient DB error', UserViewRunID: '' };
+                    }
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'src-recovered', GraphID: graphID, Configuration: JSON.stringify({ GraphOverlay: { Enabled: true } }) }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (): Promise<RunViewResult[]> => [],
+            RunQuery: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
+        };
+
+        try {
+            InvalidateGraphBuildingEnabledCache();
+            RegisterGraphConceptVectorSyncHandler(async (c) => { syncedIDs.push(c.ID); });
+
+            // 1. Paginates across page 1 (200 disabled) to page 2 (enabled) -> triggers sync!
+            const c1 = makeConcept('Draft', staff, auths);
+            c1.ID = 'concept-paginated-1';
+            c1.GraphID = graphID;
+            asInternal(c1).ProviderToUse = paginatedProvider;
+            expect(await c1.Save()).toBe(true);
+            expect(startRowsSeen).toEqual([0, 200]);
+            expect(syncedIDs).toEqual(['concept-paginated-1']);
+
+            // 2. Failed read must NOT poison the cache with false; next save after recovery triggers sync!
+            InvalidateGraphBuildingEnabledCache(graphID);
+            const c2 = makeConcept('Draft', staff, auths);
+            c2.ID = 'concept-flaky-1';
+            c2.GraphID = graphID;
+            asInternal(c2).ProviderToUse = flakyProvider;
+            expect(await c2.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-paginated-1']);
+
+            shouldFailRead = false;
+            const c3 = makeConcept('Draft', staff, auths);
+            c3.ID = 'concept-flaky-2';
+            c3.GraphID = graphID;
+            asInternal(c3).ProviderToUse = flakyProvider;
+            expect(await c3.Save()).toBe(true);
+            expect(syncedIDs).toEqual(['concept-paginated-1', 'concept-flaky-2']);
+        } finally {
+            RegisterGraphConceptVectorSyncHandler(null);
             InvalidateGraphBuildingEnabledCache();
         }
     });

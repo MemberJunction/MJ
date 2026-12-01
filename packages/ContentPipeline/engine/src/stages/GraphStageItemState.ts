@@ -12,11 +12,16 @@
 import { createHash } from 'node:crypto';
 import { EntitySaveOptions, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
+    MJAIConfigurationEntity,
+    MJAIPromptEntity,
+    MJAIPromptModelEntity,
     MJApplicationSettingEntity,
     MJContentItemAttributeEntity,
     MJContentItemEntity,
     MJContentSourceEntity,
+    MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     GraphModelExtractionError,
     StageContext,
@@ -33,6 +38,8 @@ export const GRAPH_STATE_ATTRIBUTE = 'GraphOverlay:State';
 export const GRAPH_RETRY_COUNT_ATTRIBUTE = 'GraphOverlay:RetryCount';
 /** Attribute storing `GraphStage`'s own retry backoff delay in seconds (deleted on Complete/Fatal/Skipped). */
 export const GRAPH_RETRY_DELAY_ATTRIBUTE = 'GraphOverlay:RetryDelaySeconds';
+/** Attribute storing the fixed-width UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) before which a `Retry` item must not be re-selected (Finding 144). */
+export const GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE = 'GraphOverlay:RetryNotBefore';
 /** Attribute storing why an item entered `Fatal` (e.g., max retries exceeded or fatal error). */
 export const GRAPH_FATAL_REASON_ATTRIBUTE = 'GraphOverlay:FatalReason';
 /** Attribute storing why an item entered `Skipped` (e.g., all sections over media size limit). */
@@ -227,23 +234,32 @@ export async function SaveGraphItemComplete(
     await persistSourceConfigSnapshot(itemID, provider, contextUser, sourceSnapshot);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, provider, contextUser);
 }
 
-/** Marks `GraphOverlay:State = 'Retry'`, saves `RetryCount`, and refreshes `RetryDelaySeconds` in place. */
+/**
+ * Marks `GraphOverlay:State = 'Retry'`, saves `RetryCount`, writes `GraphOverlay:RetryNotBefore`
+ * as a fixed-width ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) for cross-DBMS direct string
+ * comparison without `TRY_CAST` (Finding 144), and refreshes `RetryDelaySeconds` in place.
+ *
+ * Accepts `nextRetryCount = 0` for non-failure retries (cost-cap stops and partial progress,
+ * Finding 154) while still applying the minimum 60-second backoff window.
+ */
 export async function SaveGraphItemRetry(
     itemID: string,
     nextRetryCount: number,
     provider: IMetadataProvider,
     contextUser: UserInfo,
 ): Promise<number> {
-    const attempt = Math.max(1, Math.floor(nextRetryCount));
-    const delaySeconds = ComputeGraphRetryDelaySeconds(attempt);
+    const storedRetryCount = Math.max(0, Math.floor(nextRetryCount));
+    const delaySeconds = ComputeGraphRetryDelaySeconds(Math.max(1, storedRetryCount));
     if (!itemID) return delaySeconds;
+    const retryNotBeforeIso = new Date(Date.now() + delaySeconds * 1000).toISOString();
     await upsertAttribute(itemID, GRAPH_STATE_ATTRIBUTE, 'Retry', provider, contextUser, false);
-    await upsertAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, String(attempt), provider, contextUser, false);
-    // Refresh row timestamp in place even at the 3600s cap so DATEADD(second, Value, __mj_UpdatedAt) starts now.
+    await upsertAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, String(storedRetryCount), provider, contextUser, false);
+    await upsertAttribute(itemID, GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE, retryNotBeforeIso, provider, contextUser, true);
     await upsertAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, String(delaySeconds), provider, contextUser, true);
     return delaySeconds;
 }
@@ -251,7 +267,7 @@ export async function SaveGraphItemRetry(
 /**
  * Marks `GraphOverlay:State = 'Fatal'`, records `GraphOverlay:FatalReason` when provided,
  * snapshots the source's graph configuration, and deletes any lingering Graph retry attributes
- * (Findings 116, 127, 140, 147).
+ * (Findings 116, 127, 140, 147, 154).
  */
 export async function SaveGraphItemFatal(
     itemID: string,
@@ -270,13 +286,14 @@ export async function SaveGraphItemFatal(
     await persistSourceConfigSnapshot(itemID, provider, contextUser, sourceSnapshot);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, provider, contextUser);
 }
 
 /**
  * Marks `GraphOverlay:State = 'Skipped'` with `GraphOverlay:SkipReason` and source config snapshot
  * so permanently skipped items (e.g., all sections over media limit or empty chunks) are not
- * endlessly re-selected until content, source config, prompt, or graph settings change (Findings 139, 147).
+ * endlessly re-selected until content, source config, prompt, or graph settings change (Findings 139, 147, 155).
  */
 export async function SaveGraphItemSkipped(
     itemID: string,
@@ -293,6 +310,7 @@ export async function SaveGraphItemSkipped(
     await persistSourceConfigSnapshot(itemID, provider, contextUser, sourceSnapshot);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, provider, contextUser);
 }
 
@@ -306,6 +324,7 @@ export async function ClearGraphItemState(
     await deleteAttribute(itemID, GRAPH_STATE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_RETRY_DELAY_ATTRIBUTE, provider, contextUser);
+    await deleteAttribute(itemID, GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_FATAL_REASON_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_SKIP_REASON_ATTRIBUTE, provider, contextUser);
     await deleteAttribute(itemID, GRAPH_SOURCE_CONFIG_ATTRIBUTE, provider, contextUser);
@@ -498,7 +517,7 @@ export interface GraphItemStateStore {
     SaveSkippedSectionHashes?(contentItemID: string, skippedHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
 }
 
-/** Parameters for persisting `GraphStage`'s isolated item state (Findings 116, 139, 140, 147). */
+/** Parameters for persisting `GraphStage`'s isolated item state (Findings 116, 139, 140, 147, 154). */
 export interface PersistItemOutcomeParams {
     readonly Record: WorkingRecord;
     readonly Store: GraphItemStateStore | null;
@@ -510,6 +529,10 @@ export interface PersistItemOutcomeParams {
     readonly FirstError: Error | null;
     readonly HasRemainingWork: boolean;
     readonly SourceSnapshot?: GraphSourceConfigSnapshot | null;
+    /** True when the run stopped cleanly at the per-source cost cap with no section failure (Finding 154). */
+    readonly StoppedAtCostCap?: boolean;
+    /** True when this run completed at least one new section or persisted at least one concept (Finding 154). */
+    readonly MadeProgress?: boolean;
 }
 
 /** Result of {@link PersistGraphItemOutcome}, indicating whether bounded retries forced a transition to `Fatal`. */
@@ -525,12 +548,17 @@ export function IsFatalModelExtractionError(err: unknown): boolean {
 
 /**
  * Persists `GraphFatal:<sectionKey>`, `GraphSkipped:<sectionKey>`, and `GraphOverlay:State` /
- * `RetryCount` / `RetryDelaySeconds` / `FatalReason` / `SkipReason` attributes on
+ * `RetryCount` / `RetryNotBefore` / `RetryDelaySeconds` / `FatalReason` / `SkipReason` attributes on
  * `MJ: Content Item Attributes` without touching `ContentItem.RetryCount` or `ContentItem.RetryAfter`.
  *
- * When a retry attempt reaches the configured maximum (`canon.graph.maxRetries`, default 5),
- * transitions the item to `Fatal` with a descriptive `GraphOverlay:FatalReason` instead of retrying
- * forever (Finding 140).
+ * Finding 154 retry rules:
+ *   - Only genuine failures with zero forward progress increment `RetryCount`.
+ *   - A run that extracted at least one new section (`MadeProgress === true`) resets `RetryCount` to `0`
+ *     and never transitions to `Fatal`.
+ *   - A clean stop at the cost cap (`StoppedAtCostCap === true` with no thrown error) preserves
+ *     `RetryCount` unchanged (or resets to `0` on progress) and never transitions to `Fatal`.
+ *   - Genuine failure transitions to `Fatal` when `nextRetryCount > maxRetries` (so `maxRetries = 5`
+ *     allows 5 retries before transitioning to `Fatal`, not 4).
  */
 export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams): Promise<PersistItemOutcomeResult> {
     const { Record: record, Store: store, Context: context, ItemState: itemState } = params;
@@ -550,8 +578,22 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
         }
     }
 
-    const recordRetryOrExhausted = async (detail: string): Promise<PersistItemOutcomeResult> => {
+    const recordRetryOrExhausted = async (detail: string, isFailure: boolean): Promise<PersistItemOutcomeResult> => {
         if (context.Signal.aborted) {
+            return { TransitionedToFatal: false };
+        }
+        // Finding 154: forward progress resets RetryCount and never counts toward max retries.
+        if (params.MadeProgress) {
+            if (store.SaveGraphItemRetry) {
+                await store.SaveGraphItemRetry(recordID, 0, context.ContextUser, context.Provider);
+            }
+            return { TransitionedToFatal: false };
+        }
+        // Finding 154: clean cost-cap stop with zero sections tried preserves RetryCount unchanged and never goes Fatal.
+        if (!isFailure && params.StoppedAtCostCap) {
+            if (store.SaveGraphItemRetry) {
+                await store.SaveGraphItemRetry(recordID, itemState.RetryCount, context.ContextUser, context.Provider);
+            }
             return { TransitionedToFatal: false };
         }
         const nextRetryCount = itemState.RetryCount + 1;
@@ -560,7 +602,8 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
             context.Provider,
             context.Configuration['GraphMaxRetries'],
         );
-        if (nextRetryCount >= maxRetries) {
+        // Finding 154: allow full `maxRetries` retries (e.g. 5 retries when maxRetries = 5) before Fatal.
+        if (nextRetryCount > maxRetries) {
             const fatalReason = `Max retries (${maxRetries}) exceeded: ${detail}`;
             context.Log.Error(`GraphStage: item '${recordID}' reached max retries (${maxRetries}); marking Fatal: ${detail}`);
             context.ReportProgress(fatalReason);
@@ -577,7 +620,7 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
 
     if (params.FirstError) {
         if (params.FirstError instanceof TransientStageError || params.HasRemainingWork) {
-            return recordRetryOrExhausted(params.FirstError.message);
+            return recordRetryOrExhausted(params.FirstError.message, true);
         }
         if (store.SaveGraphItemFatal) {
             await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, params.FirstError.message, params.SourceSnapshot);
@@ -592,7 +635,7 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
     if (outcome.Status === 'Complete' && store.SaveGraphItemComplete) {
         await store.SaveGraphItemComplete(recordID, context.ContextUser, context.Provider, params.SourceSnapshot);
     } else if (outcome.Status === 'Retry') {
-        return recordRetryOrExhausted(outcome.Message ?? 'GraphStage requested retry');
+        return recordRetryOrExhausted(outcome.Message ?? 'GraphStage requested retry', !params.StoppedAtCostCap);
     } else if (outcome.Status === 'Failed' && store.SaveGraphItemFatal) {
         await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, outcome.Message ?? null, params.SourceSnapshot);
     } else if (outcome.Status === 'Skipped') {
@@ -603,4 +646,152 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
         }
     }
     return { TransitionedToFatal: false };
+}
+
+function formatUpdatedAt(value: Date | string | null | undefined): string {
+    return value instanceof Date ? value.toISOString() : String(value ?? '');
+}
+
+/**
+ * Resolves a live fingerprint for the extraction prompt by reading `MJ: AI Prompts`,
+ * `MJ: Template Contents`, `MJ: AI Prompt Models` (including `ModelID`, `VendorID`, `ConfigurationID`,
+ * `Priority`, `Status`, `EffortLevel`, `__mj_UpdatedAt`), and `MJ: AI Configurations` directly from
+ * `context.Provider` via `RunView` (Finding 127).
+ *
+ * Ensures edits to a tier's `AIPromptModel` or `TemplateContent` rows immediately invalidate cached
+ * section hashes even when `AIEngine`'s in-memory cache has not reloaded. Falls back to
+ * `fallbackAugment` when the provider has no matching `MJ: AI Prompts` row (e.g. unit tests).
+ */
+export async function ResolveLiveExtractionPromptFingerprint(
+    baseFingerprint: string,
+    promptName: string,
+    aiConfigurationID: string | null,
+    context: StageContext,
+    fallbackAugment: (base: string, name: string, cfgId: string | null) => string,
+): Promise<string> {
+    const trimmedName = promptName.trim();
+    if (!trimmedName || !context.Provider || !('RunView' in context.Provider) || typeof context.Provider.RunView !== 'function') {
+        return fallbackAugment(baseFingerprint, promptName, aiConfigurationID);
+    }
+    const rv = RunView.FromMetadataProvider(context.Provider);
+    const promptRes = await rv.RunView<Pick<MJAIPromptEntity, 'ID' | 'Name' | 'TemplateID' | '__mj_UpdatedAt'>>(
+        {
+            EntityName: 'MJ: AI Prompts',
+            Fields: ['ID', 'Name', 'TemplateID', '__mj_UpdatedAt'],
+            ExtraFilter: WhereEqual({ Name: trimmedName }),
+            ResultType: 'simple',
+            MaxRows: 1,
+        },
+        context.ContextUser,
+    );
+    if (!promptRes.Success) {
+        const message = `GraphStage could not read MJ: AI Prompts '${trimmedName}' for section fingerprint: ${promptRes.ErrorMessage}`;
+        LogError(message);
+        throw new Error(message);
+    }
+    const prompt = promptRes.Results?.[0];
+    if (!prompt) {
+        return fallbackAugment(baseFingerprint, promptName, aiConfigurationID);
+    }
+
+    const [templateRes, modelRes, configRes] = await Promise.all([
+        prompt.TemplateID
+            ? rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'TemplateText' | 'Priority' | 'IsActive' | '__mj_UpdatedAt'>>(
+                  {
+                      EntityName: 'MJ: Template Contents',
+                      Fields: ['ID', 'TemplateText', 'Priority', 'IsActive', '__mj_UpdatedAt'],
+                      ExtraFilter: WhereEqual({ TemplateID: prompt.TemplateID }),
+                      ResultType: 'simple',
+                      IgnoreMaxRows: true,
+                  },
+                  context.ContextUser,
+              )
+            : Promise.resolve(null),
+        rv.RunView<
+            Pick<
+                MJAIPromptModelEntity,
+                'ID' | 'PromptID' | 'ModelID' | 'VendorID' | 'ConfigurationID' | 'Priority' | 'Status' | 'EffortLevel' | '__mj_UpdatedAt'
+            >
+        >(
+            {
+                EntityName: 'MJ: AI Prompt Models',
+                Fields: ['ID', 'PromptID', 'ModelID', 'VendorID', 'ConfigurationID', 'Priority', 'Status', 'EffortLevel', '__mj_UpdatedAt'],
+                ExtraFilter: WhereEqual({ PromptID: prompt.ID }),
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            context.ContextUser,
+        ),
+        aiConfigurationID
+            ? rv.RunView<Pick<MJAIConfigurationEntity, 'ID' | '__mj_UpdatedAt'>>(
+                  {
+                      EntityName: 'MJ: AI Configurations',
+                      Fields: ['ID', '__mj_UpdatedAt'],
+                      ExtraFilter: WhereEqual({ ID: aiConfigurationID }),
+                      ResultType: 'simple',
+                      MaxRows: 1,
+                  },
+                  context.ContextUser,
+              )
+            : Promise.resolve(null),
+    ]);
+
+    if (templateRes && !templateRes.Success) {
+        const message = `GraphStage could not read MJ: Template Contents for prompt '${trimmedName}': ${templateRes.ErrorMessage}`;
+        LogError(message);
+        throw new Error(message);
+    }
+    if (!modelRes.Success) {
+        const message = `GraphStage could not read MJ: AI Prompt Models for prompt '${trimmedName}': ${modelRes.ErrorMessage}`;
+        LogError(message);
+        throw new Error(message);
+    }
+    if (configRes && !configRes.Success) {
+        const message = `GraphStage could not read MJ: AI Configurations '${aiConfigurationID}': ${configRes.ErrorMessage}`;
+        LogError(message);
+        throw new Error(message);
+    }
+
+    const templateRows = (templateRes?.Results ?? [])
+        .filter((t) => t.IsActive)
+        .map((t) => ({
+            id: t.ID.toLowerCase(),
+            priority: t.Priority,
+            text: t.TemplateText ?? '',
+            updatedAt: formatUpdatedAt(t.__mj_UpdatedAt),
+        }))
+        .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+
+    const allModels = modelRes.Results ?? [];
+    const tierModels = aiConfigurationID
+        ? allModels.filter((pm) => pm.ConfigurationID == null || UUIDsEqual(pm.ConfigurationID, aiConfigurationID))
+        : allModels;
+    const modelRows = (tierModels.length > 0 ? tierModels : allModels)
+        .map((pm) => ({
+            id: pm.ID.toLowerCase(),
+            modelID: pm.ModelID.toLowerCase(),
+            vendorID: pm.VendorID?.toLowerCase() ?? null,
+            configurationID: pm.ConfigurationID?.toLowerCase() ?? null,
+            priority: pm.Priority,
+            status: pm.Status,
+            effortLevel: pm.EffortLevel ?? null,
+            updatedAt: formatUpdatedAt(pm.__mj_UpdatedAt),
+        }))
+        .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+
+    const configRow = configRes?.Results?.[0];
+    const digest = createHash('sha256')
+        .update(
+            JSON.stringify({
+                promptID: prompt.ID.toLowerCase(),
+                promptUpdatedAt: formatUpdatedAt(prompt.__mj_UpdatedAt),
+                templateRows,
+                aiConfigurationID: aiConfigurationID?.toLowerCase() ?? null,
+                configUpdatedAt: configRow ? formatUpdatedAt(configRow.__mj_UpdatedAt) : null,
+                modelRows,
+            }),
+            'utf8',
+        )
+        .digest('hex');
+    return `prompt-live:${prompt.ID.toLowerCase()}:${digest}`;
 }

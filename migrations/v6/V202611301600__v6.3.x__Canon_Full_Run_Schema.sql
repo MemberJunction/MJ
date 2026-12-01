@@ -521,7 +521,7 @@ GO
 
 
 -- =============================================================================
--- 6. Extend GraphConcept.Status & GraphEdge.Status to include 'Provisional'
+-- 6. Extend GraphConcept.Status (Provisional, Rejected — D68) & GraphEdge.Status (Provisional)
 -- =============================================================================
 ALTER TABLE [${flyway:defaultSchema}].[GraphConcept]
     DROP CONSTRAINT [CK_GraphConcept_Status];
@@ -529,7 +529,7 @@ GO
 
 ALTER TABLE [${flyway:defaultSchema}].[GraphConcept]
     ADD CONSTRAINT [CK_GraphConcept_Status]
-        CHECK ([Status] IN (N'Draft', N'Proposed', N'Provisional', N'Approved', N'Deprecated'));
+        CHECK ([Status] IN (N'Draft', N'Proposed', N'Provisional', N'Approved', N'Deprecated', N'Rejected'));
 GO
 
 ALTER TABLE [${flyway:defaultSchema}].[GraphEdge]
@@ -1526,7 +1526,7 @@ EXEC sp_addextendedproperty @name = N'MS_Description',
     @level2type = N'COLUMN', @level2name = N'EffectiveTo';
 
 EXEC sp_updateextendedproperty @name = N'MS_Description',
-    @value = N'Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, or Deprecated.',
+    @value = N'Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, Deprecated, or Rejected.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'GraphConcept',
     @level2type = N'COLUMN', @level2name = N'Status';
@@ -12588,11 +12588,15 @@ INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
 /* SQL text to update ValueListType for entity field ID CF08E234-5E71-4954-A8DA-B9D7C00B7254 */
 UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='CF08E234-5E71-4954-A8DA-B9D7C00B7254';
 
-/* SQL text to sync 1 entity field value row(s) for entity field ID CA124920-B79D-4D01-BB93-C3E46A8E7DAC */
+/* SQL text to sync 2 entity field value row(s) for entity field ID CA124920-B79D-4D01-BB93-C3E46A8E7DAC */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
                                        ('74557589-e201-43b7-98c9-2e85748b061e', 'CA124920-B79D-4D01-BB93-C3E46A8E7DAC', 5, 'Provisional', 'Provisional', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('2B34ACF5-7A62-4106-A1C4-7E0AAEF161FC', 'CA124920-B79D-4D01-BB93-C3E46A8E7DAC', 6, 'Rejected', 'Rejected', 'Check', GETUTCDATE(), GETUTCDATE());
 
 /* SQL text to sync 2 entity field value row(s) for entity field ID 453D84D9-2C94-4CB7-BB03-75F83287D5EF */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]

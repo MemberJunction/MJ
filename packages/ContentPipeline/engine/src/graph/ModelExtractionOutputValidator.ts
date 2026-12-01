@@ -14,6 +14,7 @@ import { SafeJSONParse } from '@memberjunction/global';
 import {
     GraphConceptTypeDescriptor,
     GraphExtractionEdgeTypeRule,
+    MediaChunkRange,
     SynthesizedGraphConcept,
     SynthesizedGraphEdge,
 } from '@memberjunction/content-pipeline-base';
@@ -71,6 +72,17 @@ export interface ModelExtractionValidationContext {
     readonly SectionAlias?: string;
     /** Opaque alias exposed in the prompt for `ContentItemID` (defaults to {@link EXTRACTION_CONTENT_ITEM_ALIAS}). */
     readonly ContentItemAlias?: string;
+    /**
+     * Additional valid `MJ: Content Item Chunks` IDs belonging to this section (e.g. from collapsed
+     * `MediaChunkRanges` on timed audio/video recordings, Finding 153). Edges targeting `chunk:<id>`
+     * or `<id>` resolve to that exact chunk ID instead of collapsing to `SectionID`.
+     */
+    readonly AllowedChunkIDs?: readonly string[];
+    /**
+     * Optional timed chunk ranges for this section so edges targeting `section:current` with an
+     * explicit `startMs`/`endMs` range resolve to the matching timed chunk (Finding 153).
+     */
+    readonly MediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs'>[];
     readonly HeadingPath: string | null;
     readonly AuthorityTier: SynthesizedGraphConcept['AuthorityTier'];
     readonly AuthorityTierID: string | null;
@@ -157,6 +169,10 @@ interface RawEdgeCandidate {
     Confidence?: ExtractionRawValue;
     description?: ExtractionRawValue;
     Description?: ExtractionRawValue;
+    startMs?: ExtractionRawValue;
+    StartMs?: ExtractionRawValue;
+    endMs?: ExtractionRawValue;
+    EndMs?: ExtractionRawValue;
 }
 
 /**
@@ -231,8 +247,45 @@ export function ValidateModelExtractionOutput(
         validatedEdges.push(result);
     }
 
+    // Finding 153: Align concept citations with any specific timed chunk targeted by its SourcedFrom edge.
+    const sourcedChunkByConceptKey = new Map<string, string>();
+    for (const edge of validatedEdges) {
+        if (
+            normalizeEdgeType(edge.EdgeTypeName) === 'sourcedfrom' &&
+            normalizeLabel(edge.SourceEntityName) === normalizeLabel(GRAPH_CONCEPTS_ENTITY_NAME) &&
+            normalizeLabel(edge.TargetEntityName) === 'mj: content item chunks'
+        ) {
+            const conceptName = stripConceptPrefix(edge.SourceRecordID);
+            if (conceptName) {
+                sourcedChunkByConceptKey.set(normalizeLabel(conceptName), edge.TargetRecordID);
+            } else {
+                sourcedChunkByConceptKey.set(normalizeLabel(edge.SourceRecordID), edge.TargetRecordID);
+            }
+        }
+    }
+    const conceptsWithResolvedCitations =
+        sourcedChunkByConceptKey.size === 0
+            ? conceptsWithBoundParents
+            : conceptsWithBoundParents.map((concept) => {
+                  const targetChunkID =
+                      sourcedChunkByConceptKey.get(normalizeLabel(concept.Name)) ??
+                      (concept.ExistingConceptID
+                          ? sourcedChunkByConceptKey.get(normalizeLabel(concept.ExistingConceptID))
+                          : undefined);
+                  if (!targetChunkID || concept.Citations.length === 0 || concept.Citations[0].ChunkID === targetChunkID) {
+                      return concept;
+                  }
+                  return {
+                      ...concept,
+                      Citations: [
+                          { ...concept.Citations[0], ChunkID: targetChunkID },
+                          ...concept.Citations.slice(1),
+                      ],
+                  };
+              });
+
     return {
-        Concepts: conceptsWithBoundParents,
+        Concepts: conceptsWithResolvedCitations,
         Edges: validatedEdges,
         Rejected: rejected,
         PayloadParsed: true,
@@ -422,6 +475,7 @@ function validateSingleEdge(
         return `Edge type '${clip(edgeTypeName)}' does not exist in graph edge catalog`;
     }
 
+    const edgeTimeRange = readOptionalTimeRange(item.startMs ?? item.StartMs, item.endMs ?? item.EndMs);
     const sourceEndpoint = resolveEdgeEndpoint(
         item.sourceEntityName ?? item.SourceEntityName,
         item.sourceName ?? item.SourceName,
@@ -430,6 +484,7 @@ function validateSingleEdge(
         acceptedConceptNames,
         existingLookup,
         groundingLookup,
+        edgeTimeRange,
     );
     if (typeof sourceEndpoint === 'string') {
         return `Invalid source endpoint on '${edgeTypeName}': ${sourceEndpoint}`;
@@ -443,6 +498,7 @@ function validateSingleEdge(
         acceptedConceptNames,
         existingLookup,
         groundingLookup,
+        edgeTimeRange,
     );
     if (typeof targetEndpoint === 'string') {
         return `Invalid target endpoint on '${edgeTypeName}': ${targetEndpoint}`;
@@ -491,6 +547,7 @@ function resolveEdgeEndpoint(
     acceptedConceptNames: ReadonlySet<string>,
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
     groundingLookup: ReturnType<typeof buildGroundingLookup>,
+    edgeTimeRange: { StartMs: number | null; EndMs: number | null } | null = null,
 ): ResolvedEndpoint | string {
     const entityName = readString(rawEntityName) ?? GRAPH_CONCEPTS_ENTITY_NAME;
     const displayName = readString(rawName);
@@ -537,20 +594,40 @@ function resolveEdgeEndpoint(
         };
     }
 
-    // Provenance endpoints matching the active section chunk or owning content item (either raw ID or opaque prompt alias)
+    // Provenance endpoints matching the active section chunk, any collapsed timed chunk in
+    // AllowedChunkIDs/MediaChunkRanges (Finding 153), or the owning content item.
     const sectionAlias = normalizeLabel(context.SectionAlias ?? EXTRACTION_SECTION_ALIAS);
-    if (
-        normalizeLabel(entityName) === 'mj: content item chunks' &&
-        ((recordID &&
-            (normalizeLabel(recordID) === normalizeLabel(context.SectionID) ||
-                normalizeLabel(recordID) === sectionAlias)) ||
-            (!recordID && displayName && normalizeLabel(displayName) === sectionAlias))
-    ) {
-        return {
-            EntityName: 'MJ: Content Item Chunks',
-            RecordID: context.SectionID,
-            DisplayName: displayName ?? context.SectionID,
-        };
+    if (normalizeLabel(entityName) === 'mj: content item chunks') {
+        const allowedChunkByNorm = buildAllowedChunkLookup(context);
+        const candidateRaw = recordID ?? displayName;
+        if (candidateRaw) {
+            const stripped = stripChunkPrefix(candidateRaw);
+            const matchedAllowed =
+                allowedChunkByNorm.get(normalizeLabel(candidateRaw)) ??
+                (stripped ? allowedChunkByNorm.get(normalizeLabel(stripped)) : undefined);
+            if (matchedAllowed) {
+                return {
+                    EntityName: 'MJ: Content Item Chunks',
+                    RecordID: matchedAllowed,
+                    DisplayName: displayName ?? matchedAllowed,
+                };
+            }
+        }
+        const sectionPrefixed = `section:${normalizeLabel(context.SectionID)}`;
+        const matchesSection =
+            (recordID &&
+                (normalizeLabel(recordID) === normalizeLabel(context.SectionID) ||
+                    normalizeLabel(recordID) === sectionAlias ||
+                    normalizeLabel(recordID) === sectionPrefixed)) ||
+            (!recordID && displayName && normalizeLabel(displayName) === sectionAlias);
+        if (matchesSection) {
+            const timedChunkID = resolveChunkIDByTimeRange(context.MediaChunkRanges, edgeTimeRange) ?? context.SectionID;
+            return {
+                EntityName: 'MJ: Content Item Chunks',
+                RecordID: timedChunkID,
+                DisplayName: displayName ?? timedChunkID,
+            };
+        }
     }
     const contentItemAlias = normalizeLabel(context.ContentItemAlias ?? EXTRACTION_CONTENT_ITEM_ALIAS);
     if (
@@ -684,6 +761,60 @@ function stripConceptPrefix(id: string | null): string | null {
         return sliced.length > 0 ? sliced : null;
     }
     return null;
+}
+
+function stripChunkPrefix(id: string): string | null {
+    const lower = id.trim().toLowerCase();
+    if (lower.startsWith('chunk:')) {
+        const sliced = id.trim().slice('chunk:'.length).trim();
+        return sliced.length > 0 ? sliced : null;
+    }
+    return null;
+}
+
+function buildAllowedChunkLookup(context: ModelExtractionValidationContext): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const id of context.AllowedChunkIDs ?? []) {
+        const trimmed = id.trim();
+        if (trimmed.length > 0) {
+            map.set(normalizeLabel(trimmed), trimmed);
+        }
+    }
+    for (const range of context.MediaChunkRanges ?? []) {
+        const trimmed = range.ChunkID.trim();
+        if (trimmed.length > 0 && !map.has(normalizeLabel(trimmed))) {
+            map.set(normalizeLabel(trimmed), trimmed);
+        }
+    }
+    return map;
+}
+
+function readOptionalTimeRange(
+    rawStart: ExtractionRawValue,
+    rawEnd: ExtractionRawValue,
+): { StartMs: number | null; EndMs: number | null } | null {
+    const startMs = typeof rawStart === 'number' && Number.isFinite(rawStart) ? rawStart : null;
+    const endMs = typeof rawEnd === 'number' && Number.isFinite(rawEnd) ? rawEnd : null;
+    return startMs !== null || endMs !== null ? { StartMs: startMs, EndMs: endMs } : null;
+}
+
+function resolveChunkIDByTimeRange(
+    ranges: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs'>[] | undefined,
+    edgeRange: { StartMs: number | null; EndMs: number | null } | null,
+): string | null {
+    if (!ranges || ranges.length === 0 || !edgeRange) {
+        return null;
+    }
+    const targetMs = edgeRange.StartMs ?? edgeRange.EndMs;
+    if (targetMs === null) {
+        return null;
+    }
+    const matched = ranges.find((r) => {
+        const start = r.StartMs ?? 0;
+        const end = r.EndMs ?? Number.POSITIVE_INFINITY;
+        return targetMs >= start && targetMs < end;
+    });
+    return matched?.ChunkID ?? null;
 }
 
 function pickArray(primary: ExtractionRawValue, secondary: ExtractionRawValue): ExtractionRawValue[] {

@@ -7,46 +7,28 @@ import {
     MJContentSourceEntity,
     MJContentSourceEntity_IContentSourceConfiguration,
     MJContentSourceEntity_IContentSourceGraphOverlayConfig,
+    MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig,
     ValidateGraphOverlayConfigShape,
 } from '@memberjunction/core-entities';
 
 /** Concept taxonomy modes supported by the model-backed Graph stage (excludes deprecated 'free-flow'). */
-export type GraphTargetTaxonomyMode = Exclude<
-    NonNullable<MJContentSourceEntity_IContentSourceGraphOverlayConfig['ConceptTaxonomyMode']>,
-    'free-flow'
+export type GraphTargetTaxonomyMode = NonNullable<
+    MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig['ConceptTaxonomyMode']
 >;
 
 /** Metadata grounding depth for a target graph. */
-export type GraphTargetGroundingMode = 'none' | 'schema-and-queries' | 'full-canon';
+export type GraphTargetGroundingMode = NonNullable<
+    MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig['GroundingMode']
+>;
 
-/** Per-target graph configuration entry stored under `Configuration.GraphOverlay.TargetGraphs`. */
-export interface GraphTargetConfig {
-    GraphID: string;
-    AuthorityTierID?: string | null;
-    AuthorityTier?: string;
-    ConceptTaxonomyMode?: GraphTargetTaxonomyMode;
-    GroundingMode?: GraphTargetGroundingMode;
-    ConceptMatchThreshold?: number;
-    MaxNewConceptsPerRun?: number | null;
-}
+/** @deprecated Use `MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig` from `@memberjunction/core-entities`. */
+export type GraphTargetConfig = MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig;
 
-/**
- * Strongly-typed extension of the generated `MJContentSourceEntity_IContentSourceGraphOverlayConfig`
- * adding the multi-target `TargetGraphs` list and pipeline alias `EnableGraphOverlay` until CodeGen
- * regenerates the core entity JSON-type interface.
- */
-export interface GraphOverlayWithTargets extends MJContentSourceEntity_IContentSourceGraphOverlayConfig {
-    /** Pipeline-spelling alias of `Enabled` supported by `GraphOverlay.types.ts`. */
-    EnableGraphOverlay?: boolean;
-    /** Ordered target graphs with optional per-graph overrides. Index 0 mirrors `ContentSource.GraphID`. */
-    TargetGraphs?: GraphTargetConfig[];
-}
+/** @deprecated Use `MJContentSourceEntity_IContentSourceGraphOverlayConfig` from `@memberjunction/core-entities`. */
+export type GraphOverlayWithTargets = MJContentSourceEntity_IContentSourceGraphOverlayConfig;
 
-/** Content source configuration object with the extended `GraphOverlay` target list shape. */
-export interface ContentSourceConfigWithGraphTargets
-    extends Omit<MJContentSourceEntity_IContentSourceConfiguration, 'GraphOverlay'> {
-    GraphOverlay?: GraphOverlayWithTargets;
-}
+/** @deprecated Use `MJContentSourceEntity_IContentSourceConfiguration` from `@memberjunction/core-entities`. */
+export type ContentSourceConfigWithGraphTargets = MJContentSourceEntity_IContentSourceConfiguration;
 
 /** Lightweight projection of an active `MJ: Graphs` row for the target-graph picker. */
 export interface GraphLookupOption {
@@ -67,6 +49,11 @@ interface ModeSelectOption<T extends string> {
     readonly value: T;
     readonly label: string;
     readonly description: string;
+}
+
+interface DropdownOption {
+    readonly value: string;
+    readonly label: string;
 }
 
 /** Default minimum similarity score when a target omits `ConceptMatchThreshold`. */
@@ -123,6 +110,7 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
 
     public readonly DefaultMatchThreshold = DEFAULT_CONCEPT_MATCH_THRESHOLD;
     public readonly DefaultMaxCostPerRunUSD = DEFAULT_MAX_COST_PER_RUN_USD;
+    public readonly GraphTypeDefaultOption: DropdownOption = { value: '', label: 'Graph type default' };
 
     public readonly TaxonomyModeOptions: ReadonlyArray<ModeSelectOption<GraphTargetTaxonomyMode>> = [
         { value: 'constrained', label: 'Constrained', description: 'Link only to existing concepts; propose no new concepts.' },
@@ -211,32 +199,39 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
 
     // ---------- Typed Configuration Helpers --------------------------------
 
-    private get fullConfig(): ContentSourceConfigWithGraphTargets {
-        const raw = this.Record?.ConfigurationObject;
-        return raw ? (raw as ContentSourceConfigWithGraphTargets) : {};
+    private get fullConfig(): MJContentSourceEntity_IContentSourceConfiguration {
+        return this.Record?.ConfigurationObject ?? {};
     }
 
-    public get OverlayConfig(): GraphOverlayWithTargets {
+    public get OverlayConfig(): MJContentSourceEntity_IContentSourceGraphOverlayConfig {
         return this.fullConfig.GraphOverlay ?? {};
     }
 
-    private patchOverlay(patch: Partial<GraphOverlayWithTargets>): void {
+    private patchOverlay(
+        patch: Partial<MJContentSourceEntity_IContentSourceGraphOverlayConfig>,
+        stripKeys?: readonly string[],
+    ): void {
         if (!this.Record) return;
         const currentConfig = this.fullConfig;
-        const nextOverlay: GraphOverlayWithTargets = {
+        const nextOverlay: MJContentSourceEntity_IContentSourceGraphOverlayConfig = {
             ...(currentConfig.GraphOverlay ?? {}),
             ...patch,
         };
-        for (const key of Object.keys(patch) as Array<keyof GraphOverlayWithTargets>) {
+        for (const key of Object.keys(patch) as Array<keyof MJContentSourceEntity_IContentSourceGraphOverlayConfig>) {
             if (patch[key] === undefined) {
                 delete nextOverlay[key];
             }
         }
-        const merged: ContentSourceConfigWithGraphTargets = {
+        if (stripKeys && stripKeys.length > 0) {
+            const mutableOverlay = nextOverlay as Record<string, unknown>;
+            for (const key of stripKeys) {
+                delete mutableOverlay[key];
+            }
+        }
+        this.Record.ConfigurationObject = {
             ...currentConfig,
             GraphOverlay: nextOverlay,
         };
-        this.Record.ConfigurationObject = merged as MJContentSourceEntity_IContentSourceConfiguration;
         this.cdr?.markForCheck();
     }
 
@@ -252,24 +247,24 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
     }
 
     public set GraphBuildingEnabled(enabled: boolean) {
-        // Persist strictly canonical `GraphOverlay.Enabled` and remove any legacy `EnableGraphOverlay`
+        // Persist strictly canonical `GraphOverlay.Enabled` and strip any legacy `EnableGraphOverlay`
         // key so the configuration conforms to the single validated shape (Finding 141).
-        this.patchOverlay({
-            Enabled: enabled,
-            EnableGraphOverlay: undefined,
-        });
+        this.patchOverlay({ Enabled: enabled }, ['EnableGraphOverlay']);
     }
 
     /** Validation errors for invalid or legacy `GraphOverlay` shapes on the current record (Finding 141). */
     public get ConfigurationValidationErrors(): readonly string[] {
         const raw = this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined;
-        return ValidateGraphOverlayConfigShape(raw).Errors;
+        const errors = [...ValidateGraphOverlayConfigShape(raw).Errors];
+        if (errors.length === 0 && this.GraphBuildingEnabled && this.OrderedTargetGraphs.length === 0) {
+            errors.push('Select at least one target graph when graph building is enabled.');
+        }
+        return errors;
     }
 
     /**
-     * Rejects invalid or legacy `GraphOverlay` shapes before the parent Content Source form saves
-     * (Finding 141): string `"Enabled": "true"`, `GraphOverlay.EnableGraphOverlay`, top-level
-     * `EnableGraphOverlay`, or `Options.GraphOverlay`.
+     * Rejects invalid or legacy `GraphOverlay` shapes (and `Enabled: true` with no target graph)
+     * before the parent Content Source form saves (Findings 141, 155).
      */
     public override Validate(): ValidationResult {
         const result = new ValidationResult();
@@ -280,6 +275,18 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
             for (const message of shapeCheck.Errors) {
                 result.Errors.push(new ValidationErrorInfo('Configuration', message, raw, ValidationErrorType.Failure));
             }
+            return result;
+        }
+        if (this.GraphBuildingEnabled && this.OrderedTargetGraphs.length === 0) {
+            result.Success = false;
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'GraphID',
+                    'Select at least one target graph when graph building is enabled.',
+                    this.Record?.GraphID ?? null,
+                    ValidationErrorType.Failure,
+                ),
+            );
             return result;
         }
         result.Success = true;
@@ -298,8 +305,8 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
      * (preserving any matching per-target overrides from `TargetGraphs`), followed by remaining
      * unique entries from `GraphOverlay.TargetGraphs` deduplicated case-insensitively via `UUIDSet`.
      */
-    public get OrderedTargetGraphs(): GraphTargetConfig[] {
-        const result: GraphTargetConfig[] = [];
+    public get OrderedTargetGraphs(): MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig[] {
+        const result: MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig[] = [];
         const seen = new UUIDSet();
         const storedTargets = Array.isArray(this.OverlayConfig.TargetGraphs)
             ? this.OverlayConfig.TargetGraphs
@@ -330,6 +337,21 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
         return this.AvailableGraphs.filter((g) => !existing.Has(g.ID));
     }
 
+    /** Placeholder label for the "Add target graph" `<mj-dropdown>`. */
+    public get AddGraphPlaceholder(): string {
+        if (this.LoadingLookups) return 'Loading graphs...';
+        if (this.AvailableGraphsToAdd.length === 0) return 'All active graphs are already added';
+        return 'Select a graph to add...';
+    }
+
+    /** Formatted authority tier options for `<mj-dropdown>`. */
+    public get AuthorityTierDropdownOptions(): DropdownOption[] {
+        return this.AvailableAuthorityTiers.map((tier) => ({
+            value: tier.ID,
+            label: `${tier.Name} (Rank ${tier.Rank})`,
+        }));
+    }
+
     /** Display name for a graph ID, falling back to the raw ID when not present in loaded options. */
     public GetGraphName(graphId: string): string {
         const match = this.AvailableGraphs.find((g) => UUIDsEqual(g.ID, graphId));
@@ -337,34 +359,12 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
     }
 
     /** Display name for an authority tier ID, falling back to stored `AuthorityTier` or `'Graph Type Default'`. */
-    public GetAuthorityTierLabel(target: GraphTargetConfig): string {
+    public GetAuthorityTierLabel(target: MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig): string {
         if (target.AuthorityTierID) {
             const match = this.AvailableAuthorityTiers.find((t) => UUIDsEqual(t.ID, target.AuthorityTierID));
             if (match) return match.Name;
         }
         return target.AuthorityTier?.trim() || 'Graph Type Default';
-    }
-
-    /** Handles `<select>` change event for the "Add target graph" dropdown synchronously. */
-    public OnSelectedGraphToAddChange(event: Event): void {
-        const select = event.target as HTMLSelectElement | null;
-        this.SelectedGraphToAddID = select?.value ?? '';
-    }
-
-    /** Handles `<select>` change events for per-target override dropdowns synchronously. */
-    public OnTargetAuthorityTierChange(index: number, event: Event): void {
-        const select = event.target as HTMLSelectElement | null;
-        this.SetTargetAuthorityTier(index, select?.value ?? '');
-    }
-
-    public OnTargetTaxonomyModeChange(index: number, event: Event): void {
-        const select = event.target as HTMLSelectElement | null;
-        this.SetTargetTaxonomyMode(index, select?.value ?? '');
-    }
-
-    public OnTargetGroundingModeChange(index: number, event: Event): void {
-        const select = event.target as HTMLSelectElement | null;
-        this.SetTargetGroundingMode(index, select?.value ?? '');
     }
 
     /**
@@ -418,13 +418,18 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
     }
 
     /** Updates per-target overrides on `TargetGraphs[index]` cleanly without mutating other targets. */
-    public UpdateTargetGraph(index: number, patch: Partial<Omit<GraphTargetConfig, 'GraphID'>>): void {
+    public UpdateTargetGraph(
+        index: number,
+        patch: Partial<Omit<MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig, 'GraphID'>>,
+    ): void {
         if (!this.Record) return;
         const current = this.OrderedTargetGraphs;
         if (index < 0 || index >= current.length) return;
 
-        const updated: GraphTargetConfig = { ...current[index], ...patch };
-        for (const key of Object.keys(patch) as Array<keyof Omit<GraphTargetConfig, 'GraphID'>>) {
+        const updated: MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig = { ...current[index], ...patch };
+        for (const key of Object.keys(patch) as Array<
+            keyof Omit<MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig, 'GraphID'>
+        >) {
             if (patch[key] === undefined) {
                 delete updated[key];
             }
@@ -476,9 +481,9 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
         this.UpdateTargetGraph(index, { ConceptMatchThreshold: clamped });
     }
 
-    private commitTargetGraphs(targets: GraphTargetConfig[]): void {
+    private commitTargetGraphs(targets: MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig[]): void {
         if (!this.Record) return;
-        const deduped: GraphTargetConfig[] = [];
+        const deduped: MJContentSourceEntity_IContentSourceGraphOverlayTargetConfig[] = [];
         const seen = new UUIDSet();
 
         for (const target of targets) {

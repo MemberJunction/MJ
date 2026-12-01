@@ -9,11 +9,11 @@ import { BaseFormComponent, BaseFormPanel } from '@memberjunction/ng-base-forms'
 import type {
     MJContentSourceEntity,
     MJContentSourceEntity_IContentSourceConfiguration,
+    MJContentSourceEntity_IContentSourceGraphOverlayConfig,
 } from '@memberjunction/core-entities';
 import {
     GraphOverlayConfigurationPanel,
     LoadGraphOverlayConfigurationPanel,
-    type GraphOverlayWithTargets,
 } from '../lib/panels/content-sources/graph-overlay-configuration.panel';
 
 interface FakeContentSourceRecord {
@@ -44,8 +44,8 @@ function createPanel(
     return panel;
 }
 
-function readOverlay(record: FakeContentSourceRecord): GraphOverlayWithTargets | undefined {
-    return record.ConfigurationObject?.GraphOverlay as GraphOverlayWithTargets | undefined;
+function readOverlay(record: FakeContentSourceRecord): MJContentSourceEntity_IContentSourceGraphOverlayConfig | undefined {
+    return record.ConfigurationObject?.GraphOverlay;
 }
 
 const GRAPH_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -78,18 +78,18 @@ describe('GraphOverlayConfigurationPanel', () => {
         panel.ToggleGraphBuilding();
         expect(panel.GraphBuildingEnabled).toBe(true);
         expect(readOverlay(record)?.Enabled).toBe(true);
-        expect(readOverlay(record)?.EnableGraphOverlay).toBeUndefined();
+        expect('EnableGraphOverlay' in (readOverlay(record) ?? {})).toBe(false);
 
         panel.ToggleGraphBuilding();
         expect(panel.GraphBuildingEnabled).toBe(false);
         expect(readOverlay(record)?.Enabled).toBe(false);
-        expect(readOverlay(record)?.EnableGraphOverlay).toBeUndefined();
+        expect('EnableGraphOverlay' in (readOverlay(record) ?? {})).toBe(false);
     });
 
-    it('rejects legacy EnableGraphOverlay and string Enabled shapes in Validate() and never treats them as enabled (Finding 141)', () => {
+    it('rejects legacy EnableGraphOverlay, string Enabled, and Enabled:true with no target graph in Validate() (Findings 141, 155)', () => {
         const legacyRecord = createFakeRecord({
             ConfigurationObject: {
-                GraphOverlay: { EnableGraphOverlay: true } as GraphOverlayWithTargets,
+                GraphOverlay: { EnableGraphOverlay: true } as unknown as MJContentSourceEntity_IContentSourceGraphOverlayConfig,
             },
         });
         const legacyPanel = createPanel(legacyRecord);
@@ -107,10 +107,18 @@ describe('GraphOverlayConfigurationPanel', () => {
         const cleanedValidation = legacyPanel.Validate();
         expect('Success' in cleanedValidation && cleanedValidation.Success).toBe(true);
 
+        // Enabled: true without any target graph is rejected; adding a target graph passes.
+        legacyPanel.GraphBuildingEnabled = true;
+        const missingGraphValidation = legacyPanel.Validate();
+        expect('Success' in missingGraphValidation && missingGraphValidation.Success).toBe(false);
+        legacyPanel.AddTargetGraph(GRAPH_A);
+        const withGraphValidation = legacyPanel.Validate();
+        expect('Success' in withGraphValidation && withGraphValidation.Success).toBe(true);
+
         // String "true" is also rejected on Validate() and never treated as enabled.
         const stringEnabledRecord = createFakeRecord({
             ConfigurationObject: {
-                GraphOverlay: { Enabled: 'true' } as unknown as GraphOverlayWithTargets,
+                GraphOverlay: { Enabled: 'true' } as unknown as MJContentSourceEntity_IContentSourceGraphOverlayConfig,
             },
         });
         const stringEnabledPanel = createPanel(stringEnabledRecord);
@@ -193,7 +201,7 @@ describe('GraphOverlayConfigurationPanel', () => {
                         { GraphID: GRAPH_B, ConceptTaxonomyMode: 'constrained' },
                         { GraphID: GRAPH_A_UPPER, ConceptMatchThreshold: 0.91 },
                     ],
-                } as GraphOverlayWithTargets,
+                },
             },
         });
         const panel = createPanel(record);

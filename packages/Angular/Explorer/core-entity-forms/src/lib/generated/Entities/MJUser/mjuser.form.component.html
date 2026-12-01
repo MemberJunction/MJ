@@ -3720,31 +3720,6 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Queries (Owner) Section -->
-    <mj-collapsible-panel
-        SectionKey="mJQueriesOwnerUserID"
-        SectionName="Queries (Owner)"
-        Icon="fa-solid fa-clipboard-question"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJQueriesOwnerUserID')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Queries','OwnerUserID')"
-                [NewRecordValues]="NewRecordValues('MJ: Queries','OwnerUserID')"
-                [AllowLoad]="IsSectionExpanded('mJQueriesOwnerUserID')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJQueriesOwnerUserID', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
     <!-- AI Agent Notes (Canon Approved By User) Section -->
     <mj-collapsible-panel
         SectionKey="mJAIAgentNotesCanonApprovedByUserID"
@@ -3764,6 +3739,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAIAgentNotesCanonApprovedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Queries (Owner) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJQueriesOwnerUserID"
+        SectionName="Queries (Owner)"
+        Icon="fa-solid fa-clipboard-question"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJQueriesOwnerUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Queries','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Queries','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJQueriesOwnerUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJQueriesOwnerUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

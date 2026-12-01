@@ -90,36 +90,37 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
         });
 
         it('does not translate function-like tokens inside single-quoted string literals', () => {
-            expect(t("Note = 'JSON_VALUE(x, ''$.a'') AND ISJSON(y) AND TRY_CAST(z AS INT)'"))
-                .toBe("Note = 'JSON_VALUE(x, ''$.a'') AND ISJSON(y) AND TRY_CAST(z AS INT)'");
+            expect(t("Note = 'JSON_VALUE(x, ''$.a'') AND CONVERT(VARCHAR(19), GETUTCDATE(), 126)'"))
+                .toBe("Note = 'JSON_VALUE(x, ''$.a'') AND CONVERT(VARCHAR(19), GETUTCDATE(), 126)'");
+        });
+
+        it('tracks quote state in a single O(N) pass across many quoted literals and function calls (Finding 144)', () => {
+            const chunks: string[] = [];
+            for (let i = 0; i < 400; i++) {
+                chunks.push(`'JSON_VALUE(x, ''$.a'') ''escaped'' GETUTCDATE()'`);
+            }
+            const sql = `Note IN (${chunks.join(', ')}) AND CreatedAt > GETUTCDATE()`;
+            const started = performance.now();
+            const translated = t(sql);
+            expect(performance.now() - started).toBeLessThan(200);
+            expect(translated).toContain(`'JSON_VALUE(x, ''$.a'') ''escaped'' GETUTCDATE()'`);
+            expect(translated).toContain(`CreatedAt > (NOW() AT TIME ZONE 'UTC')`);
         });
     });
 
-    describe('ISJSON', () => {
-        it('translates ISJSON(expr) to a pg_input_is_valid object/array guard preserving NULL', () => {
-            expect(t('ISJSON("Configuration") = 1'))
-                .toBe(`(CASE WHEN ("Configuration") IS NULL THEN NULL WHEN left(btrim(("Configuration")::text), 1) IN ('{', '[') AND pg_input_is_valid(("Configuration")::text, 'jsonb') THEN 1 ELSE 0 END) = 1`);
+    describe('JSON_VALUE (PostgreSQL 14+ compatible, no pg_input_is_valid)', () => {
+        it('translates single-level dot path without pg_input_is_valid', () => {
+            const out = t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`);
+            expect(out).toBe(`(CASE WHEN ("Configuration") IS NOT NULL AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`);
+            expect(out).not.toContain('pg_input_is_valid');
         });
 
-        it('is case-insensitive', () => {
-            expect(t('isjson(cfg) = 1'))
-                .toBe(`(CASE WHEN (cfg) IS NULL THEN NULL WHEN left(btrim((cfg)::text), 1) IN ('{', '[') AND pg_input_is_valid((cfg)::text, 'jsonb') THEN 1 ELSE 0 END) = 1`);
-        });
-    });
-
-    describe('JSON_VALUE', () => {
-        it('translates single-level dot path', () => {
-            expect(t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`))
-                .toBe(`(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`);
-        });
-
-        it('translates nested dot path with = true and IS NULL checks', () => {
-            const sql = `JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true' OR (JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') IS NULL AND JSON_VALUE("Configuration", '$.GraphOverlay.EnableGraphOverlay') = 'true')`;
-            expect(t(sql)).toBe(
-                `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'` +
-                ` OR ((CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) IS NULL` +
-                ` AND (CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'EnableGraphOverlay']) ELSE NULL END) = 'true')`,
+        it('translates nested dot path without pg_input_is_valid', () => {
+            const out = t(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`);
+            expect(out).toBe(
+                `(CASE WHEN ("Configuration") IS NOT NULL AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'`,
             );
+            expect(out).not.toContain('pg_input_is_valid');
         });
 
         it('leaves complex unsupported JSON paths verbatim', () => {
@@ -128,95 +129,60 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
         });
     });
 
-    describe('TRY_CAST and TRY_CONVERT', () => {
-        it('translates TRY_CAST(expr AS INT) and TRY_CAST(expr AS INTEGER)', () => {
-            expect(t('TRY_CAST("Value" AS INT) IS NOT NULL'))
-                .toBe(`(CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END) IS NOT NULL`);
-            expect(t('TRY_CAST("Value" AS INTEGER)'))
-                .toBe(`(CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END)`);
+    describe('CONVERT ISO-8601 UTC (PostgreSQL 14+ compatible)', () => {
+        it('translates CONVERT(VARCHAR(19), GETUTCDATE(), 126) to to_char without milliseconds', () => {
+            expect(t('CONVERT(VARCHAR(19), GETUTCDATE(), 126)'))
+                .toBe(`to_char(((NOW() AT TIME ZONE 'UTC')), 'YYYY-MM-DD"T"HH24:MI:SS')`);
         });
 
-        it('translates TRY_CONVERT(INT, expr) and preserves negative/signed regex', () => {
-            expect(t(`TRY_CONVERT(INT, '-42')`))
-                .toBe(`(CASE WHEN btrim(('-42')::text) ~ '^[+-]?[0-9]+$' THEN ('-42')::INTEGER ELSE NULL END)`);
-            expect(t(`TRY_CONVERT(BIGINT, "Count")`))
-                .toBe(`(CASE WHEN btrim(("Count")::text) ~ '^[+-]?[0-9]+$' THEN ("Count")::BIGINT ELSE NULL END)`);
+        it('translates CONVERT(VARCHAR(30), GETUTCDATE(), 127) to to_char with Z suffix', () => {
+            expect(t('CONVERT(VARCHAR(30), GETUTCDATE(), 127)'))
+                .toBe(`to_char(((NOW() AT TIME ZONE 'UTC')), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
         });
 
-        it('composes TRY_CAST inside DATEADD in one pass', () => {
-            expect(t('DATEADD(second, TRY_CAST("Value" AS INT), "__mj_UpdatedAt") > SYSDATETIMEOFFSET()'))
-                .toBe(`("__mj_UpdatedAt" + ((CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END)) * INTERVAL '1 second') > NOW()`);
-        });
-
-        it('leaves unsupported TRY_CAST target types verbatim', () => {
-            expect(t('TRY_CAST("Value" AS XML)')).toBe('TRY_CAST("Value" AS XML)');
-        });
-
-        it('handles quoted target types, nested AS expressions, and long whitespace in strictly linear time (Finding 144)', () => {
-            expect(t('TRY_CAST("Value" AS "INT")'))
-                .toBe(`(CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END)`);
-            expect(t('TRY_CAST(CAST(x AS VARCHAR) AS INT)'))
-                .toBe(`(CASE WHEN btrim((CAST(x AS VARCHAR))::text) ~ '^[+-]?[0-9]+$' THEN (CAST(x AS VARCHAR))::INTEGER ELSE NULL END)`);
-
-            const adversarial = `TRY_CAST(a${' '.repeat(50000)}AS${' '.repeat(50000)})`;
-            const started = performance.now();
-            expect(t(adversarial)).toBe(adversarial);
-            expect(performance.now() - started).toBeLessThan(200);
-        });
-
-        it('tracks quote state in a single O(N) pass across many quoted literals and function calls (Finding 144)', () => {
-            const chunks: string[] = [];
-            for (let i = 0; i < 400; i++) {
-                chunks.push(`'TRY_CAST(x AS INT) ''escaped'' GETUTCDATE()'`);
-            }
-            const sql = `Note IN (${chunks.join(', ')}) AND TRY_CAST("Value" AS INT) > 0 AND CreatedAt > GETUTCDATE()`;
-            const started = performance.now();
-            const translated = t(sql);
-            expect(performance.now() - started).toBeLessThan(200);
-            expect(translated).toContain(`'TRY_CAST(x AS INT) ''escaped'' GETUTCDATE()'`);
-            expect(translated).toContain(`(CASE WHEN btrim(("Value")::text) ~ '^[+-]?[0-9]+$' THEN ("Value")::INTEGER ELSE NULL END) > 0`);
-            expect(translated).toContain(`CreatedAt > (NOW() AT TIME ZONE 'UTC')`);
+        it('leaves non-126/127 CONVERT styles verbatim', () => {
+            expect(t('CONVERT(VARCHAR(10), GETUTCDATE(), 101)'))
+                .toBe(`CONVERT(VARCHAR(10), (NOW() AT TIME ZONE 'UTC'), 101)`);
+            expect(t('CONVERT(INT, x)')).toBe('CONVERT(INT, x)');
         });
     });
 
     describe('combined Content Pipeline — Graph ScopeFilter', () => {
-        it('translates the full ScopeFilter cleanly and survives AutoQuoteIdentifiers without quoting ARRAY, REPLACE, CAST, or pg_input_is_valid', () => {
+        it('translates the full PG 14+ ScopeFilter cleanly with zero pg_input_is_valid and zero TRY_CAST', () => {
             const rawFilter =
                 `(SegmentationStatus = 'Complete') AND (EmbeddingStatus = 'Complete') AND (DeleteStatus IS NULL)` +
-                ` AND ContentSourceID IN (SELECT [ID] FROM [__mj].[ContentSource] WHERE CASE WHEN ISJSON([Configuration]) = 1 THEN JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') ELSE NULL END = 'true' AND REPLACE([Configuration], ' ', '') NOT LIKE '%"Enabled":"true"%')` +
+                ` AND ContentSourceID IN (SELECT [ID] FROM [__mj].[ContentSource] WHERE JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') = 'true')` +
                 ` AND ID NOT IN (SELECT a.[ContentItemID] FROM [__mj].[ContentItemAttribute] a` +
                 ` INNER JOIN [__mj].[ContentItem] ci ON ci.[ID] = a.[ContentItemID]` +
                 ` INNER JOIN [__mj].[ContentSource] cs ON cs.[ID] = ci.[ContentSourceID]` +
                 ` WHERE a.[Name] = 'GraphOverlay:State' AND a.[Value] IN ('Complete', 'Fatal', 'Skipped')` +
                 ` AND a.[__mj_UpdatedAt] >= ci.[__mj_UpdatedAt]` +
                 ` AND (a.[__mj_UpdatedAt] >= cs.[__mj_UpdatedAt] OR (EXISTS (SELECT 1 FROM [__mj].[ContentItemAttribute] a_cfg WHERE a_cfg.[ContentItemID] = a.[ContentItemID] AND a_cfg.[Name] = 'GraphOverlay:SourceConfiguration' AND a_cfg.[Value] = COALESCE(cs.[Configuration], '')) AND EXISTS (SELECT 1 FROM [__mj].[ContentItemAttribute] a_gid WHERE a_gid.[ContentItemID] = a.[ContentItemID] AND a_gid.[Name] = 'GraphOverlay:SourceGraphID' AND LOWER(a_gid.[Value]) = LOWER(COALESCE(CAST(cs.[GraphID] AS VARCHAR(36)), '')))))` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPrompt] p WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName') ELSE NULL END) AND p.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[TemplateContent] tc INNER JOIN [__mj].[AIPrompt] p ON p.[TemplateID] = tc.[TemplateID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName') ELSE NULL END) AND tc.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPromptModel] pm INNER JOIN [__mj].[AIPrompt] p ON p.[ID] = pm.[PromptID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName') ELSE NULL END) AND pm.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIConfiguration] ac WHERE LOWER(CAST(ac.[ID] AS VARCHAR(36))) = LOWER(CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.AIConfigurationID') ELSE NULL END) AND ac.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationSetting] s WHERE (s.[Name] LIKE 'canon.vector.%' OR s.[Name] LIKE 'canon.embedding.%' OR s.[Name] LIKE 'canon.graph.%') AND s.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[VectorIndex] vi WHERE vi.[__mj_UpdatedAt] > a.[__mj_UpdatedAt]))` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPrompt] p WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName')) AND p.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[TemplateContent] tc INNER JOIN [__mj].[AIPrompt] p ON p.[TemplateID] = tc.[TemplateID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName')) AND tc.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPromptModel] pm INNER JOIN [__mj].[AIPrompt] p ON p.[ID] = pm.[PromptID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName')) AND pm.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIConfiguration] ac WHERE LOWER(CAST(ac.[ID] AS VARCHAR(36))) = LOWER(JSON_VALUE(cs.[Configuration], '$.GraphOverlay.AIConfigurationID')) AND ac.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationSetting] s WHERE (s.[Name] LIKE 'canon.vector.%' OR s.[Name] IN ('canon.embedding.promptName', 'canon.embedding.vectorIndexId')) AND s.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[VectorIndex] vi INNER JOIN [__mj].[ApplicationSetting] s_vi ON s_vi.[Name] = 'canon.embedding.vectorIndexId' AND LOWER(CAST(vi.[ID] AS VARCHAR(36))) = LOWER(COALESCE(s_vi.[Value], '')) WHERE vi.[__mj_UpdatedAt] > a.[__mj_UpdatedAt]))` +
                 ` AND ID NOT IN (SELECT [ContentItemID] FROM [__mj].[ContentItemAttribute]` +
-                ` WHERE [Name] = 'GraphOverlay:RetryDelaySeconds' AND TRY_CAST([Value] AS INT) IS NOT NULL` +
-                ` AND DATEADD(second, TRY_CAST([Value] AS INT), [__mj_UpdatedAt]) > SYSDATETIMEOFFSET())`;
+                ` WHERE [Name] = 'GraphOverlay:RetryNotBefore' AND [Value] LIKE '____-__-__T__:__:__%'` +
+                ` AND LEFT([Value], 19) > CONVERT(VARCHAR(19), GETUTCDATE(), 126) AND LEFT([Value], 19) <= '9999-12-31T23:59:59')`;
 
             // Simulate TransformExternalSQLClause: bracket->double-quote then TranslateTSQLDateFunctions
             const bracketQuoted = rawFilter.replace(/\[(\w[\w\s]*)\]/g, '"$1"');
             const translated = t(bracketQuoted);
-            expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|DATEADD|SYSDATETIMEOFFSET)\b/i);
-            expect(translated).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
+            expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|CONVERT|GETUTCDATE)\b/i);
+            expect(translated).not.toContain('pg_input_is_valid');
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'ExtractionPromptName']`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'AIConfigurationID']`);
-            expect(translated).toContain(`btrim(("Value")::text) ~ '^[+-]?[0-9]+$'`);
-            expect(translated).toContain(`INTERVAL '1 second') > NOW()`);
+            expect(translated).toContain(`to_char(((NOW() AT TIME ZONE 'UTC')), 'YYYY-MM-DD"T"HH24:MI:SS')`);
 
-            // AutoQuoteIdentifiers (called by ExecuteSQL) must NOT corrupt ARRAY, INTEGER, REPLACE, CAST, or pg_input_is_valid
+            // AutoQuoteIdentifiers (called by ExecuteSQL) must NOT corrupt ARRAY, CAST, or to_char
             const autoQuoted = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentItems" WHERE ${translated}`);
             expect(autoQuoted).not.toContain('"ARRAY"');
-            expect(autoQuoted).not.toContain('"INTEGER"');
-            expect(autoQuoted).not.toContain('"REPLACE"');
             expect(autoQuoted).not.toContain('"CAST"');
+            expect(autoQuoted).not.toContain('"to_char"');
             expect(autoQuoted).not.toContain('"pg_input_is_valid"');
             expect(autoQuoted).toContain(`ARRAY['GraphOverlay', 'Enabled']`);
         });

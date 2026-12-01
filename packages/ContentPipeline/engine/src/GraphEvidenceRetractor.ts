@@ -308,9 +308,10 @@ export class GraphEvidenceRetractor {
     /**
      * Pre-validate whether an orphaned concept can be deleted inside the active
      * {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION} scope before removing any of its remaining edges.
+     * Preserves `'Deprecated'` and `'Rejected'` tombstones (D68) so rejected/deprecated concepts are never purged.
      */
     private canDeleteConcept(concept: MJGraphConceptEntity): boolean {
-        if (concept.Origin !== 'Inferred' || concept.Status === 'Deprecated') {
+        if (concept.Origin !== 'Inferred' || concept.Status === 'Deprecated' || concept.Status === 'Rejected') {
             return false;
         }
         const probe: ConceptDeletePrevalidationProbe = concept;

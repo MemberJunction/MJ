@@ -44,6 +44,7 @@ import {
     PersistGraphItemOutcome,
     type PersistItemOutcomeParams,
     type PersistItemOutcomeResult,
+    ResolveLiveExtractionPromptFingerprint,
 } from './GraphStageItemState.js';
 export { IsFatalModelExtractionError, PersistGraphItemOutcome, type PersistItemOutcomeParams, type PersistItemOutcomeResult };
 import {
@@ -152,10 +153,12 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     let promptFingerprint: string;
     try {
         const baseFingerprint = await ResolveExtractionPromptFingerprint(primaryConfig.ExtractionPromptName, context);
-        promptFingerprint = AugmentPromptFingerprintWithModels(
+        promptFingerprint = await ResolveLiveExtractionPromptFingerprint(
             baseFingerprint,
             primaryConfig.ExtractionPromptName,
             primaryConfig.AIConfigurationID,
+            context,
+            AugmentPromptFingerprintWithModels,
         );
         buckets = await loadTargetBuckets(
             itemID,
@@ -300,6 +303,10 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         FirstError: firstError,
         HasRemainingWork: hasRemainingWork,
         SourceSnapshot: sourceSnapshot,
+        StoppedAtCostCap:
+            buckets.some((b) => b.Run.StoppedAtCostCap) &&
+            buckets.every((b) => b.Run.FailedSections.length === 0 && !b.Run.UnavailableReason),
+        MadeProgress: buckets.some((b) => b.Run.HashesChanged || b.Run.PersistedConceptCount > 0),
     });
 
     if (firstError) {
@@ -544,6 +551,18 @@ async function processMultiTargetSection(
             state.SharedModelCallCount++;
         },
     );
+
+    // Finding 137: permanently skip sections whose media type is unsupported by all configured models.
+    if (rawResult.MediaUnsupportedPermanent) {
+        const reason = rawResult.SkipReason ?? rawResult.UnavailableReason ?? 'Media type is permanently unsupported by all configured extraction models';
+        state.SkippedOverLimitCount++;
+        state.LastSkipReason = reason;
+        if (state.ItemState.SkippedHashes?.get(skipKey) !== skipTag) {
+            state.NewSkippedSectionHashes.set(skipKey, skipTag);
+            context.Log.Warning(`GraphStage: permanently skipping unsupported media section '${baseSection.SectionID}': ${reason}`);
+        }
+        return { Kind: 'next' };
+    }
 
     if (!rawResult.ModelResolved) {
         if (rawResult.CostUSD !== undefined) {

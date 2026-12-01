@@ -8,7 +8,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     ExistingGraphConceptSeed,
     ExtractSectionConceptsResult,
@@ -19,6 +19,8 @@ import type {
     ResolvedGraphOverlayConfig,
     SchemaGroundingTarget,
     StageContext,
+    SynthesizedGraphConcept,
+    SynthesizedGraphEdge,
 } from '@memberjunction/content-pipeline-base';
 import { MatchSectionConcepts, type IConceptResolutionModel } from '../graph/CanonConceptMatcher.js';
 import type {
@@ -27,7 +29,7 @@ import type {
     InRunConceptVectorEntry,
     ScoredConceptCandidate,
 } from '../graph/CanonVectorStore.js';
-import type { CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
+import { LoadRejectedConceptIDs, type CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
 import { EXTRACTION_CONTENT_ITEM_ALIAS, EXTRACTION_SECTION_ALIAS, ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
 import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
@@ -50,6 +52,7 @@ export interface ICanonVectorPipelineAdapter {
         overfetchFactor: number,
         minScore: number,
         inRunConceptVectors: ReadonlyMap<string, InRunConceptVectorEntry>,
+        maxCostPerRunUSD?: number,
     ): Promise<ScoredConceptCandidate[]>;
     QueryGroundingCandidates(
         chunkVector: readonly number[],
@@ -57,10 +60,13 @@ export interface ICanonVectorPipelineAdapter {
         topK: number,
         overfetchFactor: number,
         minScore: number,
+        maxCostPerRunUSD?: number,
     ): Promise<{ Selected: SchemaGroundingTarget[]; DroppedCount: number }>;
     EmbedConceptText(text: string): Promise<number[]>;
     /** Optional spend-reporting variant used by {@link ValidateAndPersistSection} so embedding spend counts toward `MaxCostPerRunUSD` (Finding 142). */
     EmbedConceptTextWithSpend?(text: string): Promise<CanonSingleEmbeddingResult>;
+    /** Optional concept-text template renderer backed by `TemplateEngineServer` (Findings 147 & 159). */
+    RenderConceptText?(concept: SynthesizedGraphConcept): Promise<string>;
     SyncConceptVector(
         graphID: string,
         concept: ExistingGraphConceptSeed,
@@ -170,6 +176,12 @@ export async function ValidateAndPersistSection(
                 SectionID: section.SectionID,
                 SectionAlias: EXTRACTION_SECTION_ALIAS,
                 ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+                ...(section.MediaChunkRanges && section.MediaChunkRanges.length > 0
+                    ? {
+                          AllowedChunkIDs: section.MediaChunkRanges.map((r) => r.ChunkID),
+                          MediaChunkRanges: section.MediaChunkRanges,
+                      }
+                    : {}),
                 HeadingPath: section.Hints.HeadingPath,
                 AuthorityTier: section.Hints.AuthorityTier ?? overlayConfig.AuthorityTier,
                 AuthorityTierID: overlayConfig.AuthorityTierID,
@@ -189,7 +201,27 @@ export async function ValidateAndPersistSection(
     // Targeted exact-name lookup for ONLY the <= 20 new concept names returned in this section (zero whole-graph load).
     const newNames = validated.Concepts.filter((c) => !c.ExistingConceptID).map((c) => c.Name);
     const matchedByName = await lookupExactNameMatches(graphID, newNames, run, store, context, persistence.LegacyInMemoryConcepts);
-    const matchedByNameMap = new Map(matchedByName.map((c) => [nameKey(c.Name), c]));
+    const rejectedExactIDs =
+        matchedByName.length > 0
+            ? persistence.VectorAdapter?.LoadRejectedConceptIDs
+                ? await persistence.VectorAdapter.LoadRejectedConceptIDs(
+                      graphID,
+                      matchedByName.map((c) => c.ConceptID),
+                      matchedByName,
+                  )
+                : await LoadRejectedConceptIDs(
+                      graphID,
+                      matchedByName.map((c) => c.ConceptID),
+                      context.Provider,
+                      context.ContextUser,
+                      matchedByName,
+                  )
+            : new UUIDSet();
+    const rejectedByNameMap = new Map(
+        matchedByName.filter((c) => rejectedExactIDs.Has(c.ConceptID)).map((c) => [nameKey(c.Name), c]),
+    );
+    const activeMatchedByName = matchedByName.filter((c) => !rejectedExactIDs.Has(c.ConceptID));
+    const matchedByNameMap = new Map(activeMatchedByName.map((c) => [nameKey(c.Name), c]));
 
     const candidateIDs = new UUIDSet(candidates.map((c) => c.ConceptID));
     const collided = validated.Concepts.filter((c) => !c.ExistingConceptID)
@@ -207,9 +239,25 @@ export async function ValidateAndPersistSection(
             validated = validate(bindable);
         }
     }
-    const blocked = validated.Concepts.filter((c) => !c.ExistingConceptID && matchedByNameMap.has(nameKey(c.Name)));
-    let conceptsToWrite = validated.Concepts.filter((c) => !blocked.includes(c));
+
+    // D68: Any candidate whose exact name matches a Rejected concept is dropped completely along with
+    // ALL edges referencing it (write NOTHING — never re-proposed from the same content).
+    const rejectedExactMatched = validated.Concepts.filter(
+        (c) => (!c.ExistingConceptID && rejectedByNameMap.has(nameKey(c.Name))) || (c.ExistingConceptID ? rejectedExactIDs.Has(c.ExistingConceptID) : false),
+    );
+    const blocked = validated.Concepts.filter(
+        (c) => !c.ExistingConceptID && !rejectedByNameMap.has(nameKey(c.Name)) && matchedByNameMap.has(nameKey(c.Name)),
+    );
+    const excludedSet = new Set<SynthesizedGraphConcept>([...rejectedExactMatched, ...blocked]);
+    let conceptsToWrite = validated.Concepts.filter((c) => !excludedSet.has(c));
     let edgesToWrite = [...validated.Edges];
+    for (const rejConcept of rejectedExactMatched) {
+        const rejSeed = rejectedByNameMap.get(nameKey(rejConcept.Name));
+        edgesToWrite = dropEdgesTouchingConcept(edgesToWrite, rejConcept.Name, rejSeed?.ConceptID ?? rejConcept.ExistingConceptID);
+        context.Log.Info(
+            `GraphStage: section '${section.SectionID}': concept '${rejConcept.Name}' matched a rejected concept by exact name and was not written`,
+        );
+    }
     const boundConceptsByID = new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c]));
     let conceptVectorsByName = new Map<string, number[]>();
 
@@ -255,8 +303,19 @@ export async function ValidateAndPersistSection(
                 }
                 return vectorAdapter.EmbedConceptText(text);
             },
+            ...(vectorAdapter.RenderConceptText
+                ? { RenderConceptText: (c: SynthesizedGraphConcept) => vectorAdapter.RenderConceptText!(c) }
+                : {}),
             QueryNearestConcepts: (vector, topK, overfetchFactor, minScore) =>
-                vectorAdapter.QueryConceptCandidates(graphID, vector, topK, overfetchFactor, minScore, run.InRunConceptVectors),
+                vectorAdapter.QueryConceptCandidates(
+                    graphID,
+                    vector,
+                    topK,
+                    overfetchFactor,
+                    minScore,
+                    run.InRunConceptVectors,
+                    overlayConfig.MaxCostPerRunUSD,
+                ),
             ResolutionModel: vectorAdapter.ResolutionModel,
             LoadRejectedIDs: vectorAdapter.LoadRejectedConceptIDs
                 ? (gid, ids, seeds) => vectorAdapter.LoadRejectedConceptIDs!(gid, ids, seeds)
@@ -401,4 +460,20 @@ function recordEmbeddingSpend(
     if (spend.CostUSD > 0) {
         costTracker.AddSpend(spendKey, spend.CostUSD);
     }
+}
+
+/** Drops every edge touching `conceptName` (`concept:<name>`) or `conceptID` (D68 rejected-concept suppression). */
+function dropEdgesTouchingConcept(
+    edges: readonly SynthesizedGraphEdge[],
+    conceptName: string,
+    conceptID?: string,
+): SynthesizedGraphEdge[] {
+    const targetName = conceptName.trim().toLowerCase();
+    const isMatch = (endpointID: string): boolean => {
+        if (endpointID.startsWith('concept:')) {
+            return endpointID.slice('concept:'.length).trim().toLowerCase() === targetName;
+        }
+        return conceptID ? UUIDsEqual(endpointID, conceptID) : false;
+    };
+    return edges.filter((edge) => !isMatch(edge.SourceRecordID) && !isMatch(edge.TargetRecordID));
 }

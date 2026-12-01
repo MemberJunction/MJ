@@ -9,12 +9,14 @@ import type {
     MJContentSourceEntity_IContentSourceConfiguration,
 } from '@memberjunction/core-entities';
 import type { BaseFormComponent } from '@memberjunction/ng-base-forms';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
-import { query, queryAll } from '@memberjunction/ng-test-utils';
 import {
-    GraphOverlayConfigurationPanel,
-    type GraphOverlayWithTargets,
-} from './graph-overlay-configuration.panel';
+    MJButtonDirective,
+    MJDropdownComponent,
+    MJNumericInputComponent,
+    MJSwitchComponent,
+} from '@memberjunction/ng-ui-components';
+import { query, queryAll } from '@memberjunction/ng-test-utils';
+import { GraphOverlayConfigurationPanel } from './graph-overlay-configuration.panel';
 
 @Component({ standalone: true, selector: 'mj-collapsible-panel', template: '<ng-content></ng-content>' })
 class CollapsiblePanelStub {
@@ -79,7 +81,15 @@ async function render(options: {
     };
 
     TestBed.configureTestingModule({
-        imports: [CommonModule, FormsModule, CollapsiblePanelStub, MJButtonDirective],
+        imports: [
+            CommonModule,
+            FormsModule,
+            CollapsiblePanelStub,
+            MJButtonDirective,
+            MJDropdownComponent,
+            MJNumericInputComponent,
+            MJSwitchComponent,
+        ],
         declarations: [GraphOverlayConfigurationPanel],
     });
     const fixture = TestBed.createComponent(GraphOverlayConfigurationPanel);
@@ -108,6 +118,28 @@ function assertElement<T extends Element>(
     return el;
 }
 
+/** Opens an `mj-dropdown` combobox trigger by `aria-label` and clicks the matching option text in the CDK overlay. */
+function selectMjDropdownOption(
+    fixture: ComponentFixture<GraphOverlayConfigurationPanel>,
+    root: ParentNode,
+    ariaLabel: string,
+    optionTextSubstring: string,
+): void {
+    const trigger = assertElement(
+        root.querySelector(`[role="combobox"][aria-label="${ariaLabel}"]`),
+        HTMLElement,
+        `mj-dropdown trigger '${ariaLabel}'`,
+    );
+    trigger.click();
+    fixture.detectChanges();
+
+    const options = Array.from(document.querySelectorAll('.mj-dropdown-option'));
+    const match = options.find((el) => el.textContent?.includes(optionTextSubstring));
+    const optionEl = assertElement(match, HTMLElement, `dropdown option '${optionTextSubstring}'`);
+    optionEl.click();
+    fixture.detectChanges();
+}
+
 describe('GraphOverlayConfigurationPanel (DOM)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
@@ -122,11 +154,21 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         expect(calls[0].every((p) => p.ResultType === 'simple')).toBe(true);
     });
 
-    it('renders off by default and toggles GraphOverlay.Enabled when clicked in EditMode', async () => {
+    it('renders MJ UI primitives (mj-switch, mj-dropdown, mj-numeric-input, mjButton) with zero native <select> controls (Finding 147)', async () => {
+        stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY])]);
+        const { fixture } = await render({ editMode: true, record: { GraphID: GRAPH_A.ID } });
+
+        expect(queryAll(fixture, 'select')).toHaveLength(0);
+        expect(query(fixture, 'mj-switch')).not.toBeNull();
+        expect(queryAll(fixture, 'mj-dropdown').length).toBeGreaterThanOrEqual(4);
+        expect(queryAll(fixture, 'mj-numeric-input')).toHaveLength(2);
+    });
+
+    it('renders off by default and toggles GraphOverlay.Enabled when mj-switch is clicked in EditMode', async () => {
         stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY])]);
         const { fixture, record } = await render({ editMode: true });
 
-        const toggle = assertElement(query(fixture, 'button.go-switch'), HTMLButtonElement, 'graph building switch');
+        const toggle = assertElement(query(fixture, 'mj-switch button[role="switch"]'), HTMLButtonElement, 'mj-switch button');
         expect(toggle.getAttribute('aria-checked')).toBe('false');
         expect(query(fixture, '.go-status-banner')).not.toBeNull();
 
@@ -135,18 +177,15 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
 
         expect(toggle.getAttribute('aria-checked')).toBe('true');
         expect(query(fixture, '.go-status-banner')).toBeNull();
-        expect((record.ConfigurationObject?.GraphOverlay as GraphOverlayWithTargets | undefined)?.Enabled).toBe(true);
+        expect(record.ConfigurationObject?.GraphOverlay?.Enabled).toBe(true);
     });
 
-    it('adds, reorders, and removes target graphs via DOM interactions while keeping Record.GraphID synced', async () => {
+    it('adds, reorders, overrides via mj-dropdown, and removes target graphs while keeping Record.GraphID synced', async () => {
         stubRunViews([ok([GRAPH_A, GRAPH_B]), ok([TIER_POLICY, TIER_REF])]);
         const { fixture, record } = await render({ editMode: true });
 
-        const selectEl = assertElement(query(fixture, '.go-add-bar select'), HTMLSelectElement, 'add target graph select');
         const addButton = assertElement(query(fixture, '.go-add-bar button'), HTMLButtonElement, 'add target graph button');
-        selectEl.value = GRAPH_A.ID;
-        selectEl.dispatchEvent(new Event('change'));
-        fixture.detectChanges();
+        selectMjDropdownOption(fixture, fixture.nativeElement, 'Select a target graph to add', 'MJ Canon');
         addButton.click();
         fixture.detectChanges();
 
@@ -155,9 +194,7 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         expect(query(fixture, '.go-target-name')?.textContent?.trim()).toBe('MJ Canon');
         expect(query(fixture, '.go-primary-badge')?.textContent).toContain('Primary');
 
-        selectEl.value = GRAPH_B.ID;
-        selectEl.dispatchEvent(new Event('change'));
-        fixture.detectChanges();
+        selectMjDropdownOption(fixture, fixture.nativeElement, 'Select a target graph to add', 'Product Knowledge');
         addButton.click();
         fixture.detectChanges();
 
@@ -176,33 +213,13 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
         expect(record.GraphID).toBe(GRAPH_B.ID);
         expect(queryAll(fixture, '.go-target-name')[0].textContent?.trim()).toBe('Product Knowledge');
 
-        // Apply per-target overrides via DOM selects on primary card
+        // Apply per-target overrides via mj-dropdown on primary card
         const primaryCard = queryAll(fixture, '.go-target-card')[0];
-        const tierSelect = assertElement(
-            primaryCard.querySelector('select[aria-label="Authority tier override"]'),
-            HTMLSelectElement,
-            'authority tier override select',
-        );
-        tierSelect.value = TIER_POLICY.ID;
-        tierSelect.dispatchEvent(new Event('change'));
-        const taxSelect = assertElement(
-            primaryCard.querySelector('select[aria-label="Taxonomy mode override"]'),
-            HTMLSelectElement,
-            'taxonomy mode override select',
-        );
-        taxSelect.value = 'constrained';
-        taxSelect.dispatchEvent(new Event('change'));
-        const groundSelect = assertElement(
-            primaryCard.querySelector('select[aria-label="Grounding mode override"]'),
-            HTMLSelectElement,
-            'grounding mode override select',
-        );
-        groundSelect.value = 'full-canon';
-        groundSelect.dispatchEvent(new Event('change'));
-        fixture.detectChanges();
+        selectMjDropdownOption(fixture, primaryCard, 'Authority tier override', 'Board Policy');
+        selectMjDropdownOption(fixture, primaryCard, 'Taxonomy mode override', 'Constrained');
+        selectMjDropdownOption(fixture, primaryCard, 'Grounding mode override', 'Full Canon');
 
-        const overlay = record.ConfigurationObject?.GraphOverlay as GraphOverlayWithTargets | undefined;
-        expect(overlay?.TargetGraphs?.[0]).toEqual({
+        expect(record.ConfigurationObject?.GraphOverlay?.TargetGraphs?.[0]).toEqual({
             GraphID: GRAPH_B.ID,
             AuthorityTierID: TIER_POLICY.ID,
             AuthorityTier: TIER_POLICY.Name,
@@ -230,7 +247,7 @@ describe('GraphOverlayConfigurationPanel (DOM)', () => {
             record: { GraphID: GRAPH_A.ID },
         });
 
-        const toggle = assertElement(query(fixture, 'button.go-switch'), HTMLButtonElement, 'disabled graph switch');
+        const toggle = assertElement(query(fixture, 'mj-switch button[role="switch"]'), HTMLButtonElement, 'disabled mj-switch');
         const spendInput = assertElement(query(fixture, '#go-max-cost-usd'), HTMLInputElement, 'disabled spend cap input');
         expect(toggle.disabled).toBe(true);
         expect(query(fixture, '.go-add-bar')).toBeNull();

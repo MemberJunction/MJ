@@ -14,6 +14,9 @@
 import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
+    CANON_SEARCH_SETTING_KEYS,
+    DEFAULT_CANON_SEARCH_SETTINGS,
+    type MJGraphConceptEntity,
     type MJRoleEntity,
     type MJUserEntity,
     type MJUserNotificationEntity,
@@ -63,9 +66,9 @@ export const CANON_VECTOR_SETTING_KEYS = {
     ConceptMatchTopK: 'canon.vector.conceptMatchTopK',
     ConceptMatchMinScore: 'canon.vector.conceptMatchMinScore',
     CoverageAmbiguousWeight: 'canon.vector.coverageAmbiguousWeight',
-    SearchTopK: 'canon.search.topK',
-    SearchMinScore: 'canon.search.minScore',
-    SearchAmbiguousWeight: 'canon.search.ambiguousWeight',
+    SearchTopK: CANON_SEARCH_SETTING_KEYS.TopK,
+    SearchMinScore: CANON_SEARCH_SETTING_KEYS.MinScore,
+    SearchAmbiguousWeight: CANON_SEARCH_SETTING_KEYS.AmbiguousWeight,
 } as const;
 
 /** Resolved tuning and pointer settings for Canon's vector space, semantic matching, and question search. */
@@ -101,10 +104,13 @@ export const DEFAULT_CANON_VECTOR_SETTINGS: CanonVectorSettings = {
     ConceptMatchTopK: 8, // Gives post-extraction resolution enough nearest neighbors for synonyms/conflicts
     ConceptMatchMinScore: 0.50, // Candidate floor before LLM verdict; similarity narrows, never decides (D63)
     CoverageAmbiguousWeight: 0.5, // Partial credit for ambiguous matches in D44 coverage score
-    SearchTopK: 15, // Dedicated question-resolution vector fan-out independent of extraction prompt cap (finding 147)
-    SearchMinScore: 0.35, // Dedicated question-resolution cosine floor admitting paraphrases while dropping tail noise
-    SearchAmbiguousWeight: 0.5, // Dedicated D44 partial-credit multiplier for ambiguous semantic search matches
+    SearchTopK: DEFAULT_CANON_SEARCH_SETTINGS.TopK,
+    SearchMinScore: DEFAULT_CANON_SEARCH_SETTINGS.MinScore,
+    SearchAmbiguousWeight: DEFAULT_CANON_SEARCH_SETTINGS.AmbiguousWeight,
 };
+
+/** Maximum concept IDs per batched `IN (...)` query in {@link LoadRejectedConceptIDs}. */
+const REJECTED_CONCEPT_LOOKUP_BATCH_SIZE = 200; // Stays inside SQL IN parameter limits across SQL Server and PostgreSQL
 
 /** Parameter name on the active default `MJ: AI Configurations` row naming the fallback vector index. */
 const DEFAULT_VECTOR_INDEX_CONFIG_PARAM = 'contentpipeline.defaultvectorindexid';
@@ -524,38 +530,90 @@ export function ResetCanonAdminNoticeThrottleForTests(): void {
 }
 
 /**
- * Single isolated rejected-concept check.
+ * Single isolated rejected-concept check (D68).
  *
- * `CK_GraphConcept_Status` does not currently include `'Rejected'`, and `'Deprecated'` is NEVER
- * treated as rejected. The sponsor ruling on `'Rejected'` concept status is pending and plugs
- * cleanly into this single function; until then it checks only whether a concept's `Status` is
- * `'Rejected'`.
+ * Inspects provided `concepts` with a defined `Status` first (zero DB queries when every ID is
+ * already hydrated) and queries `MJ: Graph Concepts` (`Status = 'Rejected'`) strictly for any
+ * remaining `conceptIDs` not covered by provided `concepts` with a defined `Status`.
+ * `'Deprecated'` is NEVER treated as rejected. Throws on DB read failure (fail closed).
  */
 export async function LoadRejectedConceptIDs(
-    _graphID: string,
-    _conceptIDs: readonly string[],
-    _provider: IMetadataProvider,
-    _contextUser: UserInfo,
+    graphID: string,
+    conceptIDs: readonly string[],
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
     concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
 ): Promise<UUIDSet> {
     const rejected = new UUIDSet();
+    const knownStatusIDs = new UUIDSet();
+
     for (const c of concepts ?? []) {
-        if ((c.Status as string | undefined) === 'Rejected') {
-            rejected.Add(c.ConceptID);
+        if (!c.ConceptID) {
+            continue;
+        }
+        if (c.Status !== undefined) {
+            knownStatusIDs.Add(c.ConceptID);
+            if (c.Status === 'Rejected') {
+                rejected.Add(c.ConceptID);
+            }
         }
     }
+
+    const unresolvedIDs: string[] = [];
+    const seenUnresolved = new UUIDSet();
+    for (const id of conceptIDs) {
+        const trimmed = id?.trim();
+        if (!trimmed || knownStatusIDs.Has(trimmed) || seenUnresolved.Has(trimmed)) {
+            continue;
+        }
+        seenUnresolved.Add(trimmed);
+        unresolvedIDs.push(trimmed);
+    }
+
+    if (unresolvedIDs.length === 0) {
+        return rejected;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const trimmedGraphID = graphID?.trim();
+    const baseFilter = trimmedGraphID
+        ? WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' })
+        : WhereEqual({ Status: 'Rejected' });
+
+    for (let i = 0; i < unresolvedIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
+        const batch = unresolvedIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
+        const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Fields: ['ID'],
+                ExtraFilter: `${baseFilter} AND (${WhereAnyOf('ID', batch)})`,
+                MaxRows: batch.length,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+        if (!res.Success) {
+            const msg = `LoadRejectedConceptIDs: failed querying MJ: Graph Concepts for GraphID '${graphID}': ${res.ErrorMessage}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        for (const row of res.Results ?? []) {
+            if (row.ID) {
+                rejected.Add(row.ID);
+            }
+        }
+    }
+
     return rejected;
 }
 
-/** Single-concept convenience wrapper over {@link LoadRejectedConceptIDs}. */
+/** Single-concept convenience wrapper delegating directly to {@link LoadRejectedConceptIDs}. */
 export async function IsConceptRejected(
     concept: Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'> & { GraphID?: string },
     provider: IMetadataProvider,
     contextUser: UserInfo,
 ): Promise<boolean> {
-    if ((concept.Status as string | undefined) === 'Rejected') {
-        return true;
-    }
     const rejected = await LoadRejectedConceptIDs(
         concept.GraphID ?? '',
         [concept.ConceptID],

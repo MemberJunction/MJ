@@ -55,11 +55,14 @@ import {
 import type { GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js';
 import {
     type GraphItemState,
+    type GraphSourceConfigSnapshot,
     LoadGraphItemState as LoadGraphItemStateFromAttributes,
     SaveFatalSectionHashes as SaveFatalSectionHashesToAttributes,
     SaveGraphItemComplete as SaveGraphItemCompleteToAttributes,
     SaveGraphItemFatal as SaveGraphItemFatalToAttributes,
     SaveGraphItemRetry as SaveGraphItemRetryToAttributes,
+    SaveGraphItemSkipped as SaveGraphItemSkippedToAttributes,
+    SaveSkippedSectionHashes as SaveSkippedSectionHashesToAttributes,
 } from './GraphStageItemState.js';
 
 /** Candidate edges checked for an existing row per read. */
@@ -711,16 +714,17 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return LoadGraphItemStateFromAttributes(contentItemID, provider, contextUser);
     }
 
-    /** Marks `GraphOverlay:State = 'Complete'` and clears Graph retry attributes (finding 116). */
+    /** Marks `GraphOverlay:State = 'Complete'`, snapshots source config, and clears Graph retry attributes (findings 116, 127). */
     public SaveGraphItemComplete(
         contentItemID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        sourceSnapshot?: GraphSourceConfigSnapshot | null,
     ): Promise<void> {
-        return SaveGraphItemCompleteToAttributes(contentItemID, provider, contextUser);
+        return SaveGraphItemCompleteToAttributes(contentItemID, provider, contextUser, sourceSnapshot);
     }
 
-    /** Marks `GraphOverlay:State = 'Retry'` with exponential backoff in `MJ: Content Item Attributes` (finding 116). */
+    /** Marks `GraphOverlay:State = 'Retry'` with exponential backoff and `RetryNotBefore` in `MJ: Content Item Attributes` (findings 116, 144). */
     public SaveGraphItemRetry(
         contentItemID: string,
         nextRetryCount: number,
@@ -730,13 +734,26 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return SaveGraphItemRetryToAttributes(contentItemID, nextRetryCount, provider, contextUser);
     }
 
-    /** Marks `GraphOverlay:State = 'Fatal'` and clears Graph retry attributes (finding 116). */
+    /** Marks `GraphOverlay:State = 'Fatal'`, persists `GraphOverlay:FatalReason` + source config snapshot, and clears Graph retry attributes (findings 116, 154). */
     public SaveGraphItemFatal(
         contentItemID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        reason?: string | null,
+        sourceSnapshot?: GraphSourceConfigSnapshot | null,
     ): Promise<void> {
-        return SaveGraphItemFatalToAttributes(contentItemID, provider, contextUser);
+        return SaveGraphItemFatalToAttributes(contentItemID, provider, contextUser, reason, sourceSnapshot);
+    }
+
+    /** Marks `GraphOverlay:State = 'Skipped'` with `GraphOverlay:SkipReason` and source config snapshot (findings 139, 147, 155). */
+    public SaveGraphItemSkipped(
+        contentItemID: string,
+        reason: string | null | undefined,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        sourceSnapshot?: GraphSourceConfigSnapshot | null,
+    ): Promise<void> {
+        return SaveGraphItemSkippedToAttributes(contentItemID, reason, provider, contextUser, sourceSnapshot);
     }
 
     /** Persists `GraphFatal:<sectionKey> = <hash>` attributes so fatal sections are skipped on future runs (finding 116). */
@@ -747,6 +764,16 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         provider: IMetadataProvider,
     ): Promise<void> {
         return SaveFatalSectionHashesToAttributes(contentItemID, fatalHashes, provider, contextUser);
+    }
+
+    /** Persists `GraphSkipped:<sectionKey> = <tag>` attributes so permanently skipped sections are not retried (findings 137, 139). */
+    public SaveSkippedSectionHashes(
+        contentItemID: string,
+        skippedHashes: ReadonlyMap<string, string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        return SaveSkippedSectionHashesToAttributes(contentItemID, skippedHashes, provider, contextUser);
     }
 
     /**

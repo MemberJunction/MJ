@@ -9,7 +9,13 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
-import { ApplicationSettingEngine, type MJVectorDatabaseEntity, type MJVectorIndexEntity } from '@memberjunction/core-entities';
+import {
+    ApplicationSettingEngine,
+    CANON_SEARCH_SETTING_KEYS,
+    DEFAULT_CANON_SEARCH_SETTINGS,
+    type MJVectorDatabaseEntity,
+    type MJVectorIndexEntity,
+} from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
@@ -339,41 +345,96 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(sendSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('LoadRejectedConceptIDs / IsConceptRejected checks ONLY Status === Rejected, never queries Learning Cycle Proposals, and NEVER treats Deprecated as rejected (finding 123)', async () => {
+    it('CanonSemanticConceptSearchProvider excludes Rejected concepts via LoadRejectedConceptIDs (D68)', async () => {
+        const visibleID = '90000000-0000-4000-8000-000000000010';
+        const rejectedID = '90000000-0000-4000-8000-000000000011';
+        setupAIEngineMocks({});
+        vi.spyOn(ContentVectorInfrastructure.prototype, 'CreateVectorDB').mockResolvedValue({
+            IsReadOnly: false,
+            MetadataFilteredQuery: async () => ({
+                success: true,
+                message: '',
+                data: {
+                    matches: [
+                        { id: 'v1', score: 0.92, metadata: { RecordID: `ID|${visibleID}`, GraphID: GRAPH_ID } },
+                        { id: 'v2', score: 0.95, metadata: { RecordID: `ID|${rejectedID}`, GraphID: GRAPH_ID } },
+                    ],
+                },
+            }),
+        } as unknown as VectorDBBase);
+        vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValue({
+            Success: true,
+            Vectors: [[1, 0, 0, 0]],
+            PromptRunID: null,
+            TokensUsed: 3,
+            Cost: 0.0001,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+        });
+
+        const provider = makeProvider({
+            'MJ: Entity Documents': [{ ID: 'doc-1', Name: 'Canon Graph Concepts', EntityID: 'ent-1', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: 'tpl-1', Configuration: null }],
+            'MJ: Graph Concepts': [{ ID: rejectedID }],
+        });
+
+        const searchProvider = new CanonSemanticConceptSearchProvider();
+        const result = await searchProvider.SearchConcepts({
+            QueryText: 'grace period',
+            GraphIDs: [GRAPH_ID],
+            TopK: 10,
+            MinScore: 0.35,
+            ContextUser: USER,
+            Provider: provider,
+        });
+
+        expect(result.Ok).toBe(true);
+        expect(result.Hits.map((h) => h.ConceptID)).toEqual([visibleID]);
+    });
+
+    it('LoadRejectedConceptIDs / IsConceptRejected checks provided Status first, queries MJ: Graph Concepts for unresolved IDs, and NEVER treats Deprecated as rejected (D68 / finding 123)', async () => {
         const rejectedConceptID = '90000000-0000-4000-8000-000000000001';
         const deprecatedConceptID = '90000000-0000-4000-8000-000000000002';
         const proposedConceptID = '90000000-0000-4000-8000-000000000003';
         const activeConceptID = '90000000-0000-4000-8000-000000000004';
-        let runViewCalls = 0;
+        const dbRejectedID = '90000000-0000-4000-8000-000000000005';
+        const runViewCalls: RunViewParams[] = [];
         const provider = {
-            ...makeProvider({
-                'MJ: AI Agent Learning Cycle Proposals': [
-                    { AppliedGraphConceptID: proposedConceptID, PrimaryScopeRecordID: null },
-                ],
-            }),
-            RunView: async () => {
-                runViewCalls++;
-                return ok([]);
+            ...makeProvider({}),
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                runViewCalls.push(params);
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return ok([{ ID: dbRejectedID }] as unknown as T[]);
+                }
+                return ok([] as T[]);
             },
         } as IMetadataProvider;
 
+        // 1. All concepts have defined Status -> zero DB queries
         const rejectedSet = await LoadRejectedConceptIDs(
             GRAPH_ID,
             [rejectedConceptID, deprecatedConceptID, proposedConceptID, activeConceptID],
             provider,
             USER,
             [
-                { ConceptID: rejectedConceptID, Status: 'Rejected' as unknown as 'Proposed' },
+                { ConceptID: rejectedConceptID, Status: 'Rejected' },
                 { ConceptID: deprecatedConceptID, Status: 'Deprecated' },
                 { ConceptID: proposedConceptID, Status: 'Proposed' },
                 { ConceptID: activeConceptID, Status: 'Approved' },
             ],
         );
-        expect(runViewCalls).toBe(0);
+        expect(runViewCalls).toHaveLength(0);
         expect(rejectedSet.Has(rejectedConceptID)).toBe(true);
         expect(rejectedSet.Has(deprecatedConceptID)).toBe(false);
         expect(rejectedSet.Has(proposedConceptID)).toBe(false);
         expect(rejectedSet.Has(activeConceptID)).toBe(false);
+
+        // 2. Unresolved IDs (omitted from concepts or Status undefined) query MJ: Graph Concepts with Status = 'Rejected'
+        const dbRejectedSet = await LoadRejectedConceptIDs(GRAPH_ID, [dbRejectedID, activeConceptID], provider, USER);
+        expect(runViewCalls).toHaveLength(1);
+        expect(runViewCalls[0].EntityName).toBe('MJ: Graph Concepts');
+        expect(String(runViewCalls[0].ExtraFilter)).toContain("Status='Rejected'");
+        expect(dbRejectedSet.Has(dbRejectedID)).toBe(true);
+        expect(dbRejectedSet.Has(activeConceptID)).toBe(false);
 
         expect(
             await IsConceptRejected({ ConceptID: deprecatedConceptID, Status: 'Deprecated', GraphID: GRAPH_ID }, provider, USER),
@@ -382,8 +443,16 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
             await IsConceptRejected({ ConceptID: proposedConceptID, Status: 'Proposed', GraphID: GRAPH_ID }, provider, USER),
         ).toBe(false);
         expect(
-            await IsConceptRejected({ ConceptID: rejectedConceptID, Status: 'Rejected' as unknown as 'Proposed', GraphID: GRAPH_ID }, provider, USER),
+            await IsConceptRejected({ ConceptID: rejectedConceptID, Status: 'Rejected', GraphID: GRAPH_ID }, provider, USER),
         ).toBe(true);
+
+        // Verify single source of truth for canon.search.* keys & defaults (Finding 147)
+        expect(CANON_VECTOR_SETTING_KEYS.SearchTopK).toBe(CANON_SEARCH_SETTING_KEYS.TopK);
+        expect(CANON_VECTOR_SETTING_KEYS.SearchMinScore).toBe(CANON_SEARCH_SETTING_KEYS.MinScore);
+        expect(CANON_VECTOR_SETTING_KEYS.SearchAmbiguousWeight).toBe(CANON_SEARCH_SETTING_KEYS.AmbiguousWeight);
+        expect(DEFAULT_CANON_VECTOR_SETTINGS.SearchTopK).toBe(DEFAULT_CANON_SEARCH_SETTINGS.TopK);
+        expect(DEFAULT_CANON_VECTOR_SETTINGS.SearchMinScore).toBe(DEFAULT_CANON_SEARCH_SETTINGS.MinScore);
+        expect(DEFAULT_CANON_VECTOR_SETTINGS.SearchAmbiguousWeight).toBe(DEFAULT_CANON_SEARCH_SETTINGS.AmbiguousWeight);
     });
 
     it('surfaces failed RunView reads in loadVectorIndex and does not fall back to contextUser when admin role lookup fails (finding 130)', async () => {

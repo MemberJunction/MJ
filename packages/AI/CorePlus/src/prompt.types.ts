@@ -852,6 +852,15 @@ export class AIPromptParams extends AIModelRunParams {
    * tool-based exploration.
    */
   nativeFileInputs?: NativeFileInput[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When `true`, `AIPromptRunner` replaces inline `data:` / raw base64 media payloads in
+   * `image_url`, `audio_url`, `video_url`, and `file_url` content blocks with a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) before persisting `AIPromptRun.Messages`,
+   * while still delivering real bytes to the LLM and preserving URL / provider file references
+   * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
+   */
+  OmitMediaPayloadsInRunLog?: boolean;
 }
 
 /**

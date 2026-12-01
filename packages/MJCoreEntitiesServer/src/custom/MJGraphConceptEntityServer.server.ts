@@ -61,8 +61,8 @@ const GRAPH_BUILDING_ENABLED_CACHE_KEY = '___MJ_GRAPH_BUILDING_ENABLED_CACHE__';
 /** Short in-process TTL for `MJ: Content Sources` graph-building checks (D58, finding 142). */
 const GRAPH_BUILDING_ENABLED_CACHE_TTL_MS = 30_000; // 30s bounds DB queries on batch edits while picking up config changes promptly
 
-/** Maximum `MJ: Content Sources` rows inspected per graph-building probe. */
-const GRAPH_BUILDING_SOURCES_MAX_ROWS = 200; // Bounded page cap; any graph has far fewer than 200 content sources pointing to it
+/** Page size for paginated `MJ: Content Sources` graph-building probes (Finding 142). */
+const GRAPH_BUILDING_SOURCES_PAGE_SIZE = 200; // Paginates until exhausted so graphs with >200 sources are never silently truncated
 
 /**
  * Fields on `MJ: Graph Concepts` whose modification alters the rendered embedding text and
@@ -199,23 +199,36 @@ async function hasGraphBuildingEnabledContentSource(
     }
     const safeID = EscapeSQLString(graphID);
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJContentSourceEntity, 'ID' | 'GraphID' | 'Configuration'>>(
-        {
-            EntityName: 'MJ: Content Sources',
-            Fields: ['ID', 'GraphID', 'Configuration'],
-            ExtraFilter: `GraphID = '${safeID}' OR Configuration LIKE '%${safeID}%'`,
-            MaxRows: GRAPH_BUILDING_SOURCES_MAX_ROWS,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    if (!res.Success) {
-        LogError(
-            `MJGraphConceptEntityServer: failed checking MJ: Content Sources graph building status for GraphID '${graphID}': ${res.ErrorMessage}`,
+    let enabled = false;
+    let startRow = 0;
+    for (;;) {
+        const res = await rv.RunView<Pick<MJContentSourceEntity, 'ID' | 'GraphID' | 'Configuration'>>(
+            {
+                EntityName: 'MJ: Content Sources',
+                Fields: ['ID', 'GraphID', 'Configuration'],
+                ExtraFilter: `GraphID = '${safeID}' OR Configuration LIKE '%${safeID}%'`,
+                OrderBy: 'ID ASC',
+                StartRow: startRow,
+                MaxRows: GRAPH_BUILDING_SOURCES_PAGE_SIZE,
+                ResultType: 'simple',
+            },
+            contextUser,
         );
-        return false;
+        if (!res.Success) {
+            const msg = `MJGraphConceptEntityServer: failed checking MJ: Content Sources graph building status for GraphID '${graphID}' at StartRow=${startRow}: ${res.ErrorMessage}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        const rows = res.Results ?? [];
+        if (rows.some((row) => contentSourceEnablesGraphBuildingForGraph(row, graphID))) {
+            enabled = true;
+            break;
+        }
+        if (rows.length < GRAPH_BUILDING_SOURCES_PAGE_SIZE) {
+            break;
+        }
+        startRow += rows.length;
     }
-    const enabled = (res.Results ?? []).some((row) => contentSourceEnablesGraphBuildingForGraph(row, graphID));
     cache.set(key, { Enabled: enabled, ExpiresAt: now + GRAPH_BUILDING_ENABLED_CACHE_TTL_MS });
     return enabled;
 }
@@ -429,12 +442,12 @@ export interface GraphConceptPipelineRetractionContext {
  * or `null` when allowed.
  *
  * - `'Draft'` and `'Proposed'` concepts may be deleted without `Graph: Approve Edges`.
- * - Pipeline-originated (`Origin === 'Inferred'`) concepts whose stored status is not `'Deprecated'`
- *   and not unknown (`null`/`undefined`) may be deleted without `Graph: Approve Edges` only inside
- *   {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION} (`pipelineRetraction.InScope === true`).
- * - `'Deprecated'` tombstones and all curated (`'Declared'`) or unknown-status/unknown-origin
- *   concepts require `Graph: Approve Edges` (keeping `'Deprecated'` tombstones intact so rejected
- *   names remain skipped by proposers).
+ * - Pipeline-originated (`Origin === 'Inferred'`) concepts whose stored status is not `'Deprecated'`,
+ *   not `'Rejected'`, and not unknown (`null`/`undefined`) may be deleted without `Graph: Approve Edges`
+ *   only inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION} (`pipelineRetraction.InScope === true`).
+ * - `'Deprecated'` and `'Rejected'` tombstones (D68) and all curated (`'Declared'`) or unknown-status /
+ *   unknown-origin concepts require `Graph: Approve Edges` (keeping `'Deprecated'` and `'Rejected'`
+ *   tombstones intact so rejected concepts remain suppressed across re-runs).
  */
 export function GraphConceptDeleteRefusal(
     storedStatus: MJGraphConceptEntity['Status'] | null | undefined,
@@ -448,6 +461,7 @@ export function GraphConceptDeleteRefusal(
     if (
         storedStatus != null &&
         storedStatus !== 'Deprecated' &&
+        storedStatus !== 'Rejected' &&
         pipelineRetraction?.InScope &&
         pipelineRetraction.Origin === 'Inferred'
     ) {
@@ -701,7 +715,8 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             oldValue === 'Deprecated' ||
             oldValue === 'Draft' ||
             oldValue === 'Proposed' ||
-            oldValue === 'Provisional'
+            oldValue === 'Provisional' ||
+            oldValue === 'Rejected'
             ? oldValue
             : null;
     }

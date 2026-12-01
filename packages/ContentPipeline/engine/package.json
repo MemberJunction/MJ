@@ -36,6 +36,7 @@
     "@memberjunction/record-set-processor-base": "6.3.0-edge.2",
     "@memberjunction/storage": "6.3.0-edge.2",
     "@memberjunction/tag-engine": "6.3.0-edge.2",
+    "@memberjunction/templates": "6.3.0-edge.2",
     "jszip": "^3.10.1"
   },
   "devDependencies": {

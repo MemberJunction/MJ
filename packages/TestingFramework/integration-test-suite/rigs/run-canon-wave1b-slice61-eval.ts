@@ -15,7 +15,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -46,48 +46,41 @@ import {
 } from '@memberjunction/content-pipeline';
 import { BootstrapAI } from './lib/ai-bootstrap';
 
-interface CliOptions {
-    readonly Tier: ExtractionModelTier;
-    readonly LiveExtract: boolean;
-    readonly MaxConceptsPerDoc: number;
-    readonly MaxEdgesPerDoc: number;
-    readonly SampleSeed: string | undefined;
-}
-
-interface StoredConceptRow {
-    Seed: ExistingGraphConceptSeed;
-    Vector: number[];
-}
-
-interface StoredEdgeRow {
-    readonly SourceID: string;
-    readonly EdgeTypeName: string;
-    readonly TargetID: string;
-    readonly Status: GraphStageUpsertStatus;
-    readonly Origin: NonNullable<SynthesizedGraphEdge['Origin']>;
-    readonly Attributes?: SynthesizedGraphEdge['Attributes'];
-}
-
-interface MatcherTelemetry {
-    Calls: number;
-    SameCount: number;
-    BroaderCount: number;
-    NarrowerCount: number;
-    DistinctCount: number;
-    ConflictsCount: number;
-    ProposedSynonymCount: number;
-}
+interface CliOptions { readonly Tier: ExtractionModelTier; readonly LiveExtract: boolean; readonly MaxConceptsPerDoc: number; readonly MaxEdgesPerDoc: number; readonly SampleSeed: string | undefined; }
+interface StoredConceptRow { Seed: ExistingGraphConceptSeed; Vector: number[]; }
+interface StoredEdgeRow { readonly SourceID: string; readonly EdgeTypeName: string; readonly TargetID: string; readonly Status: GraphStageUpsertStatus; readonly Origin: NonNullable<SynthesizedGraphEdge['Origin']>; readonly Attributes?: SynthesizedGraphEdge['Attributes']; }
+interface MatcherTelemetry { Calls: number; SameCount: number; BroaderCount: number; NarrowerCount: number; DistinctCount: number; ConflictsCount: number; ProposedSynonymCount: number; }
+interface EmbeddingCallOutcome { readonly Vectors: number[][]; readonly CostUSD: number; readonly CostUnknown: boolean; readonly PromptRunID: string | null; }
+interface ParsedMatcherPayload { readonly decision?: string; }
 
 interface DocConditionResult {
     readonly Candidate: CandidateDocumentExtraction;
     readonly RawSynthesizedCount: number;
     readonly UniquePersistedConceptCount: number;
     readonly EmbeddingCallCount: number;
+    readonly EmbeddingCostUSD: number;
+    readonly EmbeddingCostUnknown: boolean;
+    readonly EmbeddingPromptRunIDs: readonly string[];
     readonly Matcher: MatcherTelemetry;
+    readonly MatcherCostUSD: number;
+    readonly MatcherCostUnknown: boolean;
+    readonly MatcherPromptRunIDs: readonly string[];
 }
 
-interface ParsedMatcherPayload {
-    readonly decision?: string;
+interface PairedSampleOverlap {
+    readonly SampleSeed: string;
+    readonly SharedSampledConceptCount: number;
+    readonly TotalSampledConceptCountA: number;
+    readonly TotalSampledConceptCountB: number;
+    readonly SharedSampledEdgeCount: number;
+    readonly TotalSampledEdgeCountA: number;
+    readonly TotalSampledEdgeCountB: number;
+    readonly SharedConceptJudgedPrecisionA: number | null;
+    readonly SharedConceptJudgedPrecisionB: number | null;
+    readonly SharedConceptJudgedPrecisionDelta: number | null;
+    readonly SharedEdgeJudgedPrecisionA: number | null;
+    readonly SharedEdgeJudgedPrecisionB: number | null;
+    readonly SharedEdgeJudgedPrecisionDelta: number | null;
 }
 
 const MAX_REPO_SEARCH_DEPTH = 10; // Directory-walk cap when locating repository root
@@ -101,38 +94,25 @@ const EVAL_SCORER_OPTIONS: GoldSetScorerOptions = { ExcludeProvenanceEdgeTypes: 
 const SLICE61_GRAPH_ID = 'canon-slice61-controlled-ab-graph';
 
 const EVAL_CANON_GRAPH_TYPE: GraphTypeDescriptor = {
-    ID: 'canon-eval-graph-type',
-    Name: 'Canon',
-    IsCanon: true,
-    Rank: 10, // Primary Canon graph rank
-    DefaultAuthorityTierID: 'gat-sop',
-    DefaultConceptTaxonomyMode: 'propose-only',
-    DefaultGroundingMode: 'full-canon',
+    ID: 'canon-eval-graph-type', Name: 'Canon', IsCanon: true, Rank: 10,
+    DefaultAuthorityTierID: 'gat-sop', DefaultConceptTaxonomyMode: 'propose-only', DefaultGroundingMode: 'full-canon',
 };
-
 const EVAL_CONCEPT_TYPES: readonly GraphConceptTypeDescriptor[] = [
-    { ID: 'gct-policy', Name: 'Policy', Rank: 10 }, // Rank 1: Policy
-    { ID: 'gct-metric', Name: 'Metric', Rank: 20 }, // Rank 2: Metric
-    { ID: 'gct-process', Name: 'Process', Rank: 30 }, // Rank 3: Process
-    { ID: 'gct-role', Name: 'Role', Rank: 40 }, // Rank 4: Role
-    { ID: 'gct-domain', Name: 'Domain', Rank: 50 }, // Rank 5: Domain
-    { ID: 'gct-term', Name: 'Term', Rank: 60 }, // Rank 6: Term (default)
+    { ID: 'gct-policy', Name: 'Policy', Rank: 10 }, { ID: 'gct-metric', Name: 'Metric', Rank: 20 },
+    { ID: 'gct-process', Name: 'Process', Rank: 30 }, { ID: 'gct-role', Name: 'Role', Rank: 40 },
+    { ID: 'gct-domain', Name: 'Domain', Rank: 50 }, { ID: 'gct-term', Name: 'Term', Rank: 60 },
 ];
-
 const EVAL_AUTHORITY_TIERS: readonly GraphAuthorityTierDescriptor[] = [
-    { ID: 'gat-bylaws', Name: 'Bylaws', Rank: 100 }, // Highest organizational authority
-    { ID: 'gat-board', Name: 'BoardPolicy', Rank: 80 }, // Board-level authority
-    { ID: 'gat-sop', Name: 'ExecutiveSOP', Rank: 60 }, // Executive SOP authority
-    { ID: 'gat-dept', Name: 'DepartmentPractice', Rank: 40 }, // Department practice authority
-    { ID: 'gat-ref', Name: 'Reference', Rank: 20 }, // Reference documentation authority
-    { ID: 'gat-inferred', Name: 'Inferred', Rank: 10 }, // Lowest inferred authority
+    { ID: 'gat-bylaws', Name: 'Bylaws', Rank: 100 }, { ID: 'gat-board', Name: 'BoardPolicy', Rank: 80 },
+    { ID: 'gat-sop', Name: 'ExecutiveSOP', Rank: 60 }, { ID: 'gat-dept', Name: 'DepartmentPractice', Rank: 40 },
+    { ID: 'gat-ref', Name: 'Reference', Rank: 20 }, { ID: 'gat-inferred', Name: 'Inferred', Rank: 10 },
 ];
 
 function locateRepoRoot(): string {
     let dir = process.cwd();
     const sentinel = join('packages', 'ContentPipeline', 'engine', 'src', 'evaluation', 'gold-set', 'RealDocsGoldCorpus.ts');
     for (let i = 0; i < MAX_REPO_SEARCH_DEPTH; i++) {
-        if (existsSync(join(dir, sentinel))) return dir;
+        if (tryReadFileUtf8(join(dir, sentinel)) !== null) return dir;
         dir = resolve(dir, '..');
     }
     throw new Error(`Could not locate MJ repository root from ${process.cwd()}`);
@@ -140,15 +120,19 @@ function locateRepoRoot(): string {
 
 /** TOCTOU-free UTF-8 file read returning `null` only on `ENOENT` (CodeQL file-race fix). */
 function tryReadFileUtf8(filePath: string): string | null {
-    try {
-        return readFileSync(filePath, 'utf8');
-    } catch (err) {
+    try { return readFileSync(filePath, 'utf8'); } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
         throw err;
     }
 }
 
-/** Deterministic uppercase RFC-4122-shaped UUID derived from a stable key. */
+/** Atomic write via temp file + rename to avoid partial files and `existsSync` TOCTOU (Finding 149). */
+function writeFileAtomically(filePath: string, content: string): void {
+    const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmpPath, content, 'utf8');
+    renameSync(tmpPath, filePath);
+}
+
 function deterministicUuidFromKey(key: string): string {
     const hex = createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 32).toUpperCase();
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -161,38 +145,27 @@ function parseNonNegativeInt(raw: string, flagName: string): number {
 }
 
 function parseCliArgs(argv: readonly string[]): CliOptions {
-    let tier: ExtractionModelTier = 'DRAFT';
-    let liveExtract = false;
-    let maxConceptsPerDoc = DEFAULT_MAX_CONCEPTS_PER_DOC;
-    let maxEdgesPerDoc = DEFAULT_MAX_EDGES_PER_DOC;
+    let tier: ExtractionModelTier = 'DRAFT', liveExtract = false, maxConceptsPerDoc = DEFAULT_MAX_CONCEPTS_PER_DOC, maxEdgesPerDoc = DEFAULT_MAX_EDGES_PER_DOC;
     let sampleSeed: string | undefined;
-
     for (const arg of argv) {
-        if (arg === '--live-extract') {
-            liveExtract = true;
-        } else if (arg.startsWith('--tier=')) {
+        if (arg === '--live-extract') liveExtract = true;
+        else if (arg.startsWith('--tier=')) {
             const val = arg.slice('--tier='.length).toUpperCase();
             if (val !== 'DRAFT' && val !== 'STRONG') throw new Error(`Unsupported --tier='${val}'. Expected DRAFT or STRONG.`);
             tier = val;
-        } else if (arg.startsWith('--max-concepts-per-doc=')) {
-            maxConceptsPerDoc = parseNonNegativeInt(arg.slice('--max-concepts-per-doc='.length), '--max-concepts-per-doc');
-        } else if (arg.startsWith('--max-edges-per-doc=')) {
-            maxEdgesPerDoc = parseNonNegativeInt(arg.slice('--max-edges-per-doc='.length), '--max-edges-per-doc');
-        } else if (arg.startsWith('--sample-seed=')) {
-            sampleSeed = arg.slice('--sample-seed='.length);
-        } else {
-            throw new Error(`Unrecognized argument '${arg}'`);
-        }
+        } else if (arg.startsWith('--max-concepts-per-doc=')) maxConceptsPerDoc = parseNonNegativeInt(arg.slice('--max-concepts-per-doc='.length), '--max-concepts-per-doc');
+        else if (arg.startsWith('--max-edges-per-doc=')) maxEdgesPerDoc = parseNonNegativeInt(arg.slice('--max-edges-per-doc='.length), '--max-edges-per-doc');
+        else if (arg.startsWith('--sample-seed=')) sampleSeed = arg.slice('--sample-seed='.length);
+        else throw new Error(`Unrecognized argument '${arg}'`);
     }
     return { Tier: tier, LiveExtract: liveExtract, MaxConceptsPerDoc: maxConceptsPerDoc, MaxEdgesPerDoc: maxEdgesPerDoc, SampleSeed: sampleSeed };
 }
 
-function roundUsd(value: number): number {
-    return Math.round(value * COST_ROUNDING_SCALE) / COST_ROUNDING_SCALE;
-}
+function roundUsd(value: number): number { return Math.round(value * COST_ROUNDING_SCALE) / COST_ROUNDING_SCALE; }
+function emptyMatcherTelemetry(): MatcherTelemetry { return { Calls: 0, SameCount: 0, BroaderCount: 0, NarrowerCount: 0, DistinctCount: 0, ConflictsCount: 0, ProposedSynonymCount: 0 }; }
 
-function emptyMatcherTelemetry(): MatcherTelemetry {
-    return { Calls: 0, SameCount: 0, BroaderCount: 0, NarrowerCount: 0, DistinctCount: 0, ConflictsCount: 0, ProposedSynonymCount: 0 };
+function toSeedConceptStatus(status: GraphStageUpsertStatus): ExistingGraphConceptSeed['Status'] {
+    return status === 'Approved' ? 'Approved' : status === 'Provisional' ? 'Provisional' : 'Proposed';
 }
 
 class InMemoryVectorOverlayStore implements IGraphOverlayStore {
@@ -202,10 +175,7 @@ class InMemoryVectorOverlayStore implements IGraphOverlayStore {
     public readonly GroundingVectors = new Map<string, number[]>();
     public SectionHashes: Record<string, string> = {};
 
-    public constructor(groundingTargets: readonly SchemaGroundingTarget[]) {
-        this.GroundingTargets = groundingTargets;
-    }
-
+    public constructor(groundingTargets: readonly SchemaGroundingTarget[]) { this.GroundingTargets = groundingTargets; }
     public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> { return [...this.ConceptsByID.Values()].map((r) => r.Seed); }
     public async LoadGroundingTargets(): Promise<SchemaGroundingTarget[]> { return [...this.GroundingTargets]; }
     public async LoadEdgeTypeRules(): Promise<GraphExtractionEdgeTypeRule[]> { return [...KNOWN_GRAPH_EDGE_TYPES]; }
@@ -215,17 +185,14 @@ class InMemoryVectorOverlayStore implements IGraphOverlayStore {
     public async LoadExtractionSectionHashes(): Promise<Record<string, string>> { return { ...this.SectionHashes }; }
     public async SaveExtractionSectionHashes(_i: string, _g: string, hashes: Readonly<Record<string, string>>): Promise<void> { this.SectionHashes = { ...hashes }; }
     public async FilterConceptsReadableByItemReaders(_g: string, _c: boolean, _i: string, concepts: readonly ExistingGraphConceptSeed[]): Promise<ExistingGraphConceptSeed[]> { return [...concepts]; }
-
     public async LoadConceptsByIDs(_graphID: string, conceptIDs: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
         const wanted = new UUIDSet(conceptIDs);
         return [...this.ConceptsByID.Values()].filter((r) => wanted.Has(r.Seed.ConceptID)).map((r) => r.Seed);
     }
-
     public async LookupConceptsByNames(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
         const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
         return [...this.ConceptsByID.Values()].filter((r) => wanted.has(r.Seed.Name.trim().toLowerCase())).map((r) => r.Seed);
     }
-
     public async UpsertConcept(_graphID: string, concept: SynthesizedGraphConcept, status: GraphStageUpsertStatus): Promise<string> {
         if (concept.ExistingConceptID) return concept.ExistingConceptID;
         const normalizedName = concept.Name.trim().toLowerCase();
@@ -233,36 +200,21 @@ class InMemoryVectorOverlayStore implements IGraphOverlayStore {
             if (row.Seed.Name.trim().toLowerCase() === normalizedName) return row.Seed.ConceptID;
         }
         const id = randomUUID().toUpperCase();
-        const seed: ExistingGraphConceptSeed = {
-            ConceptID: id,
-            Name: concept.Name,
-            ConceptType: concept.ConceptType,
-            ConceptTypeID: concept.ConceptTypeID,
-            Status: status,
-            Synonyms: [...concept.Synonyms],
-            AuthorityTier: concept.AuthorityTier ?? undefined,
-            AuthorityTierID: concept.AuthorityTierID,
-            Description: concept.Description,
-            Specification: concept.Specification,
-        };
-        this.ConceptsByID.Set(id, { Seed: seed, Vector: [] });
+        this.ConceptsByID.Set(id, {
+            Seed: {
+                ConceptID: id, Name: concept.Name, ConceptType: concept.ConceptType, ConceptTypeID: concept.ConceptTypeID,
+                Status: toSeedConceptStatus(status), Synonyms: [...concept.Synonyms], AuthorityTier: concept.AuthorityTier ?? undefined,
+                AuthorityTierID: concept.AuthorityTierID, Description: concept.Description, Specification: concept.Specification,
+            },
+            Vector: [],
+        });
         return id;
     }
-
-    public async UpsertEdges(
-        _graphID: string,
-        _conceptID: string,
-        edges: readonly SynthesizedGraphEdge[],
-        status: GraphStageUpsertStatus,
-    ): Promise<number> {
+    public async UpsertEdges(_graphID: string, _conceptID: string, edges: readonly SynthesizedGraphEdge[], status: GraphStageUpsertStatus): Promise<number> {
         for (const e of edges) {
             this.Edges.push({
-                SourceID: e.SourceRecordID,
-                EdgeTypeName: e.EdgeTypeName,
-                TargetID: e.TargetRecordID,
-                Status: status,
-                Origin: e.Origin ?? 'Inferred',
-                ...(e.Attributes ? { Attributes: e.Attributes } : {}),
+                SourceID: e.SourceRecordID, EdgeTypeName: e.EdgeTypeName, TargetID: e.TargetRecordID,
+                Status: status, Origin: e.Origin ?? 'Inferred', ...(e.Attributes ? { Attributes: e.Attributes } : {}),
             });
         }
         return edges.length;
@@ -271,11 +223,24 @@ class InMemoryVectorOverlayStore implements IGraphOverlayStore {
 
 class CountingConceptResolutionModel implements IConceptResolutionModel {
     private readonly inner = new ManagedPromptConceptResolutionModel();
+    private readonly seenPromptRunIDs = new UUIDSet();
     public readonly Telemetry: MatcherTelemetry = emptyMatcherTelemetry();
+    public readonly PromptRunIDs: string[] = [];
+    public CostUSD = 0;
+    public CostUnknown = false;
 
     public async ResolveConcept(request: ConceptResolutionModelRequest): Promise<ConceptResolutionModelResponse> {
         this.Telemetry.Calls++;
         const res = await this.inner.ResolveConcept(request);
+        if (res.PromptRunID && !this.seenPromptRunIDs.Has(res.PromptRunID)) {
+            this.seenPromptRunIDs.Add(res.PromptRunID);
+            this.PromptRunIDs.push(res.PromptRunID);
+        }
+        if (typeof res.CostUSD === 'number' && Number.isFinite(res.CostUSD)) {
+            this.CostUSD += res.CostUSD;
+        } else {
+            this.CostUnknown = true;
+        }
         const parsed =
             typeof res.RawPayload === 'string'
                 ? SafeJSONParse<ParsedMatcherPayload>(res.RawPayload)
@@ -294,6 +259,9 @@ class CountingConceptResolutionModel implements IConceptResolutionModel {
  * Replays ONE recorded document extraction (`RawDocumentExtractionOutput`) identically into both
  * Condition A (`MatchingOff`) and Condition B (`MatchingOn`), stripping previously-bound
  * `ExistingConceptID`s and rewriting provenance/ephemeral endpoints so both conditions resolve freshly.
+ *
+ * Returns `CostUSD: 0` for replayed sections so historical extraction spend is NEVER counted as live
+ * eval spend (Finding 143); historical baseline cost is reported separately in `ReplayedExtractionHistoricalCostUSD`.
  */
 class ReplayRecordedSectionsExtractor implements IGraphModelExtractor {
     private readonly sectionsByID: ReadonlyMap<string, RawSectionExtractionOutput>;
@@ -339,8 +307,12 @@ class ReplayRecordedSectionsExtractor implements IGraphModelExtractor {
             if (lowerEntity === 'mj: graph concepts' && recordID.startsWith(EPHEMERAL_CONCEPT_ID_PREFIX)) {
                 const exact = this.ephemeralNameByLowerID.get(recordID.toLowerCase());
                 if (exact) return `concept:${exact}`;
-                const lastColon = recordID.lastIndexOf(':');
-                const fromSlug = lastColon >= 0 ? this.ephemeralNameByLowerID.get(recordID.slice(lastColon + 1).toLowerCase()) : undefined;
+                // Format is `ephemeral-concept:<graphID>:<slug>`; split at the FIRST colon after the prefix
+                // so colons inside concept names (e.g. `MJ: Graph Edges` -> `mj:-graph-edges`) stay intact (Finding 143).
+                const afterPrefix = recordID.slice(EPHEMERAL_CONCEPT_ID_PREFIX.length);
+                const graphSep = afterPrefix.indexOf(':');
+                const slug = (graphSep >= 0 ? afterPrefix.slice(graphSep + 1) : afterPrefix).toLowerCase();
+                const fromSlug = this.ephemeralNameByLowerID.get(slug);
                 if (fromSlug) return `concept:${fromSlug}`;
             }
             return recordID;
@@ -354,7 +326,7 @@ class ReplayRecordedSectionsExtractor implements IGraphModelExtractor {
             Concepts: strippedConcepts,
             Edges: rewrittenEdges,
             PromptRunID: rawSec.PromptRunID,
-            CostUSD: rawSec.CostUSD,
+            CostUSD: 0,
             ModelResolved: rawSec.ModelResolved,
             ...(rawSec.RejectedEntryCount !== undefined ? { RejectedEntryCount: rawSec.RejectedEntryCount } : {}),
             ...(rawSec.RejectionReasons ? { RejectionReasons: [...rawSec.RejectionReasons] } : {}),
@@ -379,13 +351,30 @@ async function resolveCanonEmbeddingModelID(
     return { ModelID: modelID, ModelName: model?.Name ?? modelID, PromptName: prompt.Name };
 }
 
-async function embedTextsLive(texts: readonly string[], modelID: string, user: UserInfo, provider: IMetadataProvider): Promise<number[][]> {
-    if (texts.length === 0) return [];
-    const res = await new AIEmbeddingRunner().RunEmbedding({ Texts: [...texts], ModelID: modelID, ContextUser: user, Provider: provider });
+async function embedTextsLive(
+    texts: readonly string[],
+    modelID: string,
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<EmbeddingCallOutcome> {
+    if (texts.length === 0) return { Vectors: [], CostUSD: 0, CostUnknown: false, PromptRunID: null };
+    const res = await new AIEmbeddingRunner().RunEmbedding({
+        Texts: [...texts],
+        PromptName: DEFAULT_CANON_VECTOR_SETTINGS.EmbeddingPromptName,
+        ModelID: modelID,
+        ContextUser: user,
+        Provider: provider,
+    });
     if (!res.Success || res.Vectors.length !== texts.length) {
         throw new Error(`Live Canon embedding failed: ${res.ErrorMessage ?? `got ${res.Vectors.length} vectors for ${texts.length} texts`}`);
     }
-    return res.Vectors;
+    const hasCost = typeof res.Cost === 'number' && Number.isFinite(res.Cost) && res.Cost >= 0;
+    return {
+        Vectors: res.Vectors,
+        CostUSD: hasCost ? res.Cost : 0,
+        CostUnknown: !hasCost,
+        PromptRunID: res.PromptRunID ?? null,
+    };
 }
 
 function buildVectorAdapter(
@@ -395,7 +384,7 @@ function buildVectorAdapter(
     embeddingModelID: string,
     user: UserInfo,
     provider: IMetadataProvider,
-    onEmbeddingCall: () => void,
+    onEmbeddingOutcome: (outcome: EmbeddingCallOutcome) => void,
 ): ICanonVectorPipelineAdapter {
     return {
         Settings: DEFAULT_CANON_VECTOR_SETTINGS,
@@ -437,17 +426,18 @@ function buildVectorAdapter(
             return { Selected: selected, DroppedCount: Math.max(0, scored.length - selected.length) };
         },
         EmbedConceptText: async (text) => {
-            onEmbeddingCall();
-            const [vec] = await embedTextsLive([text], embeddingModelID, user, provider);
-            return vec;
+            const out = await embedTextsLive([text], embeddingModelID, user, provider);
+            onEmbeddingOutcome(out);
+            return out.Vectors[0];
         },
         SyncConceptVector: async (_graphID, concept, _status, existingVector, inRunConceptVectors) => {
             let vec: number[];
             if (existingVector && existingVector.length > 0) {
                 vec = [...existingVector];
             } else {
-                onEmbeddingCall();
-                [vec] = await embedTextsLive([RenderConceptEmbeddingText(concept)], embeddingModelID, user, provider);
+                const out = await embedTextsLive([RenderConceptEmbeddingText(concept)], embeddingModelID, user, provider);
+                onEmbeddingOutcome(out);
+                vec = out.Vectors[0];
             }
             const existingRow = store.ConceptsByID.Get(concept.ConceptID);
             if (existingRow) existingRow.Vector = vec;
@@ -481,27 +471,44 @@ async function runSingleDocCondition(params: {
     if (params.ClearSectionHashes) store.SectionHashes = {};
 
     let embeddingCallCount = 0;
+    let embeddingCostUSD = 0;
+    let embeddingCostUnknown = false;
+    const seenEmbeddingRunIDs = new UUIDSet();
+    const embeddingPromptRunIDs: string[] = [];
+    const recordEmbeddingOutcome = (out: EmbeddingCallOutcome): void => {
+        embeddingCallCount++;
+        embeddingCostUSD += out.CostUSD;
+        if (out.CostUnknown) embeddingCostUnknown = true;
+        if (out.PromptRunID && !seenEmbeddingRunIDs.Has(out.PromptRunID)) {
+            seenEmbeddingRunIDs.Add(out.PromptRunID);
+            embeddingPromptRunIDs.push(out.PromptRunID);
+        }
+    };
     const chunkVectors = params.ReuseChunkVectors ?? new Map<string, number[]>();
 
     if (!params.ReuseStore) {
         const existing = doc.ExistingConcepts ?? [];
         if (existing.length > 0) {
-            const vecs = params.MatchingEnabled
-                ? await embedTextsLive(existing.map((c) => RenderConceptEmbeddingText(c)), embeddingModelID, user, provider)
-                : existing.map(() => []);
-            if (params.MatchingEnabled) embeddingCallCount++;
+            let vecs: number[][];
+            if (params.MatchingEnabled) {
+                const out = await embedTextsLive(existing.map((c) => RenderConceptEmbeddingText(c)), embeddingModelID, user, provider);
+                recordEmbeddingOutcome(out);
+                vecs = out.Vectors;
+            } else {
+                vecs = existing.map(() => []);
+            }
             for (let i = 0; i < existing.length; i++) store.ConceptsByID.Set(existing[i].ConceptID, { Seed: existing[i], Vector: vecs[i] });
         }
         const targets = doc.GroundingTargets ?? [];
         if (params.MatchingEnabled && targets.length > 0) {
-            const vecs = await embedTextsLive(
+            const out = await embedTextsLive(
                 targets.map((t) => `${t.Name} (${t.EntityName})${t.Description ? ': ' + t.Description : ''}`),
                 embeddingModelID,
                 user,
                 provider,
             );
-            embeddingCallCount++;
-            for (let i = 0; i < targets.length; i++) store.GroundingVectors.set(targets[i].RecordID, vecs[i]);
+            recordEmbeddingOutcome(out);
+            for (let i = 0; i < targets.length; i++) store.GroundingVectors.set(targets[i].RecordID, out.Vectors[i]);
         }
     }
 
@@ -516,9 +523,7 @@ async function runSingleDocCondition(params: {
 
     const matcherModel = new CountingConceptResolutionModel();
     const adapter = params.MatchingEnabled
-        ? buildVectorAdapter(store, chunkVectors, matcherModel, embeddingModelID, user, provider, () => {
-              embeddingCallCount++;
-          })
+        ? buildVectorAdapter(store, chunkVectors, matcherModel, embeddingModelID, user, provider, recordEmbeddingOutcome)
         : undefined;
 
     const stageCtx: StageContext = {
@@ -565,9 +570,9 @@ async function runSingleDocCondition(params: {
             }
         }
         if (chunkTexts.length > 0) {
-            embeddingCallCount++;
-            const vecs = await embedTextsLive(chunkTexts, embeddingModelID, user, provider);
-            for (let i = 0; i < chunkVecIDs.length; i++) chunkVectors.set(chunkVecIDs[i], vecs[i]);
+            const out = await embedTextsLive(chunkTexts, embeddingModelID, user, provider);
+            recordEmbeddingOutcome(out);
+            for (let i = 0; i < chunkVecIDs.length; i++) chunkVectors.set(chunkVecIDs[i], out.Vectors[i]);
         }
     }
 
@@ -639,7 +644,13 @@ async function runSingleDocCondition(params: {
             RawSynthesizedCount: summary.SynthesizedResults.length,
             UniquePersistedConceptCount: store.ConceptsByID.Size,
             EmbeddingCallCount: embeddingCallCount,
+            EmbeddingCostUSD: roundUsd(embeddingCostUSD),
+            EmbeddingCostUnknown: embeddingCostUnknown,
+            EmbeddingPromptRunIDs: embeddingPromptRunIDs,
             Matcher: matcherModel.Telemetry,
+            MatcherCostUSD: roundUsd(matcherModel.CostUSD),
+            MatcherCostUnknown: matcherModel.CostUnknown,
+            MatcherPromptRunIDs: matcherModel.PromptRunIDs,
         },
         Store: store,
         ChunkVectors: chunkVectors,
@@ -695,16 +706,76 @@ async function runConditionAcrossCorpus(params: {
 function aggregateMatcherTelemetry(results: readonly DocConditionResult[]): MatcherTelemetry {
     return results.reduce<MatcherTelemetry>(
         (acc, r) => ({
-            Calls: acc.Calls + r.Matcher.Calls,
-            SameCount: acc.SameCount + r.Matcher.SameCount,
-            BroaderCount: acc.BroaderCount + r.Matcher.BroaderCount,
-            NarrowerCount: acc.NarrowerCount + r.Matcher.NarrowerCount,
-            DistinctCount: acc.DistinctCount + r.Matcher.DistinctCount,
-            ConflictsCount: acc.ConflictsCount + r.Matcher.ConflictsCount,
+            Calls: acc.Calls + r.Matcher.Calls, SameCount: acc.SameCount + r.Matcher.SameCount,
+            BroaderCount: acc.BroaderCount + r.Matcher.BroaderCount, NarrowerCount: acc.NarrowerCount + r.Matcher.NarrowerCount,
+            DistinctCount: acc.DistinctCount + r.Matcher.DistinctCount, ConflictsCount: acc.ConflictsCount + r.Matcher.ConflictsCount,
             ProposedSynonymCount: acc.ProposedSynonymCount + r.Matcher.ProposedSynonymCount,
         }),
         emptyMatcherTelemetry(),
     );
+}
+
+function dedupePromptRunIDs(lists: ReadonlyArray<readonly string[]>): string[] {
+    const seen = new UUIDSet(), out: string[] = [];
+    for (const list of lists) {
+        for (const id of list) {
+            if (id && !seen.Has(id)) { seen.Add(id); out.push(id); }
+        }
+    }
+    return out;
+}
+
+function conceptSampleKey(c: ExtractedConcept): string { return `${c.Name.trim().toLowerCase()}|${c.ConceptType.trim().toLowerCase()}`; }
+function edgeSampleKey(e: ExtractedEdge): string { return `${e.SourceName.trim().toLowerCase()}|${e.EdgeTypeName.trim().toLowerCase()}|${e.TargetName.trim().toLowerCase()}`; }
+
+/**
+ * Consistent hash-order sampling (order-invariant MinHash): each item's rank depends solely on
+ * `SHA-256(seed::key)`, giving an exact uniform random sample without replacement on each set
+ * while maximally pairing shared concepts/edges between Condition A and Condition B (Finding 143).
+ */
+function selectConsistentHashSample<T>(items: readonly T[], limit: number, seed: string, keyOf: (item: T) => string): T[] {
+    if (limit <= 0 || items.length === 0) return [];
+    const scored = items.map((item, idx) => ({ item, idx, rank: createHash('sha256').update(`${seed}::${keyOf(item)}`, 'utf8').digest('hex').slice(0, 16) }));
+    scored.sort((a, b) => a.rank.localeCompare(b.rank) || a.idx - b.idx);
+    return scored.slice(0, Math.min(limit, scored.length)).map((s) => s.item);
+}
+
+function buildPairedJudgeDocuments(docs: readonly CandidateDocumentExtraction[], sampleSeed: string, maxConceptsPerDoc: number, maxEdgesPerDoc: number): CandidateDocumentExtraction[] {
+    return docs.map((doc) => {
+        const semanticEdges = doc.Edges.filter((e) => e.EdgeTypeName !== 'SourcedFrom' && e.EdgeTypeName !== 'Mentions');
+        return {
+            ...doc,
+            Concepts: selectConsistentHashSample(doc.Concepts, maxConceptsPerDoc, `${sampleSeed}::${doc.DocumentID}::concepts`, conceptSampleKey),
+            Edges: selectConsistentHashSample(semanticEdges, maxEdgesPerDoc, `${sampleSeed}::${doc.DocumentID}::edges`, edgeSampleKey),
+        };
+    });
+}
+
+function computePairedOverlap(
+    sampleSeed: string,
+    judgedOff: Awaited<ReturnType<typeof EvaluateExtractionPrecisionWithJudge>>,
+    judgedOn: Awaited<ReturnType<typeof EvaluateExtractionPrecisionWithJudge>>,
+): PairedSampleOverlap {
+    const verdictKey = (v: (typeof judgedOff.Verdicts)[number]): string => `${v.DocumentID}::${v.ItemKind}::${v.Label.trim().toLowerCase()}`;
+    const offMap = new Map(judgedOff.Verdicts.map((v) => [verdictKey(v), v]));
+    const onMap = new Map(judgedOn.Verdicts.map((v) => [verdictKey(v), v]));
+    let sharedConcepts = 0, sharedConceptsSupA = 0, sharedConceptsSupB = 0, sharedEdges = 0, sharedEdgesSupA = 0, sharedEdgesSupB = 0;
+    for (const [k, vA] of offMap.entries()) {
+        const vB = onMap.get(k);
+        if (!vB) continue;
+        if (vA.ItemKind === 'concept') { sharedConcepts++; if (vA.Supported) sharedConceptsSupA++; if (vB.Supported) sharedConceptsSupB++; }
+        else { sharedEdges++; if (vA.Supported) sharedEdgesSupA++; if (vB.Supported) sharedEdgesSupB++; }
+    }
+    const cPrecA = sharedConcepts > 0 ? RoundEvaluationMetric(sharedConceptsSupA / sharedConcepts) : null;
+    const cPrecB = sharedConcepts > 0 ? RoundEvaluationMetric(sharedConceptsSupB / sharedConcepts) : null;
+    const ePrecA = sharedEdges > 0 ? RoundEvaluationMetric(sharedEdgesSupA / sharedEdges) : null;
+    const ePrecB = sharedEdges > 0 ? RoundEvaluationMetric(sharedEdgesSupB / sharedEdges) : null;
+    return {
+        SampleSeed: sampleSeed, SharedSampledConceptCount: sharedConcepts, TotalSampledConceptCountA: judgedOff.ConceptEvaluatedCount, TotalSampledConceptCountB: judgedOn.ConceptEvaluatedCount,
+        SharedSampledEdgeCount: sharedEdges, TotalSampledEdgeCountA: judgedOff.EdgeEvaluatedCount, TotalSampledEdgeCountB: judgedOn.EdgeEvaluatedCount,
+        SharedConceptJudgedPrecisionA: cPrecA, SharedConceptJudgedPrecisionB: cPrecB, SharedConceptJudgedPrecisionDelta: cPrecA != null && cPrecB != null ? RoundEvaluationMetric(cPrecB - cPrecA) : null,
+        SharedEdgeJudgedPrecisionA: ePrecA, SharedEdgeJudgedPrecisionB: ePrecB, SharedEdgeJudgedPrecisionDelta: ePrecA != null && ePrecB != null ? RoundEvaluationMetric(ePrecB - ePrecA) : null,
+    };
 }
 
 async function main(): Promise<void> {
@@ -728,6 +799,7 @@ async function main(): Promise<void> {
     let sourceLabel: string;
     let rawOutputs: readonly RawDocumentExtractionOutput[];
     let liveExtractionSpendUSD = 0;
+    let replayedExtractionHistoricalCostUSD = 0;
 
     if (cli.LiveExtract) {
         console.log('\n[0/5] Running ONE live extraction across 10 gold-set docs for controlled A/B replay...');
@@ -739,7 +811,7 @@ async function main(): Promise<void> {
             AIConfigurationID: tierCfg.ConfigurationID,
         });
         rawOutputs = liveRun.RawModelOutputs ?? [];
-        liveExtractionSpendUSD = liveRun.Documents.reduce((acc, d) => acc + (d.AccumulatedCostUSD ?? 0), 0);
+        liveExtractionSpendUSD = roundUsd(liveRun.Documents.reduce((acc, d) => acc + (d.AccumulatedCostUSD ?? 0), 0));
         sourceLabel = `live-single-extraction:${cli.Tier}`;
     } else {
         const baselinePath = join(goldDir, baselineFileName);
@@ -750,146 +822,78 @@ async function main(): Promise<void> {
             throw new Error(`Committed baseline '${baselineFileName}' is missing complete RawModelOutputs.`);
         }
         rawOutputs = baselineSnapshot.RawModelOutputs;
+        replayedExtractionHistoricalCostUSD = roundUsd(
+            rawOutputs.reduce((acc, doc) => acc + doc.Sections.reduce((s, sec) => s + (sec.CostUSD ?? 0), 0), 0),
+        );
         sourceLabel = `committed-baseline:${baselineFileName}`;
     }
 
     const rawByDocID = new Map(rawOutputs.map((r) => [r.DocumentID, r]));
     const docs = REAL_DOCS_GOLD_CORPUS.Documents;
 
-    // 1. Condition A: MatchingOff (CanonVectorAdapter: undefined)
+    // 1. Condition A (MatchingOff) & 2. Condition B (MatchingOn) on identical shared extraction
+    const sharedRunOpts = { Docs: docs, RawOutputsByDocID: rawByDocID, RepoRoot: repoRoot, AIConfigurationID: tierCfg.ConfigurationID, EmbeddingModelID: emb.ModelID, User: user, Provider: provider };
     console.log('\n[1/5] Running Condition A (MatchingOff) on shared extraction...');
-    const offResults = await runConditionAcrossCorpus({
-        Docs: docs,
-        RawOutputsByDocID: rawByDocID,
-        RepoRoot: repoRoot,
-        AIConfigurationID: tierCfg.ConfigurationID,
-        EmbeddingModelID: emb.ModelID,
-        MatchingEnabled: false,
-        User: user,
-        Provider: provider,
-        Label: `A-MatchingOff-${cli.Tier}`,
-    });
-    const offCandidateSet: CandidateExtractionSet = {
-        ExtractorName: `Wave1b-Slice61-MatchingOff-${cli.Tier}`,
-        Documents: offResults.map((r) => r.Candidate),
-        GlobalSameAsLinks: [],
-    };
+    const offResults = await runConditionAcrossCorpus({ ...sharedRunOpts, MatchingEnabled: false, Label: `A-MatchingOff-${cli.Tier}` });
+    const offCandidateSet: CandidateExtractionSet = { ExtractorName: `Wave1b-Slice61-MatchingOff-${cli.Tier}`, Documents: offResults.map((r) => r.Candidate), GlobalSameAsLinks: [] };
     AssertNoEphemeralConceptIDsInDocuments(offCandidateSet.Documents, 'Slice61-ConditionA-MatchingOff');
     const offScore = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, offCandidateSet, EVAL_SCORER_OPTIONS);
 
-    // 2. Condition B: MatchingOn (LIVE embeddings + LIVE Graph Concept Resolution)
     console.log('\n[2/5] Running Condition B (MatchingOn) on identical shared extraction...');
-    const onResults = await runConditionAcrossCorpus({
-        Docs: docs,
-        RawOutputsByDocID: rawByDocID,
-        RepoRoot: repoRoot,
-        AIConfigurationID: tierCfg.ConfigurationID,
-        EmbeddingModelID: emb.ModelID,
-        MatchingEnabled: true,
-        User: user,
-        Provider: provider,
-        Label: `B-MatchingOn-${cli.Tier}`,
-    });
-    const onCandidateSet: CandidateExtractionSet = {
-        ExtractorName: `Wave1b-Slice61-MatchingOn-${cli.Tier}`,
-        Documents: onResults.map((r) => r.Candidate),
-        GlobalSameAsLinks: [],
-    };
+    const onResults = await runConditionAcrossCorpus({ ...sharedRunOpts, MatchingEnabled: true, Label: `B-MatchingOn-${cli.Tier}` });
+    const onCandidateSet: CandidateExtractionSet = { ExtractorName: `Wave1b-Slice61-MatchingOn-${cli.Tier}`, Documents: onResults.map((r) => r.Candidate), GlobalSameAsLinks: [] };
     AssertNoEphemeralConceptIDsInDocuments(onCandidateSet.Documents, 'Slice61-ConditionB-MatchingOn');
     const onScore = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, onCandidateSet, EVAL_SCORER_OPTIONS);
 
     const aggMatcherOn = aggregateMatcherTelemetry(onResults);
     const onModelCalls = onResults.reduce((acc, r) => acc + (r.Candidate.ModelCallCount ?? 0), 0);
     const onEmbeddingCalls = onResults.reduce((acc, r) => acc + r.EmbeddingCallCount, 0);
-    const onExtractionAndMatcherCost = roundUsd(onResults.reduce((acc, r) => acc + (r.Candidate.AccumulatedCostUSD ?? 0), 0));
+    const onLiveEmbeddingCostUSD = roundUsd(onResults.reduce((acc, r) => acc + r.EmbeddingCostUSD, 0));
+    const onLiveMatcherCostUSD = roundUsd(onResults.reduce((acc, r) => acc + r.MatcherCostUSD, 0));
+    const onMatcherPromptRunIDs = dedupePromptRunIDs(onResults.map((r) => r.MatcherPromptRunIDs));
+    const onEmbeddingPromptRunIDs = dedupePromptRunIDs(onResults.map((r) => r.EmbeddingPromptRunIDs));
 
     // 3. Double-run idempotency proof (stable UUID -> 0 calls on cached Run 2; semantic dedup on uncached Run 2)
     console.log('\n[3/5] Running double-run idempotency proof...');
     const idempDoc = REAL_DOCS_GOLD_CORPUS.Documents.find((d) => d.DocumentID === IDEMPOTENCY_DOC_ID);
     if (!idempDoc) throw new Error(`Idempotency document '${IDEMPOTENCY_DOC_ID}' not found`);
-    const run1 = await runSingleDocCondition({
-        Doc: idempDoc,
-        RepoRoot: repoRoot,
-        AIConfigurationID: tierCfg.ConfigurationID,
-        EmbeddingModelID: emb.ModelID,
-        MatchingEnabled: true,
-        User: user,
-        Provider: provider,
-    });
+    const idempBase = { Doc: idempDoc, RepoRoot: repoRoot, AIConfigurationID: tierCfg.ConfigurationID, EmbeddingModelID: emb.ModelID, MatchingEnabled: true, User: user, Provider: provider };
+    const run1 = await runSingleDocCondition(idempBase);
     const run1Names = [...run1.Store.ConceptsByID.Values()].map((r) => r.Seed.Name).sort();
     const run1Count = run1.Store.ConceptsByID.Size;
-
-    const run2Cached = await runSingleDocCondition({
-        Doc: idempDoc,
-        RepoRoot: repoRoot,
-        AIConfigurationID: tierCfg.ConfigurationID,
-        EmbeddingModelID: emb.ModelID,
-        MatchingEnabled: true,
-        User: user,
-        Provider: provider,
-        ReuseStore: run1.Store,
-        ReuseChunkVectors: run1.ChunkVectors,
-        ClearSectionHashes: false,
-    });
+    const run2Cached = await runSingleDocCondition({ ...idempBase, ReuseStore: run1.Store, ReuseChunkVectors: run1.ChunkVectors, ClearSectionHashes: false });
     const cachedRun2Calls = run2Cached.Result.Candidate.ModelCallCount ?? 0;
-    if (cachedRun2Calls !== 0) {
-        throw new Error(`Double-run idempotency failure: unchanged cached Run 2 made ${cachedRun2Calls} calls instead of 0`);
-    }
-
-    const run2Uncached = await runSingleDocCondition({
-        Doc: idempDoc,
-        RepoRoot: repoRoot,
-        AIConfigurationID: tierCfg.ConfigurationID,
-        EmbeddingModelID: emb.ModelID,
-        MatchingEnabled: true,
-        User: user,
-        Provider: provider,
-        ReuseStore: run1.Store,
-        ReuseChunkVectors: run1.ChunkVectors,
-        ClearSectionHashes: true,
-    });
+    if (cachedRun2Calls !== 0) throw new Error(`Double-run idempotency failure: unchanged cached Run 2 made ${cachedRun2Calls} calls instead of 0`);
+    const run2Uncached = await runSingleDocCondition({ ...idempBase, ReuseStore: run1.Store, ReuseChunkVectors: run1.ChunkVectors, ClearSectionHashes: true });
     const run2Names = [...run2Uncached.Store.ConceptsByID.Values()].map((r) => r.Seed.Name).sort();
     const run2Count = run2Uncached.Store.ConceptsByID.Size;
     const addedNames = run2Names.filter((n) => !run1Names.includes(n));
 
-    // 4 & 5. Full D49 Cross-Vendor Judged Precision for BOTH Condition A and Condition B
+    // 4 & 5. Paired D49 Cross-Vendor Judged Precision using ONE shared SampleSeed + consistent hash pairing (Finding 143)
     const sampleSeed = cli.SampleSeed ?? `${REAL_DOCS_GOLD_CORPUS.CorpusName}:${REAL_DOCS_GOLD_CORPUS.Version}:slice61-ab-${cli.Tier.toLowerCase()}`;
-    console.log('\n[4/5] Running D49 Cross-Vendor Judge on Condition A (MatchingOff)...');
-    const judgedOff = await EvaluateExtractionPrecisionWithJudge(REAL_DOCS_GOLD_CORPUS, offCandidateSet.Documents, {
-        RepoRoot: repoRoot,
-        ContextUser: user,
-        Provider: provider,
-        ExtractorTier: cli.Tier,
-        ExtractorModelName: tierCfg.PrimaryBinding.ModelName,
-        ExtractorVendorNames: extractorVendorNames,
-        MaxConceptsPerDocument: cli.MaxConceptsPerDoc,
-        MaxEdgesPerDocument: cli.MaxEdgesPerDoc,
-        SampleSeed: `${sampleSeed}::off`,
-    });
+    const pairedOffDocs = buildPairedJudgeDocuments(offCandidateSet.Documents, sampleSeed, cli.MaxConceptsPerDoc, cli.MaxEdgesPerDoc);
+    const pairedOnDocs = buildPairedJudgeDocuments(onCandidateSet.Documents, sampleSeed, cli.MaxConceptsPerDoc, cli.MaxEdgesPerDoc);
+    const sharedJudgeOpts = {
+        RepoRoot: repoRoot, ContextUser: user, Provider: provider, ExtractorTier: cli.Tier,
+        ExtractorModelName: tierCfg.PrimaryBinding.ModelName, ExtractorVendorNames: extractorVendorNames,
+        MaxConceptsPerDocument: cli.MaxConceptsPerDoc, MaxEdgesPerDocument: cli.MaxEdgesPerDoc, SampleSeed: sampleSeed,
+    };
+
+    console.log('\n[4/5] Running D49 Cross-Vendor Judge on Condition A (MatchingOff) with paired sample...');
+    const judgedOff = await EvaluateExtractionPrecisionWithJudge(REAL_DOCS_GOLD_CORPUS, pairedOffDocs, sharedJudgeOpts);
     VerifyJudgedPrecisionSnapshot(judgedOff);
 
-    console.log('\n[5/5] Running D49 Cross-Vendor Judge on Condition B (MatchingOn)...');
-    const judgedOn = await EvaluateExtractionPrecisionWithJudge(REAL_DOCS_GOLD_CORPUS, onCandidateSet.Documents, {
-        RepoRoot: repoRoot,
-        ContextUser: user,
-        Provider: provider,
-        ExtractorTier: cli.Tier,
-        ExtractorModelName: tierCfg.PrimaryBinding.ModelName,
-        ExtractorVendorNames: extractorVendorNames,
-        MaxConceptsPerDocument: cli.MaxConceptsPerDoc,
-        MaxEdgesPerDocument: cli.MaxEdgesPerDoc,
-        SampleSeed: `${sampleSeed}::on`,
-    });
+    console.log('\n[5/5] Running D49 Cross-Vendor Judge on Condition B (MatchingOn) with paired sample...');
+    const judgedOn = await EvaluateExtractionPrecisionWithJudge(REAL_DOCS_GOLD_CORPUS, pairedOnDocs, sharedJudgeOpts);
     VerifyJudgedPrecisionSnapshot(judgedOn);
 
-    const doubleRunCost = roundUsd(
-        (run1.Result.Candidate.AccumulatedCostUSD ?? 0) +
-            (run2Cached.Result.Candidate.AccumulatedCostUSD ?? 0) +
-            (run2Uncached.Result.Candidate.AccumulatedCostUSD ?? 0),
-    );
-    const totalSpendUSD = roundUsd(
-        liveExtractionSpendUSD + onExtractionAndMatcherCost + doubleRunCost + judgedOff.TotalJudgeCostUSD + judgedOn.TotalJudgeCostUSD,
-    );
+    const pairedOverlap = computePairedOverlap(sampleSeed, judgedOff, judgedOn);
+    const doubleRunEmbeddingCostUSD = roundUsd(run1.Result.EmbeddingCostUSD + run2Cached.Result.EmbeddingCostUSD + run2Uncached.Result.EmbeddingCostUSD);
+    const doubleRunCostUSD = roundUsd((run1.Result.Candidate.AccumulatedCostUSD ?? 0) + (run2Cached.Result.Candidate.AccumulatedCostUSD ?? 0) + (run2Uncached.Result.Candidate.AccumulatedCostUSD ?? 0) + doubleRunEmbeddingCostUSD);
+    const doubleRunMatcherPromptRunIDs = dedupePromptRunIDs([run1.Result.MatcherPromptRunIDs, run2Cached.Result.MatcherPromptRunIDs, run2Uncached.Result.MatcherPromptRunIDs]);
+    const liveEmbeddingSpendUSD = roundUsd(onLiveEmbeddingCostUSD + doubleRunEmbeddingCostUSD);
+    const liveJudgeSpendUSD = roundUsd(judgedOff.TotalJudgeCostUSD + judgedOn.TotalJudgeCostUSD);
+    const liveEvalSpendUSD = roundUsd(liveExtractionSpendUSD + onLiveEmbeddingCostUSD + onLiveMatcherCostUSD + doubleRunCostUSD + liveJudgeSpendUSD);
 
     const report = {
         SchemaVersion: 'canon-wave1b-slice61-eval/v2',
@@ -905,31 +909,25 @@ async function main(): Promise<void> {
         ExtractionVendorName: tierCfg.PrimaryBinding.VendorName,
         EmbeddingPromptName: emb.PromptName,
         EmbeddingModelName: emb.ModelName,
-        D50Targets: {
-            ConceptRecallTarget: evalTargets.TargetConceptRecall,
-            EdgeRecallTarget: evalTargets.TargetEdgeRecall,
-            JudgedPrecisionTarget: evalTargets.TargetJudgedPrecision,
-        },
+        D50Targets: { ConceptRecallTarget: evalTargets.TargetConceptRecall, EdgeRecallTarget: evalTargets.TargetEdgeRecall, JudgedPrecisionTarget: evalTargets.TargetJudgedPrecision },
         BeforeMatchingOff: {
             Condition: 'MatchingOff (CanonVectorAdapter: undefined)',
-            ConceptMetrics: offScore.MicroConceptMetrics,
-            EdgeMetrics: offScore.MicroEdgeMetrics,
-            JudgedPrecision: judgedOff,
-            ScoreReport: offScore,
-            PredictedDocuments: offCandidateSet.Documents,
+            ConceptMetrics: offScore.MicroConceptMetrics, EdgeMetrics: offScore.MicroEdgeMetrics,
+            JudgedPrecision: judgedOff, ScoreReport: offScore, PredictedDocuments: offCandidateSet.Documents,
         },
         AfterMatchingOn: {
             Condition: 'MatchingOn (LIVE embeddings + LIVE Graph Concept Resolution)',
-            ConceptMetrics: onScore.MicroConceptMetrics,
-            EdgeMetrics: onScore.MicroEdgeMetrics,
-            MatcherTelemetry: aggMatcherOn,
-            ModelCallCount: onModelCalls,
-            EmbeddingCallCount: onEmbeddingCalls,
-            ExtractionAndMatcherCostUSD: onExtractionAndMatcherCost,
-            JudgedPrecision: judgedOn,
-            ScoreReport: onScore,
-            PredictedDocuments: onCandidateSet.Documents,
+            ConceptMetrics: onScore.MicroConceptMetrics, EdgeMetrics: onScore.MicroEdgeMetrics,
+            MatcherTelemetry: aggMatcherOn, MatcherPromptRunIDs: onMatcherPromptRunIDs, EmbeddingPromptRunIDs: onEmbeddingPromptRunIDs,
+            PerDocumentMatcherTelemetry: onResults.map((r) => ({
+                DocumentID: r.Candidate.DocumentID, Matcher: r.Matcher, MatcherPromptRunIDs: r.MatcherPromptRunIDs,
+                MatcherCostUSD: r.MatcherCostUSD, EmbeddingCallCount: r.EmbeddingCallCount, EmbeddingCostUSD: r.EmbeddingCostUSD, EmbeddingPromptRunIDs: r.EmbeddingPromptRunIDs,
+            })),
+            ModelCallCount: onModelCalls, EmbeddingCallCount: onEmbeddingCalls,
+            LiveEmbeddingCostUSD: onLiveEmbeddingCostUSD, LiveMatcherCostUSD: onLiveMatcherCostUSD,
+            JudgedPrecision: judgedOn, ScoreReport: onScore, PredictedDocuments: onCandidateSet.Documents,
         },
+        PairedJudgeComparison: pairedOverlap,
         Deltas: {
             ConceptRecallDelta: RoundEvaluationMetric(onScore.MicroConceptMetrics.Recall - offScore.MicroConceptMetrics.Recall),
             ConceptPrecisionDelta: RoundEvaluationMetric(onScore.MicroConceptMetrics.Precision - offScore.MicroConceptMetrics.Precision),
@@ -940,32 +938,28 @@ async function main(): Promise<void> {
             EdgeF1Delta: RoundEvaluationMetric(onScore.MicroEdgeMetrics.F1 - offScore.MicroEdgeMetrics.F1),
             PredictedEdgeCountDelta: onScore.MicroEdgeMetrics.PredictedCount - offScore.MicroEdgeMetrics.PredictedCount,
             JudgedPrecisionDelta: RoundEvaluationMetric(judgedOn.JudgedPrecision - judgedOff.JudgedPrecision),
-            ConceptJudgedPrecisionDelta:
-                judgedOn.ConceptJudgedPrecision != null && judgedOff.ConceptJudgedPrecision != null
-                    ? RoundEvaluationMetric(judgedOn.ConceptJudgedPrecision - judgedOff.ConceptJudgedPrecision)
-                    : null,
-            EdgeJudgedPrecisionDelta:
-                judgedOn.EdgeJudgedPrecision != null && judgedOff.EdgeJudgedPrecision != null
-                    ? RoundEvaluationMetric(judgedOn.EdgeJudgedPrecision - judgedOff.EdgeJudgedPrecision)
-                    : null,
+            ConceptJudgedPrecisionDelta: judgedOn.ConceptJudgedPrecision != null && judgedOff.ConceptJudgedPrecision != null ? RoundEvaluationMetric(judgedOn.ConceptJudgedPrecision - judgedOff.ConceptJudgedPrecision) : null,
+            EdgeJudgedPrecisionDelta: judgedOn.EdgeJudgedPrecision != null && judgedOff.EdgeJudgedPrecision != null ? RoundEvaluationMetric(judgedOn.EdgeJudgedPrecision - judgedOff.EdgeJudgedPrecision) : null,
         },
         DoubleRunIdempotency: {
-            DocumentID: idempDoc.DocumentID,
-            Run1ConceptCount: run1Count,
-            CachedRun2ModelCallCount: cachedRun2Calls,
-            UncachedRun2ModelCallCount: run2Uncached.Result.Candidate.ModelCallCount ?? 0,
-            UncachedRun2MatcherSameCount: run2Uncached.Result.Matcher.SameCount,
-            Run2TotalConceptCount: run2Count,
-            AddedConceptCountOnUncachedRun2: addedNames.length,
-            AddedConceptNames: addedNames,
-            CostUSD: doubleRunCost,
+            DocumentID: idempDoc.DocumentID, Run1ConceptCount: run1Count, CachedRun2ModelCallCount: cachedRun2Calls,
+            UncachedRun2ModelCallCount: run2Uncached.Result.Candidate.ModelCallCount ?? 0, UncachedRun2MatcherSameCount: run2Uncached.Result.Matcher.SameCount,
+            MatcherPromptRunIDs: doubleRunMatcherPromptRunIDs, Run2TotalConceptCount: run2Count,
+            AddedConceptCountOnUncachedRun2: addedNames.length, AddedConceptNames: addedNames, CostUSD: doubleRunCostUSD,
         },
-        TotalEvalSpendUSD: totalSpendUSD,
+        ReplayedExtractionHistoricalCostUSD: replayedExtractionHistoricalCostUSD,
+        LiveExtractionSpendUSD: liveExtractionSpendUSD,
+        LiveEmbeddingSpendUSD: liveEmbeddingSpendUSD,
+        LiveMatcherSpendUSD: onLiveMatcherCostUSD,
+        LiveDoubleRunSpendUSD: doubleRunCostUSD,
+        LiveJudgeSpendUSD: liveJudgeSpendUSD,
+        LiveEvalSpendUSD: liveEvalSpendUSD,
+        TotalEvalSpendUSD: liveEvalSpendUSD,
     };
 
     const outPath = join(goldDir, 'wave1b-slice61-semantic-matching-eval.json');
-    writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
-    console.log(`\n=== SLICE 6.1 CONTROLLED A/B EVAL COMPLETE! Wrote ${outPath} | Total Spend: $${totalSpendUSD} ===`);
+    writeFileAtomically(outPath, JSON.stringify(report, null, 2) + '\n');
+    console.log(`\n=== SLICE 6.1 CONTROLLED A/B EVAL COMPLETE! Wrote ${outPath} | Live Spend: $${liveEvalSpendUSD} (Replayed Historical: $${replayedExtractionHistoricalCostUSD}) ===`);
 }
 
 main()

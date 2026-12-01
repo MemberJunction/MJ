@@ -24,6 +24,20 @@ export const DEFAULT_SEMANTIC_CONCEPT_TOP_K = 15; // Bounds vector retrieval fan
 /** Default minimum cosine similarity floor passed to {@link ISemanticConceptSearchProvider} (overridable via `canon.search.minScore`). */
 export const DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE = 0.35; // Drops unrelated low-similarity tail hits while admitting paraphrases
 
+/** Resolved question-time Canon semantic concept search settings (`canon.search.*`). */
+export interface CanonSearchSettings {
+    readonly TopK: number;
+    readonly MinScore: number;
+    readonly AmbiguousWeight: number;
+}
+
+/** Single source of truth for shipped `canon.search.*` defaults (Finding 147). */
+export const DEFAULT_CANON_SEARCH_SETTINGS: CanonSearchSettings = {
+    TopK: DEFAULT_SEMANTIC_CONCEPT_TOP_K,
+    MinScore: DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE,
+    AmbiguousWeight: DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT,
+};
+
 /** One semantic vector hit returned by {@link ISemanticConceptSearchProvider}. */
 export interface SemanticConceptSearchHit {
     ConceptID: string;
@@ -283,12 +297,8 @@ function deduplicateScopedHits(
 async function readSemanticSearchSettings(
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ TopK: number; MinScore: number; AmbiguousWeight: number }> {
-    const defaults = {
-        TopK: DEFAULT_SEMANTIC_CONCEPT_TOP_K,
-        MinScore: DEFAULT_SEMANTIC_CONCEPT_MIN_SCORE,
-        AmbiguousWeight: DEFAULT_COVERAGE_AMBIGUOUS_WEIGHT,
-    };
+): Promise<CanonSearchSettings> {
+    const defaults = DEFAULT_CANON_SEARCH_SETTINGS;
     const apps = provider.Applications ?? [];
     const khAppId = apps.find((a) => a.Name?.trim().toLowerCase() === KNOWLEDGE_HUB_APP_NAME.toLowerCase())?.ID;
     if (!khAppId) {

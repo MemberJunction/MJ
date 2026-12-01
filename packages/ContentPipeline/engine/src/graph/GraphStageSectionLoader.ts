@@ -22,7 +22,6 @@ import {
     MJContentItemTagEntity,
     MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
-import { IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     ClassifiedTag,
     ContentChunkSeedInput,
@@ -46,6 +45,7 @@ import {
     ResolveMediaLoaderLimits,
 } from '../ContentMediaLoader.js';
 import { WhereEqual } from '../Filters.js';
+import { SelectPrimaryPromptModelCandidate } from '../ManagedPromptConceptSynthesizer.js';
 import { TAG_STAGE } from '../stages/TagStage.js';
 
 /** Authority tier resolved for a content source (`null` when unranked). */
@@ -233,15 +233,21 @@ export async function LoadChunksForGraphRecord(
 
 /**
  * Resolves effective media limits from `context.Configuration['MediaLimits']` and the active
- * extraction prompt model's `BaseLLM.GetFileCapabilities()` when `AIEngine` is loaded (Finding 139).
+ * extraction prompt's selected primary model candidate (`SelectPrimaryPromptModelCandidate`,
+ * shared with `ManagedPromptConceptSynthesizer.CheckMultimodalModelSupport`) (Finding 139).
+ * Logs a warning whenever `AIEngine` is unloaded or driver metadata is unavailable so fallback
+ * limits are never applied silently.
  */
 function resolveMediaLimitsForContext(context: StageContext): MediaLoaderLimits {
     const rawLimits = context.Configuration['MediaLimits'];
     const explicitLimits: MediaLoaderLimits =
         rawLimits && typeof rawLimits === 'object' ? (rawLimits as MediaLoaderLimits) : {};
     let driverCaps: { MaxFileSize: number; MaxFilesPerRequest: number } | null = null;
+    let fallbackReason: string | null = null;
     const engine = AIEngine.Instance;
-    if (engine.Loaded) {
+    if (!engine.Loaded) {
+        fallbackReason = 'AIEngine is not loaded';
+    } else {
         const overlayRaw = context.Configuration['GraphOverlay'];
         const overlay = overlayRaw && typeof overlayRaw === 'object' ? (overlayRaw as Record<string, unknown>) : null;
         const promptName =
@@ -253,32 +259,30 @@ function resolveMediaLimitsForContext(context: StageContext): MediaLoaderLimits 
                 ? overlay['AIConfigurationID'].trim()
                 : null;
         const prompt = engine.Prompts.find((p) => p.Name.trim().toLowerCase() === promptName);
-        if (prompt) {
-            const promptModels =
-                engine.PromptModelsByPromptID?.get(NormalizeUUID(prompt.ID)) ??
-                engine.PromptModelsByPromptID?.get(prompt.ID) ??
-                [];
-            const allModels = promptModels.filter((pm) => pm.Status === 'Active');
-            const matched = configID
-                ? allModels.filter((pm) => pm.ConfigurationID && UUIDsEqual(pm.ConfigurationID, configID))
-                : [];
-            const candidates = matched.length > 0 ? matched : allModels;
-            const modelsByID = IndexByUUID(Array.isArray(engine.Models) ? engine.Models : [], (m) => m.ID);
-            for (const pm of candidates) {
-                const model = modelsByID.Get(pm.ModelID);
-                const driverClass = model?.DriverClass?.trim();
-                if (!driverClass) {
-                    continue;
-                }
-                const snap = AIPromptRunner.InspectDriverFileCapabilities(driverClass);
+        if (!prompt) {
+            fallbackReason = `extraction prompt '${promptName}' not found in AIEngine`;
+        } else {
+            const primary = SelectPrimaryPromptModelCandidate(engine, prompt, configID);
+            if (!primary || !primary.DriverClass) {
+                fallbackReason = `no primary model driver resolved for prompt '${prompt.Name}'`;
+            } else {
+                const snap = AIPromptRunner.InspectDriverFileCapabilities(primary.DriverClass);
                 if (snap.SupportsFiles && snap.MaxFileSize > 0) {
                     driverCaps = { MaxFileSize: snap.MaxFileSize, MaxFilesPerRequest: snap.MaxFilesPerRequest };
-                    break;
+                } else {
+                    fallbackReason = `primary model '${primary.ModelName}' (${primary.DriverClass}) declares no file capability metadata`;
                 }
             }
         }
     }
-    return ResolveMediaLoaderLimits(driverCaps, explicitLimits);
+    const resolved = ResolveMediaLoaderLimits(driverCaps, explicitLimits);
+    if (fallbackReason && explicitLimits.MaxBytesPerBlock == null) {
+        context.Log.Warning(
+            `GraphStageSectionLoader: using fallback media limits (${resolved.MaxBytesPerBlock} bytes/block, ` +
+                `${resolved.MaxTotalBytesPerCall} bytes/call) because ${fallbackReason}`,
+        );
+    }
+    return resolved;
 }
 
 /**
@@ -286,7 +290,7 @@ function resolveMediaLimitsForContext(context: StageContext): MediaLoaderLimits 
  * using a single shared {@link ContentMediaLoader} per item run so persisted `MJ: Files` bytes
  * are read at most once per item. Captures over-limit errors as structured skip descriptors
  * (`MediaSkippedOverLimit`, `SkipReason`, `MediaSizeBytes`, `MediaContentTag`) and collapses
- * timed chunks sharing the same media file into a single extraction section (Findings 138, 139).
+ * timed chunks sharing the same media file into a single extraction section (Findings 138, 139, 152).
  */
 async function hydrateChunksWithMedia(
     record: WorkingRecord,
@@ -300,7 +304,18 @@ async function hydrateChunksWithMedia(
     }
 
     const limits = resolveMediaLimitsForContext(context);
-    const loader = new ContentMediaLoader(limits);
+    const allowedHostsRaw = context.Configuration['AllowedRemoteMediaHosts'];
+    const allowedRemoteMediaHosts = Array.isArray(allowedHostsRaw)
+        ? allowedHostsRaw.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+        : undefined;
+    const resolveDnsRaw = context.Configuration['ResolveDns'];
+    const resolveDns =
+        typeof resolveDnsRaw === 'function' ? (resolveDnsRaw as LoadMediaOptions['ResolveDns']) : undefined;
+    const loader = new ContentMediaLoader({
+        ...limits,
+        ...(allowedRemoteMediaHosts ? { AllowedRemoteMediaHosts: allowedRemoteMediaHosts } : {}),
+        ...(resolveDns ? { ResolveDns: resolveDns } : {}),
+    });
     const fetchMediaRaw = context.Configuration['FetchMedia'];
     const fetchMedia =
         typeof fetchMediaRaw === 'function'
@@ -362,10 +377,7 @@ async function hydrateChunksWithMedia(
         try {
             let mediaBlocks: GraphExtractionMediaBlock[] = [];
             if (hasExplicitBlocks) {
-                const validated = await Promise.all(
-                    chunk.MediaBlocks!.map((b) => loader.ValidateBlockAsync(b, timing)),
-                );
-                mediaBlocks = loader.ValidateSectionMediaBlocks(validated, timing);
+                mediaBlocks = await loader.ValidateExplicitBlocks(chunk.MediaBlocks!, timing);
             } else {
                 const childRecord = childRecords?.[i];
                 if (childRecord) {

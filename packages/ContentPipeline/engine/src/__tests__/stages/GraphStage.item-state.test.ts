@@ -36,6 +36,7 @@ import {
     GRAPH_FATAL_SECTION_PREFIX,
     GRAPH_RETRY_COUNT_ATTRIBUTE,
     GRAPH_RETRY_DELAY_ATTRIBUTE,
+    GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE,
     GRAPH_SKIP_REASON_ATTRIBUTE,
     GRAPH_SKIPPED_SECTION_PREFIX,
     GRAPH_STATE_ATTRIBUTE,
@@ -43,6 +44,8 @@ import {
     LoadGraphItemState,
     NormalizeFatalSectionKey,
     NormalizeSkippedSectionKey,
+    PersistGraphItemOutcome,
+    ResolveLiveExtractionPromptFingerprint,
     SaveFatalSectionHashes,
     SaveGraphItemComplete,
     SaveGraphItemFatal,
@@ -50,6 +53,7 @@ import {
     SaveGraphItemSkipped,
     SaveSkippedSectionHashes,
 } from '../../stages/GraphStageItemState.js';
+import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed } from './graph-stage-test-helpers.js';
 
 class DummyNonIsolatedStage extends BasePipelineStage {
@@ -475,7 +479,7 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(afterClear.SkippedHashes?.get('sec-big')).toBe('tag-999');
     });
 
-    it('Finding 140: transitions an item to Fatal with GraphOverlay:FatalReason once consecutive retries reach GraphMaxRetries', async () => {
+    it('Finding 140 & 154: allows full maxRetries retries before transitioning to Fatal (maxRetries=5 allows 5 retries, not 4)', async () => {
         const store = new StatefulFindingsStore();
         const failingExtractor = extractorReturning(() => ({
             Concepts: [],
@@ -487,21 +491,262 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         }));
         const stage = new GraphStage();
 
-        const run1 = await stage.Run(makeRecord('item-bounded', ['Text']), makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 3 }));
-        expect(run1.Status).toBe('Retry');
-        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('1');
+        // 5 consecutive retries (RetryCount 1..5) must stay in Retry when maxRetries = 5.
+        for (let attempt = 1; attempt <= 5; attempt++) {
+            const run = await stage.Run(
+                makeRecord('item-bounded', ['Text']),
+                makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 5 }),
+            );
+            expect(run.Status).toBe('Retry');
+            expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(String(attempt));
+        }
 
-        const run2 = await stage.Run(makeRecord('item-bounded', ['Text']), makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 3 }));
-        expect(run2.Status).toBe('Retry');
-        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
-
-        // 3rd attempt hits maxRetries = 3 -> transitions to Fatal with FatalReason and clears RetryCount/RetryDelaySeconds!
-        const run3 = await stage.Run(makeRecord('item-bounded', ['Text']), makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 3 }));
-        expect(run3.Status).toBe('Failed');
+        // 6th failure exceeds maxRetries = 5 -> transitions to Fatal with FatalReason and clears retry attrs!
+        const finalRun = await stage.Run(
+            makeRecord('item-bounded', ['Text']),
+            makeContext(store, { ModelExtractor: failingExtractor, GraphMaxRetries: 5 }),
+        );
+        expect(finalRun.Status).toBe('Failed');
         expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
-        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_FATAL_REASON_ATTRIBUTE)).toContain('Max retries (3) exceeded');
+        expect(store.ItemAttributes.get('item-bounded')?.get(GRAPH_FATAL_REASON_ATTRIBUTE)).toContain('Max retries (5) exceeded');
         expect(store.ItemAttributes.get('item-bounded')?.has(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(false);
         expect(store.ItemAttributes.get('item-bounded')?.has(GRAPH_RETRY_DELAY_ATTRIBUTE)).toBe(false);
+    });
+
+    it('Finding 154: cost-cap stops with 0 progress NEVER increment RetryCount or transition to Fatal', async () => {
+        const store = new StatefulFindingsStore();
+        const extractor = extractorReturning(() => ({
+            Concepts: [concept('Never Called')],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.05,
+        }));
+        const stage = new GraphStage();
+
+        // Simulate 7 consecutive runs where the source spend cap was already exhausted before reaching this item.
+        for (let runIdx = 0; runIdx < 7; runIdx++) {
+            const tracker = CreateGraphExtractionCostTracker();
+            tracker.AddSpend('source-findings', 0.10);
+            const run = await stage.Run(
+                makeRecord('item-capped-zero', ['Section 1 text.']),
+                makeContext(store, {
+                    ModelExtractor: extractor,
+                    GraphMaxRetries: 3,
+                    GraphCostTracker: tracker,
+                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 },
+                }),
+            );
+            expect(run.Status).toBe('Retry');
+            expect(store.ItemAttributes.get('item-capped-zero')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+            expect(store.ItemAttributes.get('item-capped-zero')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
+        }
+        expect(extractor.Requests).toHaveLength(0);
+    });
+
+    it('Finding 154: a long document making partial progress across >5 capped runs resets RetryCount to 0 and NEVER goes Fatal', async () => {
+        const store = new StatefulFindingsStore();
+        const extractor = extractorReturning((req) => ({
+            Concepts: [concept(`Concept ${req.Section.Sequence}`)],
+            Edges: [],
+            ModelResolved: true,
+            CostUSD: 0.05,
+        }));
+        const stage = new GraphStage();
+        const sections = Array.from({ length: 7 }, (_, i) => `Section ${i + 1} policy text.`);
+
+        // Each run extracts 1 section ($0.05) and hits the $0.05 cap; maxRetries = 3 must NEVER trigger Fatal.
+        for (let runIdx = 0; runIdx < 6; runIdx++) {
+            const run = await stage.Run(
+                makeRecord('item-long-doc', sections),
+                makeContext(store, {
+                    ModelExtractor: extractor,
+                    GraphMaxRetries: 3,
+                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 },
+                }),
+            );
+            expect(run.Status).toBe('Retry');
+            expect(store.ItemAttributes.get('item-long-doc')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+            expect(store.ItemAttributes.get('item-long-doc')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
+        }
+
+        // 7th run extracts the final section and completes!
+        const finalRun = await stage.Run(
+            makeRecord('item-long-doc', sections),
+            makeContext(store, {
+                ModelExtractor: extractor,
+                GraphMaxRetries: 3,
+                GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 },
+            }),
+        );
+        expect(finalRun.Status).toBe('Complete');
+        expect(store.ItemAttributes.get('item-long-doc')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
+        expect(extractor.Requests).toHaveLength(7);
+    });
+
+    it('Finding 154: real EntityGraphOverlayStore persists GraphOverlay:FatalReason through PersistGraphItemOutcome', async () => {
+        const rows: Array<{ ID: string; ContentItemID: string; Name: string; Value: string }> = [];
+        let seq = 0;
+        const makeAttrObj = (row?: (typeof rows)[number]) => {
+            const obj = {
+                ID: row?.ID ?? '',
+                ContentItemID: row?.ContentItemID ?? '',
+                Name: row?.Name ?? '',
+                Value: row?.Value ?? '',
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => true,
+                Save: async () => {
+                    if (row) row.Value = obj.Value;
+                    else rows.push({ ID: `a-${++seq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value });
+                    return true;
+                },
+                Delete: async () => {
+                    const idx = rows.findIndex((r) => r.ID === obj.ID);
+                    if (idx >= 0) rows.splice(idx, 1);
+                    return true;
+                },
+            };
+            return obj as unknown as MJContentItemAttributeEntity;
+        };
+        const user = new UserInfo(undefined, { ID: 'u-real', Name: 'Real', Email: 'r@test.mj' });
+        const provider = {
+            Entities: [],
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName !== 'MJ: Content Item Attributes') return ok([]);
+                const filter = params.ExtraFilter ?? '';
+                const matched = rows.filter((r) => {
+                    if (!filter.includes(r.ContentItemID)) return false;
+                    const nameMatch = filter.match(/Name\s*=\s*'([^']+)'/);
+                    return nameMatch ? r.Name === nameMatch[1] : true;
+                });
+                return ok(params.ResultType === 'entity_object' ? matched.map((r) => makeAttrObj(r)) : matched);
+            },
+            GetEntityObject: async () => makeAttrObj(),
+        } as unknown as IMetadataProvider;
+
+        const realStore = new EntityGraphOverlayStore();
+        const rec = makeRecord('item-real-fatal', ['Text']);
+        const ctx = {
+            ...makeContext(realStore, { GraphMaxRetries: 2 }),
+            ContextUser: user,
+            Provider: provider,
+        } as unknown as StageContext;
+
+        const res = await PersistGraphItemOutcome({
+            Record: rec,
+            Store: realStore,
+            Context: ctx,
+            ItemState: { State: 'Retry', RetryCount: 2, FatalHashes: new Map() },
+            NewFatalSectionHashes: new Map(),
+            Outcome: { Status: 'Retry', Message: 'provider 503' } as StageOutcome,
+            FirstError: null,
+            HasRemainingWork: true,
+        });
+        expect(res.TransitionedToFatal).toBe(true);
+        expect(rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.Value).toBe('Fatal');
+        expect(rows.find((r) => r.Name === GRAPH_FATAL_REASON_ATTRIBUTE)?.Value).toContain('Max retries (2) exceeded: provider 503');
+        expect(rows.some((r) => r.Name === GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE)).toBe(false);
+    });
+
+    it('Finding 155 & 137: records GraphOverlay:State=Skipped on run-level off, missing GraphID, and permanent MediaUnsupportedPermanent', async () => {
+        const store = new StatefulFindingsStore();
+        const stage = new GraphStage();
+
+        // 1. Run-level off persists Skipped
+        const runOff = await stage.Run(
+            makeRecord('item-skip-off', ['Some text']),
+            makeContext(store, { GraphOverlay: { Enabled: false, GraphID: GRAPH_ID } }),
+        );
+        expect(runOff.Status).toBe('Skipped');
+        expect(store.ItemAttributes.get('item-skip-off')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
+        expect(store.ItemAttributes.get('item-skip-off')?.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toContain('disabled');
+
+        // 2. Enabled with no GraphID persists Skipped
+        const noGraph = await stage.Run(
+            makeRecord('item-skip-nograph', ['Some text']),
+            makeContext(store, { GraphOverlay: { Enabled: true, GraphID: null } }),
+        );
+        expect(noGraph.Status).toBe('Skipped');
+        expect(store.ItemAttributes.get('item-skip-nograph')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
+        expect(store.ItemAttributes.get('item-skip-nograph')?.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toContain('no GraphID');
+
+        // 3. Finding 137: MediaUnsupportedPermanent marks section & item permanently Skipped (0 retries, 0 calls on rerun)
+        const unsupportedExtractor = extractorReturning(() => ({
+            Concepts: [],
+            Edges: [],
+            ModelResolved: false,
+            MediaUnsupportedPermanent: true,
+            SkipReason: 'video/x-flv is not supported by any configured extraction model',
+        }));
+        const firstUnsupported = await stage.Run(
+            makeRecord('item-skip-media', ['Media fallback text']),
+            makeContext(store, { ModelExtractor: unsupportedExtractor }),
+        );
+        expect(firstUnsupported.Status).toBe('Skipped');
+        expect(store.ItemAttributes.get('item-skip-media')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
+        expect(store.ItemAttributes.get('item-skip-media')?.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toContain('video/x-flv');
+        expect(unsupportedExtractor.Requests).toHaveLength(1);
+
+        // Second run skips immediately from persisted GraphSkipped:* with 0 model calls
+        const secondUnsupported = await stage.Run(
+            makeRecord('item-skip-media', ['Media fallback text']),
+            makeContext(store, { ModelExtractor: unsupportedExtractor }),
+        );
+        expect(secondUnsupported.Status).toBe('Skipped');
+        expect(unsupportedExtractor.Requests).toHaveLength(1);
+    });
+
+    it('Finding 127: ResolveLiveExtractionPromptFingerprint changes when a tier AIPromptModel row Priority or EffortLevel changes in the provider', async () => {
+        let modelPriority = 1;
+        let effortLevel: number | null = 50;
+        let updatedAt = '2026-11-30T10:00:00.000Z';
+        const user = new UserInfo(undefined, { ID: 'u-fp', Name: 'FP', Email: 'fp@test.mj' });
+        const provider = {
+            Entities: [],
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: AI Prompts') {
+                    return ok([{ ID: 'p-1', Name: 'Graph Concept Extraction', TemplateID: 't-1', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                }
+                if (params.EntityName === 'MJ: Template Contents') {
+                    return ok([{ ID: 'tc-1', TemplateText: 'Extract concepts.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                }
+                if (params.EntityName === 'MJ: AI Prompt Models') {
+                    return ok([
+                        {
+                            ID: 'pm-1',
+                            PromptID: 'p-1',
+                            ModelID: 'm-1',
+                            VendorID: 'v-1',
+                            ConfigurationID: 'cfg-strong',
+                            Priority: modelPriority,
+                            Status: 'Active',
+                            EffortLevel: effortLevel,
+                            __mj_UpdatedAt: updatedAt,
+                        },
+                    ]);
+                }
+                if (params.EntityName === 'MJ: AI Configurations') {
+                    return ok([{ ID: 'cfg-strong', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                }
+                return ok([]);
+            },
+        } as unknown as IMetadataProvider;
+        const ctx = { ContextUser: user, Provider: provider } as unknown as StageContext;
+        const fallback = (base: string) => base;
+
+        const fp1 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
+        const fp1Repeat = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
+        expect(fp1Repeat).toBe(fp1);
+
+        // Editing Priority invalidates the fingerprint
+        modelPriority = 2;
+        updatedAt = '2026-11-30T10:05:00.000Z';
+        const fp2 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
+        expect(fp2).not.toBe(fp1);
+
+        // Editing EffortLevel also invalidates the fingerprint
+        effortLevel = 80;
+        const fp3 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
+        expect(fp3).not.toBe(fp2);
     });
 
     it('Finding 139 & 147: permanently skips MediaSkippedOverLimit sections with GraphSkipped:* and State=Skipped (0 model calls, 0 retries)', async () => {

@@ -60,6 +60,7 @@ import {
     DefaultStorageFactories,
     EntityGraphOverlayStore,
     GRAPH_RETRY_DELAY_ATTRIBUTE,
+    GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE,
     GRAPH_STAGE,
     GRAPH_STATE_ATTRIBUTE,
     GraphStage,
@@ -283,8 +284,8 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 const rp = await ctx.Provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', ctx.User);
                 Assert(await rp.Load(CONTENT_PIPELINE_GRAPH_PROCESS_ID), `The Graph Record Process ${CONTENT_PIPELINE_GRAPH_PROCESS_ID} must exist`);
                 Assert(
-                    (rp.ScopeFilter ?? '').includes(GRAPH_RETRY_DELAY_ATTRIBUTE) && (rp.ScopeFilter ?? '').includes(GRAPH_STATE_ATTRIBUTE),
-                    `The Graph Record Process's ScopeFilter must honour isolated GraphOverlay state/delay attributes (push metadata/record-processes), got '${rp.ScopeFilter ?? ''}'`,
+                    (rp.ScopeFilter ?? '').includes(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE) && (rp.ScopeFilter ?? '').includes(GRAPH_STATE_ATTRIBUTE),
+                    `The Graph Record Process's ScopeFilter must honour isolated GraphOverlay state/RetryNotBefore attributes (push metadata/record-processes), got '${rp.ScopeFilter ?? ''}'`,
                 );
 
                 const store = new EntityGraphOverlayStore();
@@ -324,6 +325,11 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 AssertEqual(attrsAfterRun1.get(GRAPH_STATE_ATTRIBUTE), 'Retry', `GraphOverlay:State must be 'Retry' after cost-cap stop`);
                 const delaySeconds = Number.parseInt(attrsAfterRun1.get(GRAPH_RETRY_DELAY_ATTRIBUTE) ?? '', 10);
                 Assert(Number.isFinite(delaySeconds) && delaySeconds > 0, `GraphOverlay:RetryDelaySeconds must be a positive integer, got '${attrsAfterRun1.get(GRAPH_RETRY_DELAY_ATTRIBUTE) ?? ''}'`);
+                const retryNotBefore = attrsAfterRun1.get(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE) ?? '';
+                Assert(
+                    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(retryNotBefore),
+                    `GraphOverlay:RetryNotBefore must be a fixed-width UTC ISO-8601 timestamp, got '${retryNotBefore}'`,
+                );
 
                 // Run 2 (immediate): succeeds cleanly (Finding 119) and selects 0 items (0 model calls).
                 const run2 = await runGraphProcess();
@@ -332,11 +338,11 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 AssertEqual(run2.Processed, 0, `Immediate rerun must select 0 waiting items: ${JSON.stringify(run2)}`);
                 AssertEqual(calls.SectionIDs.length, 2, 'An immediate rerun must not select the waiting item (0 additional model calls)');
 
-                // Simulate backoff elapsed by setting GraphOverlay:RetryDelaySeconds to '0'.
-                const delayAttr = await loadItemAttributeEntity(ctx, fixture.Item.ID, GRAPH_RETRY_DELAY_ATTRIBUTE);
-                Assert(delayAttr != null, 'GraphOverlay:RetryDelaySeconds attribute entity must load');
-                delayAttr!.Value = '0';
-                Assert(await delayAttr!.Save(), `Failed updating GraphOverlay:RetryDelaySeconds to '0': ${delayAttr!.LatestResult?.CompleteMessage}`);
+                // Simulate backoff elapsed by setting GraphOverlay:RetryNotBefore to an epoch timestamp in the past.
+                const notBeforeAttr = await loadItemAttributeEntity(ctx, fixture.Item.ID, GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE);
+                Assert(notBeforeAttr != null, 'GraphOverlay:RetryNotBefore attribute entity must load');
+                notBeforeAttr!.Value = '1970-01-01T00:00:00.000Z';
+                Assert(await notBeforeAttr!.Save(), `Failed updating GraphOverlay:RetryNotBefore to past UTC timestamp: ${notBeforeAttr!.LatestResult?.CompleteMessage}`);
 
                 // Run 3: fresh spend; sections 1 and 2 are cached, so ONLY section 3 is extracted and State becomes Complete.
                 const run3 = await runGraphProcess();
@@ -347,6 +353,7 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 const attrsAfterRun3 = await readItemAttributeMap(ctx, fixture.Item.ID);
                 AssertEqual(attrsAfterRun3.get(GRAPH_STATE_ATTRIBUTE), 'Complete', `GraphOverlay:State must be 'Complete' after all sections finish`);
                 AssertEqual(attrsAfterRun3.has(GRAPH_RETRY_DELAY_ATTRIBUTE), false, 'GraphOverlay:RetryDelaySeconds must be deleted once Complete');
+                AssertEqual(attrsAfterRun3.has(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE), false, 'GraphOverlay:RetryNotBefore must be deleted once Complete');
                 const names = new Set((await ReadGraphConcepts(ctx, fixture.Graph.ID)).map((c) => c.Name));
                 for (const chunk of fixture.Chunks) {
                     const expected = cappedConceptName(s, chunk.ID);
@@ -715,8 +722,11 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 Assert(await rp.Load(CONTENT_PIPELINE_GRAPH_PROCESS_ID), `Graph Record Process ${CONTENT_PIPELINE_GRAPH_PROCESS_ID} must exist`);
                 const scopeFilter = rp.ScopeFilter ?? '';
                 Assert(
-                    scopeFilter.includes('CASE WHEN ISJSON') && scopeFilter.includes('AIPromptModel') && scopeFilter.includes('TRY_CAST'),
-                    `Graph ScopeFilter must include CASE WHEN ISJSON, AIPromptModel, and TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
+                    scopeFilter.includes('JSON_VALUE') &&
+                        scopeFilter.includes('AIPromptModel') &&
+                        scopeFilter.includes(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE) &&
+                        !scopeFilter.includes('TRY_CAST'),
+                    `Graph ScopeFilter must use JSON_VALUE, AIPromptModel, and RetryNotBefore without TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
                 );
 
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -814,7 +824,8 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                     await DeleteEntitiesByFilter(ctx, 'MJ: AI Prompt Models', `ID = '${EscapeSQLString(promptModel.ID)}'`);
                 });
 
-                // 1. Finding 141: ONLY canonical {"GraphOverlay":{"Enabled":true}} is selected through RecordProcessExecutor
+                // 1. Findings 141 & 155: server entity validation rejects invalid/legacy shapes & Enabled:true without a graph;
+                //    ONLY canonical {"GraphOverlay":{"Enabled":true}} is selected through RecordProcessExecutor.
                 const noFlagFixture = await CreateDbFixture(ctx, cleanups, {
                     suffix: `${s}-noflag`,
                     chunkTexts: ['GraphID set with no opt-in flag.'],
@@ -825,28 +836,22 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                     chunkTexts: ['Unrelated feature Enabled: true.'],
                     sourceConfiguration: { OtherFeature: { Enabled: true } },
                 });
-                const disabledPrecedenceFixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-disprec`,
-                    chunkTexts: ['Enabled: false must win over EnableGraphOverlay: true.'],
-                    sourceConfiguration: { GraphOverlay: { Enabled: false, EnableGraphOverlay: true } },
-                });
-                const legacyKeyFixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-legacy`,
-                    chunkTexts: ['Legacy EnableGraphOverlay: true must NOT be selected (Finding 141).'],
-                    sourceConfiguration: { GraphOverlay: { EnableGraphOverlay: true } },
-                });
-                const stringTrueFixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-strtrue`,
-                    chunkTexts: ['String Enabled: "true" must NOT be selected (Finding 141).'],
-                    sourceConfiguration: { GraphOverlay: { Enabled: 'true' } },
-                });
-                const malformedJsonFixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-badjson`,
-                    chunkTexts: ['Source with malformed Configuration JSON.'],
-                    sourceConfiguration: null,
-                });
-                malformedJsonFixture.Source.Configuration = '{not-valid-json';
-                Assert(await malformedJsonFixture.Source.Save(), `Failed saving malformed JSON fixture: ${malformedJsonFixture.Source.LatestResult?.CompleteMessage}`);
+
+                // Finding 155: invalid or legacy shapes must be rejected at Save() time by MJContentSourceEntityServer.
+                for (const badConfig of [
+                    JSON.stringify({ GraphOverlay: { Enabled: false, EnableGraphOverlay: true } }),
+                    JSON.stringify({ GraphOverlay: { EnableGraphOverlay: true } }),
+                    JSON.stringify({ GraphOverlay: { Enabled: 'true' } }),
+                    '{not-valid-json',
+                ]) {
+                    const savedBad = await (async () => {
+                        noFlagFixture.Source.Configuration = badConfig;
+                        return noFlagFixture.Source.Save();
+                    })();
+                    AssertEqual(savedBad, false, `Finding 155: MJContentSourceEntityServer must reject invalid Configuration '${badConfig}'`);
+                }
+                noFlagFixture.Source.Configuration = null;
+                Assert(await noFlagFixture.Source.Save(), `Failed restoring noFlagFixture.Source.Configuration: ${noFlagFixture.Source.LatestResult?.CompleteMessage}`);
 
                 const enabledFixture = await CreateDbFixture(ctx, cleanups, {
                     suffix: `${s}-on`,
@@ -859,10 +864,6 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 const f141Run = await runRealGraphSelection([
                     noFlagFixture.Item.ID,
                     unrelatedFlagFixture.Item.ID,
-                    disabledPrecedenceFixture.Item.ID,
-                    legacyKeyFixture.Item.ID,
-                    stringTrueFixture.Item.ID,
-                    malformedJsonFixture.Item.ID,
                     enabledFixture.Item.ID,
                 ]);
                 AssertEqual(f141Run.Status, 'Completed', `Finding 141 real pipeline run must complete: ${JSON.stringify(f141Run)}`);
@@ -907,19 +908,31 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 AssertEqual(afterConfigEdit.Processed, 1, `Finding 127b: source config change must re-select Complete item: ${JSON.stringify(afterConfigEdit)}`);
 
                 // 4. Finding 127c: editing source's isolated TemplateContent AND AIPromptModel invalidates Complete state
+                //    AND actually triggers re-extraction (ModelCallCount > 0, NOT a 0-call section hash cache hit!).
                 await sleep(TIMESTAMP_TICK_MS);
+                const callsBeforeTemplateEdit = calls.SectionIDs.length;
                 templateContent.TemplateText = `W1B14 template body v2 ${s}`;
                 Assert(await templateContent.Save(), `Failed updating throwaway TemplateContent: ${templateContent.LatestResult?.CompleteMessage}`);
                 const afterTemplateEdit = await runRealGraphSelection([enabledFixture.Item.ID]);
                 AssertEqual(afterTemplateEdit.Processed, 1, `Finding 127c: source prompt TemplateContent edit must re-select Complete item: ${JSON.stringify(afterTemplateEdit)}`);
+                Assert(
+                    calls.SectionIDs.length > callsBeforeTemplateEdit,
+                    `Finding 127c: TemplateContent edit must trigger a real re-extraction (ModelCallCount > 0), calls remained ${calls.SectionIDs.length}`,
+                );
 
                 await sleep(TIMESTAMP_TICK_MS);
+                const callsBeforeModelEdit = calls.SectionIDs.length;
                 promptModel.Priority = 2;
                 Assert(await promptModel.Save(), `Failed updating throwaway AIPromptModel: ${promptModel.LatestResult?.CompleteMessage}`);
                 const afterModelEdit = await runRealGraphSelection([enabledFixture.Item.ID]);
                 AssertEqual(afterModelEdit.Processed, 1, `Finding 127c: source prompt AIPromptModel edit must re-select Complete item: ${JSON.stringify(afterModelEdit)}`);
+                Assert(
+                    calls.SectionIDs.length > callsBeforeModelEdit,
+                    `Finding 127c: AIPromptModel edit must invalidate section hash and trigger a real re-extraction (ModelCallCount > 0), calls remained ${calls.SectionIDs.length}`,
+                );
 
-                // 5. Finding 127d: throwaway canon.eval.* setting must NOT invalidate Fatal, while throwaway canon.graph.* MUST recover Fatal
+                // 5. Finding 127d: non-extraction settings (canon.eval.*, canon.graph.maxRetries, adminNoticeCooldownMinutes)
+                //    must NOT invalidate Fatal, while extraction-affecting canon.vector.* MUST recover Fatal.
                 await sleep(TIMESTAMP_TICK_MS);
                 await SaveGraphItemFatal(enabledFixture.Item.ID, ctx.Provider, ctx.User, `Test fatal ${s}`);
                 AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 0, 'Finding 127d: Fatal item must be excluded before setting edit');
@@ -937,33 +950,33 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 0, 'Finding 127d: canon.eval.* change must NOT invalidate Fatal item');
 
                 await sleep(TIMESTAMP_TICK_MS);
-                const graphSetting = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
-                graphSetting.NewRecord();
-                graphSetting.ApplicationID = appRes.Results[0].ID;
-                graphSetting.Name = `canon.graph.w1b14Test_${s}`;
-                graphSetting.Value = '5';
-                Assert(await graphSetting.Save(), `Failed creating throwaway canon.graph.* setting: ${graphSetting.LatestResult?.CompleteMessage}`);
+                const vectorSetting = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+                vectorSetting.NewRecord();
+                vectorSetting.ApplicationID = appRes.Results[0].ID;
+                vectorSetting.Name = `canon.vector.w1b14Test_${s}`;
+                vectorSetting.Value = '0.85';
+                Assert(await vectorSetting.Save(), `Failed creating throwaway canon.vector.* setting: ${vectorSetting.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(graphSetting.ID)}'`);
+                    await DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(vectorSetting.ID)}'`);
                 });
-                const afterGraphSetting = await runRealGraphSelection([enabledFixture.Item.ID]);
-                AssertEqual(afterGraphSetting.Processed, 1, `Finding 127d: canon.graph.* change must recover Fatal item: ${JSON.stringify(afterGraphSetting)}`);
+                const afterVectorSetting = await runRealGraphSelection([enabledFixture.Item.ID]);
+                AssertEqual(afterVectorSetting.Processed, 1, `Finding 127d: canon.vector.* change must recover Fatal item: ${JSON.stringify(afterVectorSetting)}`);
 
-                // 6. Finding 127e: corrupt non-integer GraphOverlay:RetryDelaySeconds must NOT crash selection
+                // 6. Finding 127e & 144: corrupt non-ISO GraphOverlay:RetryNotBefore must NOT crash or block selection on SS or PG
                 await DeleteEntitiesByFilter(
                     ctx,
                     'MJ: Content Item Attributes',
                     `ContentItemID = '${EscapeSQLString(enabledFixture.Item.ID)}' AND Name = '${EscapeSQLString(GRAPH_STATE_ATTRIBUTE)}'`,
                 );
-                const corruptDelay = await ctx.Provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', ctx.User);
-                corruptDelay.NewRecord();
-                corruptDelay.ContentItemID = enabledFixture.Item.ID;
-                corruptDelay.Name = GRAPH_RETRY_DELAY_ATTRIBUTE;
-                corruptDelay.Value = 'not-an-int';
-                Assert(await corruptDelay.Save(), `Failed saving corrupt RetryDelaySeconds attribute: ${corruptDelay.LatestResult?.CompleteMessage}`);
+                const corruptNotBefore = await ctx.Provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', ctx.User);
+                corruptNotBefore.NewRecord();
+                corruptNotBefore.ContentItemID = enabledFixture.Item.ID;
+                corruptNotBefore.Name = GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE;
+                corruptNotBefore.Value = 'not-a-date';
+                Assert(await corruptNotBefore.Save(), `Failed saving corrupt RetryNotBefore attribute: ${corruptNotBefore.LatestResult?.CompleteMessage}`);
 
-                const withCorruptDelay = await runRealGraphSelection([enabledFixture.Item.ID]);
-                AssertEqual(withCorruptDelay.Processed, 1, `Finding 127e: corrupt non-integer RetryDelaySeconds must not crash or block selection: ${JSON.stringify(withCorruptDelay)}`);
+                const withCorruptNotBefore = await runRealGraphSelection([enabledFixture.Item.ID]);
+                AssertEqual(withCorruptNotBefore.Processed, 1, `Finding 144: corrupt non-ISO RetryNotBefore must not crash or block selection: ${JSON.stringify(withCorruptNotBefore)}`);
             } catch (err) {
                 failed = true;
                 throw err;

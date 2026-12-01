@@ -20,18 +20,26 @@
  *   --max-concepts-per-doc=N  Max concepts per doc sampled by D49 judge (default: 5)
  *   --max-edges-per-doc=N     Max semantic edges per doc sampled by D49 judge (default: 5)
  *   --sample-seed=<seed>      Explicit deterministic PRNG seed for D49 judge sampling
+ *   --raise-audit-request     Raise a D69 MJ: AI Agent Requests blind human spot-audit row for the judged sample
+ *   --audit-request-id=<id>   Read a D69 MJ: AI Agent Requests row and report person verdicts + judge agreement
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import type { MJAIPromptRunEntity, MJTemplateContentEntity } from '@memberjunction/core-entities';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
     AssertNoEphemeralConceptIDsInDocuments,
     BuildDraftTierVarianceReport,
     BuildModelTierBaselineSnapshot,
     EvaluateExtractionPrecisionWithJudge,
+    EvaluateJudgedPrecisionAuditResponse,
     REAL_DOCS_GOLD_CORPUS,
+    RaiseJudgedPrecisionAuditRequest,
+    ReadJudgedPrecisionAuditReport,
     ResolveExtractionJudgeConfig,
     ResolveExtractionTierConfig,
     RunRealPipelineExtraction,
@@ -41,6 +49,7 @@ import {
     type CandidateDocumentExtraction,
     type CandidateExtractionSet,
     type ExtractionModelTier,
+    type JudgedPrecisionSnapshot,
     type ModelTierBaselineSnapshot,
     type RawDocumentExtractionOutput,
     type RealPipelineGoldDocument,
@@ -58,14 +67,19 @@ interface RunnerCliOptions {
     readonly MaxConceptsPerDoc: number;
     readonly MaxEdgesPerDoc: number;
     readonly SampleSeed: string | undefined;
+    readonly RaiseAuditRequest: boolean;
+    readonly AuditRequestID: string | undefined;
 }
 
-/** Composite cache-key metadata preventing stale cache reuse across config, model, effort, or prompt changes (Finding 145). */
+/** Composite cache-key metadata preventing stale cache reuse across config, resolved model, active bindings, effort, or active DB template changes (Findings 145 & 157). */
 interface TierCacheKey {
+    readonly ConfigurationID: string;
     readonly ConfigurationName: string;
-    readonly PrimaryModelID: string;
+    readonly ResolvedModelID: string;
+    readonly ActiveBindingsSha256: string;
     readonly EffortLevel: number | null;
-    readonly PromptTemplateSha256: string;
+    readonly ActiveDbTemplateSha256: string;
+    readonly ActualRuntimeModelIDs?: readonly string[];
 }
 
 interface CachedDocExtraction {
@@ -82,19 +96,13 @@ const DEFAULT_MAX_CONCEPTS_PER_DOC = 5; // 5 concepts * 10 docs = 50 sampled con
 const DEFAULT_MAX_EDGES_PER_DOC = 5; // 5 semantic edges * 10 docs = 50 sampled edges for D49 judge
 const MAX_REPO_SEARCH_DEPTH = 10; // Directory-walk cap when locating repository root
 const CACHE_KEY_HASH_PREFIX_LENGTH = 12; // 48-bit hex prefix keeps cache directory names readable while avoiding collisions
-const EXTRACTION_PROMPT_TEMPLATE_REL_PATH = join(
-    'metadata',
-    'prompts',
-    'templates',
-    'knowledge-hub',
-    'graph-concept-extraction.template.md',
-);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function locateRepoRoot(): string {
     let dir = process.cwd();
     const sentinel = join('packages', 'ContentPipeline', 'engine', 'src', 'evaluation', 'gold-set', 'RealDocsGoldCorpus.ts');
     for (let i = 0; i < MAX_REPO_SEARCH_DEPTH; i++) {
-        if (existsSync(join(dir, sentinel))) {
+        if (tryReadFileUtf8(join(dir, sentinel)) !== null) {
             return dir;
         }
         dir = resolve(dir, '..');
@@ -118,12 +126,18 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
     let maxConceptsPerDoc = DEFAULT_MAX_CONCEPTS_PER_DOC;
     let maxEdgesPerDoc = DEFAULT_MAX_EDGES_PER_DOC;
     let sampleSeed: string | undefined;
+    let raiseAuditRequest = false;
+    let auditRequestID: string | undefined;
 
     for (const arg of argv) {
         if (arg === '--judge-only') {
             judgeOnly = true;
         } else if (arg === '--skip-judge') {
             skipJudge = true;
+        } else if (arg === '--raise-audit-request') {
+            raiseAuditRequest = true;
+        } else if (arg.startsWith('--audit-request-id=')) {
+            auditRequestID = arg.slice('--audit-request-id='.length).trim();
         } else if (arg.startsWith('--tier=')) {
             const val = arg.slice('--tier='.length).toUpperCase();
             if (val !== 'STRONG' && val !== 'DRAFT' && val !== 'ALL') {
@@ -151,6 +165,8 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
         MaxConceptsPerDoc: maxConceptsPerDoc,
         MaxEdgesPerDoc: maxEdgesPerDoc,
         SampleSeed: sampleSeed,
+        RaiseAuditRequest: raiseAuditRequest,
+        AuditRequestID: auditRequestID,
     };
 }
 
@@ -165,51 +181,145 @@ function tryReadFileUtf8(filePath: string): string | null {
     }
 }
 
-function computePromptTemplateSha256(repoRoot: string): string {
-    const templatePath = join(repoRoot, EXTRACTION_PROMPT_TEMPLATE_REL_PATH);
-    const content = tryReadFileUtf8(templatePath);
-    if (content === null) {
-        throw new Error(`Extraction prompt template not found at '${templatePath}'`);
+/**
+ * Hashes the active database `MJ: Template Contents` text for the resolved extraction prompt
+ * (Finding 157: NEVER hashes the file on disk, so DB template edits always invalidate the cache).
+ */
+async function computeActiveDbPromptTemplateSha256(
+    promptID: string,
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string> {
+    await AIEngine.Instance.Config(false, user, provider);
+    const prompt = AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, promptID));
+    if (!prompt) {
+        throw new Error(`Extraction AI Prompt '${promptID}' not found in AIEngine metadata.`);
     }
-    return createHash('sha256').update(content).digest('hex');
+    const templateID = prompt.TemplateID?.trim();
+    if (!templateID || !UUID_PATTERN.test(templateID)) {
+        throw new Error(`Extraction AI Prompt '${prompt.Name}' (${prompt.ID}) is missing a valid TemplateID.`);
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'TemplateText' | 'Priority' | 'IsActive'>>(
+        {
+            EntityName: 'MJ: Template Contents',
+            Fields: ['ID', 'TemplateText', 'Priority', 'IsActive'],
+            ExtraFilter: `TemplateID='${templateID}'`,
+            ResultType: 'simple',
+        },
+        user,
+    );
+    if (!res.Success) {
+        throw new Error(`Failed reading active MJ: Template Contents for prompt '${prompt.Name}': ${res.ErrorMessage}`);
+    }
+    const activeRows = (res.Results ?? [])
+        .filter((row) => row.IsActive)
+        .sort((a, b) => (a.Priority ?? 0) - (b.Priority ?? 0) || NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID)));
+    if (activeRows.length === 0) {
+        throw new Error(`Extraction AI Prompt '${prompt.Name}' has zero active MJ: Template Contents rows in DB.`);
+    }
+    const serialized = JSON.stringify(
+        activeRows.map((row) => ({
+            id: NormalizeUUID(row.ID),
+            priority: row.Priority ?? 0,
+            text: row.TemplateText ?? '',
+        })),
+    );
+    return createHash('sha256').update(serialized, 'utf8').digest('hex');
 }
 
-function buildTierCacheKey(tierConfig: ResolvedExtractionTierConfig, promptTemplateSha256: string): TierCacheKey {
+/**
+ * Resolves the actual runtime `ModelID`s recorded on `MJ: AI Prompt Runs` for the executed section
+ * calls so cache entries record the concrete runtime model(s) that answered (including failover).
+ */
+async function resolveActualRuntimeModelIDs(
+    promptRunIDs: readonly string[],
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string[]> {
+    const validIDs = [...new Set(promptRunIDs.map((id) => id.trim()).filter((id) => UUID_PATTERN.test(id)))];
+    if (validIDs.length === 0) {
+        return [];
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const inList = validIDs.map((id) => `'${id}'`).join(', ');
+    const res = await rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'ModelID'>>(
+        {
+            EntityName: 'MJ: AI Prompt Runs',
+            Fields: ['ID', 'ModelID'],
+            ExtraFilter: `ID IN (${inList})`,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+        },
+        user,
+    );
+    if (!res.Success) {
+        throw new Error(`Failed reading runtime ModelIDs from MJ: AI Prompt Runs: ${res.ErrorMessage}`);
+    }
+    const modelIDs = new Set<string>();
+    for (const row of res.Results ?? []) {
+        if (row.ModelID && row.ModelID.trim().length > 0) {
+            modelIDs.add(NormalizeUUID(row.ModelID));
+        }
+    }
+    return [...modelIDs].sort();
+}
+
+function buildTierCacheKey(tierConfig: ResolvedExtractionTierConfig, activeDbTemplateSha256: string): TierCacheKey {
+    const bindingSignature = JSON.stringify(
+        tierConfig.AllBindings.map((b) => ({
+            modelID: NormalizeUUID(b.ModelID),
+            priority: b.Priority,
+            effort: b.EffortLevel,
+        })),
+    );
+    const activeBindingsSha256 = createHash('sha256').update(bindingSignature, 'utf8').digest('hex');
     return {
+        ConfigurationID: NormalizeUUID(tierConfig.ConfigurationID),
         ConfigurationName: tierConfig.ConfigurationName,
-        PrimaryModelID: tierConfig.PrimaryBinding.ModelID,
+        ResolvedModelID: NormalizeUUID(tierConfig.PrimaryBinding.ModelID),
+        ActiveBindingsSha256: activeBindingsSha256,
         EffortLevel: tierConfig.PrimaryBinding.EffortLevel,
-        PromptTemplateSha256: promptTemplateSha256,
+        ActiveDbTemplateSha256: activeDbTemplateSha256,
     };
 }
 
 function formatTierCacheDirName(key: TierCacheKey): string {
-    const configSlug = key.ConfigurationName.trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '');
-    const modelSlug = key.PrimaryModelID.trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, '-');
+    const modelSlug = NormalizeUUID(key.ResolvedModelID).replace(/[^a-z0-9-]+/g, '-');
     const effortSlug = key.EffortLevel === null ? 'default' : String(key.EffortLevel);
-    const tplPrefix = key.PromptTemplateSha256.slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
+    const tplPrefix = key.ActiveDbTemplateSha256.slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
     const compositeHash = createHash('sha256')
-        .update(JSON.stringify([key.ConfigurationName, key.PrimaryModelID, key.EffortLevel, key.PromptTemplateSha256]))
+        .update(
+            JSON.stringify([
+                NormalizeUUID(key.ConfigurationID),
+                NormalizeUUID(key.ResolvedModelID),
+                key.ActiveBindingsSha256,
+                key.EffortLevel,
+                key.ActiveDbTemplateSha256,
+            ]),
+        )
         .digest('hex')
         .slice(0, CACHE_KEY_HASH_PREFIX_LENGTH);
-    return `${configSlug}__${modelSlug}__effort-${effortSlug}__tpl-${tplPrefix}__${compositeHash}`;
+    return `model-${modelSlug}__effort-${effortSlug}__dbtpl-${tplPrefix}__${compositeHash}`;
 }
 
 function cacheKeyMatches(actual: TierCacheKey | undefined, expected: TierCacheKey): boolean {
-    if (!actual) {
+    if (!actual || !actual.ConfigurationID || !actual.ResolvedModelID || !actual.ActiveDbTemplateSha256) {
         return false;
     }
-    return (
-        actual.ConfigurationName === expected.ConfigurationName &&
-        actual.PrimaryModelID.toLowerCase() === expected.PrimaryModelID.toLowerCase() &&
-        actual.EffortLevel === expected.EffortLevel &&
-        actual.PromptTemplateSha256 === expected.PromptTemplateSha256
-    );
+    if (
+        !UUIDsEqual(actual.ConfigurationID, expected.ConfigurationID) ||
+        !UUIDsEqual(actual.ResolvedModelID, expected.ResolvedModelID) ||
+        actual.ActiveBindingsSha256 !== expected.ActiveBindingsSha256 ||
+        actual.EffortLevel !== expected.EffortLevel ||
+        actual.ActiveDbTemplateSha256 !== expected.ActiveDbTemplateSha256
+    ) {
+        return false;
+    }
+    if (actual.ActualRuntimeModelIDs && actual.ActualRuntimeModelIDs.length > 0) {
+        return actual.ActualRuntimeModelIDs.every((id) => UUIDsEqual(id, expected.ResolvedModelID));
+    }
+    return true;
 }
 
 function writeFileAtomically(filePath: string, content: string): void {
@@ -307,7 +417,15 @@ async function runSingleDocWithRetry(
             const raw = out.RawModelOutputs?.[0] ?? { DocumentID: doc.DocumentID, Sections: [] };
             if (d.GraphStageStatus === 'Complete' && !d.CostUnknown) {
                 AssertNoEphemeralConceptIDsInDocuments([d], `${label}/${doc.DocumentID}`);
-                const entry: CachedDocExtraction = { CacheKey: cacheKey, Document: d, RawOutput: raw };
+                const runtimeModelIDs = await resolveActualRuntimeModelIDs(d.PromptRunIDs ?? [], user, provider);
+                const resolvedRuntimeModelID =
+                    runtimeModelIDs.length === 1 ? runtimeModelIDs[0] : cacheKey.ResolvedModelID;
+                const persistedCacheKey: TierCacheKey = {
+                    ...cacheKey,
+                    ResolvedModelID: resolvedRuntimeModelID,
+                    ...(runtimeModelIDs.length > 0 ? { ActualRuntimeModelIDs: runtimeModelIDs } : {}),
+                };
+                const entry: CachedDocExtraction = { CacheKey: persistedCacheKey, Document: d, RawOutput: raw };
                 writeFileAtomically(cacheFile, JSON.stringify(entry, null, 2) + '\n');
                 console.log(
                     `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
@@ -396,14 +514,16 @@ async function main(): Promise<void> {
 
     const strongConfig = await ResolveExtractionTierConfig('STRONG', user, provider);
     strongVendorNames = strongConfig.AllBindings.map((b) => b.VendorName);
-    const promptTemplateSha256 = computePromptTemplateSha256(repoRoot);
+    const activeDbTemplateSha256 = !cli.JudgeOnly
+        ? await computeActiveDbPromptTemplateSha256(strongConfig.PromptID, user, provider)
+        : '';
 
     // 1. STRONG tier baseline
     if (!cli.JudgeOnly && (cli.Tier === 'STRONG' || cli.Tier === 'ALL')) {
-        const strongCacheKey = buildTierCacheKey(strongConfig, promptTemplateSha256);
+        const strongCacheKey = buildTierCacheKey(strongConfig, activeDbTemplateSha256);
         console.log('\n=== [1/3] Running STRONG tier baseline (concurrency=10, cached) ===');
         console.log(
-            `STRONG resolved: ${strongConfig.ConfigurationName} -> ${strongConfig.PrimaryBinding.ModelName} (effort=${String(strongConfig.PrimaryBinding.EffortLevel)}, vendor=${strongConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(strongCacheKey)})`,
+            `STRONG resolved: ${strongConfig.ConfigurationName} -> ${strongConfig.PrimaryBinding.ModelName} (modelID=${strongCacheKey.ResolvedModelID}, effort=${String(strongConfig.PrimaryBinding.EffortLevel)}, vendor=${strongConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(strongCacheKey)})`,
         );
         const strongCandidate = await runCorpusConcurrent(
             'STRONG',
@@ -417,7 +537,7 @@ async function main(): Promise<void> {
         );
         strongSnapshot = BuildModelTierBaselineSnapshot(strongConfig, REAL_DOCS_GOLD_CORPUS, strongCandidate);
         VerifyModelTierBaselineSnapshot(strongSnapshot, REAL_DOCS_GOLD_CORPUS, 'STRONG');
-        writeFileSync(strongPath, JSON.stringify(strongSnapshot, null, 2) + '\n', 'utf8');
+        writeFileAtomically(strongPath, JSON.stringify(strongSnapshot, null, 2) + '\n');
         totalSpendUSD += strongSnapshot.SpendTelemetry.TotalCostUSD;
         console.log(
             `STRONG DONE: Concept P=${strongSnapshot.ScoreReport.MicroConceptMetrics.Precision} R=${strongSnapshot.ScoreReport.MicroConceptMetrics.Recall} F1=${strongSnapshot.ScoreReport.MicroConceptMetrics.F1} | Edge P=${strongSnapshot.ScoreReport.MicroEdgeMetrics.Precision} R=${strongSnapshot.ScoreReport.MicroEdgeMetrics.Recall} F1=${strongSnapshot.ScoreReport.MicroEdgeMetrics.F1} | Calls=${strongSnapshot.SpendTelemetry.ModelCallCount} PromptRuns=${strongSnapshot.SpendTelemetry.PromptRunIDs.length} Cost=$${strongSnapshot.SpendTelemetry.TotalCostUSD}`,
@@ -428,9 +548,12 @@ async function main(): Promise<void> {
     if (!cli.JudgeOnly && (cli.Tier === 'DRAFT' || cli.Tier === 'ALL')) {
         console.log(`\n=== [2/3] Running DRAFT tier (${DRAFT_RUN_COUNT} runs, concurrency=10, cached) ===`);
         const draftConfig = await ResolveExtractionTierConfig('DRAFT', user, provider);
-        const draftCacheKey = buildTierCacheKey(draftConfig, promptTemplateSha256);
+        const draftTemplateSha256 = UUIDsEqual(draftConfig.PromptID, strongConfig.PromptID)
+            ? activeDbTemplateSha256
+            : await computeActiveDbPromptTemplateSha256(draftConfig.PromptID, user, provider);
+        const draftCacheKey = buildTierCacheKey(draftConfig, draftTemplateSha256);
         console.log(
-            `DRAFT resolved: ${draftConfig.ConfigurationName} -> ${draftConfig.PrimaryBinding.ModelName} (effort=${String(draftConfig.PrimaryBinding.EffortLevel)}, vendor=${draftConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(draftCacheKey)})`,
+            `DRAFT resolved: ${draftConfig.ConfigurationName} -> ${draftConfig.PrimaryBinding.ModelName} (modelID=${draftCacheKey.ResolvedModelID}, effort=${String(draftConfig.PrimaryBinding.EffortLevel)}, vendor=${draftConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(draftCacheKey)})`,
         );
         const draftSnapshots: ModelTierBaselineSnapshot[] = [];
         for (let i = 0; i < DRAFT_RUN_COUNT; i++) {
@@ -449,7 +572,7 @@ async function main(): Promise<void> {
             VerifyModelTierBaselineSnapshot(snap, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
             draftSnapshots.push(snap);
             if (i === 0) {
-                writeFileSync(draftPath, JSON.stringify(snap, null, 2) + '\n', 'utf8');
+                writeFileAtomically(draftPath, JSON.stringify(snap, null, 2) + '\n');
             }
             console.log(
                 `  DRAFT #${i + 1} DONE: Concept P=${snap.ScoreReport.MicroConceptMetrics.Precision} R=${snap.ScoreReport.MicroConceptMetrics.Recall} F1=${snap.ScoreReport.MicroConceptMetrics.F1} | Edge P=${snap.ScoreReport.MicroEdgeMetrics.Precision} R=${snap.ScoreReport.MicroEdgeMetrics.Recall} F1=${snap.ScoreReport.MicroEdgeMetrics.F1} | Calls=${snap.SpendTelemetry.ModelCallCount} PromptRuns=${snap.SpendTelemetry.PromptRunIDs.length} Cost=$${snap.SpendTelemetry.TotalCostUSD}`,
@@ -457,7 +580,7 @@ async function main(): Promise<void> {
         }
         const variance = BuildDraftTierVarianceReport(draftSnapshots);
         VerifyDraftTierVarianceReport(variance, REAL_DOCS_GOLD_CORPUS.Version);
-        writeFileSync(variancePath, JSON.stringify(variance, null, 2) + '\n', 'utf8');
+        writeFileAtomically(variancePath, JSON.stringify(variance, null, 2) + '\n');
         totalSpendUSD += variance.TotalSpendUSD;
         console.log(
             `DRAFT VARIANCE DONE: Concept F1 mean=${variance.ConceptF1Stats.Mean} (min=${variance.ConceptF1Stats.Min}, max=${variance.ConceptF1Stats.Max}, stddev=${variance.ConceptF1Stats.StdDev}) | TotalCost=$${variance.TotalSpendUSD}`,
@@ -498,11 +621,46 @@ async function main(): Promise<void> {
             },
         );
         VerifyJudgedPrecisionSnapshot(judged);
-        writeFileSync(judgePath, JSON.stringify(judged, null, 2) + '\n', 'utf8');
+        writeFileAtomically(judgePath, JSON.stringify(judged, null, 2) + '\n');
         totalSpendUSD += judged.TotalJudgeCostUSD;
         console.log(
             `D49 JUDGE DONE: Judge=${judged.JudgeModelName} (${judged.JudgeVendorName}) | Seed=${judged.SampleSeed} | HumanAuditStatus=${judged.HumanAuditStatus ?? 'pending'} | Evaluated=${judged.TotalEvaluatedCount} Supported=${judged.SupportedCount} Precision=${judged.JudgedPrecision} | Concepts=${judged.ConceptSupportedCount}/${judged.ConceptJudgedCount ?? judged.ConceptEvaluatedCount} (${String(judged.ConceptJudgedPrecision ?? 'n/a')}) | Edges=${judged.EdgeSupportedCount}/${judged.EdgeJudgedCount ?? judged.EdgeEvaluatedCount} (${String(judged.EdgeJudgedPrecision ?? 'n/a')}) | Cost=$${judged.TotalJudgeCostUSD}`,
         );
+        const pendingAudit = EvaluateJudgedPrecisionAuditResponse(judged, null);
+        console.log(`D69 AUDIT STATUS: ${pendingAudit.StatusMessage}`);
+    }
+
+    // 4. D69 Blind Human Spot-Audit via MJ: AI Agent Requests (raise or read)
+    if (cli.RaiseAuditRequest || cli.AuditRequestID) {
+        const rawJudged = tryReadFileUtf8(judgePath);
+        if (rawJudged === null) {
+            throw new Error(`Cannot process D69 audit request: '${judgePath}' does not exist.`);
+        }
+        const judgedSnapshot = JSON.parse(rawJudged) as JudgedPrecisionSnapshot;
+        VerifyJudgedPrecisionSnapshot(judgedSnapshot);
+        if (cli.RaiseAuditRequest) {
+            const docTexts = new Map<string, string>();
+            const docTitles = new Map<string, string>();
+            for (const doc of REAL_DOCS_GOLD_CORPUS.Documents) {
+                const text = tryReadFileUtf8(join(repoRoot, doc.RelativePath)) ?? '';
+                docTexts.set(doc.DocumentID, text);
+                docTitles.set(doc.DocumentID, doc.Title);
+            }
+            const raised = await RaiseJudgedPrecisionAuditRequest(
+                { Snapshot: judgedSnapshot, DocumentTextsByID: docTexts, DocumentTitlesByID: docTitles },
+                user,
+                provider,
+            );
+            console.log(
+                `D69 AUDIT REQUEST RAISED: RequestID=${raised.RequestID} | AgentID=${raised.AgentID} | RequestTypeID=${raised.RequestTypeID} | SampleCount=${raised.SampleCount}`,
+            );
+        }
+        if (cli.AuditRequestID) {
+            const report = await ReadJudgedPrecisionAuditReport(judgedSnapshot, cli.AuditRequestID, user, provider);
+            console.log(
+                `D69 AUDIT REPORT: Status=${report.AuditStatus} | CheckedByPerson=${report.CheckedByPerson} | MeetsTargetEligible=${report.MeetsTargetEligible} | ${report.StatusMessage}`,
+            );
+        }
     }
 
     console.log(`\n=== CANON WAVE 1B BASELINE RUN COMPLETE! Total Spend This Run: $${totalSpendUSD.toFixed(6)} ===`);

@@ -14,16 +14,12 @@
                 Off by default. When enabled, the Content Pipeline extracts concepts and relationships once per section and writes proposals to each target graph below.
             </span>
         </div>
-        <button
-            type="button"
-            class="go-switch"
-            role="switch"
-            aria-label="Build semantic graphs from this source"
-            [attr.aria-checked]="GraphBuildingEnabled"
-            [class.on]="GraphBuildingEnabled"
-            [disabled]="!EditMode"
-            (click)="ToggleGraphBuilding()">
-        </button>
+        <mj-switch
+            AriaLabel="Build semantic graphs from this source"
+            [Disabled]="!EditMode"
+            [ngModel]="GraphBuildingEnabled"
+            (ngModelChange)="GraphBuildingEnabled = $event">
+        </mj-switch>
     </div>
 
     @if (!GraphBuildingEnabled) {
@@ -55,25 +51,18 @@
 
     @if (EditMode) {
         <div class="go-add-bar">
-            <select
+            <mj-dropdown
                 class="go-select"
-                aria-label="Select a target graph to add"
-                [disabled]="LoadingLookups || AvailableGraphsToAdd.length === 0"
-                [value]="SelectedGraphToAddID"
-                (change)="OnSelectedGraphToAddChange($event)">
-                <option value="">
-                    @if (LoadingLookups) {
-                        Loading graphs...
-                    } @else if (AvailableGraphsToAdd.length === 0) {
-                        All active graphs are already added
-                    } @else {
-                        Select a graph to add...
-                    }
-                </option>
-                @for (graph of AvailableGraphsToAdd; track graph.ID) {
-                    <option [value]="graph.ID">{{ graph.Name }}</option>
-                }
-            </select>
+                AriaLabel="Select a target graph to add"
+                [Data]="AvailableGraphsToAdd"
+                TextField="Name"
+                ValueField="ID"
+                [ValuePrimitive]="true"
+                [Disabled]="LoadingLookups || AvailableGraphsToAdd.length === 0"
+                [Placeholder]="AddGraphPlaceholder"
+                [ngModel]="SelectedGraphToAddID || null"
+                (ngModelChange)="SelectedGraphToAddID = $event ?? ''">
+            </mj-dropdown>
             <button
                 type="button"
                 mjButton
@@ -148,62 +137,61 @@
                     <div class="go-target-grid">
                         <div class="go-field">
                             <label>Authority tier</label>
-                            <select
-                                class="go-select"
-                                aria-label="Authority tier override"
-                                [disabled]="!EditMode"
-                                [value]="target.AuthorityTierID ?? ''"
-                                (change)="OnTargetAuthorityTierChange(i, $event)">
-                                <option value="">Graph type default</option>
-                                @for (tier of AvailableAuthorityTiers; track tier.ID) {
-                                    <option [value]="tier.ID">{{ tier.Name }} (Rank {{ tier.Rank }})</option>
-                                }
-                            </select>
+                            <mj-dropdown
+                                AriaLabel="Authority tier override"
+                                [Data]="AuthorityTierDropdownOptions"
+                                TextField="label"
+                                ValueField="value"
+                                [ValuePrimitive]="true"
+                                [DefaultItem]="GraphTypeDefaultOption"
+                                [Disabled]="!EditMode"
+                                [ngModel]="target.AuthorityTierID ?? null"
+                                (ngModelChange)="SetTargetAuthorityTier(i, $event)">
+                            </mj-dropdown>
                         </div>
 
                         <div class="go-field">
                             <label>Taxonomy mode</label>
-                            <select
-                                class="go-select"
-                                aria-label="Taxonomy mode override"
-                                [disabled]="!EditMode"
-                                [value]="target.ConceptTaxonomyMode ?? ''"
-                                (change)="OnTargetTaxonomyModeChange(i, $event)">
-                                <option value="">Graph type default</option>
-                                @for (opt of TaxonomyModeOptions; track opt.value) {
-                                    <option [value]="opt.value">{{ opt.label }}</option>
-                                }
-                            </select>
+                            <mj-dropdown
+                                AriaLabel="Taxonomy mode override"
+                                [Data]="TaxonomyModeOptions"
+                                TextField="label"
+                                ValueField="value"
+                                [ValuePrimitive]="true"
+                                [DefaultItem]="GraphTypeDefaultOption"
+                                [Disabled]="!EditMode"
+                                [ngModel]="target.ConceptTaxonomyMode ?? null"
+                                (ngModelChange)="SetTargetTaxonomyMode(i, $event)">
+                            </mj-dropdown>
                         </div>
 
                         <div class="go-field">
                             <label>Grounding mode</label>
-                            <select
-                                class="go-select"
-                                aria-label="Grounding mode override"
-                                [disabled]="!EditMode"
-                                [value]="target.GroundingMode ?? ''"
-                                (change)="OnTargetGroundingModeChange(i, $event)">
-                                <option value="">Graph type default</option>
-                                @for (opt of GroundingModeOptions; track opt.value) {
-                                    <option [value]="opt.value">{{ opt.label }}</option>
-                                }
-                            </select>
+                            <mj-dropdown
+                                AriaLabel="Grounding mode override"
+                                [Data]="GroundingModeOptions"
+                                TextField="label"
+                                ValueField="value"
+                                [ValuePrimitive]="true"
+                                [DefaultItem]="GraphTypeDefaultOption"
+                                [Disabled]="!EditMode"
+                                [ngModel]="target.GroundingMode ?? null"
+                                (ngModelChange)="SetTargetGroundingMode(i, $event)">
+                            </mj-dropdown>
                         </div>
 
                         <div class="go-field">
                             <label>Concept match threshold</label>
-                            <input
-                                class="go-input"
-                                type="number"
-                                min="0"
-                                max="1"
-                                step="0.01"
-                                aria-label="Concept match threshold override"
-                                [disabled]="!EditMode"
-                                [ngModel]="target.ConceptMatchThreshold ?? ''"
-                                (ngModelChange)="SetTargetMatchThreshold(i, $event)"
-                                [placeholder]="DefaultMatchThreshold.toFixed(2) + ' (default)'" />
+                            <mj-numeric-input
+                                AriaLabel="Concept match threshold override"
+                                [Min]="0"
+                                [Max]="1"
+                                [Step]="0.01"
+                                [Disabled]="!EditMode"
+                                [Placeholder]="DefaultMatchThreshold.toFixed(2) + ' (default)'"
+                                [ngModel]="target.ConceptMatchThreshold ?? null"
+                                (ngModelChange)="SetTargetMatchThreshold(i, $event)">
+                            </mj-numeric-input>
                         </div>
                     </div>
                 </div>
@@ -220,16 +208,16 @@
     <div class="go-spend-row">
         <div class="go-field go-field-cap">
             <label for="go-max-cost-usd">Max cost / run (USD)</label>
-            <input
-                id="go-max-cost-usd"
-                class="go-input"
-                type="number"
-                min="0.01"
-                step="0.25"
-                [disabled]="!EditMode"
-                [ngModel]="MaxCostPerRunUSDValue ?? ''"
-                (ngModelChange)="MaxCostPerRunUSDValue = $event"
-                [placeholder]="DefaultMaxCostPerRunUSD.toFixed(2) + ' (default)'" />
+            <mj-numeric-input
+                InputId="go-max-cost-usd"
+                AriaLabel="Max cost per run in USD"
+                [Min]="0.01"
+                [Step]="0.25"
+                [Disabled]="!EditMode"
+                [Placeholder]="DefaultMaxCostPerRunUSD.toFixed(2) + ' (default)'"
+                [ngModel]="MaxCostPerRunUSDValue"
+                (ngModelChange)="MaxCostPerRunUSDValue = $event">
+            </mj-numeric-input>
             <span class="go-hint">Leave blank to use the default (${{ DefaultMaxCostPerRunUSD | number: '1.2-2' }}). Extraction stops cleanly once spend reaches this cap.</span>
         </div>
     </div>

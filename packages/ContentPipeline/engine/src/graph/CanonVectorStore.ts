@@ -15,8 +15,10 @@ import {
     type MJEntityRecordDocumentEntity,
     type MJGraphConceptEntity,
     type MJTemplateContentEntity,
+    type MJTemplateEntityExtended,
 } from '@memberjunction/core-entities';
 import { AIEmbeddingRunner, type EmbeddingRunResult } from '@memberjunction/ai-prompts';
+import { TemplateEngineServer } from '@memberjunction/templates';
 import type {
     QueryResponse,
     RecordMetadata,
@@ -100,8 +102,9 @@ export function CosineSimilarity(a: readonly number[], b: readonly number[]): nu
 }
 
 /**
- * Renders concept text matching `metadata/entity-documents/templates/mj-graph-concepts-canon.njk`
- * so extraction-time concept embeddings are byte-for-byte identical to `EntityVectorSyncer`.
+ * @deprecated Synchronous helper retained strictly for external deterministic test fixtures.
+ * Production concept & grounding embedding rendering MUST use {@link RenderCanonTemplateText}
+ * backed by MJ's {@link TemplateEngineServer} (Findings 147 & 159).
  */
 export function RenderConceptEmbeddingText(concept: {
     readonly Name: string;
@@ -112,16 +115,117 @@ export function RenderConceptEmbeddingText(concept: {
 }): string {
     const lines: string[] = [`${concept.Name} (${concept.ConceptType})`];
     const synonyms = (concept.Synonyms ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
-    if (synonyms.length > 0) {
-        lines.push(`Aliases: ${synonyms.join(', ')}`);
-    }
-    if (concept.Description && concept.Description.trim().length > 0) {
-        lines.push(concept.Description.trim());
-    }
-    if (concept.Specification && concept.Specification.trim().length > 0) {
-        lines.push(concept.Specification.trim());
-    }
+    if (synonyms.length > 0) lines.push(`Aliases: ${synonyms.join(', ')}`);
+    if (concept.Description && concept.Description.trim().length > 0) lines.push(concept.Description.trim());
+    if (concept.Specification && concept.Specification.trim().length > 0) lines.push(concept.Specification.trim());
     return lines.join('\n');
+}
+
+/** Resolved template handle for rendering a Canon Entity Document via `TemplateEngineServer`. */
+export interface ResolvedCanonTemplate {
+    readonly Template: MJTemplateEntityExtended | null;
+    readonly TemplateContent: MJTemplateContentEntity | null;
+    readonly TemplateContentID: string;
+    readonly TemplateText: string;
+}
+
+/** Builds template context data matching `metadata/entity-documents/templates/mj-graph-concepts-canon.njk`. */
+export function BuildConceptTemplateData(concept: {
+    readonly Name: string;
+    readonly ConceptType?: string | null;
+    readonly Synonyms?: readonly string[] | string | null;
+    readonly Description?: string | null;
+    readonly Specification?: string | null;
+}): Record<string, string | null> {
+    let formattedSynonyms: string | null = null;
+    if (Array.isArray(concept.Synonyms)) {
+        const cleaned = concept.Synonyms.map((s) => s.trim()).filter((s) => s.length > 0);
+        formattedSynonyms = cleaned.length > 0 ? cleaned.join(', ') : null;
+    } else if (typeof concept.Synonyms === 'string' && concept.Synonyms.trim().length > 0) {
+        const parsed = SafeJSONParse<string[]>(concept.Synonyms);
+        const list = Array.isArray(parsed)
+            ? parsed.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter((s) => s.length > 0)
+            : concept.Synonyms.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+        formattedSynonyms = list.length > 0 ? list.join(', ') : null;
+    }
+    return {
+        Name: concept.Name,
+        ConceptType: concept.ConceptType?.trim() || 'Term',
+        Synonyms: formattedSynonyms,
+        Description: concept.Description?.trim() || null,
+        Specification: concept.Specification?.trim() || null,
+    };
+}
+
+/**
+ * Resolves the active `MJ: Templates` / `MJ: Template Contents` record for `doc` so ALL Canon
+ * concept and grounding embedding text renders strictly through `TemplateEngineServer` (Findings 147 & 159).
+ * Throws if `doc.TemplateID` is unset or has no active `TemplateText` (zero hardcoded fallbacks).
+ */
+export async function ResolveCanonTemplateForEntityDocument(
+    doc: Pick<ResolvedCanonEntityDocument, 'ID' | 'Name' | 'TemplateID'>,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ResolvedCanonTemplate> {
+    if (!doc.TemplateID) {
+        throw new Error(`Canon Entity Document '${doc.Name}' (${doc.ID}) has no TemplateID configured.`);
+    }
+    try {
+        await TemplateEngineServer.Instance.Config(false, contextUser, provider);
+        const template = (TemplateEngineServer.Instance.Templates ?? []).find((t) => UUIDsEqual(t.ID, doc.TemplateID!));
+        const activeContent = template?.Content?.find((c) => c.IsActive) ?? template?.Content?.[0] ?? null;
+        if (template && activeContent && activeContent.TemplateText && activeContent.TemplateText.trim().length > 0) {
+            return {
+                Template: template,
+                TemplateContent: activeContent,
+                TemplateContentID: activeContent.ID,
+                TemplateText: activeContent.TemplateText,
+            };
+        }
+    } catch (err) {
+        LogError(
+            `CanonVectorStore: TemplateEngineServer.Config failed for '${doc.Name}'; checking MJ: Template Contents directly: ` +
+                `${err instanceof Error ? err.message : String(err)}`,
+        );
+    }
+
+    const content = await ResolveActiveTemplateContent(doc.TemplateID, contextUser, provider);
+    if (!content || !content.TemplateText || content.TemplateText.trim().length === 0) {
+        throw new Error(
+            `Canon Entity Document '${doc.Name}' (${doc.ID}) TemplateID '${doc.TemplateID}' has no active MJ: Template Contents record.`,
+        );
+    }
+    return { Template: null, TemplateContent: null, TemplateContentID: content.ID, TemplateText: content.TemplateText };
+}
+
+/**
+ * Renders one record against `resolved` using MJ's real `TemplateEngineServer` with `autoescape: false`
+ * (mirroring `EntityVectorSyncer`, Findings 147 & 159). Throws on render error.
+ */
+export async function RenderCanonTemplateText(
+    resolved: ResolvedCanonTemplate,
+    data: Readonly<Record<string, unknown>>,
+    contextUser: UserInfo,
+): Promise<string> {
+    const result =
+        resolved.Template && resolved.TemplateContent
+            ? (TemplateEngineServer.Instance.SetupNunjucks(),
+              await TemplateEngineServer.Instance.RenderTemplate(
+                  resolved.Template,
+                  resolved.TemplateContent,
+                  data,
+                  true,
+                  true,
+                  { ContextUser: contextUser, autoescape: false },
+              ))
+            : await TemplateEngineServer.Instance.RenderTemplateSimple(resolved.TemplateText, data, {
+                  ContextUser: contextUser,
+                  autoescape: false,
+              });
+    if (!result.Success || typeof result.Output !== 'string') {
+        throw new Error(`Canon template render failed (TemplateContentID '${resolved.TemplateContentID}'): ${result.Message ?? 'unknown error'}`);
+    }
+    return result.Output.trim();
 }
 
 /**
@@ -153,28 +257,19 @@ export async function FetchStoredVectors(
 ): Promise<Map<string, number[]>> {
     const result = new Map<string, number[]>();
     const uniqueIDs = [...new Set(vectorRecordIDs.map((id) => id.trim()).filter((id) => id.length > 0))];
-    if (uniqueIDs.length === 0) {
-        return result;
-    }
-
+    if (uniqueIDs.length === 0) return result;
     for (let i = 0; i < uniqueIDs.length; i += FETCH_VECTORS_BATCH_SIZE) {
         const batch = uniqueIDs.slice(i, i + FETCH_VECTORS_BATCH_SIZE);
         const response = await vectorDB.GetRecords({
             id: indexName,
             ...(providerConfig ? { providerConfig } : {}),
-            data: {
-                indexName,
-                collectionName: indexName,
-                ids: batch,
-                ...(providerConfig ? { providerConfig } : {}),
-            },
+            data: { indexName, collectionName: indexName, ids: batch, ...(providerConfig ? { providerConfig } : {}) },
         });
         if (!response.success) {
             throw new Error(`FetchStoredVectors failed on index '${indexName}': ${response.message || 'unknown vector DB error'}`);
         }
         extractFetchedVectors(response.data, result);
     }
-
     return result;
 }
 
@@ -184,10 +279,7 @@ export function LookupFetchedVector(
     vectorRecordID: string | null | undefined,
 ): number[] | undefined {
     const key = vectorRecordID?.trim();
-    if (!key) {
-        return undefined;
-    }
-    return vectorsByID.get(key) ?? vectorsByID.get(key.toLowerCase());
+    return key ? (vectorsByID.get(key) ?? vectorsByID.get(key.toLowerCase())) : undefined;
 }
 
 /** Resolves the active `Canon Graph Concepts` Entity Document row from metadata. */
@@ -195,8 +287,7 @@ export async function ResolveCanonConceptsEntityDocument(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<ResolvedCanonEntityDocument | null> {
-    const docs = await loadActiveEntityDocumentsByName([CANON_CONCEPTS_ENTITY_DOCUMENT_NAME], contextUser, provider);
-    return docs[0] ?? null;
+    return (await loadActiveEntityDocumentsByName([CANON_CONCEPTS_ENTITY_DOCUMENT_NAME], contextUser, provider))[0] ?? null;
 }
 
 /** Resolves the active Canon Grounding Entity Documents allowed for `groundingMode`. */
@@ -205,19 +296,14 @@ export async function ResolveCanonGroundingEntityDocuments(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<ResolvedCanonEntityDocument[]> {
-    if (groundingMode === 'none') {
-        return [];
-    }
+    if (groundingMode === 'none') return [];
     const targetNames: string[] = [
         CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: Entities'],
         CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: Entity Alternate Base Views'],
         CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: Queries'],
     ];
     if (groundingMode === 'full-canon') {
-        targetNames.push(
-            CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: Actions'],
-            CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: AI Skills'],
-        );
+        targetNames.push(CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: Actions'], CANON_GROUNDING_ENTITY_DOCUMENT_NAMES['MJ: AI Skills']);
     }
     return loadActiveEntityDocumentsByName(targetNames, contextUser, provider);
 }
@@ -242,26 +328,9 @@ export interface QueryConceptCandidatesParams {
  * and `GraphID`), merges in-memory cosine similarity against concepts written earlier in this run,
  * filters by `MinScore`, and hydrates ONLY the returned candidate IDs via `store.LoadConceptsByIDs`.
  */
-export async function QueryConceptCandidatesByVector(
-    params: QueryConceptCandidatesParams,
-): Promise<ScoredConceptCandidate[]> {
-    const {
-        GraphID: graphID,
-        Vector: queryVector,
-        TopK: topK,
-        OverfetchFactor: overfetchFactor,
-        MinScore: minScore,
-        Config: config,
-        CanonConceptsDocID: canonConceptsDocID,
-        InRunConceptVectors: inRunConceptVectors,
-        Store: store,
-        ContextUser: contextUser,
-        Provider: provider,
-    } = params;
-
-    if (topK <= 0 || queryVector.length === 0) {
-        return [];
-    }
+export async function QueryConceptCandidatesByVector(params: QueryConceptCandidatesParams): Promise<ScoredConceptCandidate[]> {
+    const { GraphID: graphID, Vector: queryVector, TopK: topK, OverfetchFactor: overfetchFactor, MinScore: minScore, Config: config, CanonConceptsDocID: canonConceptsDocID, InRunConceptVectors: inRunConceptVectors, Store: store, ContextUser: contextUser, Provider: provider } = params;
+    if (topK <= 0 || queryVector.length === 0) return [];
 
     const overfetchK = Math.max(topK, topK * Math.max(1, overfetchFactor));
     const scoreByID = new UUIDMap<{ Score: number; FromInRun: boolean }>();
@@ -272,15 +341,7 @@ export async function QueryConceptCandidatesByVector(
             ExtraConditions: [{ Field: 'GraphID', Operator: 'eq', Value: NormalizeUUID(graphID) }],
         };
         const response = await config.VectorDB.MetadataFilteredQuery(
-            {
-                id: config.IndexName,
-                vector: [...queryVector],
-                topK: overfetchK,
-                includeMetadata: true,
-                includeValues: false,
-                metadataFilter: filter,
-                providerConfig: config.ProviderConfig,
-            },
+            { id: config.IndexName, vector: [...queryVector], topK: overfetchK, includeMetadata: true, includeValues: false, metadataFilter: filter, providerConfig: config.ProviderConfig },
             contextUser,
         );
         if (!response.success) {
@@ -288,30 +349,20 @@ export async function QueryConceptCandidatesByVector(
         }
         for (const match of extractQueryMatches(response.data)) {
             const score = typeof match.score === 'number' && Number.isFinite(match.score) ? match.score : 0;
-            if (score < minScore) {
-                continue;
-            }
+            if (score < minScore) continue;
             const conceptID = extractRecordIDFromMatch(match);
-            if (!conceptID) {
-                continue;
-            }
+            if (!conceptID) continue;
             const prev = scoreByID.Get(conceptID);
-            if (!prev || score > prev.Score) {
-                scoreByID.Set(conceptID, { Score: score, FromInRun: false });
-            }
+            if (!prev || score > prev.Score) scoreByID.Set(conceptID, { Score: score, FromInRun: false });
         }
     }
 
     // Merge concepts created in earlier sections of this same run via in-memory cosine similarity.
     for (const entry of inRunConceptVectors.values()) {
         const score = CosineSimilarity(queryVector, entry.Vector);
-        if (score < minScore) {
-            continue;
-        }
+        if (score < minScore) continue;
         const prev = scoreByID.Get(entry.Seed.ConceptID);
-        if (!prev || score >= prev.Score) {
-            scoreByID.Set(entry.Seed.ConceptID, { Score: score, FromInRun: true });
-        }
+        if (!prev || score >= prev.Score) scoreByID.Set(entry.Seed.ConceptID, { Score: score, FromInRun: true });
     }
 
     const rankedIDs = Array.from(scoreByID)
@@ -561,26 +612,33 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
         EmbedText: embedText,
     } = params;
 
-    const documentText = RenderConceptEmbeddingText(concept);
     let vector: number[];
     let costUSD = 0;
     let costUnknown = false;
+    let resolvedTemplate: ResolvedCanonTemplate | null = null;
     if (existingVector && existingVector.length > 0) {
         vector = [...existingVector];
-    } else if (embedText) {
-        const embedded = await embedText(documentText);
-        if (Array.isArray(embedded)) {
-            vector = embedded;
+    } else {
+        if (!canonDoc) {
+            throw new Error(`SyncConceptVector cannot embed concept '${concept.ConceptID}' without an active Canon Graph Concepts Entity Document.`);
+        }
+        resolvedTemplate = await ResolveCanonTemplateForEntityDocument(canonDoc, contextUser, provider);
+        const documentText = await RenderCanonTemplateText(resolvedTemplate, BuildConceptTemplateData(concept), contextUser);
+        if (embedText) {
+            const embedded = await embedText(documentText);
+            if (Array.isArray(embedded)) {
+                vector = embedded;
+            } else {
+                vector = embedded.Vector;
+                costUSD = embedded.CostUSD;
+                costUnknown = embedded.CostUnknown;
+            }
         } else {
+            const embedded = await EmbedSingleTextForCanon(documentText, config, contextUser, provider, signal);
             vector = embedded.Vector;
             costUSD = embedded.CostUSD;
             costUnknown = embedded.CostUnknown;
         }
-    } else {
-        const embedded = await EmbedSingleTextForCanon(documentText, config, contextUser, provider, signal);
-        vector = embedded.Vector;
-        costUSD = embedded.CostUSD;
-        costUnknown = embedded.CostUnknown;
     }
 
     // Always cache in-run immediately so section i+1 sees section i's concept even before remote indexing settles.
@@ -592,7 +650,7 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
 
     const compositeKey = CompositeKey.FromID(concept.ConceptID).ToConcatenatedString(); // first-pk-ok: single PK ID
     const vectorID = BuildEntityDocumentVectorID(canonDoc.ID, concept.ConceptID, canonDoc.VectorIdStrategy);
-    const templateContentID = await ResolveActiveTemplateContentID(canonDoc.TemplateID, contextUser, provider);
+    const templateContentID = resolvedTemplate?.TemplateContentID ?? (await ResolveActiveTemplateContentID(canonDoc.TemplateID, contextUser, provider));
 
     const metadata: RecordMetadata = {
         RecordID: compositeKey,
@@ -615,11 +673,13 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
         throw new Error(`SyncConceptVector vector upsert failed for concept '${concept.ConceptID}': ${upsertRes.message || 'unknown error'}`);
     }
 
+    // Finding 147 privacy: UI role has unrestricted Read on MJ: Entity Record Documents, so
+    // Canon Graph Concepts rows ALWAYS store DocumentText = null to prevent leaking restricted concept text.
     await UpsertCanonEntityRecordDocument({
         EntityID: canonDoc.EntityID,
         EntityDocumentID: canonDoc.ID,
         RecordID: concept.ConceptID,
-        DocumentText: documentText,
+        DocumentText: null,
         VectorID: vectorID,
         Vector: vector,
         VectorIndexID: config.VectorIndex.ID,
@@ -692,26 +752,20 @@ export async function EmbedSingleTextForCanon(
 // ─── Private Helpers ──────────────────────────────────────────────────────────
 
 function extractFetchedVectors(raw: unknown, out: Map<string, number[]>): void {
-    if (!raw || typeof raw !== 'object') {
-        return;
-    }
+    if (!raw || typeof raw !== 'object') return;
     if (Array.isArray(raw)) {
-        for (const item of raw) {
-            recordVectorEntry(item, out);
-        }
+        for (const item of raw) recordVectorEntry(item, out);
         return;
     }
     const obj = raw as Record<string, unknown>;
     if (obj.records && typeof obj.records === 'object' && !Array.isArray(obj.records)) {
         for (const [id, entry] of Object.entries(obj.records as Record<string, unknown>)) {
-            if (entry && typeof entry === 'object') {
-                const rec = entry as { id?: unknown; values?: unknown };
-                const values = toNumberArray(rec.values);
-                if (values) {
-                    const resolvedID = typeof rec.id === 'string' && rec.id.trim().length > 0 ? rec.id.trim() : id.trim();
-                    storeVectorKey(resolvedID, values, out);
-                }
-            }
+            if (!entry || typeof entry !== 'object') continue;
+            const rec = entry as { id?: unknown; values?: unknown };
+            const values = toNumberArray(rec.values);
+            if (!values) continue;
+            const resolvedID = typeof rec.id === 'string' && rec.id.trim().length > 0 ? rec.id.trim() : id.trim();
+            storeVectorKey(resolvedID, values, out);
         }
         return;
     }
@@ -723,51 +777,34 @@ function extractFetchedVectors(raw: unknown, out: Map<string, number[]>): void {
 }
 
 function recordVectorEntry(item: unknown, out: Map<string, number[]>): void {
-    if (!item || typeof item !== 'object') {
-        return;
-    }
+    if (!item || typeof item !== 'object') return;
     const rec = item as { id?: unknown; values?: unknown };
     const id = typeof rec.id === 'string' ? rec.id.trim() : '';
     const values = toNumberArray(rec.values);
-    if (id.length > 0 && values) {
-        storeVectorKey(id, values, out);
-    }
+    if (id.length > 0 && values) storeVectorKey(id, values, out);
 }
 
 function storeVectorKey(id: string, values: number[], out: Map<string, number[]>): void {
     out.set(id, values);
     const lower = id.toLowerCase();
-    if (lower !== id) {
-        out.set(lower, values);
-    }
+    if (lower !== id) out.set(lower, values);
 }
 
 function toNumberArray(val: unknown): number[] | null {
-    if (!Array.isArray(val) || val.length === 0) {
-        return null;
-    }
+    if (!Array.isArray(val) || val.length === 0) return null;
     const out: number[] = [];
     for (const v of val) {
-        if (typeof v !== 'number' || !Number.isFinite(v)) {
-            return null;
-        }
+        if (typeof v !== 'number' || !Number.isFinite(v)) return null;
         out.push(v);
     }
     return out;
 }
 
 function extractQueryMatches(data: unknown): ScoredRecord[] {
-    if (!data || typeof data !== 'object') {
-        return [];
-    }
+    if (!data || typeof data !== 'object') return [];
     const resp = data as Partial<QueryResponse>;
-    if (Array.isArray(resp.matches)) {
-        return resp.matches;
-    }
-    if (Array.isArray(data)) {
-        return data as ScoredRecord[];
-    }
-    return [];
+    if (Array.isArray(resp.matches)) return resp.matches;
+    return Array.isArray(data) ? (data as ScoredRecord[]) : [];
 }
 
 /** Extracts the raw record ID from `match.metadata.RecordID` (handling `ID|<uuid>` CompositeKey strings) or `match.id`. */
@@ -777,12 +814,8 @@ export function ExtractRecordIDFromVectorMatch(match: Pick<ScoredRecord, 'id' | 
 
 function extractRecordIDFromMatch(match: Pick<ScoredRecord, 'id' | 'metadata'>): string | null {
     const metaRecordID = match.metadata?.['RecordID'];
-    if (typeof metaRecordID === 'string' && metaRecordID.trim().length > 0) {
-        return unwrapCompositeKeyID(metaRecordID.trim());
-    }
-    if (typeof match.id === 'string' && match.id.trim().length > 0) {
-        return unwrapCompositeKeyID(match.id.trim());
-    }
+    if (typeof metaRecordID === 'string' && metaRecordID.trim().length > 0) return unwrapCompositeKeyID(metaRecordID.trim());
+    if (typeof match.id === 'string' && match.id.trim().length > 0) return unwrapCompositeKeyID(match.id.trim());
     return null;
 }
 
@@ -808,14 +841,9 @@ function extractGroundingEntityName(
     entityNameByDocID: UUIDMap<SchemaGroundingTarget['EntityName']>,
 ): SchemaGroundingTarget['EntityName'] | null {
     const metaDocID = match.metadata?.['EntityDocumentID'];
-    if (typeof metaDocID === 'string' && entityNameByDocID.Has(metaDocID)) {
-        return entityNameByDocID.Get(metaDocID) ?? null;
-    }
+    if (typeof metaDocID === 'string' && entityNameByDocID.Has(metaDocID)) return entityNameByDocID.Get(metaDocID) ?? null;
     const metaEntity = match.metadata?.['Entity'] ?? match.metadata?.['EntityName'];
-    if (typeof metaEntity === 'string' && isGroundingEntityName(metaEntity)) {
-        return metaEntity;
-    }
-    return null;
+    return typeof metaEntity === 'string' && isGroundingEntityName(metaEntity) ? metaEntity : null;
 }
 
 async function loadActiveEntityDocumentsByName(
@@ -823,9 +851,7 @@ async function loadActiveEntityDocumentsByName(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<ResolvedCanonEntityDocument[]> {
-    if (names.length === 0) {
-        return [];
-    }
+    if (names.length === 0) return [];
     const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
     let rows: MJEntityDocumentEntity[] = [];
     try {
@@ -842,13 +868,8 @@ async function loadActiveEntityDocumentsByName(
     }
 
     if (rows.length < names.length) {
-        const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<MJEntityDocumentEntity>(
-            {
-                EntityName: 'MJ: Entity Documents',
-                ExtraFilter: `${WhereEqual({ Status: 'Active' })} AND (${WhereAnyOf('Name', names)})`,
-                ResultType: 'simple',
-            },
+        const res = await RunView.FromMetadataProvider(provider).RunView<MJEntityDocumentEntity>(
+            { EntityName: 'MJ: Entity Documents', ExtraFilter: `${WhereEqual({ Status: 'Active' })} AND (${WhereAnyOf('Name', names)})`, ResultType: 'simple' },
             contextUser,
         );
         if (!res.Success) {
@@ -856,13 +877,11 @@ async function loadActiveEntityDocumentsByName(
             LogError(msg);
             throw new Error(msg);
         }
-        if (Array.isArray(res.Results) && res.Results.length > 0) {
-            const seen = new UUIDSet(rows.map((r) => r.ID));
-            for (const row of res.Results) {
-                if (!seen.Has(row.ID)) {
-                    rows.push(row);
-                    seen.Add(row.ID);
-                }
+        const seen = new UUIDSet(rows.map((r) => r.ID));
+        for (const row of res.Results ?? []) {
+            if (!seen.Has(row.ID)) {
+                rows.push(row);
+                seen.Add(row.ID);
             }
         }
     }
@@ -896,8 +915,7 @@ export async function ResolveActiveTemplateContent(
     provider: IMetadataProvider,
 ): Promise<ResolvedTemplateContent | null> {
     if (!templateID) return null;
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'IsActive' | 'Priority' | 'TemplateText'>>(
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJTemplateContentEntity, 'ID' | 'IsActive' | 'Priority' | 'TemplateText'>>(
         { EntityName: 'MJ: Template Contents', Fields: ['ID', 'IsActive', 'Priority', 'TemplateText'], ExtraFilter: WhereEqual({ TemplateID: templateID }), OrderBy: 'Priority ASC', ResultType: 'simple' },
         contextUser,
     );
@@ -925,7 +943,8 @@ export interface UpsertCanonEntityRecordDocumentParams {
     readonly EntityID: string;
     readonly EntityDocumentID: string;
     readonly RecordID: string;
-    readonly DocumentText: string;
+    /** Rendered text for public metadata rows, or `null` for `Canon Graph Concepts` (Finding 147 privacy). */
+    readonly DocumentText: string | null;
     readonly VectorID: string;
     readonly Vector: readonly number[];
     readonly VectorIndexID: string;
@@ -937,8 +956,7 @@ export interface UpsertCanonEntityRecordDocumentParams {
 
 /** Upserts one `MJ: Entity Record Documents` row; throws on read or save failure (finding 130). */
 export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityRecordDocumentParams): Promise<void> {
-    const rv = RunView.FromMetadataProvider(params.Provider);
-    const existingRes = await rv.RunView<MJEntityRecordDocumentEntity>(
+    const existingRes = await RunView.FromMetadataProvider(params.Provider).RunView<MJEntityRecordDocumentEntity>(
         {
             EntityName: 'MJ: Entity Record Documents',
             ExtraFilter: WhereEqual({ EntityID: params.EntityID, EntityDocumentID: params.EntityDocumentID, RecordID: params.RecordID, VectorIndexID: params.VectorIndexID }),
@@ -953,14 +971,8 @@ export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityR
         LogError(msg);
         throw new Error(msg);
     }
-
-    let erd: MJEntityRecordDocumentEntity;
-    if (Array.isArray(existingRes.Results) && existingRes.Results.length > 0) {
-        erd = existingRes.Results[0];
-    } else {
-        erd = await params.Provider.GetEntityObject<MJEntityRecordDocumentEntity>('MJ: Entity Record Documents', params.ContextUser);
-        erd.NewRecord();
-    }
+    const erd = existingRes.Results?.[0] ?? (await params.Provider.GetEntityObject<MJEntityRecordDocumentEntity>('MJ: Entity Record Documents', params.ContextUser));
+    if (!existingRes.Results?.[0]) erd.NewRecord();
     erd.EntityID = params.EntityID;
     erd.RecordID = params.RecordID;
     erd.DocumentText = params.DocumentText;
@@ -970,7 +982,6 @@ export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityR
     erd.VectorIndexID = params.VectorIndexID;
     erd.EntityRecordUpdatedAt = params.EntityRecordUpdatedAt ?? new Date();
     erd.EntityDocumentID = params.EntityDocumentID;
-
     if (!(await erd.Save({ SaveReturnMode: 'datestamps_only' }))) {
         const msg = `UpsertCanonEntityRecordDocument: failed to save MJ: Entity Record Documents for RecordID '${params.RecordID}': ${erd.LatestResult?.CompleteMessage ?? 'unknown error'}`;
         LogError(msg);

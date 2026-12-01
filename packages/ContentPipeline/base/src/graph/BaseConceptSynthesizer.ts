@@ -209,6 +209,15 @@ export interface ExtractSectionConceptsResult {
      * as incomplete.
      */
     readonly ExtractionFailed?: boolean;
+    /**
+     * True when the section's media modality/MIME type is permanently unsupported by all configured
+     * models (or was stripped with no remaining multimodal failover candidate, Finding 137) so
+     * `GraphStage` marks the section/item `Skipped` permanently with {@link SkipReason} instead of
+     * retrying on subsequent runs.
+     */
+    readonly MediaUnsupportedPermanent?: boolean;
+    /** Human-readable explanation when {@link MediaUnsupportedPermanent} is true. */
+    readonly SkipReason?: string;
 }
 
 /** Options for {@link GraphModelExtractionError}. */

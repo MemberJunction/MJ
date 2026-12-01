@@ -71468,7 +71468,7 @@ export class MJGraphConcept_ {
     @Field({nullable: true, description: "JSON array of alternative names, acronyms, and surface forms that resolve to this concept."}) 
     Synonyms?: string;
         
-    @Field({nullable: true, description: "Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, or Deprecated."}) 
+    @Field({nullable: true, description: "Governance lifecycle status of the concept: Draft, Proposed, Provisional, Approved, Deprecated, or Rejected."}) 
     @MaxLength(20)
     Status?: string;
         

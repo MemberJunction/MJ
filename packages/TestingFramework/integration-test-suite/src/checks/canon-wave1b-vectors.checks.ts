@@ -10,8 +10,8 @@
  *   - `canon-wave1b-extraction.W1B_V3`: W1B_6 readability under high-similarity (0.96) vector
  *     candidates — Source A concept filtered post-search by `EntityGraphOverlayStore`, zero leak
  *     into extraction prompt, matcher prompt, parent link, or written rows.
- *   - `canon-wave1b-extraction.W1B_V4`: Matcher verdicts + isolated Rejected hook (`same` writes
- *     nothing; `broader`/`narrower`/`conflicts` write zero edges to rejected concept) +
+ *   - `canon-wave1b-extraction.W1B_V4`: D68 real `Status = 'Rejected'` + matcher verdicts (all 4
+ *     verdicts + exact-name match write ZERO rows/edges; `Deprecated` is NOT treated as rejected) +
  *     `proposedSynonym` in edge `Attributes` + idempotent re-run.
  *   - `canon-wave1b-extraction.W1B_V5`: Zero whole-graph load — `GraphStage` over a 12-concept
  *     graph issues zero unfiltered `GraphID`-only / `IgnoreMaxRows` queries against
@@ -19,10 +19,9 @@
  *   - `canon-wave1b-extraction.W1B_V6`: D44 `CoverageScore` via `CanonGraphEngine.ResolveConceptsSemantic`
  *     on real DB: `CoverageScore > 0` for visible match, `CoverageScore === 0` and `NoMatch` for
  *     hidden-only match (zero leak).
- *   - `canon-wave1b-extraction.W1B_V7`: REAL colocated vector store (`SQLServerVectorDatabase` on
- *     SQL Server / `PgVectorColocatedDatabase` on PostgreSQL, NO stub adapter) — pre-seeded
- *     Approved concept sync + paraphrase matching, edited concept re-sync, grounding sync, and
- *     non-silent empty grounding index warning.
+ *   - `canon-wave1b-extraction.W1B_V7`: Deterministic test-embedder wiring verification against the
+ *     real vector store (NO stub adapter, NOT semantic meaning) — concept sync, `DocumentText = null`
+ *     privacy, edit re-sync, `Delete()` cleanup, failure isolation, grounding sync, and empty warning.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -68,6 +67,7 @@ import {
     GraphStage,
     InvalidateCanonVectorSyncCache,
     IsCanonEmbeddingConfigResolved,
+    LoadRejectedConceptIDs,
     PROPOSED_SYNONYM_ATTRIBUTE_KEY,
     QueryGroundingCandidatesByVector,
     RegisterCanonGraphConceptVectorSyncHook,
@@ -371,10 +371,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
         },
     },
 
-    // W1B_V4: Matcher verdicts + isolated Rejected hook (same writes nothing; broader/narrower/conflicts write 0 edges to rejected) + proposedSynonym + idempotent re-run
+    // W1B_V4: D68 real Rejected concept status + matcher verdicts (all 4 verdicts + exact-name match write ZERO rows/edges) + Deprecated != Rejected + idempotent re-run
     {
         Id: `${BUNDLE}.W1B_V4`,
-        Name: 'W1B_V4: Matcher same verdict on Approved concept writes edges-only with proposedSynonym, isolated Rejected hook blocks same AND all broader/narrower/conflicts edges to rejected concept, and two runs are idempotent',
+        Name: 'W1B_V4: Matcher same verdict on Approved concept writes edges-only with proposedSynonym, real DB Status=Rejected blocks same/broader/narrower/conflicts AND exact-name re-proposals with ZERO writes (while Deprecated is not treated as rejected), and two runs are idempotent',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -404,15 +404,34 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     ConceptTypeID: policyType,
                 });
 
+                // D68: Seed REAL Status: 'Rejected' in the database (zero stubbing of LoadRejectedConceptIDs!)
                 const rejectedName = `Rejected Penalty Rule ${s}`;
                 const rejectedConcept = await SeedConcept(ctx, fixture.Graph, {
                     Name: rejectedName,
-                    Status: 'Proposed',
+                    Status: 'Rejected',
                     Origin: 'Inferred',
                     Description: 'Previously rejected penalty concept.',
                     ConceptTypeID: policyType,
                 });
                 await SeedSourcedFrom(ctx, fixture.Graph, rejectedConcept.ID, fixture.Chunks[0].ID);
+
+                // D68 control: Deprecated concept must NEVER be treated as Rejected by LoadRejectedConceptIDs!
+                const deprecatedConcept = await SeedConcept(ctx, fixture.Graph, {
+                    Name: `Deprecated Legacy Rule ${s}`,
+                    Status: 'Deprecated',
+                    Origin: 'Declared',
+                    Description: 'Retired policy (deprecated, not rejected).',
+                    ConceptTypeID: policyType,
+                });
+                const dbRejectedCheck = await LoadRejectedConceptIDs(
+                    fixture.Graph.ID,
+                    [rejectedConcept.ID, deprecatedConcept.ID, approvedConcept.ID],
+                    ctx.Provider,
+                    ctx.User,
+                );
+                Assert(dbRejectedCheck.Has(rejectedConcept.ID), 'Real LoadRejectedConceptIDs must detect DB Status=Rejected');
+                Assert(!dbRejectedCheck.Has(deprecatedConcept.ID), 'Real LoadRejectedConceptIDs must NEVER treat Status=Deprecated as Rejected (D68)');
+                Assert(!dbRejectedCheck.Has(approvedConcept.ID), 'Real LoadRejectedConceptIDs must not flag Approved concept');
 
                 const approvedSnapshotBefore = JSON.stringify(SnapshotConcept(approvedConcept));
                 const embedder = new DeterministicHashEmbedding();
@@ -425,8 +444,8 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const rejectedNarrowerName = `Penalty Subtype ${s}`;
                 const rejectedConflictsName = `Penalty Counter Rule ${s}`;
 
-                const makeHarness = () => {
-                    const h = BuildDeterministicDbVectorAdapter(ctx, store, {
+                const makeHarness = () =>
+                    BuildDeterministicDbVectorAdapter(ctx, store, {
                         AutoIndexGraphConcepts: false,
                         ChunkVectors: new Map([
                             [fixture.Chunks[0].VectorRecordID!, embedder.EmbedTextSync(fixture.Chunks[0].Text ?? '')],
@@ -456,24 +475,18 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                             return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null };
                         },
                     });
-                    // Inject isolated rejected-concept hook stub (no proposals-table dependency — finding 123).
-                    h.Adapter.LoadRejectedConceptIDs = async (_gid, ids) => {
-                        const out = new UUIDSet();
-                        for (const id of ids) {
-                            if (UUIDsEqual(id, rejectedConcept.ID)) {
-                                out.Add(id);
-                            }
-                        }
-                        return out;
-                    };
-                    return h;
-                };
 
                 const extractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req) => {
                         if (req.Section.Sequence === 0) {
-                            return { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+                            // D68 exact-name test: re-emitting the exact name of a Rejected concept + edges writes NOTHING!
+                            return {
+                                Concepts: [ModelConcept(rejectedName, { Description: 'Re-proposed exact name of rejected concept.' })],
+                                Edges: [ModelSourcedFromSection(rejectedName)],
+                                ModelResolved: true,
+                                CostUSD: 0.001,
+                            };
                         }
                         return {
                             Concepts: [
@@ -507,15 +520,14 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 AssertEqual(run1.Status, 'Complete', `Run 1 must complete: ${run1.Message ?? ''}`);
 
                 const conceptsAfterRun1 = await ReadGraphConcepts(ctx, fixture.Graph.ID);
-                Assert(!conceptsAfterRun1.some((c) => c.Name === paraphraseName), 'Approved same match must NOT create a new concept row');
-                Assert(!conceptsAfterRun1.some((c) => c.Name === rejectedSameName), 'Rejected same match must NOT create a new concept row');
+                // Only the 3 pre-seeded concepts (approved, rejected, deprecated) may exist — ZERO new concept rows!
+                AssertEqual(conceptsAfterRun1.length, 3, `D68: ALL 4 verdicts against Rejected + exact-name match + Approved same must write ZERO new concept rows, got ${JSON.stringify(conceptsAfterRun1.map((c) => c.Name))}`);
+                for (const forbidden of [paraphraseName, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName]) {
+                    Assert(!conceptsAfterRun1.some((c) => c.Name === forbidden), `Concept '${forbidden}' must NOT be written (D68)`);
+                }
                 const approvedNow = conceptsAfterRun1.find((c) => UUIDsEqual(c.ID, approvedConcept.ID));
                 Assert(approvedNow != null, 'Approved concept must still exist');
                 AssertEqual(JSON.stringify(SnapshotConcept(approvedNow!)), approvedSnapshotBefore, 'Approved concept row must remain byte-for-byte unchanged');
-
-                const narrowerRow = conceptsAfterRun1.find((c) => c.Name === rejectedNarrowerName);
-                Assert(narrowerRow != null, 'Narrower candidate against rejected concept should persist standalone');
-                AssertEqual(narrowerRow!.ParentID, null, 'Narrower candidate against rejected concept must NOT set ParentID to rejected concept');
 
                 const edgesAfterRun1 = await ReadGraphEdges(ctx, fixture.Graph.ID);
                 const approvedChunk1Edge = edgesAfterRun1.find(
@@ -532,19 +544,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     `SourcedFrom edge Attributes must record '${PROPOSED_SYNONYM_ATTRIBUTE_KEY}' = '${paraphraseName}', got ${approvedChunk1Edge!.Attributes ?? 'null'}`,
                 );
 
-                // ZERO new edges referencing rejectedConcept (only the original pre-seeded Chunk[0] SourcedFrom edge may exist).
-                const newEdgesTouchingRejected = edgesAfterRun1.filter(
-                    (e) =>
-                        (UUIDsEqual(e.SourceRecordID, rejectedConcept.ID) || UUIDsEqual(e.TargetRecordID, rejectedConcept.ID)) &&
-                        !(e.EdgeType === 'SourcedFrom' && UUIDsEqual(e.TargetRecordID, fixture.Chunks[0].ID)),
-                );
-                AssertEqual(
-                    newEdgesTouchingRejected.length,
-                    0,
-                    `Rejected concept must receive ZERO edges across same/broader/narrower/conflicts, got: ${JSON.stringify(newEdgesTouchingRejected.map((e) => e.EdgeType))}`,
-                );
+                // ZERO new edges beyond the 1 pre-seeded Chunk[0] SourcedFrom edge + 1 Approved Chunk[1] SourcedFrom edge!
+                AssertEqual(edgesAfterRun1.length, 2, `D68: Rejected verdicts & exact-name match must write ZERO edges, got ${JSON.stringify(edgesAfterRun1.map((e) => `${e.EdgeType}:${e.SourceRecordID}->${e.TargetRecordID}`))}`);
 
-                // Run 2 (remove hashes so section re-runs) — idempotent!
+                // Run 2 (remove hashes so section re-runs on the SAME content) — idempotent!
                 const snapshotConceptsRun1 = JSON.stringify(
                     conceptsAfterRun1.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID)),
                 );
@@ -695,10 +698,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
         },
     },
 
-    // W1B_V7: REAL Vector Store Check (NO stub adapter — explicitly reports colocated-native vs fallback-in-memory-vector-db)
+    // W1B_V7: Deterministic test-embedder vector store wiring verification (NOT semantic meaning — Finding 121)
     {
         Id: `${BUNDLE}.W1B_V7`,
-        Name: 'W1B_V7: Real vector store (no stub adapter) reports active backend, matches zero-shared-token paraphrase, re-syncs edits, deletes vectors+ERD on concept Delete(), skips 1 bad concept without blocking siblings, and syncs grounding targets',
+        Name: 'W1B_V7: Real vector store wiring with deterministic test embedder (no stub adapter, not semantic meaning) verifies index sync, null concept DocumentText privacy, edit re-sync, Delete() cleanup, single-concept failure isolation, and grounding sync',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -861,6 +864,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const erdFilter = `EntityDocumentID = '${EscapeSQLString(conceptsDoc!.ID)}' AND VectorIndexID = '${EscapeSQLString(vectorIndex.ID)}' AND LOWER(RecordID) = '${EscapeSQLString(approvedConcept.ID.toLowerCase())}'`;
                 const erdBefore = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'DocumentText' | 'VectorJSON'>>({ EntityName: 'MJ: Entity Record Documents', Fields: ['DocumentText', 'VectorJSON'], ExtraFilter: erdFilter, ResultType: 'simple', MaxRows: 1 }, ctx.User);
                 Assert(erdBefore.Success && erdBefore.Results.length === 1, 'Initial ERD row must exist');
+                AssertEqual(erdBefore.Results[0].DocumentText, null, `[backend=${vectorBackend}] Canon Graph Concepts ERD DocumentText must be null (Finding 147 privacy)`);
 
                 const updatedDesc = `Ninety calendar days permitted following updated invoice rule ${s}.`;
                 await new Promise((r) => setTimeout(r, 30));
@@ -869,7 +873,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const editSyncRes = await EnsureCanonConceptsIndexedForGraph(fixture.Graph.ID, resolved, ctx.User, ctx.Provider, undefined, { Force: true });
                 AssertEqual(editSyncRes.SyncedCount, 1, `[backend=${vectorBackend}] Edited concept must be re-synced`);
                 const erdAfter = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'DocumentText' | 'VectorJSON'>>({ EntityName: 'MJ: Entity Record Documents', Fields: ['DocumentText', 'VectorJSON'], ExtraFilter: erdFilter, ResultType: 'simple', MaxRows: 1 }, ctx.User);
-                Assert(erdAfter.Success && erdAfter.Results.length === 1 && (erdAfter.Results[0].DocumentText ?? '').includes(updatedDesc) && erdAfter.Results[0].VectorJSON !== erdBefore.Results[0].VectorJSON, `[backend=${vectorBackend}] Edited concept ERD DocumentText + VectorJSON must update`);
+                Assert(erdAfter.Success && erdAfter.Results.length === 1 && erdAfter.Results[0].DocumentText === null && erdAfter.Results[0].VectorJSON !== erdBefore.Results[0].VectorJSON, `[backend=${vectorBackend}] Edited concept ERD must keep DocumentText = null (Finding 147) and update VectorJSON`);
 
                 // 5. Finding 121: 1 bad/unembeddable concept does NOT block healthy sibling concepts + concept Delete() removes vector & ERD row!
                 CanonW1BV7DeterministicEmbeddings.FailOnSubstrings.add(poisonToken);

@@ -130,5 +130,38 @@
     "primaryKey": {
       "ID": "82A04163-3F58-4691-90EA-EC68B305613A"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.search.topK",
+      "Value": "15",
+      "Comments": "Finding 147: Dedicated question-resolution semantic concept search top-K fan-out, configured independently of extraction prompt candidate cap."
+    },
+    "primaryKey": {
+      "ID": "9207B603-F8FD-404D-89C2-C4C74BAA2197"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.search.minScore",
+      "Value": "0.35",
+      "Comments": "Finding 147: Dedicated cosine similarity floor for question-resolution semantic concept search, configured independently of extraction prompt thresholds."
+    },
+    "primaryKey": {
+      "ID": "6C54DD21-AB0B-4533-B240-AB6D6A8B8019"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.search.ambiguousWeight",
+      "Value": "0.5",
+      "Comments": "Finding 147: Dedicated D44 partial-credit multiplier applied when semantic concept search classifies a term match as Ambiguous."
+    },
+    "primaryKey": {
+      "ID": "E07621FA-BDAB-4C08-BB87-B0A6F509E06A"
+    }
   }
 ]
