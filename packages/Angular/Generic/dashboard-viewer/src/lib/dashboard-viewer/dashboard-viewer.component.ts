@@ -359,6 +359,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     set UserOverrides(value: CardGridUserOverrides | null) {
         this._explicitUserOverrides = value;
         if (this.config && this.IsCardGridMode) {
+            if (this.tryApplyLayoutWidthOnlyUpdate(value)) {
+                return;
+            }
             void this.initializeCardGridLayout(this._layoutInitGeneration);
         }
     }
@@ -2855,6 +2858,41 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
                 partTypeName: placement?.config?.type ?? placement?.widgetRef.partTypeName ?? 'Component',
             },
         });
+    }
+
+    /**
+     * Fast-path when `UserOverrides` changes ONLY `layoutWidth` (placements, columns, and gap unchanged):
+     * updates `ResolvedCardGrid` in-place so toggling Standard <-> Full Width is instantaneous with zero widget remount.
+     */
+    private tryApplyLayoutWidthOnlyUpdate(overrides: CardGridUserOverrides | null): boolean {
+        if (!overrides || !this.config || !this.ResolvedCardGrid) {
+            return false;
+        }
+        const nextResolved = ResolveLayeredCardGridLayout(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            userOverrides: overrides,
+            surface: this.WidgetSurface,
+        });
+        const prev = this.ResolvedCardGrid;
+        if (
+            nextResolved.LayoutWidth === prev.LayoutWidth
+            || nextResolved.WinningScope !== prev.WinningScope
+            || nextResolved.WinningRoleId !== prev.WinningRoleId
+            || nextResolved.Columns !== prev.Columns
+            || nextResolved.GapPx !== prev.GapPx
+            || nextResolved.Placements.length !== prev.Placements.length
+        ) {
+            return false;
+        }
+        for (let i = 0; i < prev.Placements.length; i++) {
+            if (JSON.stringify(prev.Placements[i]) !== JSON.stringify(nextResolved.Placements[i])) {
+                return false;
+            }
+        }
+        this.activeCardGridOverrides = overrides;
+        this.ResolvedCardGrid = nextResolved;
+        this.cdr.markForCheck();
+        return true;
     }
 
     private async initializeCardGridLayout(generation: number): Promise<void> {

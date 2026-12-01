@@ -429,5 +429,27 @@ describe('dashboard-user-state-storage', () => {
             expect(parsed.properties).toEqual([{ Name: 'ActiveRegion', Type: 'string', Default: { Value: 'EMEA' } }]);
             expect(parsed.wires).toEqual([{ Panel: 'p-base', Event: 'RegionChanged', Value: 'region', Property: 'ActiveRegion' }]);
         });
+
+        it('round-trips overlay.layoutWidth inside MJ: Dashboard User States JSON and saved versions', () => {
+            const raw = MergeCardGridUserStateJson(null, {
+                overlay: { placements: {}, layoutWidth: 'full' },
+                versions: [
+                    {
+                        id: 'v-wide',
+                        name: 'Ultrawide Layout',
+                        createdAt: '2026-12-01T00:00:00.000Z',
+                        autoSaved: false,
+                        summary: '1 change (width)',
+                        overlay: { placements: {}, layoutWidth: 'full' },
+                    },
+                ],
+                activeVersionId: 'v-wide',
+                updatedAt: '2026-12-01T00:00:00.000Z',
+            });
+
+            const parsed = ParseCardGridUserStateJson(raw);
+            expect(parsed.overlay.layoutWidth).toBe('full');
+            expect(parsed.versions[0]?.overlay.layoutWidth).toBe('full');
+        });
     });
 });

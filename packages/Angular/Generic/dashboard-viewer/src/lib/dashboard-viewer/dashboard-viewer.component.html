@@ -111,6 +111,9 @@
            [class.card-grid-container--mobile]="IsMobileCardGrid"
            [class.card-grid-container--dragging]="DraggingPlacementId !== null"
            [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
+           [class.card-grid-container--standard]="ResolvedCardGrid.LayoutWidth === 'standard'"
+           [class.card-grid-container--full]="ResolvedCardGrid.LayoutWidth === 'full'"
+           [attr.data-layout-width]="ResolvedCardGrid.LayoutWidth"
            [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
            [style.gap.px]="ResolvedCardGrid.GapPx">
         @for (placement of ResolvedCardGrid.Placements; track placement.placementId; let idx = $index) {
