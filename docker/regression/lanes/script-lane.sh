@@ -7,6 +7,9 @@
 #
 # Environment:
 #   COMPOSE_PROJECT_NAME, COMPOSE_OVERLAYS   as for rerun-from-snapshot.sh
+#   APPS_STATUS      the app status file of the stack (default test-results/apps-status.json). A test
+#                    whose Open App is not installed is reported as not run. No file: every test runs.
+#   LANE_MIN_COVER   the lane stops with exit code 2 when a smaller share of all tests can run (default 0.5)
 #   SCRIPT_LANE_HEAL   how a step whose target moved is repaired: deterministic (default, by role
 #                      and name, no model), off (no repair) or llm (the model picks the target)
 # Exit code: 0 no test failed two times, 1 at least one did, 2 the lane could not run.
@@ -25,7 +28,8 @@ while [ $# -gt 0 ]; do
 done
 
 COMMIT="$(git -C "$REPO" rev-parse HEAD)" || exit 2
-RUN_ID="$(node "$LANES/script-lane.mjs" plan --repo "$REPO" --commit "$COMMIT" ${TESTS:+--tests "$TESTS"})" || exit 2
+APPS_STATUS="${APPS_STATUS:-$REGRESSION/test-results/apps-status.json}"
+RUN_ID="$(node "$LANES/script-lane.mjs" plan --repo "$REPO" --commit "$COMMIT" --apps-status "$APPS_STATUS" ${LANE_MIN_COVER:+--min-cover "$LANE_MIN_COVER"} ${TESTS:+--tests "$TESTS"})" || exit 2
 LANE_DIR="$REGRESSION/test-results/lanes/$RUN_ID"
 echo "Script lane run $RUN_ID"
 

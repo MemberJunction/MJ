@@ -3,6 +3,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { AppsOfTags } from './plan.mjs';
 
 const TESTS_ROOT = 'metadata-optional/regression-test/tests';
 const TESTS_DIR = `${TESTS_ROOT}/regression`;
@@ -14,8 +15,9 @@ function readJson(path) {
 }
 
 /**
- * Returns `{ Name, HasScript, Path, ScriptPath }` for each regression test file, in file name
- * order. `ScriptPath` is the script file that the test refers to, when it has one.
+ * Returns `{ Name, HasScript, Path, ScriptPath, Apps }` for each regression test file, in file
+ * name order. `ScriptPath` is the script file that the test refers to, when it has one. `Apps`
+ * holds the names of the Open Apps the test needs.
  */
 export function ReadTests(repoRoot) {
     const dir = join(repoRoot, TESTS_DIR);
@@ -28,7 +30,7 @@ export function ReadTests(repoRoot) {
             const scriptPath = typeof reference === 'string' && reference.startsWith('@file:')
                 ? join(repoRoot, TESTS_ROOT, reference.slice('@file:'.length))
                 : undefined;
-            return { Name: fields.Name, HasScript: Boolean(reference), Path: join(dir, file), ScriptPath: scriptPath };
+            return { Name: fields.Name, HasScript: Boolean(reference), Path: join(dir, file), ScriptPath: scriptPath, Apps: AppsOfTags(fields.Tags) };
         });
 }
 
@@ -73,6 +75,14 @@ export function WriteNotScriptable(repoRoot, list) {
 export function ReadNotScriptable(repoRoot) {
     const path = join(repoRoot, NOT_SCRIPTABLE_FILE);
     return existsSync(path) ? readJson(path) : {};
+}
+
+/**
+ * The status of each Open App in the stack, from the file the stack install writes. Undefined
+ * when the file does not exist: the stack then holds every app of its list.
+ */
+export function ReadAppsStatus(path) {
+    return path && existsSync(path) ? readJson(path) : undefined;
 }
 
 /** The MJ version of the checkout. */

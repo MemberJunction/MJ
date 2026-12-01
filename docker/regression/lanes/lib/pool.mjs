@@ -16,7 +16,8 @@ export function RunId(date, commit) {
     return `${day}-${time}-${commit.slice(0, 8)}`;
 }
 
-function isSelected(name, selection) {
+/** True when `selection` (T numbers or full names) is absent or names the test. */
+export function IsSelected(name, selection) {
     return !selection || selection.some((id) => name === id || name.startsWith(`${id} `));
 }
 
@@ -28,7 +29,7 @@ function isSelected(name, selection) {
 export function SplitTests(tests, notScriptable, selection) {
     const split = { Scripted: [], NoScript: [], NotScriptable: [] };
     for (const test of tests) {
-        if (!isSelected(test.Name, selection)) continue;
+        if (!IsSelected(test.Name, selection)) continue;
         if (test.HasScript) split.Scripted.push(test.Name);
         else if (Object.hasOwn(notScriptable, test.Name)) split.NotScriptable.push(test.Name);
         else split.NoScript.push(test.Name);
@@ -46,7 +47,7 @@ export function FailedNames(expected, results) {
  * Builds the content of `script-lane.json` from the results of the first replay run and of the
  * second run of the tests that failed.
  */
-export function BuildScriptLaneResult(header, split, firstRun, retryRun) {
+export function BuildScriptLaneResult(header, split, firstRun, retryRun, notRun = []) {
     const failedFirst = FailedNames(split.Scripted, firstRun);
     const failedAgain = new Set(FailedNames(failedFirst, retryRun));
     const reasons = new Map([...firstRun, ...retryRun].filter((r) => !r.Passed).map((r) => [r.Name, r.Reason]));
@@ -59,5 +60,6 @@ export function BuildScriptLaneResult(header, split, firstRun, retryRun) {
         failedTwice: failedFirst.filter((name) => failedAgain.has(name)).map((name) => ({ name, reason: reasons.get(name) ?? NO_RESULT })),
         noScript: split.NoScript,
         notScriptable: split.NotScriptable,
+        notRun,
     };
 }
