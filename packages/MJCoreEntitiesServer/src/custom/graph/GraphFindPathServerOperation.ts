@@ -81,6 +81,9 @@ export function TraversalOptionsOf(input: GraphFindPathInput): GraphTraversalOpt
 
 /** The wire form of an engine path result. */
 export function FindPathOutputOf(result: GraphPathRequestResult, provider?: IMetadataProvider): GraphFindPathOutput {
+    if (result.Status === 'InvalidParameter') {
+        throw new Error(result.Path.Message ?? 'Invalid graph path search parameters.');
+    }
     const wireStatus: GraphFindPathOutput['Status'] =
         result.Status === 'NodeLimitReached' || result.Status === 'EndpointUnavailable'
             ? 'NoPath'

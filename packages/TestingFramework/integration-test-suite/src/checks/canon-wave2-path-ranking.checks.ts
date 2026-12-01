@@ -188,6 +188,7 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
             const tag = suffix();
             let tempConcept: MJGraphConceptEntity | null = null;
             const tempEdges: MJGraphEdgeEntity[] = [];
+            let mainError: unknown = null;
 
             try {
                 const conceptObj = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
@@ -282,32 +283,39 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                 );
 
                 // True meaning-tie physical-cost tiebreak in non-Canon "MJ Schema":
-                // MJ: Roles (low degree ~20) connects to MJ: Users via multiple 2-hop permission/join
-                // entities (User Roles, Graph Permissions, Resource Permissions, etc.) with identical
-                // SemanticTier (1) and identical MeaningCost (2 * (-ln(0.6) + 0.25)), so PhysicalCost
-                // must strictly order them non-decreasingly.
-                const rolesEntity = requireDefined(ctx.Provider.EntityByName('MJ: Roles'), 'MJ: Roles not found');
+                // MJ: Conversations -> MJ: Agent Channels has multiple parallel 1-hop References edges
+                // with identical SemanticTier (1) and identical MeaningCost (-ln(0.6) + 0.25), where the
+                // reverse join on AgentChannel.ID uses PK_AgentChannel (PrimaryKey, ~0.05) while
+                // LastConversationID / ParentID fall back to TableScan (~1.0), so PhysicalCost strictly
+                // differs and must rank the indexed PK path ahead of the table-scan paths (Finding 322).
+                const conversationsEntity = requireDefined(ctx.Provider.EntityByName('MJ: Conversations'), 'MJ: Conversations not found');
+                const agentChannelsEntity = requireDefined(ctx.Provider.EntityByName('MJ: Agent Channels'), 'MJ: Agent Channels not found');
                 const tiedPaths = await GraphEngine.Instance.FindPaths(
                     schemaGraphName,
-                    { EntityName: 'MJ: Entities', RecordID: rolesEntity.ID },
-                    { EntityName: 'MJ: Entities', RecordID: usersEntity.ID },
-                    { Depth: 2, EdgeTypes: ['References'], Strategy: 'Weighted', MaxPaths: 5 },
+                    { EntityName: 'MJ: Entities', RecordID: conversationsEntity.ID },
+                    { EntityName: 'MJ: Entities', RecordID: agentChannelsEntity.ID },
+                    { Depth: 1, EdgeTypes: ['References'], Strategy: 'Weighted', MaxPaths: 5 },
                     ctx.User,
                     ctx.Provider,
                 );
-                const twoHopTied = tiedPaths.filter(
-                    (p) => p.Found && p.Edges.length === 2 && p.SemanticTier === SEMANTIC_TIER_SCHEMA,
+                const oneHopTied = tiedPaths.filter(
+                    (p) => p.Found && p.Edges.length === 1 && p.SemanticTier === SEMANTIC_TIER_SCHEMA,
                 );
                 Assert(
-                    twoHopTied.length >= 2,
-                    `Expected >=2 meaning-tied 2-hop References paths between MJ: Roles and MJ: Users in "${schemaGraphName}", got ${twoHopTied.length}`,
+                    oneHopTied.length >= 2,
+                    `Expected >=2 meaning-tied 1-hop References paths from MJ: Conversations to MJ: Agent Channels in "${schemaGraphName}", got ${oneHopTied.length}`,
                 );
-                for (let i = 1; i < twoHopTied.length; i++) {
-                    const prev = twoHopTied[i - 1];
-                    const cur = twoHopTied[i];
+                const physicalCosts = oneHopTied.map((p) => p.PhysicalCost ?? 0);
+                Assert(
+                    Math.max(...physicalCosts) - Math.min(...physicalCosts) > 1e-6,
+                    `Expected >=2 meaning-tied 1-hop paths with strictly different PhysicalCost so tiebreak is exercised; got ${JSON.stringify(physicalCosts)}`,
+                );
+                for (let i = 1; i < oneHopTied.length; i++) {
+                    const prev = oneHopTied[i - 1];
+                    const cur = oneHopTied[i];
                     Assert(
                         Math.abs((prev.TotalCost ?? 0) - (cur.TotalCost ?? 0)) <= 1e-6,
-                        `Expected equal MeaningCost on 2-hop References paths (${prev.TotalCost} vs ${cur.TotalCost})`,
+                        `Expected equal MeaningCost on 1-hop References paths (${prev.TotalCost} vs ${cur.TotalCost})`,
                     );
                     Assert(
                         (prev.PhysicalCost ?? 0) <= (cur.PhysicalCost ?? 0) + 1e-9,
@@ -348,6 +356,9 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                     !badCombo.Success && badCombo.Result?.ResultCode === 'INVALID_PARAMETER',
                     `Expected INVALID_PARAMETER for Strategy=HopFirst with MaxPaths=3, got ${badCombo.Result?.ResultCode}`,
                 );
+            } catch (err: unknown) {
+                mainError = err;
+                throw err;
             } finally {
                 const cleanupErrors: string[] = [];
                 for (const edge of tempEdges) {
@@ -364,7 +375,12 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                 }
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 if (cleanupErrors.length > 0) {
-                    throw new Error(`W2P3 cleanup failed:\n${cleanupErrors.join('\n')}`);
+                    const cleanupMsg = `W2P3 cleanup failed:\n${cleanupErrors.join('\n')}`;
+                    if (mainError) {
+                        const mainMsg = mainError instanceof Error ? mainError.message : String(mainError);
+                        throw new Error(`${mainMsg}\n\nAdditionally, ${cleanupMsg}`);
+                    }
+                    throw new Error(cleanupMsg);
                 }
             }
         },
@@ -398,6 +414,7 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
             const tableName = `W2P4DepBridge_${tag}`;
             const q = (ident: string): string => (isPg ? `"${ident}"` : `[${ident}]`);
             const qObj = (name: string): string => `${q(schema)}.${q(name)}`;
+            let mainError: unknown = null;
 
             try {
                 if (isPg) {
@@ -474,7 +491,7 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                     );
                 }
 
-                // 2. Inactive start AND inactive end must both fail closed (Found = false / empty list)
+                // 2. Inactive start AND inactive end must both fail closed with EndpointUnavailable (Finding 322)
                 for (const strategy of ['HopFirst', 'Weighted'] as const) {
                     const fromDeprecated = await GraphEngine.Instance.FindPath(
                         GraphName,
@@ -485,8 +502,8 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                         ctx.Provider,
                     );
                     Assert(
-                        !fromDeprecated.Found,
-                        `D45 violation: ${strategy} FindPath allowed Deprecated start entity "${entityName}"`,
+                        !fromDeprecated.Found && fromDeprecated.EndpointUnavailable === true,
+                        `D45 violation: ${strategy} FindPath did not return EndpointUnavailable for Deprecated start entity "${entityName}"`,
                     );
                     const toDeprecated = await GraphEngine.Instance.FindPath(
                         GraphName,
@@ -497,12 +514,35 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                         ctx.Provider,
                     );
                     Assert(
-                        !toDeprecated.Found,
-                        `D45 violation: ${strategy} FindPath allowed Deprecated end entity "${entityName}"`,
+                        !toDeprecated.Found && toDeprecated.EndpointUnavailable === true,
+                        `D45 violation: ${strategy} FindPath did not return EndpointUnavailable for Deprecated end entity "${entityName}"`,
                     );
                 }
+                await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
+                const findPathAction = requireDefined(
+                    ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Find Graph Path'),
+                    'Action "Find Graph Path" not found',
+                );
+                const actionDepRes = await ActionEngineServer.Instance.RunAction({
+                    Action: findPathAction,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Filters: [],
+                    Params: [
+                        { Name: 'GraphName', Value: GraphName, Type: 'Input' },
+                        { Name: 'From', Value: deprecatedRef, Type: 'Input' },
+                        { Name: 'To', Value: conceptsRef, Type: 'Input' },
+                        { Name: 'Depth', Value: 2, Type: 'Input' },
+                        { Name: 'EdgeTypes', Value: ['References'], Type: 'Input' },
+                    ],
+                });
+                Assert(
+                    !actionDepRes.Success && actionDepRes.Result?.ResultCode === 'ENDPOINT_UNAVAILABLE',
+                    `Expected ENDPOINT_UNAVAILABLE from Find Graph Path action for Deprecated endpoint, got ${actionDepRes.Result?.ResultCode}`,
+                );
 
-                // 3. Control: flipping the SAME real DB row to Status='Active' enables the 1-hop path
+                // 3. Control: flipping the SAME real DB row to Status='Active' enables BOTH the 1-hop path
+                // AND the 2-hop bridge MJ: Graph Concepts -> fixture entity -> MJ: Graph Types (Finding 322)
                 await p.ExecuteSQL(
                     `UPDATE ${qObj('Entity')} SET ${q('Status')} = 'Active' WHERE ${q('ID')} = '${deprecatedEntityId}'`,
                 );
@@ -519,6 +559,21 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                     activeControl.Found && pathContainsRecord(activeControl.Nodes, deprecatedEntityId),
                     'Expected control path from fixture entity to succeed once its real DB Status was set to Active',
                 );
+                const activeBridgePaths = await GraphEngine.Instance.FindPaths(
+                    GraphName,
+                    conceptsRef,
+                    typesRef,
+                    { Depth: 2, EdgeTypes: ['References'], Strategy: 'Weighted', MaxPaths: 5 },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                Assert(
+                    activeBridgePaths.some((gp) => gp.Found && pathContainsRecord(gp.Nodes, deprecatedEntityId)),
+                    `Expected Active control 2-hop bridge through "${entityName}" between MJ: Graph Concepts and MJ: Graph Types`,
+                );
+            } catch (err: unknown) {
+                mainError = err;
+                throw err;
             } finally {
                 const cleanupErrors: string[] = [];
                 try {
@@ -541,7 +596,12 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                 }
                 await ctx.Provider.Refresh();
                 if (cleanupErrors.length > 0) {
-                    throw new Error(`W2P4 cleanup failed:\n${cleanupErrors.join('\n')}`);
+                    const cleanupMsg = `W2P4 cleanup failed:\n${cleanupErrors.join('\n')}`;
+                    if (mainError) {
+                        const mainMsg = mainError instanceof Error ? mainError.message : String(mainError);
+                        throw new Error(`${mainMsg}\n\nAdditionally, ${cleanupMsg}`);
+                    }
+                    throw new Error(cleanupMsg);
                 }
             }
         },
@@ -568,6 +628,7 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
             const entityIndexFieldId = randomUUID();
             const q = (ident: string): string => (isPg ? `"${ident}"` : `[${ident}]`);
             const qObj = (name: string): string => `${q(schema)}.${q(name)}`;
+            let mainError: unknown = null;
 
             try {
                 if (isPg) {
@@ -639,6 +700,9 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                     'Expected FK_EntityIndexField_EntityField ON DELETE CASCADE to delete EntityIndexField referencing dropped column',
                 );
                 Assert(survivingIdField.length === 1, 'Expected non-dropped ID EntityField to remain untouched');
+            } catch (err: unknown) {
+                mainError = err;
+                throw err;
             } finally {
                 const cleanupErrors: string[] = [];
                 const execCleanup = async (sql: string): Promise<void> => {
@@ -661,7 +725,12 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                     cleanupErrors.push(`Leftover Entity row ${entityId} after W2P5 cleanup`);
                 }
                 if (cleanupErrors.length > 0) {
-                    throw new Error(`W2P5 cleanup failed:\n${cleanupErrors.join('\n')}`);
+                    const cleanupMsg = `W2P5 cleanup failed:\n${cleanupErrors.join('\n')}`;
+                    if (mainError) {
+                        const mainMsg = mainError instanceof Error ? mainError.message : String(mainError);
+                        throw new Error(`${mainMsg}\n\nAdditionally, ${cleanupMsg}`);
+                    }
+                    throw new Error(cleanupMsg);
                 }
             }
         },

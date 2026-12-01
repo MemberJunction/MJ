@@ -13,8 +13,18 @@ import type { EntityReferenceAccessInfo, EntityReferenceAccessPath } from './pro
 /** Maximum number of alternative paths returned by {@link FindWeightedPaths} (MJ #6956). */
 export const MAX_WEIGHTED_PATHS = 5; // Top-k cap keeps prompt rendering compact and search bounded
 
+/** Maximum search depth enforced inside {@link FindWeightedPathsDetailed} so direct callers remain bounded (Finding 321). */
+export const MAX_WEIGHTED_DEPTH = 4; // Matches GRAPH_MAX_DEPTH to keep exact A* search bounded
+
 /** Default per-hop additive meaning penalty in weighted path search. */
 export const DEFAULT_WEIGHTED_HOP_PENALTY = 0.25;
+
+/**
+ * Unified message returned when a caller requests `MaxPaths > 1` with `Strategy = 'HopFirst'`
+ * (Findings 280, 318).
+ */
+export const INVALID_HOPFIRST_MAXPATHS_MESSAGE =
+    "MaxPaths > 1 is not supported with Strategy 'HopFirst'. Use Strategy 'Weighted' to return multiple ranked paths, or set MaxPaths to 1.";
 
 /**
  * Unified message returned when the start or end of a path search is either an inactive entity
@@ -69,22 +79,17 @@ export function IsActiveEntityForPathSearch(entity: Pick<EntityInfo, 'Status'> |
 }
 
 /**
- * Decision D45 (Finding 278): returns `true` only when a graph node's owning entity — and, when
- * provided, any metadata-referenced entity (such as an `MJ: Entities` target or `MJ: Entity Fields`
- * parent) — has `Status === 'Active'`. Ensures path search never crosses a data record belonging
- * to a `Deprecated` or `Disabled` entity, nor a metadata node referencing one.
+ * Decision D45 (Findings 278, 323): returns `true` only when a graph node's owning entity has
+ * `Status === 'Active'`. Metadata nodes (`MJ: Entities`, `MJ: Entity Fields`,
+ * `MJ: Entity Alternate Base Views`) check their referenced entity directly via
+ * {@link IsActiveEntityForPathSearch} inside `GraphEngine.resolveMetadataNode`; `MJ: Graph Concepts`
+ * rows have no direct `EntityID` foreign key (they link to entities via `Describes` edges, whose
+ * entity endpoints are filtered by `resolveMetadataNode`).
  */
 export function IsActiveNodeEntityForPathSearch(
     nodeEntity: Pick<EntityInfo, 'Status'> | null | undefined,
-    referencedEntity?: Pick<EntityInfo, 'Status'> | null,
 ): boolean {
-    if (!IsActiveEntityForPathSearch(nodeEntity)) {
-        return false;
-    }
-    if (referencedEntity !== undefined && !IsActiveEntityForPathSearch(referencedEntity)) {
-        return false;
-    }
-    return true;
+    return IsActiveEntityForPathSearch(nodeEntity);
 }
 
 /** Clamp requested `MaxPaths` into `1..MAX_WEIGHTED_PATHS` (default `1`). */
@@ -194,20 +199,19 @@ export function ComputeEdgePhysicalCost(edge: GraphEdgeView, forward: boolean): 
  * Computes the separate additive meaning cost (`-ln(weight) + hopPenalty`) and physical access
  * cost for one hop in weighted path search (Finding 272).
  *
- * Physical cost is NEVER added into `MeaningStepCost` / `TotalStepCost`; it is kept strictly as a
+ * Physical cost is NEVER added into `MeaningStepCost`; it is kept strictly as a
  * separate lexicographic tie-breaker after `(SemanticTier, MeaningCost)`.
  */
 export function ComputeHopTotalCost(
     edge: GraphEdgeView,
     forward: boolean,
     hopPenalty: number = DEFAULT_WEIGHTED_HOP_PENALTY,
-): { MeaningStepCost: number; TotalStepCost: number; PhysicalStepCost: number } {
+): { MeaningStepCost: number; PhysicalStepCost: number } {
     const weight = Math.max(MIN_EDGE_WEIGHT_FOR_LOG, Math.min(1, Number.isFinite(edge.Weight) ? edge.Weight : 0.5));
     const meaningStepCost = -Math.log(weight) + hopPenalty;
     const physicalCost = ComputeEdgePhysicalCost(edge, forward);
     return {
         MeaningStepCost: meaningStepCost,
-        TotalStepCost: meaningStepCost,
         PhysicalStepCost: physicalCost,
     };
 }
@@ -253,12 +257,16 @@ export interface WeightedPathSearchInput {
 /** Detailed outcome of {@link FindWeightedPathsDetailed}, surfacing `MaxNodes` budget truncation (Finding 273). */
 export interface WeightedPathSearchResult {
     Paths: GraphPath[];
-    /** `true` when frontier expansion stopped or dropped candidate nodes because `MaxNodes` was reached. */
+    /** `true` when frontier expansion stopped or dropped visible candidate nodes because `MaxNodes` was reached. */
     LimitReached: boolean;
     /** Number of visible nodes admitted into the bounded search subgraph. */
     NodesExpanded: number;
     /** `true` when `From` or `To` failed visibility or D45 active-entity admission (Finding 277). */
     EndpointUnavailable: boolean;
+    /** `true` when requested `MaxDepth` exceeded {@link MAX_WEIGHTED_DEPTH} and was clamped (Finding 321). */
+    DepthClamped?: boolean;
+    /** Set when the caller passed an unsupported parameter combination such as `HopFirst` + `MaxPaths > 1` (Finding 318). */
+    InvalidParameterMessage?: string;
 }
 
 /** Optional rendering flags for {@link DescribePathWithAnnotations} and {@link DescribePathsWithAnnotations}. */
@@ -340,7 +348,9 @@ function canTraverseEdge(edge: GraphEdgeView, forward: boolean, direction: 'Out'
  * paths over the visible bounded subgraph.
  */
 export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput): Promise<WeightedPathSearchResult> {
-    const maxDepth = Math.max(1, Math.floor(input.MaxDepth));
+    const requestedDepth = Math.max(1, Math.floor(input.MaxDepth));
+    const depthClamped = requestedDepth > MAX_WEIGHTED_DEPTH;
+    const maxDepth = Math.min(MAX_WEIGHTED_DEPTH, requestedDepth);
     const maxNodes = Math.max(1, Math.floor(input.MaxNodes));
     const maxPaths = ClampMaxPaths(input.MaxPaths);
     const hopPenalty = input.HopPenalty ?? DEFAULT_WEIGHTED_HOP_PENALTY;
@@ -354,7 +364,7 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
     const startView = endpointVisible.get(startKey);
     const targetView = endpointVisible.get(targetKey);
     if (!startView || !targetView) {
-        return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: true };
+        return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: true, ...(depthClamped ? { DepthClamped: true } : {}) };
     }
     if (startKey === targetKey) {
         return {
@@ -364,7 +374,6 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
                     Nodes: [{ ...startView, Hop: 0, PathWeight: 1, ParentKey: null, ViaEdgeID: null }],
                     Edges: [],
                     PathWeight: 1,
-                    SemanticTier: isCanonGraph ? SEMANTIC_TIER_ENDORSED : SEMANTIC_TIER_SCHEMA,
                     TotalCost: 0,
                     PhysicalCost: 0,
                 },
@@ -372,6 +381,7 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
             LimitReached: false,
             NodesExpanded: 1,
             EndpointUnavailable: false,
+            ...(depthClamped ? { DepthClamped: true } : {}),
         };
     }
 
@@ -436,20 +446,26 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
         const sortedCandidates = Array.from(candidateRefs.entries())
             .sort((a, b) => a[1].BestPriority - b[1].BestPriority || compareOrdinal(a[0], b[0]));
 
+        // Filter candidates through visibility BEFORE raising `limitReached` so hidden/unreadable
+        // neighbors never trigger a false node-limit truncation (Review 11).
+        const resolved = await input.ResolveVisibleNodes(sortedCandidates.map((c) => c[1].Ref));
+        const visibleNewCandidates: Array<[string, GraphNodeView]> = [];
+        for (const [key] of sortedCandidates) {
+            const view = resolved.get(key);
+            if (view && !visibleByKey.has(key)) {
+                visibleNewCandidates.push([key, view]);
+            }
+        }
         const remainingBudget = Math.max(0, maxNodes - visibleByKey.size);
-        if (sortedCandidates.length > remainingBudget) {
+        if (visibleNewCandidates.length > remainingBudget) {
             limitReached = true;
         }
         if (remainingBudget === 0) {
             break;
         }
-        const toCheck = sortedCandidates.slice(0, remainingBudget).map((c) => c[1].Ref);
-        const resolved = await input.ResolveVisibleNodes(toCheck);
         const nextFrontier: GraphNodeRef[] = [];
-        for (const [key, view] of resolved) {
-            if (!visibleByKey.has(key)) {
-                visibleByKey.set(key, view);
-            }
+        for (const [key, view] of visibleNewCandidates.slice(0, remainingBudget)) {
+            visibleByKey.set(key, view);
             if (!expandedKeys.has(key) && key !== targetKey) {
                 nextFrontier.push({ EntityName: view.EntityName, EntityID: view.EntityID, RecordID: view.RecordID });
             }
@@ -526,6 +542,7 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
         LimitReached: limitReached,
         NodesExpanded: visibleByKey.size,
         EndpointUnavailable: false,
+        ...(depthClamped ? { DepthClamped: true } : {}),
     };
 }
 

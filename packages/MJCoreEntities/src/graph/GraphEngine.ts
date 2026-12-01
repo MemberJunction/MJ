@@ -78,6 +78,7 @@ import {
     DescribePathsWithAnnotations,
     DescribePathWithAnnotations,
     FindWeightedPathsDetailed,
+    INVALID_HOPFIRST_MAXPATHS_MESSAGE,
     IsActiveEntityForPathSearch,
     IsActiveNodeEntityForPathSearch,
     UNAVAILABLE_ENDPOINT_MESSAGE,
@@ -1214,7 +1215,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const maxPaths = ClampMaxPaths(options.MaxPaths);
         if (options.Strategy !== 'Weighted') {
             if (maxPaths > 1) {
-                return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
+                return {
+                    Paths: [],
+                    LimitReached: false,
+                    NodesExpanded: 0,
+                    EndpointUnavailable: false,
+                    InvalidParameterMessage: INVALID_HOPFIRST_MAXPATHS_MESSAGE,
+                };
             }
             const single = await this.FindPath(graphName, from, to, { ...options, Strategy: 'HopFirst' }, user, provider);
             return {

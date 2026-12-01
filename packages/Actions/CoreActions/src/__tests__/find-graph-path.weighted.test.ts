@@ -165,7 +165,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
         expect(maxPathsUsedOut).toBe(5);
     });
 
-    it('returns NODE_LIMIT_REACHED and notes truncation in PromptText when the node budget is hit (Finding 273)', async () => {
+    it('returns NODE_LIMIT_REACHED and notes truncation in PromptText when Weighted search hits node budget (Finding 273)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
 
@@ -177,15 +177,17 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
             ],
             Edges: [],
             PathWeight: 0.5,
+            LimitReached: true,
             Message: 'Search stopped at the 10-node limit; the returned path may not be optimal.',
         };
         vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue({
             Status: 'Found',
             GraphName: 'MJ Schema',
             Path: truncatedPath,
+            LimitReached: true,
             AlternativePaths: [],
             Candidates: [],
-        } as GraphPathRequestResult);
+        });
         vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt').mockReturnValue('### Graph Path');
 
         const action = new FindGraphPathAction();
@@ -205,16 +207,69 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
         expect(promptOut).toContain('may not be optimal');
     });
 
+    it('keeps ResultCode=SUCCESS with truncation note when HopFirst finds a path at MaxNodes, and returns NODE_LIMIT_REACHED when no path is found (Finding 317)', async () => {
+        vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt').mockReturnValue('### Graph Path');
+
+        const foundAtLimit: GraphPath = {
+            Found: true,
+            Nodes: [
+                { Key: 'e|1', EntityName: 'MJ: Entities', RecordID: '1', Label: 'Orders', Icon: null, Description: null },
+                { Key: 'e|2', EntityName: 'MJ: Entities', RecordID: '2', Label: 'Customers', Icon: null, Description: null },
+            ],
+            Edges: [],
+            PathWeight: 0.6,
+            LimitReached: true,
+        };
+        vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValueOnce({
+            Status: 'Found',
+            GraphName: 'MJ Schema',
+            Path: foundAtLimit,
+            LimitReached: true,
+            Candidates: [],
+        });
+
+        const action = new FindGraphPathAction();
+        const foundParams = runParams({
+            GraphName: 'MJ Schema',
+            From: { EntityName: 'MJ: Entities', RecordID: '1' },
+            To: { EntityName: 'MJ: Entities', RecordID: '2' },
+            MaxNodes: 10,
+        });
+        const foundRes = await action.Run(foundParams);
+        expect(foundRes.Success).toBe(true);
+        expect(foundRes.ResultCode).toBe('SUCCESS');
+        expect(String(foundParams.Params.find((p) => p.Name === 'PromptText')?.Value ?? '')).toContain('10-node limit');
+
+        vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValueOnce({
+            Status: 'NodeLimitReached',
+            GraphName: 'MJ Schema',
+            Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, LimitReached: true },
+            LimitReached: true,
+            Candidates: [],
+        });
+        const missParams = runParams({
+            GraphName: 'MJ Schema',
+            From: { EntityName: 'MJ: Entities', RecordID: '1' },
+            To: { EntityName: 'MJ: Entities', RecordID: '2' },
+            MaxNodes: 10,
+        });
+        const missRes = await action.Run(missParams);
+        expect(missRes.Success).toBe(true);
+        expect(missRes.ResultCode).toBe('NODE_LIMIT_REACHED');
+    });
+
     it('returns ENDPOINT_UNAVAILABLE with the unified message when start or end is inactive or unreadable (Finding 277)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
 
         vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue({
-            Status: 'NoPath',
+            Status: 'EndpointUnavailable',
             GraphName: 'MJ Schema',
-            Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, Message: UNAVAILABLE_ENDPOINT_MESSAGE },
+            Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, EndpointUnavailable: true, Message: UNAVAILABLE_ENDPOINT_MESSAGE },
             Candidates: [],
-        } as GraphPathRequestResult);
+        });
 
         const action = new FindGraphPathAction();
         const params = runParams({

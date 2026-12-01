@@ -31,7 +31,7 @@ import {
     type ResolveSourceAuthorityParams,
 } from '../graph/ConceptAuthorityResolver';
 import { ProposeEntityDomains, type DomainProposal, type ProposeEntityDomainsOptions } from '../graph/DomainClustering';
-import { UNAVAILABLE_ENDPOINT_MESSAGE } from '../graph/WeightedPathFinder';
+import { ClampMaxPaths, INVALID_HOPFIRST_MAXPATHS_MESSAGE, UNAVAILABLE_ENDPOINT_MESSAGE } from '../graph/WeightedPathFinder';
 import type {
     GraphExpandedEdge,
     GraphExpandedNode,
@@ -156,6 +156,7 @@ export interface GraphPathRequestResult {
         | 'NoPath'
         | 'NodeLimitReached'
         | 'EndpointUnavailable'
+        | 'InvalidParameter'
         | 'AmbiguousEndpoint'
         | 'EndpointNotFound'
         | 'GraphNotFound';
@@ -544,6 +545,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GraphPathRequestResult> {
+        if (options.Strategy !== 'Weighted' && ClampMaxPaths(options.MaxPaths) > 1) {
+            return { Status: 'InvalidParameter', Path: emptyPath(INVALID_HOPFIRST_MAXPATHS_MESSAGE), Candidates: [] };
+        }
         await this.EnsureConfigured(user, provider);
         const graph = GraphEngine.Instance.GetGraph(graphName);
         if (!graph) {
@@ -570,7 +574,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!start.Node || !end.Node) {
             return { Status: 'EndpointNotFound', Path: emptyPath(undefined), Candidates: [] };
         }
-        if (options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1)) {
+        if (options.Strategy === 'Weighted') {
             const detailed = await GraphEngine.Instance.FindPathsDetailed(
                 graph.Name,
                 start.Node,
@@ -579,6 +583,14 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 user,
                 provider,
             );
+            if (detailed.InvalidParameterMessage) {
+                return {
+                    Status: 'InvalidParameter',
+                    Path: emptyPath(detailed.InvalidParameterMessage),
+                    AlternativePaths: [],
+                    Candidates: [],
+                };
+            }
             if (detailed.Paths.length > 0 && detailed.Paths[0].Found) {
                 return {
                     Status: 'Found',
@@ -638,6 +650,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GraphPathRequestResult> {
+        if (options.Strategy !== 'Weighted' && ClampMaxPaths(options.MaxPaths) > 1) {
+            return { Status: 'InvalidParameter', Path: emptyPath(INVALID_HOPFIRST_MAXPATHS_MESSAGE), Candidates: [] };
+        }
         await this.EnsureConfigured(user, provider);
         if (graphNames !== undefined) {
             if (graphNames.length === 0) {
@@ -682,7 +697,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (shared.length === 0) {
             return { Status: 'NoPath', Path: emptyPath('The two endpoints are not in a common graph.'), Candidates: [] };
         }
-        const useMultiPath = options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1);
+        const useMultiPath = options.Strategy === 'Weighted';
         let firstNoPath: { GraphName: string; Path: GraphPath; Status: 'NoPath' | 'NodeLimitReached' | 'EndpointUnavailable' } | null = null;
         for (const graph of shared) {
             if (useMultiPath) {
@@ -694,6 +709,15 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                     user,
                     provider,
                 );
+                if (detailed.InvalidParameterMessage) {
+                    return {
+                        Status: 'InvalidParameter',
+                        Path: emptyPath(detailed.InvalidParameterMessage),
+                        AlternativePaths: [],
+                        Candidates: [],
+                        GraphName: graph.Name,
+                    };
+                }
                 if (detailed.Paths.length > 0 && detailed.Paths[0].Found) {
                     return {
                         Status: 'Found',

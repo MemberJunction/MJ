@@ -5,6 +5,7 @@ import {
     CanonGraphEngine,
     ClampMaxPaths,
     GraphEngine,
+    INVALID_HOPFIRST_MAXPATHS_MESSAGE,
     UNAVAILABLE_ENDPOINT_MESSAGE,
     type ConceptMatch,
     type GraphEndpointInput,
@@ -40,21 +41,7 @@ export interface FindGraphPathActionResult extends ActionResultSimple {
     Candidates?: ConceptMatch[];
 }
 
-/**
- * Extended view of {@link GraphPathRequestResult} supporting optional node-limit and
- * unavailable-endpoint signals surfaced by `GraphEngine` / `CanonGraphEngine` (Findings 273, 277).
- */
-interface ExtendedGraphPathRequestResult extends Omit<GraphPathRequestResult, 'Status'> {
-    Status: GraphPathRequestResult['Status'] | 'NodeLimitReached' | 'EndpointUnavailable';
-    LimitReached?: boolean;
-}
-
-interface ExtendedGraphPath extends GraphPath {
-    LimitReached?: boolean;
-    EndpointUnavailable?: boolean;
-}
-
-const NODE_LIMIT_MESSAGE_PATTERN = /stopped at the \d+-node limit|stopped at the node limit/i;
+const NODE_LIMIT_NOTICE_PATTERN = /stopped at the \d+-node limit|stopped at the node limit/i;
 
 /**
  * Action `Find Graph Path`: how two things are connected in the requested graphs (`GraphName` / `GraphNames`;
@@ -67,9 +54,10 @@ const NODE_LIMIT_MESSAGE_PATTERN = /stopped at the \d+-node limit|stopped at the
  * see is returned as JSON and as prompt text.
  *
  * Result codes:
- * - `SUCCESS`: a path was found within all limits.
- * - `NODE_LIMIT_REACHED`: the search stopped at the `MaxNodes` limit; any returned path(s) may not
- *   be optimal, or a path may exist beyond the node budget.
+ * - `SUCCESS`: a path was found (for `HopFirst`, a found path when `MaxNodes` was hit stays `SUCCESS`
+ *   with a truncation note in `PromptText`, preserving backward compatibility — Finding 317).
+ * - `NODE_LIMIT_REACHED`: no path found because search hit `MaxNodes`, or `Strategy='Weighted'` hit
+ *   `MaxNodes` so ranked paths may not be globally optimal.
  * - `NO_PATH`: no connection the caller may see within the limits.
  * - `ENDPOINT_UNAVAILABLE`: the start or end is not an active entity you can read (worded identically
  *   for inactive entities and unreadable records so nothing leaks).
@@ -205,13 +193,21 @@ export class FindGraphPathAction extends BaseAction {
     private buildResult(
         params: RunActionParams,
         explicitGraphLabel: string | undefined,
-        result: ExtendedGraphPathRequestResult,
+        result: GraphPathRequestResult,
         traversalOptions: GraphTraversalOptions,
     ): FindGraphPathActionResult {
-        const path: ExtendedGraphPath = result.Path;
+        const path: GraphPath = result.Path;
         const maxPathsUsed = ClampMaxPaths(traversalOptions.MaxPaths);
+        const strategy: GraphPathStrategy = traversalOptions.Strategy ?? 'HopFirst';
         SetGraphActionOutput(params, 'MaxPathsUsed', maxPathsUsed);
         switch (result.Status) {
+            case 'InvalidParameter':
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: path.Message ?? INVALID_HOPFIRST_MAXPATHS_MESSAGE,
+                    MaxPathsUsed: maxPathsUsed,
+                };
             case 'GraphNotFound':
                 return {
                     Success: false,
@@ -240,14 +236,13 @@ export class FindGraphPathAction extends BaseAction {
             case 'EndpointUnavailable':
                 return this.endpointUnavailableResult(params, path, maxPathsUsed);
             default: {
-                if (path.EndpointUnavailable === true || path.Message === UNAVAILABLE_ENDPOINT_MESSAGE) {
+                if (path.EndpointUnavailable === true) {
                     return this.endpointUnavailableResult(params, path, maxPathsUsed);
                 }
                 const limitReached =
                     result.Status === 'NodeLimitReached' ||
                     result.LimitReached === true ||
-                    path.LimitReached === true ||
-                    (typeof path.Message === 'string' && NODE_LIMIT_MESSAGE_PATTERN.test(path.Message));
+                    path.LimitReached === true;
                 return this.pathResult(
                     params,
                     explicitGraphLabel,
@@ -256,6 +251,7 @@ export class FindGraphPathAction extends BaseAction {
                     result.AlternativePaths,
                     maxPathsUsed,
                     limitReached,
+                    strategy,
                     traversalOptions.MaxNodes,
                 );
             }
@@ -295,6 +291,7 @@ export class FindGraphPathAction extends BaseAction {
         alternativePaths: GraphPath[] | undefined,
         maxPathsUsed: number,
         limitReached: boolean,
+        strategy: GraphPathStrategy,
         maxNodes: number | undefined,
     ): FindGraphPathActionResult {
         const allPaths: GraphPath[] = path.Found ? [path, ...(alternativePaths ?? [])] : [];
@@ -302,7 +299,7 @@ export class FindGraphPathAction extends BaseAction {
             allPaths.length > 1
                 ? GraphEngine.Instance.DescribePathsForPrompt(allPaths, params.Provider)
                 : GraphEngine.Instance.DescribePathForPrompt(path, params.Provider);
-        if (limitReached && !NODE_LIMIT_MESSAGE_PATTERN.test(promptText)) {
+        if (limitReached && !NODE_LIMIT_NOTICE_PATTERN.test(promptText)) {
             const budgetPart = maxNodes != null ? ` ${maxNodes}-node` : ' node';
             const notice = path.Found
                 ? `Note: Search stopped at the${budgetPart} limit; the returned path${allPaths.length === 1 ? '' : 's'} may not be optimal.`
@@ -314,7 +311,12 @@ export class FindGraphPathAction extends BaseAction {
         SetGraphActionOutput(params, 'Paths', allPaths);
         SetGraphActionOutput(params, 'PromptText', promptText);
         SetGraphActionOutput(params, 'HopCount', hopCount);
-        if (limitReached) {
+        // Finding 317: for HopFirst, a found path when MaxNodes was hit stays SUCCESS (with the
+        // truncation note in PromptText) so existing callers checking SUCCESS keep working;
+        // NODE_LIMIT_REACHED is returned when no path is found at the limit, or for Weighted where
+        // truncation may have omitted a better semantic path.
+        const returnNodeLimitCode = limitReached && (!path.Found || strategy === 'Weighted');
+        if (returnNodeLimitCode) {
             const budgetPart = maxNodes != null ? ` ${maxNodes}-node` : ' node';
             const message = path.Found
                 ? promptText

@@ -1000,8 +1000,78 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' })).toBe(true);
         expect(IsActiveNodeEntityForPathSearch({ Status: 'Deprecated' })).toBe(false);
         expect(IsActiveNodeEntityForPathSearch({ Status: 'Disabled' })).toBe(false);
-        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' }, { Status: 'Active' })).toBe(true);
-        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' }, { Status: 'Deprecated' })).toBe(false);
-        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' }, null)).toBe(false);
+    });
+
+    it('clamps MaxDepth inside FindWeightedPathsDetailed and reports DepthClamped (Finding 321)', async () => {
+        // 5-hop chain A -> B -> C -> D -> X -> T; MaxDepth=7 must clamp to 4 and NOT reach T
+        const chainNodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B'],
+            [NODE_C, 'C'],
+            [NODE_D, 'D'],
+            [NODE_X, 'X'],
+            [NODE_T, 'T'],
+        ]);
+        const chainEdges = [
+            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B }),
+            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C }),
+            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D }),
+            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X }),
+            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T }),
+        ];
+        const res = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 7,
+            MaxNodes: 50,
+            MaxPaths: 1,
+            MinWeight: 0,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(chainNodes, chainEdges),
+        });
+        expect(res.DepthClamped).toBe(true);
+        expect(res.Paths).toEqual([]);
+    });
+
+    it('omits SemanticTier on a zero-hop identity path and does not raise LimitReached for hidden candidates (Review 11)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B'],
+            [NODE_T, 'T'],
+        ]);
+        const zeroHop = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_A),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, []),
+        });
+        expect(zeroHop.Paths).toHaveLength(1);
+        expect(zeroHop.Paths[0].SemanticTier).toBeUndefined();
+
+        // Hidden neighbors NODE_C and NODE_D are not in `nodes` (invisible), while NODE_B is visible.
+        // With MaxNodes=3 (A, T, B), the 2 hidden candidates must NOT trigger LimitReached.
+        const edges = [
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B }),
+            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C }),
+            makeRefEdge({ id: 'e-ad', fromId: NODE_A, toId: NODE_D }),
+            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T }),
+        ];
+        const res = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 2,
+            MaxNodes: 3,
+            MaxPaths: 1,
+            MinWeight: 0,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+        expect(res.Paths).toHaveLength(1);
+        expect(res.LimitReached).toBe(false);
     });
 });
