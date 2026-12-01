@@ -3,6 +3,7 @@ import {
     AuthorizationInfo,
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
@@ -31,8 +32,14 @@ import {
     ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import {
+    EnforceGraphConceptDirectLoadVisibility,
+    EnsureGraphConceptReadHookRegistered,
+} from './GraphConceptReadSecurityHook';
 import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
+
+EnsureGraphConceptReadHookRegistered();
 
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
 
@@ -524,6 +531,23 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Graph Concepts' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        return EnforceGraphConceptDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         if (!result.Success) {
@@ -786,6 +810,14 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
     }
 
     private async evaluateUseAccessErrorAsync(): Promise<ValidationErrorInfo | null> {
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            return new ValidationErrorInfo(
+                'GraphID',
+                'GraphID on MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.GraphID,
+                ValidationErrorType.Failure,
+            );
+        }
         if (IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser)) {
             return null;
         }

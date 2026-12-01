@@ -2817,7 +2817,7 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly OperationKey = "Graph.FindPath";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_72f5a5123e7c6025";
+    public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
 }
 
 // ============================================================

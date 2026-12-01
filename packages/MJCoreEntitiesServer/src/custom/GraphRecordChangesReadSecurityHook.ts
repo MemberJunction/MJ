@@ -17,9 +17,18 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { GraphPermissionProvider } from '@memberjunction/core-entities';
-import { EntityNamesMatch, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
-import { IsGraphLinkAdminUser } from './MJGraphLinkEntityServer.server';
+import {
+    GraphEngine,
+    GraphPermissionProvider,
+    MJRecordChangeEntity,
+} from '@memberjunction/core-entities';
+import {
+    EntityNamesMatch,
+    ExtractSingleUuidFieldFromFilter,
+    ResolveTargetEntityNameAsync,
+    StripSyntheticFieldsFromRow,
+} from './ArtifactSecurityHookHelpers';
+import { IsGraphOwnerUser } from './graphPermissionGuard';
 
 const RECORD_CHANGES_ENTITY_NAME = 'MJ: Record Changes';
 
@@ -81,15 +90,31 @@ function isExemptUser(user: UserInfo | undefined): boolean {
     if (!user) {
         return false;
     }
-    return WellKnownUserSource.Instance.IsSystemUser(user) || IsGraphLinkAdminUser(user);
+    return WellKnownUserSource.Instance.IsSystemUser(user) || IsGraphOwnerUser(user);
 }
 
-function readRowField(row: unknown, fieldName: string): unknown {
+type RecordChangeSecurityField = (typeof REQUIRED_SECURITY_FIELDS)[number];
+
+function readRowField(row: unknown, fieldName: RecordChangeSecurityField): unknown {
     if (!row || typeof row !== 'object') {
         return undefined;
     }
+    if (row instanceof MJRecordChangeEntity) {
+        switch (fieldName) {
+            case 'ID':
+                return row.ID;
+            case 'EntityID':
+                return row.EntityID;
+            case 'RecordID':
+                return row.RecordID;
+            case 'FullRecordJSON':
+                return row.FullRecordJSON;
+            case 'ChangesJSON':
+                return row.ChangesJSON;
+        }
+    }
     if (row instanceof BaseEntity) {
-        return row.Get(fieldName);
+        return row.GetFieldByName(fieldName)?.Value;
     }
     return (row as Record<string, unknown>)[fieldName];
 }
@@ -330,7 +355,25 @@ async function findDeniedRecordChangeIndices(
         );
     }
 
-    const readableGraphIds = await loadReadableGraphIdsForUser(user, provider);
+    // Check graph read permission via GraphEngine.CanUserReadGraph for non-Owner admin roles
+    // (respecting explicit user-direct 'None' denies per A26 / Finding 362), or batch via
+    // GraphPermissionProvider.GetUserResources for standard users.
+    const isAdminRole = GraphEngine.Instance.IsGraphAdminUser(user);
+    const readableGraphIds = isAdminRole ? null : await loadReadableGraphIdsForUser(user, provider);
+    const adminReadCache = new UUIDMap<boolean>();
+    const canReadGraph = async (graphId: string): Promise<boolean> => {
+        if (readableGraphIds !== null) {
+            return readableGraphIds.Has(graphId);
+        }
+        const cached = adminReadCache.Get(graphId);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const allowed = await GraphEngine.Instance.CanUserReadGraph(user, graphId, provider);
+        adminReadCache.Set(graphId, allowed);
+        return allowed;
+    };
+
     const denied = new Set<number>();
     for (const item of graphRows) {
         let effectiveGraphIds = item.GraphIds;
@@ -341,7 +384,18 @@ async function findDeniedRecordChangeIndices(
             }
         }
         // Fail closed: if GraphID cannot be established OR any referenced graph is unreadable, drop row.
-        if (effectiveGraphIds.length === 0 || !effectiveGraphIds.every((gid) => readableGraphIds.Has(gid))) {
+        if (effectiveGraphIds.length === 0) {
+            denied.add(item.RowIndex);
+            continue;
+        }
+        let allReadable = true;
+        for (const gid of effectiveGraphIds) {
+            if (!(await canReadGraph(gid))) {
+                allReadable = false;
+                break;
+            }
+        }
+        if (!allReadable) {
             denied.add(item.RowIndex);
         }
     }
@@ -372,6 +426,15 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
     }
     if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
         return params;
+    }
+    // Finding 367: skip projecting large JSON columns when ExtraFilter explicitly targets a single
+    // non-graph EntityID (zero overhead for ordinary entity Record Changes queries).
+    const filteredEntityId = ExtractSingleUuidFieldFromFilter(params.ExtraFilter, 'EntityID');
+    if (filteredEntityId) {
+        const index = buildGraphScopedEntityIndex(provider);
+        if (!index.ByEntityId.Has(filteredEntityId)) {
+            return params;
+        }
     }
     const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
     const missing = REQUIRED_SECURITY_FIELDS.filter((f) => !existingLower.has(f.toLowerCase()));

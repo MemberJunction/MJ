@@ -19,6 +19,7 @@ export const GRAPH_PERMISSION_DEPENDENT_ENTITIES = [
     'MJ: Graph Concepts',
     'MJ: Graph Edges',
     'MJ: Graph Links',
+    'MJ: Graph Permissions',
 ] as const;
 
 interface PostCommitCapableProvider {

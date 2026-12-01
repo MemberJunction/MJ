@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     IMetadataProvider,
     LogError,
@@ -6,7 +7,7 @@ import {
     ValidationErrorInfo,
     ValidationErrorType,
 } from '@memberjunction/core';
-import { UUIDSet } from '@memberjunction/global';
+import { GetGlobalObjectStore, NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import {
     EvaluateAuthorizationChecks,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
@@ -15,6 +16,62 @@ import {
 import { IsGraphLinkAdminUser } from './MJGraphLinkEntityServer.server';
 
 const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
+const CREATOR_BOOTSTRAP_ALS_KEY = '__MJ_GRAPH_CREATOR_BOOTSTRAP_ALS__';
+
+interface GraphCreatorBootstrapState {
+    readonly GraphID: string;
+    readonly UserID: string;
+}
+
+function getCreatorBootstrapAls(): AsyncLocalStorage<GraphCreatorBootstrapState> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[CREATOR_BOOTSTRAP_ALS_KEY];
+        if (existing instanceof AsyncLocalStorage) {
+            return existing as AsyncLocalStorage<GraphCreatorBootstrapState>;
+        }
+        const created = new AsyncLocalStorage<GraphCreatorBootstrapState>();
+        store[CREATOR_BOOTSTRAP_ALS_KEY] = created;
+        return created;
+    }
+    return new AsyncLocalStorage<GraphCreatorBootstrapState>();
+}
+
+/**
+ * Runs `fn` inside a server-only creator-bootstrap scope allowing `MJGraphEntityServer` to insert
+ * the initial creator `Approve` row in `MJ: Graph Permissions` inside the same transaction as the
+ * newly created graph (Finding 363 / A27).
+ */
+export function RunInGraphCreatorBootstrapScope<T>(
+    graphId: string,
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    return getCreatorBootstrapAls().run(
+        { GraphID: NormalizeUUID(graphId), UserID: NormalizeUUID(userId) },
+        fn,
+    );
+}
+
+/** True when executing inside {@link RunInGraphCreatorBootstrapScope} for the exact `(graphId, user)` pair. */
+export function IsGraphCreatorBootstrapScopeActive(
+    graphId: string | null | undefined,
+    user: UserInfo | null | undefined,
+): boolean {
+    if (!graphId || !user?.ID) {
+        return false;
+    }
+    const state = getCreatorBootstrapAls().getStore();
+    if (!state) {
+        return false;
+    }
+    return state.GraphID === NormalizeUUID(graphId) && state.UserID === NormalizeUUID(user.ID);
+}
+
+/** True ONLY for `Owner` users (`user.Type === 'Owner'`), the sole principal exempt from direct `'None'` denies (A26 / Finding 362). */
+export function IsGraphOwnerUser(user: UserInfo | null | undefined): boolean {
+    return user?.Type?.trim().toLowerCase() === 'owner';
+}
 
 /**
  * Neutral refusal message returned when a caller lacks per-graph `Use` (or `Approve`) permission
@@ -22,6 +79,13 @@ const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
  */
 export const GRAPH_USE_ACCESS_DENIED_MESSAGE =
     'You do not have permission to modify concepts or edges on this graph.';
+
+/**
+ * Neutral refusal message returned when a caller lacks authorization to create, modify, or delete
+ * `MJ: Graph Permissions` rows on a graph (Finding 358).
+ */
+export const GRAPH_PERMISSION_WRITE_DENIED_MESSAGE =
+    'You do not have permission to manage permissions on this graph.';
 
 /** Callback signature matching {@link GraphPermissionProvider.CheckPermission}. */
 export type GraphWritePermissionChecker = (
@@ -40,6 +104,27 @@ async function defaultCheckPerGraphPermission(
     const permProvider = new GraphPermissionProvider();
     const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
     return res.Allowed;
+}
+
+/**
+ * Returns `true` when `user` has an explicit user-direct `'None'` deny row on `graphId` in
+ * `MJ: Graph Permissions`, or throws if the permission lookup fails so callers fail closed.
+ * `Owner` is always exempt (returns `false`) per A26 / Finding 362.
+ */
+export async function HasDirectUserGraphDeny(
+    user: UserInfo,
+    graphId: string,
+    provider: IMetadataProvider | null | undefined,
+): Promise<boolean> {
+    if (IsGraphOwnerUser(user)) {
+        return false;
+    }
+    if (!provider || !provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+        return false;
+    }
+    const permProvider = new GraphPermissionProvider();
+    const res = await permProvider.CheckPermission(user, 'Graphs', graphId, 'Read', provider);
+    return res.MatchedPermission?.Effect === 'Deny';
 }
 
 function collectUniqueGraphIds(graphIds: readonly (string | null | undefined)[]): string[] {
@@ -66,17 +151,15 @@ function userHoldsGlobalApproveEdges(user: UserInfo, provider: IMetadataProvider
 
 /**
  * Evaluates whether `user` is authorized to approve, reject, deprecate, edit, or delete governed
- * `MJ: Graph Concepts` or `MJ: Graph Edges` on EVERY graph in `graphIds` (D3 / 5b).
+ * `MJ: Graph Concepts` or `MJ: Graph Edges` on EVERY graph in `graphIds` (D3 / 5b / A26).
  *
- * Returns `null` when authorized, or a denial reason string when refused:
- * 1. Global `Graph: Approve Edges` authorization grants approval across all graphs (D3).
- * 2. Otherwise, when `MJ: Graph Permissions` is present in `provider` metadata, checks per-graph
+ * Precedence (A26 / Finding 362):
+ * 1. Explicit user-direct `'None'` on any graph in `graphIds` ALWAYS refuses non-`Owner` callers —
+ *    even holders of global `Graph: Approve Edges` or Admin roles.
+ * 2. Otherwise, `Owner` or global `Graph: Approve Edges` (`globalDenialReason === null`) is allowed.
+ * 3. Otherwise, when `MJ: Graph Permissions` is present in `provider` metadata, checks per-graph
  *    `Approve` (`'Admin'`) via `GraphPermissionProvider` for every graph ID in `graphIds`
  *    (checking both old and new `GraphID` on cross-graph reparenting).
- * 3. Owner and Administrator users without `Graph: Approve Edges` are still checked cleanly via
- *    `GraphPermissionProvider` ONLY if they lack `Graph: Approve Edges` — note `Owner` normally
- *    holds `Graph: Approve Edges` via role/admin seeding; keeping approval explicit matches Wave 0
- *    unit tests that assert `Owner` without `Graph: Approve Edges` is refused when no grant exists.
  * 4. Fails closed on missing/inactive caller, empty graph list, or provider errors.
  */
 export async function CheckGraphApproveAuthorization(
@@ -86,23 +169,41 @@ export async function CheckGraphApproveAuthorization(
     globalDenialReason: string | null,
     checkPermission: GraphWritePermissionChecker = defaultCheckPerGraphPermission,
 ): Promise<string | null> {
-    if (!globalDenialReason) {
-        return null; // Caller holds global Graph: Approve Edges (D3 all-graphs grant)
-    }
     if (!user || !user.ID || user.IsActive === false) {
-        return globalDenialReason;
+        return globalDenialReason ?? 'requires an active user with approval permission on this graph';
     }
-    if (!provider || !provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+    const hasPermissionsEntity = Boolean(provider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
+    const uniqueIds = collectUniqueGraphIds(graphIds);
+
+    // A26 / Finding 362: Explicit user-direct 'None' beats EVERY grant (including global
+    // Graph: Approve Edges and Admin roles); only Owner is exempt.
+    if (!IsGraphOwnerUser(user) && hasPermissionsEntity && uniqueIds.length > 0) {
+        try {
+            for (const graphId of uniqueIds) {
+                if (await HasDirectUserGraphDeny(user, graphId, provider)) {
+                    return 'is denied by an explicit None permission on this graph';
+                }
+            }
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`CheckGraphApproveAuthorization direct-deny check failed for user '${user.ID}': ${msg}`);
+            return globalDenialReason ?? 'could not verify per-graph approval permission on this graph';
+        }
+    }
+
+    if (!globalDenialReason) {
+        return null; // Caller holds global Graph: Approve Edges and has no explicit user-direct None deny
+    }
+    if (!hasPermissionsEntity) {
         // Minimal unit-test fixture without MJ: Graph Permissions metadata: preserve exact global denial reason.
         return globalDenialReason;
     }
-    const uniqueIds = collectUniqueGraphIds(graphIds);
     if (uniqueIds.length === 0) {
         return globalDenialReason;
     }
     try {
         for (const graphId of uniqueIds) {
-            const allowed = await checkPermission(user, graphId, 'Admin', provider);
+            const allowed = await checkPermission(user, graphId, 'Admin', provider ?? undefined);
             if (!allowed) {
                 return `${globalDenialReason} or per-graph Approve permission on this graph`;
             }
@@ -144,8 +245,8 @@ export function ResolveStoredGraphId(entity: {
 
 /**
  * Evaluates whether `user` holds per-graph `Use` (`'Execute'`) permission (or `Approve` / global
- * `Graph: Approve Edges` / Owner / Administrator) on EVERY graph in `graphIds` for non-approval
- * writes (`Draft`/`Proposed` concepts or `Proposed`/`Rejected` edges) (D3 / 5b).
+ * `Graph: Approve Edges` / Owner / Administrator, subject to explicit user-direct `'None'` deny
+ * beating every non-Owner grant per A26 / Finding 362) on EVERY graph in `graphIds`.
  *
  * Returns `null` when allowed, or a `ValidationErrorInfo` on `'GraphID'` when refused.
  */
@@ -163,14 +264,45 @@ export async function CheckGraphUseAuthorization(
             ValidationErrorType.Failure,
         );
     }
+    if (IsGraphOwnerUser(user)) {
+        return null;
+    }
+    const hasPermissionsEntity = Boolean(provider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
+    const uniqueIds = collectUniqueGraphIds(graphIds);
+
+    // A26 / Finding 362: check explicit user-direct 'None' FIRST for all non-Owner callers
+    // (including Admin roles and global Graph: Approve Edges holders).
+    if (hasPermissionsEntity && uniqueIds.length > 0) {
+        try {
+            for (const graphId of uniqueIds) {
+                if (await HasDirectUserGraphDeny(user, graphId, provider)) {
+                    return new ValidationErrorInfo(
+                        'GraphID',
+                        GRAPH_USE_ACCESS_DENIED_MESSAGE,
+                        graphId,
+                        ValidationErrorType.Failure,
+                    );
+                }
+            }
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`CheckGraphUseAuthorization direct-deny check failed for user '${user.ID}': ${msg}`);
+            return new ValidationErrorInfo(
+                'GraphID',
+                GRAPH_USE_ACCESS_DENIED_MESSAGE,
+                uniqueIds[0],
+                ValidationErrorType.Failure,
+            );
+        }
+    }
+
     if (IsGraphLinkAdminUser(user) || userHoldsGlobalApproveEdges(user, provider)) {
         return null;
     }
-    if (!provider || !provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+    if (!hasPermissionsEntity) {
         // Minimal unit-test fixtures that do not seed MJ: Graph Permissions metadata.
         return null;
     }
-    const uniqueIds = collectUniqueGraphIds(graphIds);
     if (uniqueIds.length === 0) {
         return new ValidationErrorInfo(
             'GraphID',
@@ -181,7 +313,7 @@ export async function CheckGraphUseAuthorization(
     }
     try {
         for (const graphId of uniqueIds) {
-            const allowed = await checkPermission(user, graphId, 'Execute', provider);
+            const allowed = await checkPermission(user, graphId, 'Execute', provider ?? undefined);
             if (!allowed) {
                 return new ValidationErrorInfo(
                     'GraphID',

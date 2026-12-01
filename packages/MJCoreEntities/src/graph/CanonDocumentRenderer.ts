@@ -168,7 +168,7 @@ export async function RenderCanonDocumentMarkdown(
     if (!IsGraphDataProvider(provider)) {
         return '';
     }
-    const graph = engine.GetGraph(graphName);
+    const graph = await engine.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
     if (!graph) {
         return '';
     }
@@ -420,7 +420,7 @@ async function resolveStoredEdgesForPrincipals(
         Provider: provider,
         ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
     });
-    const policyAllowedEdges = await engine.FilterEdgesWithPreResolvedNodes(edgeViews, visibleNodes, user, audienceReaders, {
+    const policyAllowedEdges = await engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
         Graph: graph,
         IncludeProposed: includeProposed,
         StaleMemberPolicy: stalePolicy,

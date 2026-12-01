@@ -2,8 +2,10 @@
  * Wave 3 Slice 3.1 ("Done when" / U3 / D6) parity test suite:
  * Runs the EXACT SAME fixtures through `SearchEngine`, `GraphEngine`, and core `ResolveVisibility`
  * for a single reader AND for an audience, asserting identical visibility outcomes, identical
- * redaction, MJ 6970 delegated document enforcement (`MJ: Artifacts` with `DelegateEntityID` /
- * `DelegateRecordID`), and matching batched `VisibilityAuditEvent`s.
+ * allow-list redaction (Finding 353), real MJ 6970 `ArtifactPermissionEngine` evaluation
+ * (Finding 355 / A25), AI Agents / AI Skills / Queries parity (Finding 350), mixed-case non-UUID
+ * and composite PK key parity (Finding 354), and single consolidated `VisibilityAuditEvent` per
+ * request (Finding 352).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
@@ -11,9 +13,11 @@ import {
     FormatVisibilityNodeKey,
     RegisterVisibilityAuditSink,
     ResolveVisibility,
+    WellKnownUserSource,
     type EntityInfo,
     type IMetadataProvider,
     type IRunViewProvider,
+    type QueryInfo,
     type RunViewParams,
     type RunViewResult,
     type UserInfo,
@@ -24,6 +28,7 @@ import {
     GraphEngine,
     LoadCoreVisibilityRules,
     NeutralGraphNodeLabel,
+    QueryEngine,
     type GraphNodeRef,
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -39,6 +44,13 @@ const E_ITEMS = '10000000-0000-4000-8000-000000000006';
 const E_ERDS = '10000000-0000-4000-8000-000000000007';
 const E_ARTIFACTS = '10000000-0000-4000-8000-000000000008';
 const E_PROJECTS = '10000000-0000-4000-8000-000000000009';
+const E_AGENTS = '10000000-0000-4000-8000-000000000010';
+const E_AGENT_PERMS = '10000000-0000-4000-8000-000000000011';
+const E_SKILLS = '10000000-0000-4000-8000-000000000012';
+const E_SKILL_PERMS = '10000000-0000-4000-8000-000000000013';
+const E_QUERIES = '10000000-0000-4000-8000-000000000014';
+const E_MIXED_KEYS = '10000000-0000-4000-8000-000000000015';
+const E_ORDER_LINES = '10000000-0000-4000-8000-000000000016';
 
 const GRAPH_KNOWLEDGE = '20000000-0000-4000-8000-000000000001';
 const GRAPH_TYPE_KNOWLEDGE = '20000000-0000-4000-8000-000000000002';
@@ -68,32 +80,56 @@ const CONCEPT_DELEGATED_ALICE = '80000000-0000-4000-8000-000000000002';
 const CONCEPT_MIXED = '80000000-0000-4000-8000-000000000003';
 const CONCEPT_DISJOINT = '80000000-0000-4000-8000-000000000004';
 
-const USER_ALICE = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Alice', Email: 'alice@example.com', IsActive: true, UserRoles: [{ Role: 'UI', RoleID: 'r-ui' }] } as unknown as UserInfo;
-const USER_BOB = { ID: '90000000-0000-4000-8000-000000000002', Name: 'Bob', Email: 'bob@example.com', IsActive: true, UserRoles: [{ Role: 'UI', RoleID: 'r-ui' }] } as unknown as UserInfo;
-const USER_EXEC = { ID: '90000000-0000-4000-8000-000000000003', Name: 'Exec', Email: 'exec@example.com', IsActive: true, UserRoles: [{ Role: 'UI', RoleID: 'r-ui' }] } as unknown as UserInfo;
+const AGENT_PUBLIC = 'a0000000-0000-4000-8000-000000000001';
+const AGENT_RESTRICTED = 'a0000000-0000-4000-8000-000000000002';
+const AGENT_ALICE_ONLY = 'a0000000-0000-4000-8000-000000000003';
+
+const SKILL_PUBLIC = 'b0000000-0000-4000-8000-000000000001';
+const SKILL_ALICE_ONLY = 'b0000000-0000-4000-8000-000000000002';
+
+const QUERY_PUBLIC = 'c0000000-0000-4000-8000-000000000001';
+const QUERY_ALICE_ONLY = 'c0000000-0000-4000-8000-000000000002';
+
+const MIXED_CASE_TEXT_KEY = 'CaseKey-AbC-99';
+const COMPOSITE_RECORD_KEY = 'OrderID|100||LineNo|2';
+
+const USER_ALICE = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Alice', Email: 'alice@example.com', Type: 'User', IsActive: true, UserRoles: [{ Role: 'UI', RoleID: 'r-ui' }] } as unknown as UserInfo;
+const USER_BOB = { ID: '90000000-0000-4000-8000-000000000002', Name: 'Bob', Email: 'bob@example.com', Type: 'User', IsActive: true, UserRoles: [{ Role: 'UI', RoleID: 'r-ui' }] } as unknown as UserInfo;
+const USER_EXEC = { ID: '90000000-0000-4000-8000-000000000003', Name: 'Exec', Email: 'exec@example.com', Type: 'Owner', IsActive: true, UserRoles: [{ Role: 'UI', RoleID: 'r-ui' }] } as unknown as UserInfo;
 
 type Row = Record<string, string | number | boolean | null>;
 
-function makeEntity(id: string, name: string, nameField = 'Name'): EntityInfo {
-    const pk = { Name: 'ID' };
+function makeEntity(id: string, name: string, nameField = 'Name', pkNames: string[] = ['ID']): EntityInfo {
+    const pks = pkNames.map((n) => ({ Name: n, IsPrimaryKey: true }));
     return {
         ID: id,
         Name: name,
         Status: 'Active',
         ParentID: null,
-        PrimaryKeys: [pk],
-        FirstPrimaryKey: pk,
+        PrimaryKeys: pks,
+        FirstPrimaryKey: pks[0],
         NameField: { Name: nameField },
         Fields: [
-            { Name: 'ID', IsPrimaryKey: true },
+            ...pks,
             { Name: nameField, IsNameField: true },
             { Name: 'Description' },
         ],
-        GetUserPermisions: () => ({ CanRead: true }),
+        GetUserPermisions: () => ({ CanRead: true, CanUpdate: false, CanDelete: false }),
         GetDeniedReadFields: () => new Set<string>(),
         GetEffectiveRowFilterWhereClause: () => '',
         IsFieldReadableByUser: () => true,
     } as unknown as EntityInfo;
+}
+
+function makeQuery(id: string, name: string, allowedUserIds: ReadonlySet<string>): QueryInfo {
+    return {
+        ID: id,
+        Name: name,
+        Description: `Query ${name}`,
+        SQL: 'SELECT 1',
+        Status: 'Approved',
+        UserCanRun: (user: UserInfo) => Boolean(user?.ID && allowedUserIds.has(user.ID)),
+    } as unknown as QueryInfo;
 }
 
 function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
@@ -107,9 +143,21 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
         makeEntity(E_ERDS, 'MJ: Entity Record Documents'),
         makeEntity(E_ARTIFACTS, 'MJ: Artifacts'),
         makeEntity(E_PROJECTS, 'Acme: Projects'),
+        makeEntity(E_AGENTS, 'MJ: AI Agents'),
+        makeEntity(E_AGENT_PERMS, 'MJ: AI Agent Permissions'),
+        makeEntity(E_SKILLS, 'MJ: AI Skills'),
+        makeEntity(E_SKILL_PERMS, 'MJ: AI Skill Permissions'),
+        makeEntity(E_QUERIES, 'MJ: Queries'),
+        makeEntity(E_MIXED_KEYS, 'Acme: MixedKeys', 'Name', ['Code']),
+        makeEntity(E_ORDER_LINES, 'Acme: OrderLines', 'Name', ['OrderID', 'LineNo']),
     ];
     const byName = new Map(entities.map((e) => [e.Name, e]));
     const byId = new Map(entities.map((e) => [e.ID, e]));
+
+    const queries: QueryInfo[] = [
+        makeQuery(QUERY_PUBLIC, 'Public Revenue Query', new Set([USER_ALICE.ID, USER_BOB.ID, USER_EXEC.ID])),
+        makeQuery(QUERY_ALICE_ONLY, 'Alice Payroll Query', new Set([USER_ALICE.ID, USER_EXEC.ID])),
+    ];
 
     // Visibility matrix on Acme: Projects:
     // - PROJ_PUBLIC: Alice, Bob, Exec
@@ -160,17 +208,44 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
         ],
         // MJ 6970 delegated documents: owned by Exec, attached to Acme: Projects via DelegateEntityID/DelegateRecordID
         'MJ: Artifacts': [
-            { ID: ART_PUBLIC, Name: 'Public Project Brief', UserID: USER_EXEC.ID, DelegateEntityID: E_PROJECTS, DelegateRecordID: PROJ_PUBLIC },
-            { ID: ART_DELEGATED_ALICE, Name: 'Alice Confidential Brief', UserID: USER_EXEC.ID, DelegateEntityID: E_PROJECTS, DelegateRecordID: PROJ_ALICE },
-            { ID: ART_DELEGATED_BOB, Name: 'Bob Confidential Brief', UserID: USER_EXEC.ID, DelegateEntityID: E_PROJECTS, DelegateRecordID: PROJ_BOB },
+            { ID: ART_PUBLIC, Name: 'Public Project Brief', UserID: USER_EXEC.ID, Visibility: 'Private', DelegateEntityID: E_PROJECTS, DelegateRecordID: PROJ_PUBLIC },
+            { ID: ART_DELEGATED_ALICE, Name: 'Alice Confidential Brief', UserID: USER_EXEC.ID, Visibility: 'Private', DelegateEntityID: E_PROJECTS, DelegateRecordID: PROJ_ALICE },
+            { ID: ART_DELEGATED_BOB, Name: 'Bob Confidential Brief', UserID: USER_EXEC.ID, Visibility: 'Private', DelegateEntityID: E_PROJECTS, DelegateRecordID: PROJ_BOB },
         ],
         'MJ: Artifact Permissions': [],
         'MJ: Collection Artifacts': [],
         'MJ: Artifact Versions': [],
+        'MJ: Collections': [],
+        'MJ: Collection Permissions': [],
         'Acme: Projects': [
             { ID: PROJ_PUBLIC, Name: 'Public Project' },
             { ID: PROJ_ALICE, Name: 'Alice Secret Project' },
             { ID: PROJ_BOB, Name: 'Bob Secret Project' },
+        ],
+        'MJ: AI Agents': [
+            { ID: AGENT_PUBLIC, Name: 'Public Assistant', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
+            { ID: AGENT_RESTRICTED, Name: 'Restricted Security Agent', OwnerUserID: USER_EXEC.ID, BaseAgentID: null, IsRestricted: true },
+            { ID: AGENT_ALICE_ONLY, Name: 'Alice Private Agent', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
+        ],
+        'MJ: AI Agent Permissions': [
+            { ID: 'ap-alice', AgentID: AGENT_ALICE_ONLY, UserID: USER_ALICE.ID, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+        ],
+        'MJ: AI Skills': [
+            { ID: SKILL_PUBLIC, Name: 'Public Summarizer', Status: 'Active', CreatedByUserID: null },
+            { ID: SKILL_ALICE_ONLY, Name: 'Alice Payroll Skill', Status: 'Active', CreatedByUserID: null },
+        ],
+        'MJ: AI Skill Permissions': [
+            { ID: 'sp-alice', SkillID: SKILL_ALICE_ONLY, UserID: USER_ALICE.ID, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+        ],
+        'MJ: Queries': [
+            { ID: QUERY_PUBLIC, Name: 'Public Revenue Query' },
+            { ID: QUERY_ALICE_ONLY, Name: 'Alice Payroll Query' },
+        ],
+        'Acme: MixedKeys': [
+            { Code: MIXED_CASE_TEXT_KEY, Name: 'Mixed Case Key Record' },
+        ],
+        'Acme: OrderLines': [
+            { OrderID: '100', LineNo: '2', Name: 'Order 100 Line 2' },
         ],
     };
 
@@ -181,15 +256,28 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
             const hidden = hiddenProjectsByUser[user.ID] ?? new Set<string>();
             rows = rows.filter((r) => !hidden.has(String(r['ID'])));
         }
-        const filter = String(params.ExtraFilter ?? '');
-        const eqMatches = Array.from(filter.matchAll(/\[?(\w+)\]?\s*=\s*'([^']*)'/g));
-        for (const m of eqMatches) {
-            rows = rows.filter((r) => String(r[m[1]] ?? '').toLowerCase() === m[2].toLowerCase());
-        }
-        const inMatches = Array.from(filter.matchAll(/\[?(\w+)\]?\s+IN\s*\(([^)]*)\)/gi));
-        for (const m of inMatches) {
-            const vals = Array.from(m[2].matchAll(/'([^']*)'/g), (v) => v[1].toLowerCase());
-            rows = rows.filter((r) => vals.includes(String(r[m[1]] ?? '').toLowerCase()));
+        const filter = String(params.ExtraFilter ?? '').trim();
+        if (filter.length > 0) {
+            // Support OR-separated tuple predicates for composite keys as well as AND / = / IN
+            if (/\)\s+OR\s+\(/i.test(filter)) {
+                const clauses = filter.replace(/^\(|\)$/g, '').split(/\s+OR\s+/i);
+                rows = rows.filter((r) =>
+                    clauses.some((clause) => {
+                        const eqs = Array.from(clause.matchAll(/\[?(\w+)\]?\s*=\s*'([^']*)'/g));
+                        return eqs.length > 0 && eqs.every((m) => String(r[m[1]] ?? '').toLowerCase() === m[2].toLowerCase());
+                    }),
+                );
+            } else {
+                const eqMatches = Array.from(filter.matchAll(/\[?(\w+)\]?\s*=\s*'([^']*)'/g));
+                for (const m of eqMatches) {
+                    rows = rows.filter((r) => String(r[m[1]] ?? '').toLowerCase() === m[2].toLowerCase());
+                }
+                const inMatches = Array.from(filter.matchAll(/\[?(\w+)\]?\s+IN\s*\(([^)]*)\)/gi));
+                for (const m of inMatches) {
+                    const vals = Array.from(m[2].matchAll(/'([^']*)'/g), (v) => v[1].toLowerCase());
+                    rows = rows.filter((r) => vals.includes(String(r[m[1]] ?? '').toLowerCase()));
+                }
+            }
         }
         return {
             Success: true,
@@ -206,9 +294,9 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
         EntityByName: (name: string) => byName.get(name),
         EntityByID: (id: string) => byId.get(id),
         Entities: entities,
-        Queries: [],
+        Queries: queries,
         AuditLogTypes: [],
-        ProviderType: 'Network',
+        ProviderType: 'Database',
         CurrentUser: USER_EXEC,
         RunView: runOne,
         RunViews: async <T = Row>(list: RunViewParams[], user?: UserInfo) => Promise.all(list.map((p) => runOne<T>(p, user))),
@@ -239,7 +327,13 @@ class ParitySearchEngine extends SearchEngine {
     }
 }
 
-function makeSearchItem(entityName: string, recordId: string, title: string, snippet = 'secret body'): SearchResultItem {
+function makeSearchItem(
+    entityName: string,
+    recordId: string,
+    title: string,
+    snippet = 'secret body',
+    extras?: Partial<SearchResultItem>,
+): SearchResultItem {
     return {
         ID: `hit-${recordId}`,
         EntityName: entityName,
@@ -249,13 +343,16 @@ function makeSearchItem(entityName: string, recordId: string, title: string, sni
         Title: title,
         Snippet: snippet,
         Score: 0.9,
-        ScoreBreakdown: {},
-        Tags: [],
+        ScoreBreakdown: { Vector: 0.9 },
+        Tags: ['confidential-tag', 'secret-project'],
+        RelevantSpans: [{ Start: 0, End: 11, Score: 0.95, Text: 'secret body' }],
+        RawMetadata: JSON.stringify({ title, secretField: 'classified' }),
         MatchedAt: new Date(),
+        ...extras,
     };
 }
 
-describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === ResolveVisibility (single reader + audience + MJ 6970 delegated docs)', () => {
+describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === ResolveVisibility (single reader + audience + REAL ArtifactPermissionEngine)', () => {
     let provider: IMetadataProvider & IRunViewProvider;
     let searchEngine: ParitySearchEngine;
     const auditEvents: VisibilityAuditEvent[] = [];
@@ -269,36 +366,25 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         });
         provider = buildSharedFixtureProvider();
         searchEngine = new ParitySearchEngine(provider);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(USER_EXEC);
+        vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => {
+            const q = (provider.Queries ?? []).find((item) => UUIDsEqual(item.ID, id));
+            if (!q) return undefined;
+            return {
+                ID: q.ID,
+                Name: q.Name,
+                Description: q.Description,
+                SQL: q.SQL,
+                Status: 'Approved',
+                ApprovedFingerprint: null,
+                ApprovedAt: null,
+                ApprovedByUserID: null,
+                UsesTemplate: false,
+                ExternalDataSourceID: null,
+                UserCanRun: (u: UserInfo) => ({ canRun: Boolean(q.UserCanRun(u)), deniedEntities: [] }),
+            } as unknown as ReturnType<typeof QueryEngine.Instance.FindQueryByID>;
+        });
         await GraphEngine.Instance.Config(true, USER_EXEC, provider);
-
-        // Wire ArtifactPermissionEngine to resolve MJ 6970 DelegateEntityID/DelegateRecordID against our fixture provider
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'FilterReadableArtifactIDsBatch').mockImplementation(
-            async (prov, ids, user) => {
-                const allowed: string[] = [];
-                const denied: string[] = [];
-                const map = new Map();
-                const rvProv = prov as unknown as IRunViewProvider;
-                const artRes = await rvProv.RunView<Row>({ EntityName: 'MJ: Artifacts', ResultType: 'simple' }, user);
-                const projRes = await rvProv.RunView<Row>({ EntityName: 'Acme: Projects', ResultType: 'simple' }, user);
-                const readableProjectIds = new Set((projRes.Results ?? []).map((p) => NormalizeUUID(String(p['ID']))));
-                for (const id of ids) {
-                    const art = (artRes.Results ?? []).find((a) => UUIDsEqual(String(a['ID']), id));
-                    const canRead = Boolean(art?.['DelegateRecordID'] && readableProjectIds.has(NormalizeUUID(String(art['DelegateRecordID']))));
-                    if (canRead) allowed.push(id);
-                    else denied.push(id);
-                    map.set(id, {
-                        ArtifactID: id,
-                        CanRead: canRead,
-                        CanEdit: false,
-                        CanDelete: false,
-                        CanShare: false,
-                        Source: 'Delegate',
-                        Reason: canRead ? 'Delegated host project readable' : 'Delegated host project denied',
-                    });
-                }
-                return { AllowedIDs: allowed, DeniedIDs: denied, PermissionsByArtifactID: map };
-            },
-        );
     });
 
     afterEach(() => {
@@ -324,7 +410,7 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         return map;
     }
 
-    it('gives identical answers in Search and Graph for a single reader across public, MJ 6970 delegated-hidden, and partial-source redacted fixtures', async () => {
+    it('Finding 355 (A25) & 353: runs REAL ArtifactPermissionEngine (no mock) for concepts & artifacts, and strips Tags/RelevantSpans/RawMetadata on Redacted search hits', async () => {
         const conceptRefs: GraphNodeRef[] = [
             { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_PUBLIC },
             { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_DELEGATED_ALICE },
@@ -336,41 +422,126 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
             makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy'),
         ];
 
-        // Bob cannot read PROJ_ALICE -> ART_DELEGATED_ALICE is denied by MJ 6970 delegate ->
+        // Bob cannot read PROJ_ALICE -> REAL ArtifactPermissionEngine denies ART_DELEGATED_ALICE ->
         // CONCEPT_PUBLIC = Allowed, CONCEPT_DELEGATED_ALICE = Hidden, CONCEPT_MIXED = Redacted
         auditEvents.length = 0;
         const graphForBob = await GraphEngine.Instance.FilterNodesForUser(conceptRefs, USER_BOB, undefined, { Provider: provider });
-        const graphAudit = auditEvents.find((e) => e.Caller === 'GraphEngine');
+        expect(auditEvents).toHaveLength(1);
+        const graphAudit = auditEvents[0];
 
         auditEvents.length = 0;
         const searchForBob = await searchEngine.RunSearchVisibility(searchItems, USER_BOB);
-        const searchAudit = auditEvents.find((e) => e.Caller === 'SearchEngine.VerifyOriginRecords');
+        expect(auditEvents).toHaveLength(1);
+        const searchAudit = auditEvents[0];
 
         const graphSummary = summarizeGraph(graphForBob);
         const searchSummary = summarizeSearch(searchForBob);
 
         expect(graphSummary).toEqual(searchSummary);
         expect(graphSummary.get(CONCEPT_PUBLIC)).toBe('Allowed');
-        expect(graphSummary.has(CONCEPT_DELEGATED_ALICE)).toBe(false); // Hidden (MJ 6970 delegated doc!)
+        expect(graphSummary.has(CONCEPT_DELEGATED_ALICE)).toBe(false);
         expect(graphSummary.get(CONCEPT_MIXED)).toBe('Redacted');
 
-        // Both Search and Graph emit matching batched VisibilityAuditEvents with DelegatedDocument step
-        expect(graphAudit).toBeDefined();
-        expect(searchAudit).toBeDefined();
-        expect(graphAudit?.AllowedCount).toBe(1);
-        expect(graphAudit?.RedactedCount).toBe(1);
-        expect(graphAudit?.HiddenCount).toBe(1);
-        expect(searchAudit?.AllowedCount).toBe(1);
-        expect(searchAudit?.RedactedCount).toBe(1);
-        expect(searchAudit?.HiddenCount).toBe(1);
-        expect(graphAudit?.Decisions.find((d) => UUIDsEqual(d.RecordID, CONCEPT_DELEGATED_ALICE))?.DecidingStep).toBe('DelegatedDocument');
-        expect(searchAudit?.Decisions.find((d) => UUIDsEqual(d.RecordID, CONCEPT_DELEGATED_ALICE))?.DecidingStep).toBe('DelegatedDocument');
+        // Finding 353: Redacted SearchResultItem must be allow-list built (no Tags, no RelevantSpans, no RawMetadata, empty Snippet)
+        const redactedHit = searchForBob.find((r) => UUIDsEqual(r.RecordID, CONCEPT_MIXED));
+        expect(redactedHit).toBeDefined();
+        expect(redactedHit?.Title).toBe(NeutralGraphNodeLabel('MJ: Graph Concepts', CONCEPT_MIXED));
+        expect(redactedHit?.Snippet).toBe('');
+        expect(redactedHit?.Tags).toEqual([]);
+        expect(redactedHit?.RelevantSpans).toBeUndefined();
+        expect(redactedHit?.RawMetadata).toBeUndefined();
 
-        // Alice CAN read PROJ_ALICE -> all three are Allowed on both Search and Graph!
+        expect(graphAudit.AllowedCount).toBe(1);
+        expect(graphAudit.RedactedCount).toBe(1);
+        expect(graphAudit.HiddenCount).toBe(1);
+        expect(searchAudit.AllowedCount).toBe(1);
+        expect(searchAudit.RedactedCount).toBe(1);
+        expect(searchAudit.HiddenCount).toBe(1);
+        expect(graphAudit.Decisions.find((d) => UUIDsEqual(d.RecordID, CONCEPT_DELEGATED_ALICE))?.DecidingStep).toBe('DelegatedDocument');
+        expect(searchAudit.Decisions.find((d) => UUIDsEqual(d.RecordID, CONCEPT_DELEGATED_ALICE))?.DecidingStep).toBe('DelegatedDocument');
+
+        // Direct MJ: Artifacts parity through REAL ArtifactPermissionEngine (A25)
+        const artRefs: GraphNodeRef[] = [
+            { EntityName: 'MJ: Artifacts', RecordID: ART_PUBLIC },
+            { EntityName: 'MJ: Artifacts', RecordID: ART_DELEGATED_ALICE },
+        ];
+        const artHits = [
+            makeSearchItem('MJ: Artifacts', ART_PUBLIC, 'Public Project Brief'),
+            makeSearchItem('MJ: Artifacts', ART_DELEGATED_ALICE, 'Alice Confidential Brief'),
+        ];
+        const graphArtsBob = await GraphEngine.Instance.FilterNodesForUser(artRefs, USER_BOB, undefined, { Provider: provider });
+        const searchArtsBob = await searchEngine.RunSearchVisibility(artHits, USER_BOB);
+        expect(Array.from(graphArtsBob.values()).map((v) => v.RecordID)).toEqual([ART_PUBLIC]);
+        expect(searchArtsBob.map((r) => r.RecordID)).toEqual([ART_PUBLIC]);
+
+        // Alice CAN read PROJ_ALICE -> all three concepts & both artifacts are Allowed
         const graphForAlice = await GraphEngine.Instance.FilterNodesForUser(conceptRefs, USER_ALICE, undefined, { Provider: provider });
         const searchForAlice = await searchEngine.RunSearchVisibility(searchItems, USER_ALICE);
         expect(summarizeGraph(graphForAlice)).toEqual(summarizeSearch(searchForAlice));
         expect(graphForAlice.size).toBe(3);
+    });
+
+    it('Finding 350 & 352: Search and Graph agree on MJ: AI Agents, MJ: AI Skills, and MJ: Queries, emitting ONE consolidated audit event across a mixed-entity Search pass', async () => {
+        const refs: GraphNodeRef[] = [
+            { EntityName: 'MJ: AI Agents', RecordID: AGENT_PUBLIC },
+            { EntityName: 'MJ: AI Agents', RecordID: AGENT_RESTRICTED },
+            { EntityName: 'MJ: AI Agents', RecordID: AGENT_ALICE_ONLY },
+            { EntityName: 'MJ: AI Skills', RecordID: SKILL_PUBLIC },
+            { EntityName: 'MJ: AI Skills', RecordID: SKILL_ALICE_ONLY },
+            { EntityName: 'MJ: Queries', RecordID: QUERY_PUBLIC },
+            { EntityName: 'MJ: Queries', RecordID: QUERY_ALICE_ONLY },
+        ];
+        const hits: SearchResultItem[] = [
+            makeSearchItem('MJ: AI Agents', AGENT_PUBLIC, 'Public Assistant'),
+            makeSearchItem('MJ: AI Agents', AGENT_RESTRICTED, 'Restricted Security Agent'),
+            makeSearchItem('MJ: AI Agents', AGENT_ALICE_ONLY, 'Alice Private Agent'),
+            makeSearchItem('MJ: AI Skills', SKILL_PUBLIC, 'Public Summarizer'),
+            makeSearchItem('MJ: AI Skills', SKILL_ALICE_ONLY, 'Alice Payroll Skill'),
+            makeSearchItem('MJ: Queries', QUERY_PUBLIC, 'Public Revenue Query'),
+            makeSearchItem('MJ: Queries', QUERY_ALICE_ONLY, 'Alice Payroll Query'),
+        ];
+
+        // Bob sees only public agent, public skill, public query (restricted + Alice-only hidden in BOTH!)
+        auditEvents.length = 0;
+        const searchBob = await searchEngine.RunSearchVisibility(hits, USER_BOB);
+        expect(auditEvents).toHaveLength(1); // Finding 352: ONE consolidated audit event across 3 entities!
+        const graphBob = await GraphEngine.Instance.FilterNodesForUser(refs, USER_BOB, undefined, { Provider: provider });
+
+        expect(searchBob.map((r) => r.RecordID).sort()).toEqual([AGENT_PUBLIC, SKILL_PUBLIC, QUERY_PUBLIC].sort());
+        expect(Array.from(graphBob.values()).map((v) => v.RecordID).sort()).toEqual([AGENT_PUBLIC, SKILL_PUBLIC, QUERY_PUBLIC].sort());
+
+        // Alice sees public + Alice-only, but NEVER AGENT_RESTRICTED
+        const searchAlice = await searchEngine.RunSearchVisibility(hits, USER_ALICE);
+        const graphAlice = await GraphEngine.Instance.FilterNodesForUser(refs, USER_ALICE, undefined, { Provider: provider });
+        const expectedAlice = [AGENT_PUBLIC, AGENT_ALICE_ONLY, SKILL_PUBLIC, SKILL_ALICE_ONLY, QUERY_PUBLIC, QUERY_ALICE_ONLY].sort();
+        expect(searchAlice.map((r) => r.RecordID).sort()).toEqual(expectedAlice);
+        expect(Array.from(graphAlice.values()).map((v) => v.RecordID).sort()).toEqual(expectedAlice);
+
+        // Audience [Alice, Bob] narrows to public only in BOTH Search and Graph
+        const searchAudience = await searchEngine.RunSearchVisibility(hits, USER_ALICE, [USER_BOB]);
+        const graphAudience = await GraphEngine.Instance.FilterNodesForUser(refs, USER_ALICE, [USER_BOB], { Provider: provider });
+        expect(searchAudience.map((r) => r.RecordID).sort()).toEqual([AGENT_PUBLIC, SKILL_PUBLIC, QUERY_PUBLIC].sort());
+        expect(Array.from(graphAudience.values()).map((v) => v.RecordID).sort()).toEqual([AGENT_PUBLIC, SKILL_PUBLIC, QUERY_PUBLIC].sort());
+    });
+
+    it('Finding 354: preserves mixed-case non-UUID keys and composite primary keys identically across Search, Graph, and ResolveVisibility', async () => {
+        const refs: GraphNodeRef[] = [
+            { EntityName: 'Acme: MixedKeys', RecordID: MIXED_CASE_TEXT_KEY },
+            { EntityName: 'Acme: OrderLines', RecordID: COMPOSITE_RECORD_KEY },
+        ];
+        const hits: SearchResultItem[] = [
+            makeSearchItem('Acme: MixedKeys', MIXED_CASE_TEXT_KEY, 'Mixed Case Key Record'),
+            makeSearchItem('Acme: OrderLines', COMPOSITE_RECORD_KEY, 'Order 100 Line 2'),
+        ];
+
+        const graphVisible = await GraphEngine.Instance.FilterNodesForUser(refs, USER_BOB, undefined, { Provider: provider });
+        const searchVisible = await searchEngine.RunSearchVisibility(hits, USER_BOB);
+        const directVisible = await ResolveVisibility(refs, USER_BOB, { Provider: provider });
+
+        expect(Array.from(graphVisible.values()).map((v) => v.RecordID).sort()).toEqual([MIXED_CASE_TEXT_KEY, COMPOSITE_RECORD_KEY].sort());
+        expect(searchVisible.map((r) => r.RecordID).sort()).toEqual([MIXED_CASE_TEXT_KEY, COMPOSITE_RECORD_KEY].sort());
+        expect(directVisible.get(FormatVisibilityNodeKey(refs[0], provider))?.Outcome).toBe('Allowed');
+        expect(directVisible.get(FormatVisibilityNodeKey(refs[1], provider))?.Outcome).toBe('Allowed');
     });
 
     it('gives identical answers in Search and Graph for an audience [Alice, Bob], including hiding a concept with disjoint per-reader sources', async () => {
@@ -387,11 +558,6 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
             makeSearchItem('MJ: Graph Concepts', CONCEPT_DISJOINT, 'Disjoint Room Secret'),
         ];
 
-        // Audience [Alice, Bob]:
-        // - CONCEPT_PUBLIC (shared source)       -> Allowed
-        // - CONCEPT_DELEGATED_ALICE (Alice only) -> Hidden
-        // - CONCEPT_MIXED (Public + Alice)       -> Redacted (1 shared source of 2)
-        // - CONCEPT_DISJOINT (Alice + Bob)       -> Hidden (0 shared sources visible to BOTH!)
         const graphAudience = await GraphEngine.Instance.FilterNodesForUser(conceptRefs, USER_ALICE, [USER_BOB], { Provider: provider });
         const searchAudience = await searchEngine.RunSearchVisibility(searchItems, USER_ALICE, [USER_BOB]);
         const directResolve = await ResolveVisibility(conceptRefs, [USER_ALICE, USER_BOB], { Provider: provider, SkipBaseRowCheck: true });
@@ -403,7 +569,7 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         expect(graphSummary.get(CONCEPT_PUBLIC)).toBe('Allowed');
         expect(graphSummary.has(CONCEPT_DELEGATED_ALICE)).toBe(false);
         expect(graphSummary.get(CONCEPT_MIXED)).toBe('Redacted');
-        expect(graphSummary.has(CONCEPT_DISJOINT)).toBe(false); // Zero shared sources -> Hidden in both!
+        expect(graphSummary.has(CONCEPT_DISJOINT)).toBe(false);
         expect(directResolve.get(FormatVisibilityNodeKey(conceptRefs[3], provider))?.Outcome).toBe('Hidden');
     });
 

@@ -2,7 +2,7 @@ import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
@@ -20,6 +20,7 @@ import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
+import { GetDataHooks, PostRunViewHook } from "./dataHooks";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -1196,7 +1197,36 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const safeRecordID = compositeKey.ToConcatenatedString().replace(/'/g, "''");
             const schema = this.MJCoreSchemaName;
             const sSQL = `SELECT * FROM ${this.QuoteSchemaAndView(schema, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('Entity')}='${safeEntityName}' AND ${this.QuoteIdentifier('RecordID')}='${safeRecordID}' ORDER BY ${this.QuoteIdentifier('ChangedAt')} DESC`;
-            return this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            const rows = await this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            if (!rows || rows.length === 0) {
+                return rows;
+            }
+            const hooks = GetDataHooks<PostRunViewHook>('PostRunView');
+            if (hooks.length === 0) {
+                return rows;
+            }
+            const effectiveUser = contextUser ?? this.CurrentUser;
+            const hookParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `Entity='${safeEntityName}' AND RecordID='${safeRecordID}'`,
+                ResultType: 'simple' as const,
+            };
+            let hookResult: RunViewResult = {
+                Success: true,
+                Results: rows as unknown[],
+                RowCount: rows.length,
+                TotalRowCount: rows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            for (const hook of hooks) {
+                hookResult = await hook(hookParams, hookResult, effectiveUser, this);
+                if (!hookResult.Success) {
+                    return [];
+                }
+            }
+            return (hookResult.Results ?? []) as RecordChange[];
         } catch (e) {
             LogError(e);
             throw e;

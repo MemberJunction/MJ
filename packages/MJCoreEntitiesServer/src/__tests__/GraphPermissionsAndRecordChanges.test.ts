@@ -7,29 +7,41 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     AuthorizationInfo,
     AuthorizationRoleInfo,
+    CompositeKey,
+    DatabaseProviderBase,
     EntityFieldInfo,
     EntityInfo,
     RunView,
+    TransactionVariable,
     UserInfo,
     UserRoleInfo,
     type IMetadataProvider,
+    type RecordChange,
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
 import {
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
+    GraphEngine,
     type MJGraphPermissionEntity,
 } from '@memberjunction/core-entities';
 import {
     CheckGraphApproveAuthorization,
     CheckGraphUseAuthorization,
+    GRAPH_PERMISSION_WRITE_DENIED_MESSAGE,
     GRAPH_USE_ACCESS_DENIED_MESSAGE,
 } from '../custom/graphPermissionGuard';
 import {
+    EnsureGraphRecordChangesReadHookRegistered,
     ExtractGraphIdsFromRecordChangePayloads,
     GraphRecordChangesPostRunViewHook,
     GraphRecordChangesPreRunViewHook,
 } from '../custom/GraphRecordChangesReadSecurityHook';
+import { MJGraphEntityServer } from '../custom/MJGraphEntityServer.server';
+import { MJGraphPermissionEntityServer } from '../custom/MJGraphPermissionEntityServer.server';
+import { EvaluateGraphLinkWriteAccess, MJGraphLinkEntityServer } from '../custom/MJGraphLinkEntityServer.server';
+import { MJGraphConceptEntityServer } from '../custom/MJGraphConceptEntityServer.server';
+import { MJGraphEdgeEntityServer } from '../custom/MJGraphEdgeEntityServer.server';
 
 const GRAPH_A = '11111111-1111-4000-8000-000000000001';
 const GRAPH_B = '11111111-1111-4000-8000-000000000002';
@@ -161,6 +173,7 @@ function makeProvider(
         },
         RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
             Promise.all(paramsList.map((p) => providerObj.RunView(p))),
+        RunQuery: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
     };
     providerObj.Authorizations = [
         new AuthorizationInfo(
@@ -305,7 +318,7 @@ describe('GraphRecordChangesReadSecurityHook (Finding 298)', () => {
         }
     });
 
-    it('exempts Owner/Admin users from filtering', async () => {
+    it('exempts Owner users from filtering', async () => {
         const input: RunViewResult = {
             Success: true,
             Results: [{ ID: 'rc-b', EntityID: ENT_LINKS, RecordID: 'ID|l-2', FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B }), ChangesJSON: null }],
@@ -317,5 +330,374 @@ describe('GraphRecordChangesReadSecurityHook (Finding 298)', () => {
         };
         const out = await GraphRecordChangesPostRunViewHook({ EntityName: 'MJ: Record Changes' }, input, owner, provider);
         expect(out.Results).toHaveLength(1);
+    });
+
+    it('Finding 367: PreRunView skips injecting FullRecordJSON/ChangesJSON when ExtraFilter targets a single non-graph EntityID', async () => {
+        const params: RunViewParams = {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: `EntityID='${ENT_USERS}'`,
+            Fields: ['ID', 'Type'],
+            ResultType: 'simple',
+        };
+        await GraphRecordChangesPreRunViewHook(params, reader, provider);
+        expect(params.Fields).toEqual(['ID', 'Type']);
+    });
+
+    it('Finding 364: DatabaseProviderBase.GetRecordChanges routes raw SQL rows through PostRunView hooks', async () => {
+        EnsureGraphRecordChangesReadHookRegistered();
+        const rawRows: RecordChange[] = [
+            { ID: 'rc-a', EntityID: ENT_LINKS, RecordID: 'ID|l-1', FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A }), ChangesJSON: null } as unknown as RecordChange,
+            { ID: 'rc-b', EntityID: ENT_LINKS, RecordID: 'ID|l-2', FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B }), ChangesJSON: null } as unknown as RecordChange,
+        ];
+        const fakeDb = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
+            ExecuteSQL: () => Promise<RecordChange[]>;
+            EntityByID: (id: string) => EntityInfo | undefined;
+            EntityByName: (name: string) => EntityInfo | undefined;
+            RunView: (p: RunViewParams) => Promise<RunViewResult>;
+            RunViews: (ps: RunViewParams[]) => Promise<RunViewResult[]>;
+        };
+        Object.defineProperty(fakeDb, 'MJCoreSchemaName', { value: '__mj', configurable: true });
+        Object.defineProperty(fakeDb, 'ProviderType', { value: 'Database', configurable: true });
+        Object.defineProperty(fakeDb, 'QuoteSchemaAndView', { value: (s: string, v: string) => `[${s}].[${v}]`, configurable: true });
+        Object.defineProperty(fakeDb, 'QuoteIdentifier', { value: (i: string) => `[${i}]`, configurable: true });
+        fakeDb.ExecuteSQL = async () => rawRows;
+        fakeDb.EntityByID = (id: string) => provider.EntityByID(id);
+        fakeDb.EntityByName = (name: string) => provider.EntityByName(name);
+        fakeDb.RunView = (p: RunViewParams) => (provider as unknown as { RunView: (p: RunViewParams) => Promise<RunViewResult> }).RunView(p);
+        fakeDb.RunViews = (ps: RunViewParams[]) => (provider as unknown as { RunViews: (ps: RunViewParams[]) => Promise<RunViewResult[]> }).RunViews(ps);
+
+        const changes = await fakeDb.GetRecordChanges('MJ: Graph Links', CompositeKey.FromID('l-1'), reader);
+        expect(changes.map((c) => c.ID)).toEqual(['rc-a']);
+    });
+});
+
+describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without injected checkers', () => {
+    const ROLE_ADMIN = '33333333-3333-4000-8000-000000000099';
+    const devUser = makeUser('88888888-8888-4000-8000-000000000001', [{ id: ROLE_UI, name: 'UI' }]);
+    const stewardDeniedOnB = makeUser('88888888-8888-4000-8000-000000000002', [{ id: ROLE_STEWARD, name: 'Steward' }]);
+    const adminDeniedOnB = makeUser('88888888-8888-4000-8000-000000000003', [{ id: ROLE_ADMIN, name: 'Administrator' }]);
+    const ownerUser = makeUser('88888888-8888-4000-8000-000000000004', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+
+    const realProvider = makeProvider([
+        { ID: 'gp-a', GraphID: GRAPH_A, UserID: devUser.ID, RoleID: null, PermissionLevel: 'Approve' },
+        { ID: 'gp-b-use', GraphID: GRAPH_B, UserID: devUser.ID, RoleID: null, PermissionLevel: 'Use' },
+        // Explicit user-direct None on Graph B for BOTH global steward AND Administrator role (A26 / Finding 362)
+        { ID: 'gp-deny-steward', GraphID: GRAPH_B, UserID: stewardDeniedOnB.ID, RoleID: null, PermissionLevel: 'None' },
+        { ID: 'gp-deny-admin', GraphID: GRAPH_B, UserID: adminDeniedOnB.ID, RoleID: null, PermissionLevel: 'None' },
+        // Explicit None on Owner is ignored (only Owner is exempt per A26)
+        { ID: 'gp-deny-owner', GraphID: GRAPH_B, UserID: ownerUser.ID, RoleID: null, PermissionLevel: 'None' },
+    ]);
+
+    async function makeGraphPermServer(
+        user: UserInfo,
+        graphId: string,
+        level: MJGraphPermissionEntity['PermissionLevel'],
+        savedOldGraphId?: string,
+    ): Promise<MJGraphPermissionEntityServer> {
+        const permEntity = new EntityInfo({
+            ID: ENT_PERMS,
+            Name: 'MJ: Graph Permissions',
+            Fields: [
+                new EntityFieldInfo({ ID: 'f-id', EntityID: ENT_PERMS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'f-g', EntityID: ENT_PERMS, Name: 'GraphID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'f-u', EntityID: ENT_PERMS, Name: 'UserID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 3 }),
+                new EntityFieldInfo({ ID: 'f-r', EntityID: ENT_PERMS, Name: 'RoleID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 4 }),
+                new EntityFieldInfo({ ID: 'f-p', EntityID: ENT_PERMS, Name: 'PermissionLevel', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 5 }),
+            ],
+        });
+        const inst = new MJGraphPermissionEntityServer(permEntity);
+        inst.ContextCurrentUser = user;
+        Object.defineProperty(inst, 'ProviderToUse', { get: () => realProvider, configurable: true });
+        if (savedOldGraphId) {
+            await inst.LoadFromData({ ID: 'gp-existing', GraphID: savedOldGraphId, UserID: devUser.ID, RoleID: null, PermissionLevel: level });
+            inst.GraphID = graphId;
+        } else {
+            inst.NewRecord();
+            inst.GraphID = graphId;
+            inst.UserID = user.ID;
+            inst.RoleID = null;
+            inst.PermissionLevel = level;
+        }
+        return inst;
+    }
+
+    it('Finding 358: refuses self-grant on Graph B (Use only), refuses cross-graph move A -> B, allows Approve holder on Graph A and Owner', async () => {
+        // 1. Self-grant on Graph B where devUser only holds Use -> REFUSED
+        const selfGrantB = await makeGraphPermServer(devUser, GRAPH_B, 'Approve');
+        const selfRes = await selfGrantB.ValidateAsync();
+        expect(selfRes.Success).toBe(false);
+        expect(selfRes.Errors[0]?.Message).toContain(GRAPH_PERMISSION_WRITE_DENIED_MESSAGE);
+
+        // 2. Move existing grant from Graph A (Approve) to Graph B (Use) AND from Graph B -> Graph A -> BOTH REFUSED
+        const moveAtoB = await makeGraphPermServer(devUser, GRAPH_B, 'Read', GRAPH_A);
+        const moveRes = await moveAtoB.ValidateAsync();
+        expect(moveRes.Success).toBe(false);
+        const moveBtoA = await makeGraphPermServer(devUser, GRAPH_A, 'Read', GRAPH_B);
+        const moveBackRes = await moveBtoA.ValidateAsync();
+        expect(moveBackRes.Success).toBe(false);
+
+        // 3. Grant on Graph A where devUser holds Approve -> ALLOWED
+        const grantOnA = await makeGraphPermServer(devUser, GRAPH_A, 'Read');
+        const grantARes = await grantOnA.ValidateAsync();
+        expect(grantARes.Success).toBe(true);
+
+        // 4. Owner -> ALLOWED even on Graph B
+        const ownerGrantB = await makeGraphPermServer(ownerUser, GRAPH_B, 'Approve');
+        const ownerRes = await ownerGrantB.ValidateAsync();
+        expect(ownerRes.Success).toBe(true);
+    });
+
+    it('Finding 362 (A26): explicit user-direct None beats global Graph: Approve Edges and Admin role end-to-end; only Owner is exempt', async () => {
+        // Real GraphPermissionProvider (no injected checker!)
+        expect(await CheckGraphApproveAuthorization(stewardDeniedOnB, [GRAPH_B], realProvider, null)).not.toBeNull();
+        expect(await CheckGraphUseAuthorization(stewardDeniedOnB, [GRAPH_B], realProvider)).not.toBeNull();
+        expect(await CheckGraphUseAuthorization(adminDeniedOnB, [GRAPH_B], realProvider)).not.toBeNull();
+        expect((await EvaluateGraphLinkWriteAccess(adminDeniedOnB, [GRAPH_B], realProvider)).Allowed).toBe(false);
+        expect(await GraphEngine.Instance.CanUserApproveGraph(stewardDeniedOnB, GRAPH_B, realProvider)).toBe(false);
+        expect(await GraphEngine.Instance.CanUserReadGraph(adminDeniedOnB, GRAPH_B, realProvider)).toBe(false);
+
+        // Owner remains exempt even with a direct None row
+        expect(await CheckGraphApproveAuthorization(ownerUser, [GRAPH_B], realProvider, null)).toBeNull();
+        expect(await CheckGraphUseAuthorization(ownerUser, [GRAPH_B], realProvider)).toBeNull();
+        expect((await EvaluateGraphLinkWriteAccess(ownerUser, [GRAPH_B], realProvider)).Allowed).toBe(true);
+        expect(await GraphEngine.Instance.CanUserApproveGraph(ownerUser, GRAPH_B, realProvider)).toBe(true);
+    });
+
+    it('Finding 361: refuses transaction-variable-bound GraphID on Permissions, Links, Concepts, and Edges', async () => {
+        const fakeTxGroup = {
+            Variables: [
+                new TransactionVariable('graphVar', {} as never, 'GraphID', 'Define', 'GraphID'),
+            ],
+            PendingTransactions: [] as Array<{ BaseEntity: unknown }>,
+        };
+
+        const bindVarTo = (entity: { TransactionGroup: unknown }) => {
+            const txVar = new TransactionVariable('gVar', entity as never, 'GraphID', 'Use', 'GraphID');
+            entity.TransactionGroup = {
+                Variables: [txVar],
+                PendingTransactions: [{ BaseEntity: entity }],
+            };
+        };
+
+        // 1. MJGraphPermissionEntityServer
+        const perm = await makeGraphPermServer(ownerUser, GRAPH_A, 'Read');
+        bindVarTo(perm);
+        const permRes = await perm.ValidateAsync();
+        expect(permRes.Success).toBe(false);
+        expect(permRes.Errors.some((e) => e.Source === 'GraphID')).toBe(true);
+
+        // 2. MJGraphLinkEntityServer
+        const linkEntity = new EntityInfo({
+            ID: ENT_LINKS,
+            Name: 'MJ: Graph Links',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fl-id', EntityID: ENT_LINKS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fl-g', EntityID: ENT_LINKS, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'fl-e', EntityID: ENT_LINKS, Name: 'EntityID', Type: 'uniqueidentifier', Sequence: 3 }),
+                new EntityFieldInfo({ ID: 'fl-r', EntityID: ENT_LINKS, Name: 'RecordID', Type: 'nvarchar', Sequence: 4 }),
+            ],
+        });
+        const link = new MJGraphLinkEntityServer(linkEntity);
+        link.ContextCurrentUser = ownerUser;
+        Object.defineProperty(link, 'ProviderToUse', { get: () => realProvider, configurable: true });
+        link.NewRecord();
+        link.GraphID = GRAPH_A;
+        link.EntityID = ENT_USERS;
+        link.RecordID = 'u-1';
+        bindVarTo(link);
+        expect(await link.Save()).toBe(false);
+        expect(link.LatestResult?.Message).toContain('transaction variables');
+
+        // 3. MJGraphConceptEntityServer
+        const conceptEntity = new EntityInfo({
+            ID: ENT_CONCEPTS,
+            Name: 'MJ: Graph Concepts',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fc-id', EntityID: ENT_CONCEPTS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fc-g', EntityID: ENT_CONCEPTS, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'fc-s', EntityID: ENT_CONCEPTS, Name: 'Status', Type: 'nvarchar', Sequence: 3 }),
+            ],
+        });
+        const concept = new MJGraphConceptEntityServer(conceptEntity);
+        concept.ContextCurrentUser = ownerUser;
+        Object.defineProperty(concept, 'ProviderToUse', { get: () => realProvider, configurable: true });
+        concept.NewRecord();
+        concept.GraphID = GRAPH_A;
+        concept.Status = 'Draft';
+        bindVarTo(concept);
+        const conceptRes = await concept.ValidateAsync();
+        expect(conceptRes.Success).toBe(false);
+        expect(conceptRes.Errors.some((e) => e.Source === 'GraphID')).toBe(true);
+
+        // 4. MJGraphEdgeEntityServer
+        const edgeEntity = new EntityInfo({
+            ID: ENT_EDGES,
+            Name: 'MJ: Graph Edges',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fe-id', EntityID: ENT_EDGES, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fe-g', EntityID: ENT_EDGES, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'fe-s', EntityID: ENT_EDGES, Name: 'Status', Type: 'nvarchar', Sequence: 3 }),
+            ],
+        });
+        const edge = new MJGraphEdgeEntityServer(edgeEntity);
+        edge.ContextCurrentUser = ownerUser;
+        Object.defineProperty(edge, 'ProviderToUse', { get: () => realProvider, configurable: true });
+        edge.NewRecord();
+        edge.GraphID = GRAPH_A;
+        edge.Status = 'Proposed';
+        bindVarTo(edge);
+        const savedEdge = await edge.Save({ SkipAsyncValidation: true });
+        expect(savedEdge).toBe(false);
+        expect(edge.LatestResult?.Message).toContain('transaction variables');
+        void fakeTxGroup;
+    });
+
+    it('Finding 363 (A27): MJGraphEntityServer grants Approve to creator in the same DB transaction and rolls back on grant failure', async () => {
+        const events: string[] = [];
+        let createdPerm: { GraphID: string; UserID: string | null; RoleID: string | null; PermissionLevel: string } | null = null;
+        let failPermSave = false;
+
+        const txProvider = {
+            ...realProvider,
+            BeginTransaction: async () => { events.push('begin'); },
+            CommitTransaction: async () => { events.push('commit'); },
+            RollbackTransaction: async () => { events.push('rollback'); },
+            GetEntityObject: async () => {
+                const permStub = {
+                    GraphID: '',
+                    UserID: null as string | null,
+                    RoleID: null as string | null,
+                    PermissionLevel: '',
+                    LatestResult: { CompleteMessage: 'perm save failed' },
+                    NewRecord: () => {},
+                    Save: async () => {
+                        events.push('save-perm');
+                        if (failPermSave) return false;
+                        createdPerm = {
+                            GraphID: permStub.GraphID,
+                            UserID: permStub.UserID,
+                            RoleID: permStub.RoleID,
+                            PermissionLevel: permStub.PermissionLevel,
+                        };
+                        return true;
+                    },
+                };
+                return permStub;
+            },
+        };
+
+        const graphEntityInfo = new EntityInfo({
+            ID: ENT_GRAPHS,
+            Name: 'MJ: Graphs',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fg-id', EntityID: ENT_GRAPHS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fg-n', EntityID: ENT_GRAPHS, Name: 'Name', Type: 'nvarchar', Sequence: 2 }),
+            ],
+        });
+
+        // Happy path: begin -> save graph -> save creator Approve perm -> commit
+        const graph = new MJGraphEntityServer(graphEntityInfo);
+        graph.ContextCurrentUser = devUser;
+        Object.defineProperty(graph, 'ProviderToUse', { get: () => txProvider, configurable: true });
+        graph.NewRecord();
+        graph.ID = '99999999-9999-4000-8000-000000000001';
+        graph.Name = 'New Private Graph';
+        const superSaveSpy = vi.spyOn(Object.getPrototypeOf(MJGraphEntityServer.prototype), 'Save').mockImplementation(async () => {
+            events.push('save-graph');
+            return true;
+        });
+        try {
+            expect(await graph.Save()).toBe(true);
+            expect(events).toEqual(['begin', 'save-graph', 'save-perm', 'commit']);
+            expect(createdPerm).toEqual({
+                GraphID: '99999999-9999-4000-8000-000000000001',
+                UserID: devUser.ID,
+                RoleID: null,
+                PermissionLevel: 'Approve',
+            });
+
+            // Failure path: perm save fails -> transaction rolls back and graph.Save() returns false
+            events.length = 0;
+            failPermSave = true;
+            const graph2 = new MJGraphEntityServer(graphEntityInfo);
+            graph2.ContextCurrentUser = devUser;
+            Object.defineProperty(graph2, 'ProviderToUse', { get: () => txProvider, configurable: true });
+            graph2.NewRecord();
+            graph2.ID = '99999999-9999-4000-8000-000000000002';
+            graph2.Name = 'Rollback Graph';
+            expect(await graph2.Save()).toBe(false);
+            expect(events).toEqual(['begin', 'save-graph', 'save-perm', 'rollback']);
+        } finally {
+            superSaveSpy.mockRestore();
+        }
+    });
+
+    it('MJGraphEntityServer.Delete atomically cascades child Graph Permissions and rolls back if graph delete fails', async () => {
+        const events: string[] = [];
+        let failGraphDelete = false;
+        const graphEntityInfo = new EntityInfo({
+            ID: ENT_GRAPHS,
+            Name: 'MJ: Graphs',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fg-id', EntityID: ENT_GRAPHS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fg-n', EntityID: ENT_GRAPHS, Name: 'Name', Type: 'nvarchar', Sequence: 2 }),
+            ],
+        });
+        const permStubs = [
+            { ID: 'p-self', Delete: async () => { events.push('del-perm-self'); return true; } },
+            { ID: 'p-other', Delete: async () => { events.push('del-perm-other'); return true; } },
+        ];
+        const txProvider = {
+            ...realProvider,
+            BeginTransaction: async () => { events.push('begin'); },
+            CommitTransaction: async () => { events.push('commit'); },
+            RollbackTransaction: async () => { events.push('rollback'); },
+            GetEntityObject: async () => ({}),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graph Permissions' && params.ResultType === 'entity_object') {
+                    return {
+                        Success: true,
+                        Results: permStubs,
+                        RowCount: permStubs.length,
+                        TotalRowCount: permStubs.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return (realProvider as unknown as { RunView: (p: RunViewParams) => Promise<RunViewResult> }).RunView(params);
+            },
+        };
+
+        const superDeleteSpy = vi.spyOn(Object.getPrototypeOf(MJGraphEntityServer.prototype), 'Delete').mockImplementation(async () => {
+            events.push('del-graph');
+            return !failGraphDelete;
+        });
+        try {
+            // 1. Caller with Approve on GRAPH_A deletes both child perms + graph atomically
+            const gA = new MJGraphEntityServer(graphEntityInfo);
+            gA.ContextCurrentUser = devUser;
+            Object.defineProperty(gA, 'ProviderToUse', { get: () => txProvider, configurable: true });
+            await gA.LoadFromData({ ID: GRAPH_A, Name: 'Graph A' });
+            expect(await gA.Delete()).toBe(true);
+            expect(events).toEqual(['begin', 'del-perm-self', 'del-perm-other', 'del-graph', 'commit']);
+
+            // 2. Caller with only Use on GRAPH_B is refused BEFORE deleting any child permissions
+            events.length = 0;
+            const gB = new MJGraphEntityServer(graphEntityInfo);
+            gB.ContextCurrentUser = devUser;
+            Object.defineProperty(gB, 'ProviderToUse', { get: () => txProvider, configurable: true });
+            await gB.LoadFromData({ ID: GRAPH_B, Name: 'Graph B' });
+            expect(await gB.Delete()).toBe(false);
+            expect(events).toEqual(['begin', 'rollback']);
+
+            // 3. When super.Delete fails, transaction rolls back
+            events.length = 0;
+            failGraphDelete = true;
+            expect(await gA.Delete()).toBe(false);
+            expect(events).toEqual(['begin', 'del-perm-self', 'del-perm-other', 'del-graph', 'rollback']);
+        } finally {
+            superDeleteSpy.mockRestore();
+        }
     });
 });

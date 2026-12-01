@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
-import { WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine } from '../../engines/CanonGraphEngine';
 import { GraphEngine } from '../../graph/GraphEngine';
 import {
@@ -560,6 +560,56 @@ describe('Graph access policies', () => {
             expect(Array.from(sharedAgents.values()).map((n) => n.RecordID)).toEqual([AGENT_OPEN]);
             const sharedSkills = await GraphEngine.Instance.FilterNodesForUser(skillRefs, executive, [analyst]);
             expect(Array.from(sharedSkills.values()).map((n) => n.RecordID)).toEqual([SKILL_OPEN]);
+
+            // Finding 351: a custom node policy calling ctx.ResolveVisibleKeys on a restricted AI Agent
+            // must ALSO run core ResolveVisibility rules at nested depth > 0 (not row-filter-only).
+            const HOST_ENT = 'a1000000-0000-4000-8000-000000000099';
+            const HOST_FOR_OPEN = 'h1000000-0000-4000-8000-000000000001';
+            const HOST_FOR_RESTRICTED = 'h1000000-0000-4000-8000-000000000002';
+            const nestedRows = {
+                ...rows,
+                'Acme: Agent Dashboards': [
+                    { ID: HOST_FOR_OPEN, Name: 'Open Agent Dashboard', AgentID: AGENT_OPEN },
+                    { ID: HOST_FOR_RESTRICTED, Name: 'Restricted Agent Dashboard', AgentID: AGENT_RESTRICTED },
+                ],
+            };
+            const nestedProvider = sharedProvider.Reset(nestedRows, [
+                ...aiAclSpecs(),
+                { ID: HOST_ENT, Name: 'Acme: Agent Dashboards', NameField: 'Name' },
+            ]);
+            await GraphEngine.Instance.Config(true, executive, nestedProvider as unknown as IMetadataProvider);
+
+            const agentByDashboard = new Map<string, string>([
+                [HOST_FOR_OPEN, AGENT_OPEN],
+                [HOST_FOR_RESTRICTED, AGENT_RESTRICTED],
+            ]);
+            class NestedAgentDashboardPolicy extends BaseGraphNodeAccessPolicy {
+                public async FilterNodes(
+                    nodes: readonly GraphPolicyNode[],
+                    ctx: GraphAccessPolicyContext,
+                ): Promise<Map<string, GraphNodeAccessDecision>> {
+                    const agentLookupRefs: GraphNodeRef[] = nodes
+                        .map((n) => agentByDashboard.get(n.Ref.RecordID))
+                        .filter((id): id is string => id != null)
+                        .map((id) => ({ EntityName: 'MJ: AI Agents', RecordID: id }));
+                    const visibleAgentKeys = await ctx.ResolveVisibleKeys(agentLookupRefs);
+                    const out = new Map<string, GraphNodeAccessDecision>();
+                    for (const n of nodes) {
+                        const agId = agentByDashboard.get(n.Ref.RecordID);
+                        const agKey = agId ? ctx.NodeKey({ EntityName: 'MJ: AI Agents', RecordID: agId }) : '';
+                        out.set(n.Key, visibleAgentKeys.has(agKey) ? 'Visible' : 'Hidden');
+                    }
+                    return out;
+                }
+            }
+            MJGlobal.Instance.ClassFactory.Register(BaseGraphNodeAccessPolicy, NestedAgentDashboardPolicy, 'Acme: Agent Dashboards');
+            const dashboardRefs: GraphNodeRef[] = [
+                { EntityName: 'Acme: Agent Dashboards', RecordID: HOST_FOR_OPEN },
+                { EntityName: 'Acme: Agent Dashboards', RecordID: HOST_FOR_RESTRICTED },
+            ];
+            // Restricted agent is hidden even from executive, so only HOST_FOR_OPEN survives nested ResolveVisibleKeys!
+            expect(await visibleRecordIds(GraphEngine.Instance, dashboardRefs, executive)).toEqual([HOST_FOR_OPEN]);
+            expect(await visibleRecordIds(GraphEngine.Instance, dashboardRefs, analyst)).toEqual([HOST_FOR_OPEN]);
             } finally {
                 sysSpy.mockRestore();
             }

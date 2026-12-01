@@ -13,6 +13,7 @@
 import {
     BaseVisibilityRule,
     LogError,
+    WellKnownUserSource,
     type IRunViewProvider,
     type RunViewResult,
     type UserInfo,
@@ -24,7 +25,6 @@ import {
 import { EscapeSQLString, IndexByUUID, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type { MJGraphConceptEntityType, MJGraphEdgeEntityType } from '../../generated/entities/__mj';
 import { ArtifactPermissionEngine } from '../../custom/ArtifactPermissionDelegate';
-import { GraphPermissionProvider } from '../../custom/PermissionProviders/GraphPermissionProvider';
 import { BuildSqlInClause } from '../BaseGraphEdgeProvider';
 import { GraphEngine } from '../GraphEngine';
 import {
@@ -57,14 +57,6 @@ function isRunViewProvider(provider: VisibilityRuleContext['Provider']): provide
     return 'RunView' in provider && typeof provider.RunView === 'function';
 }
 
-function isAdminPrincipal(user: UserInfo): boolean {
-    if (user.Type?.trim().toLowerCase() === 'owner') {
-        return true;
-    }
-    const adminRoles = new Set(['system administrator', 'administrator', 'admin', 'administration']);
-    return (user.UserRoles ?? []).some((ur) => adminRoles.has((ur.Role ?? '').trim().toLowerCase()));
-}
-
 /**
  * Delegated document & share visibility rule for `MJ: Artifacts` (MJ 6970 / D6).
  * Evaluates {@link ArtifactPermissionEngine.FilterReadableArtifactIDsBatch} across every principal
@@ -75,6 +67,10 @@ function isAdminPrincipal(user: UserInfo): boolean {
 export class ArtifactVisibilityRule extends BaseVisibilityRule {
     public override get DecidingStep() {
         return 'DelegatedDocument' as const;
+    }
+
+    public override get HandlesBaseRowSecurity(): boolean {
+        return true;
     }
 
     public async Evaluate(
@@ -95,10 +91,9 @@ export class ArtifactVisibilityRule extends BaseVisibilityRule {
         for (const node of nodes) {
             const firstPerm = perPrincipal[0].PermissionsByArtifactID.get(node.CanonicalRecordID);
             if (!firstPerm?.CanRead) {
-                const step = firstPerm?.Source === 'Delegate' ? 'DelegatedDocument' : 'RecordPermission';
                 out.set(node.Key, {
                     Outcome: 'Hidden',
-                    DecidingStep: step,
+                    DecidingStep: 'DelegatedDocument',
                     Reason: firstPerm?.Reason ?? 'Artifact access denied',
                 });
                 continue;
@@ -238,6 +233,21 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
         }
 
+        // Load live graph settings (Status, IsCanon, PublishNonHumanApprovals) for any Approved
+        // concepts so plain RunView calls work even before GraphEngine.Config() has run and pick up
+        // live D31 PublishNonHumanApprovals toggles immediately.
+        const approvedGraphIds = Array.from(
+            new Set(
+                survivingConceptIds
+                    .map((id) => firstConceptMap.Get(id))
+                    .filter((c): c is ConceptVisibilityRow => c != null && c.Status === 'Approved' && Boolean(c.GraphID))
+                    .map((c) => c.GraphID),
+            ),
+        );
+        const liveGraphInfo = approvedGraphIds.length > 0
+            ? await loadGraphCanonFlags(approvedGraphIds, ctx)
+            : new UUIDMap<GraphCanonFlags>();
+
         // Collect all source refs for concepts that actually need source checking.
         const approverCache = new Map<string, boolean>();
         const needsSourceCheck: Array<{ Node: VisibilityRuleInput; Concept: ConceptVisibilityRow; Sources: ConceptSourceRefs; NonHumanUnpublished: boolean }> = [];
@@ -252,16 +262,18 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
                 continue;
             }
             const sources = sourcesByConcept.Get(concept.ID) ?? { Refs: [], Unresolved: 0 };
-            const isCanon = isActiveCanonGraph(concept.GraphID);
+            const graphFlags = liveGraphInfo.Get(concept.GraphID);
+            const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID);
 
             if (concept.Status === 'Approved' && isCanon) {
                 const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
-                if (!isNonHumanApproval || isPublishNonHumanEnabled(concept.GraphID)) {
+                const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID);
+                if (!isNonHumanApproval || publishNonHuman) {
                     out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
                     continue;
                 }
                 // D31 & D43: non-human approval with PublishNonHumanApprovals=false stays bound to sources
-                // unless every principal holds Approve on the graph.
+                // unless every principal holds Approve on the graph (or global Graph: Approve Edges).
                 const allApprove = await allPrincipalsApproveGraph(concept.GraphID, ctx, approverCache);
                 if (allApprove) {
                     out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
@@ -479,6 +491,67 @@ export class QueryVisibilityRule extends BaseVisibilityRule {
     }
 }
 
+interface GraphCanonFlags {
+    readonly IsActiveCanon: boolean;
+    readonly PublishNonHumanApprovals: boolean;
+}
+
+interface GraphFlagRow {
+    ID: string;
+    Status: string | null;
+    GraphTypeID: string | null;
+    PublishNonHumanApprovals: boolean | number | null;
+}
+
+interface GraphTypeFlagRow {
+    ID: string;
+    IsCanon: boolean | number | null;
+}
+
+async function loadGraphCanonFlags(
+    graphIds: readonly string[],
+    ctx: VisibilityRuleContext,
+): Promise<UUIDMap<GraphCanonFlags>> {
+    const out = new UUIDMap<GraphCanonFlags>();
+    if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types')) {
+        return out;
+    }
+    let systemUser: UserInfo | null = null;
+    try {
+        systemUser = (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? null;
+    } catch (err: unknown) {
+        LogError(`CoreVisibilityRules: failed resolving system user for graph flag lookup: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const readUser = systemUser ?? ctx.Principals[0];
+    if (!readUser) {
+        return out;
+    }
+    const [graphRows, typeRows] = await Promise.all([
+        readRuleRows<GraphFlagRow>(
+            ctx,
+            readUser,
+            'MJ: Graphs',
+            ['ID', 'Status', 'GraphTypeID', 'PublishNonHumanApprovals'],
+            BuildSqlInClause('ID', graphIds),
+        ),
+        readRuleRows<GraphTypeFlagRow>(ctx, readUser, 'MJ: Graph Types', ['ID', 'IsCanon'], ''),
+    ]);
+    if (!graphRows || !typeRows || graphRows.length === 0) {
+        return out;
+    }
+    const canonTypeIds = new UUIDSet(typeRows.filter((t) => Boolean(t.IsCanon)).map((t) => t.ID));
+    for (const row of graphRows) {
+        if (!row.ID) {
+            continue;
+        }
+        out.Set(row.ID, {
+            IsActiveCanon: row.Status === 'Active' && row.GraphTypeID != null && canonTypeIds.Has(row.GraphTypeID),
+            PublishNonHumanApprovals: Boolean(row.PublishNonHumanApprovals),
+        });
+    }
+    return out;
+}
+
 function isActiveCanonGraph(graphID: string): boolean {
     const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
     const graph = graphsById.Get(graphID);
@@ -505,13 +578,11 @@ async function allPrincipalsApproveGraph(
     if (cached !== undefined) {
         return cached;
     }
-    const permProvider = new GraphPermissionProvider();
+    // Delegate to GraphEngine.CanUserApproveGraph so Owner > direct 'None' deny > Admin/global
+    // Graph: Approve Edges > per-graph Approve semantics are evaluated from a single source (Findings 356, 362).
     for (const principal of ctx.Principals) {
-        if (isAdminPrincipal(principal)) {
-            continue;
-        }
-        const res = await permProvider.CheckPermission(principal, 'Graphs', graphID, 'Admin', ctx.Provider);
-        if (!res.Allowed) {
+        const canApprove = await GraphEngine.Instance.CanUserApproveGraph(principal, graphID, ctx.Provider);
+        if (!canApprove) {
             cache.set(cacheKey, false);
             return false;
         }

@@ -433,8 +433,11 @@ describe('Graph RLS cache invalidation on MJGraphPermissionEntityServer & MJUser
         const delSpy = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
         const invSpy = vi.spyOn(LocalCacheManager.Instance, 'InvalidateEntityCaches').mockResolvedValue(undefined);
         try {
+            const ownerUser = makeUser({ type: 'Owner' });
             const inst = Object.create(MJGraphPermissionEntityServer.prototype) as MJGraphPermissionEntityServer;
             Object.defineProperty(inst, 'ProviderToUse', { get: () => provider, configurable: true });
+            Object.defineProperty(inst, 'ContextCurrentUser', { get: () => ownerUser, configurable: true });
+            Object.defineProperty(inst, 'TransactionGroup', { get: () => null, configurable: true });
             expect(await inst.Save()).toBe(true);
             for (const name of GRAPH_PERMISSION_DEPENDENT_ENTITIES) {
                 expect(invSpy).toHaveBeenCalledWith(name, provider);

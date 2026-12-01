@@ -11,21 +11,19 @@
 
 import {
     EscapeSQLString,
-    GetGlobalObjectStore,
     MJGlobal,
     NormalizeUUID,
     RequiresSubclass,
     UUIDSet,
 } from '@memberjunction/global';
 import { CompositeKey } from './compositeKey';
-import { DatabaseProviderBase } from './databaseProviderBase';
 import { EntityInfo, EntityPermissionType } from './entityInfo';
 import type { IMetadataProvider, RunViewResult } from './interfaces';
 import { LogError } from './logging';
 import { UserInfo } from './securityInfo';
-import { WellKnownUserSource } from './wellKnownUserSource';
 import { RunView, type RunViewParams } from '../views/runView';
 import { EvaluateContentOriginGate, GetContentFamilyLevel } from './visibilityContentOrigin';
+import { EmitVisibilityAuditEvent } from './visibilityAudit';
 
 /** Visibility outcome for one evaluated node. Strictly ordered: `Hidden` > `Redacted` > `Allowed`. */
 export type VisibilityOutcome = 'Allowed' | 'Redacted' | 'Hidden';
@@ -58,34 +56,6 @@ export interface VisibilityDecision {
     readonly HiddenFields?: readonly string[];
     readonly Reason?: string;
 }
-
-/** Per-node summary carried inside a batched {@link VisibilityAuditEvent}. */
-export interface VisibilityAuditEntry {
-    readonly Key: string;
-    readonly EntityName: string;
-    readonly RecordID: string;
-    readonly Outcome: VisibilityOutcome;
-    readonly DecidingStep: VisibilityDecidingStep;
-}
-
-/** Batched audit event emitted once per top-level {@link ResolveVisibility} call. */
-export interface VisibilityAuditEvent {
-    readonly Timestamp: Date;
-    readonly Caller: string;
-    readonly PrincipalIDs: readonly string[];
-    readonly NodeCount: number;
-    readonly AllowedCount: number;
-    readonly RedactedCount: number;
-    readonly HiddenCount: number;
-    readonly Decisions: readonly VisibilityAuditEntry[];
-}
-
-/** Listener receiving batched {@link VisibilityAuditEvent} records. */
-export type VisibilityAuditSink = (
-    event: VisibilityAuditEvent,
-    provider: IMetadataProvider,
-    principals: readonly UserInfo[],
-) => void | Promise<void>;
 
 /** Per-node input handed to a {@link BaseVisibilityRule}. */
 export interface VisibilityRuleInput {
@@ -154,6 +124,13 @@ export interface ResolveVisibilityOptions {
      */
     readonly SkipAuditLog?: boolean;
     /**
+     * Optional collector for multi-hop callers (such as `GraphEngine.Subgraph`/`FindPath` or
+     * `SearchEngine.Search`/`FilterForAudience`). When supplied, decisions are merged into this map
+     * and no standalone audit event is emitted; the caller emits ONE consolidated event at the end
+     * of the request via {@link EmitConsolidatedVisibilityAuditEvent}.
+     */
+    readonly AuditCollector?: Map<string, VisibilityDecision>;
+    /**
      * Optional `RunView` factory (defaults to `RunView.FromMetadataProvider`). Allows callers and
      * unit tests that inject a custom `RunView` wrapper to pass it cleanly into the core resolver.
      */
@@ -162,13 +139,8 @@ export interface ResolveVisibilityOptions {
     readonly Depth?: number;
 }
 
-/** Audit log type name seeded in `metadata/audit-log-types/.visibility-audit-types.json`. */
-export const VISIBILITY_AUDIT_LOG_TYPE_NAME = 'Visibility Evaluation';
-
 /** Upper bound on recursive derived-content / provenance hops before failing closed. */
 export const MAX_VISIBILITY_DEPTH = 6; // Accommodates concept -> chunk -> item -> root item -> ERD -> delegated artifact -> host record
-
-const VISIBILITY_AUDIT_SINKS_STORE_KEY = '___MJ_VISIBILITY_AUDIT_SINKS___';
 
 type GenericRow = Record<string, string | number | boolean | Date | null | undefined>;
 
@@ -197,6 +169,16 @@ export abstract class BaseVisibilityRule {
     /** Default deciding step reported when this rule narrows or hides a node. */
     public get DecidingStep(): VisibilityDecidingStep {
         return 'RecordPermission';
+    }
+
+    /**
+     * When `true`, this rule authoritatively enforces record-level read visibility (such as
+     * delegated-document fallback on `MJ: Artifacts`) after Step 1 checks entity-level `CanRead`
+     * and any explicit DB RLS filter. When no explicit DB RLS clause applies to any principal,
+     * Step 1 skips its generic `RunView` existence probe so the rule itself decides the batch.
+     */
+    public get HandlesBaseRowSecurity(): boolean {
+        return false;
     }
 
     /**
@@ -239,28 +221,15 @@ export function IntersectVisibilityOutcomes(a: VisibilityOutcome, b: VisibilityO
     return VisibilityOutcomeSeverity(a) >= VisibilityOutcomeSeverity(b) ? a : b;
 }
 
-/** Registers a process-wide {@link VisibilityAuditSink} listener in `GetGlobalObjectStore()`. */
-export function RegisterVisibilityAuditSink(sink: VisibilityAuditSink): () => void {
-    const sinks = getVisibilityAuditSinksList();
-    if (!sinks.includes(sink)) {
-        sinks.push(sink);
-    }
-    return () => {
-        const idx = sinks.indexOf(sink);
-        if (idx >= 0) {
-            sinks.splice(idx, 1);
-        }
-    };
-}
-
-/** Returns all currently registered {@link VisibilityAuditSink} listeners. */
-export function GetVisibilityAuditSinks(): readonly VisibilityAuditSink[] {
-    return [...getVisibilityAuditSinksList()];
-}
-
-/** Clears all registered {@link VisibilityAuditSink} listeners (intended for tests). */
-export function ClearVisibilityAuditSinks(): void {
-    getVisibilityAuditSinksList().length = 0;
+/**
+ * Returns `true` when `entity` (or an IS-A ancestor with `MatchSubtypes = true`) has a registered
+ * {@link BaseVisibilityRule} in `ClassFactory`.
+ */
+export function HasRegisteredVisibilityRule(
+    entity: EntityInfo,
+    provider: IMetadataProvider,
+): boolean {
+    return ResolveVisibilityRuleForEntity(entity, provider) !== null;
 }
 
 /** Looks up the highest-priority registered {@link BaseVisibilityRule} for `entity` (or an IS-A ancestor with `MatchSubtypes = true`). */
@@ -322,7 +291,7 @@ export async function ResolveVisibility(
         for (const item of items) {
             decisions.set(item.Key, makeDecision(item, 'Hidden', 'EntityPermission', 'Invalid or inactive principal'));
         }
-        await maybeEmitAuditEvent(depth, caller, principalList, decisions, provider, options);
+        recordOrEmitAudit(depth, caller, principalList, decisions, provider, options);
         return decisions;
     }
 
@@ -346,7 +315,7 @@ export async function ResolveVisibility(
 
     // Step 1: Entity Read Permission + Row-Level Security across all principals (unless pre-checked)
     if (!options.SkipBaseRowCheck) {
-        await evaluateEntityAndRowSecurity(byEntity, principalList, createRunView, working);
+        await evaluateEntityAndRowSecurity(byEntity, principalList, provider, createRunView, working);
     } else {
         // Even with SkipBaseRowCheck, still enforce entity CanRead across every principal so an
         // audience reader without entity Read never slips past.
@@ -422,7 +391,7 @@ export async function ResolveVisibility(
         decisions.set(item.Key, working.get(item.Key) ?? makeDecision(item, 'Hidden', 'Error', 'Missing visibility decision'));
     }
 
-    await maybeEmitAuditEvent(depth, caller, principalList, decisions, provider, options);
+    recordOrEmitAudit(depth, caller, principalList, decisions, provider, options);
     return decisions;
 }
 
@@ -433,6 +402,7 @@ export async function ResolveVisibility(
 async function evaluateEntityAndRowSecurity(
     byEntity: Map<string, { Entity: EntityInfo; Items: NormalizedNodeItem[] }>,
     principals: readonly UserInfo[],
+    provider: IMetadataProvider,
     createRunView: () => RunView,
     working: Map<string, VisibilityDecision>,
 ): Promise<void> {
@@ -445,6 +415,15 @@ async function evaluateEntityAndRowSecurity(
             for (const item of bucket.Items) {
                 narrowDecision(working, item, 'Hidden', step, `Read denied on ${bucket.Entity.Name}`);
             }
+            continue;
+        }
+        const registeredRule = ResolveVisibilityRuleForEntity(bucket.Entity, provider);
+        const hasAnyRlsClause =
+            typeof bucket.Entity.GetEffectiveRowFilterWhereClause === 'function' &&
+            principals.some((p) => Boolean(bucket.Entity.GetEffectiveRowFilterWhereClause(p, EntityPermissionType.Read, '')));
+        if (registeredRule?.HandlesBaseRowSecurity && !hasAnyRlsClause) {
+            // Entity-level CanRead passed for every principal and no DB RLS filter applies;
+            // defer record-level verification directly to the authoritative registered rule.
             continue;
         }
         readableBuckets.push(bucket);
@@ -691,132 +670,38 @@ async function applyVisibilityRule(
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────
-// Step 6: Batched Visibility Audit Event
+// Step 6: Batched Visibility Audit Event (non-blocking or collected per request)
 // ────────────────────────────────────────────────────────────────────────────────────────────
 
-async function maybeEmitAuditEvent(
+function recordOrEmitAudit(
     depth: number,
     caller: string,
     principals: readonly UserInfo[],
     decisions: ReadonlyMap<string, VisibilityDecision>,
     provider: IMetadataProvider,
     options: ResolveVisibilityOptions,
-): Promise<void> {
-    if (depth !== 0 || options.SkipAuditLog === true || decisions.size === 0) {
+): void {
+    if (depth !== 0 || decisions.size === 0) {
         return;
     }
-    let allowedCount = 0;
-    let redactedCount = 0;
-    let hiddenCount = 0;
-    const entries: VisibilityAuditEntry[] = [];
-    for (const d of decisions.values()) {
-        if (d.Outcome === 'Allowed') allowedCount++;
-        else if (d.Outcome === 'Redacted') redactedCount++;
-        else hiddenCount++;
-        entries.push({
-            Key: d.Key,
-            EntityName: d.Ref.EntityName,
-            RecordID: d.Ref.RecordID,
-            Outcome: d.Outcome,
-            DecidingStep: d.DecidingStep,
-        });
-    }
-
-    const event: VisibilityAuditEvent = {
-        Timestamp: new Date(),
-        Caller: caller,
-        PrincipalIDs: principals.map((p) => p.ID),
-        NodeCount: entries.length,
-        AllowedCount: allowedCount,
-        RedactedCount: redactedCount,
-        HiddenCount: hiddenCount,
-        Decisions: entries,
-    };
-
-    // 1. Notify all in-process audit sinks (never throws out to caller)
-    for (const sink of getVisibilityAuditSinksList()) {
-        try {
-            await sink(event, provider, principals);
-        } catch (err: unknown) {
-            LogError(`ResolveVisibility: visibility audit sink threw: ${err instanceof Error ? err.message : String(err)}`);
+    if (options.AuditCollector) {
+        for (const [key, decision] of decisions) {
+            const existing = options.AuditCollector.get(key);
+            if (!existing || VisibilityOutcomeSeverity(decision.Outcome) > VisibilityOutcomeSeverity(existing.Outcome)) {
+                options.AuditCollector.set(key, decision);
+            }
         }
+        return;
     }
-
-    // 2. Best-effort batched DB AuditLog write when on a DatabaseProviderBase with the seeded type
-    if (provider instanceof DatabaseProviderBase) {
-        const hasType = provider.AuditLogTypes?.some(
-            (a) => a?.Name?.trim().toLowerCase() === VISIBILITY_AUDIT_LOG_TYPE_NAME.toLowerCase(),
-        );
-        if (hasType) {
-            await persistVisibilityAuditLog(provider, event, principals);
-        }
+    if (options.SkipAuditLog === true) {
+        return;
     }
-}
-
-async function persistVisibilityAuditLog(
-    provider: DatabaseProviderBase,
-    event: VisibilityAuditEvent,
-    principals: readonly UserInfo[],
-): Promise<void> {
-    try {
-        const firstEntityName = event.Decisions[0]?.EntityName;
-        if (!firstEntityName || firstEntityName.trim().toLowerCase() === 'mj: audit logs') {
-            return;
-        }
-        const entity = safeEntityLookup(provider, firstEntityName);
-        if (!entity) {
-            return;
-        }
-        const systemUser = await resolveSystemUser(provider);
-        const writerUser = systemUser ?? principals[0];
-        if (!writerUser) {
-            return;
-        }
-        const summary = `Visibility evaluated ${event.NodeCount} node(s) for ${event.PrincipalIDs.length} principal(s) via ${event.Caller}: ${event.AllowedCount} allowed, ${event.RedactedCount} redacted, ${event.HiddenCount} hidden.`;
-        await provider.CreateAuditLogRecord(
-            writerUser,
-            null,
-            VISIBILITY_AUDIT_LOG_TYPE_NAME,
-            'Success',
-            JSON.stringify({
-                caller: event.Caller,
-                principalIds: event.PrincipalIDs,
-                nodeCount: event.NodeCount,
-                allowedCount: event.AllowedCount,
-                redactedCount: event.RedactedCount,
-                hiddenCount: event.HiddenCount,
-                decisions: event.Decisions.slice(0, 200), // Bound audit payload size for large batches
-            }),
-            entity.ID,
-            event.Decisions.length === 1 ? event.Decisions[0].RecordID : null,
-            summary,
-            null,
-        );
-    } catch (err: unknown) {
-        LogError(`ResolveVisibility: failed writing visibility audit log: ${err instanceof Error ? err.message : String(err)}`);
-    }
-}
-
-async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
-    try {
-        const source = MJGlobal.Instance.ClassFactory.CreateInstance<WellKnownUserSource>(WellKnownUserSource);
-        return (await source?.GetSystemUser(provider)) ?? null;
-    } catch {
-        return null;
-    }
+    EmitVisibilityAuditEvent(caller, principals, decisions, provider);
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ────────────────────────────────────────────────────────────────────────────────────────────
-
-function getVisibilityAuditSinksList(): VisibilityAuditSink[] {
-    const store = GetGlobalObjectStore();
-    if (!Array.isArray(store[VISIBILITY_AUDIT_SINKS_STORE_KEY])) {
-        store[VISIBILITY_AUDIT_SINKS_STORE_KEY] = [];
-    }
-    return store[VISIBILITY_AUDIT_SINKS_STORE_KEY] as VisibilityAuditSink[];
-}
 
 function deduplicatePrincipals(principals: UserInfo | readonly UserInfo[]): UserInfo[] {
     const input = Array.isArray(principals) ? principals : [principals];
@@ -866,16 +751,24 @@ function normalizeAndDeduplicateNodes(
     return out;
 }
 
+function getEntityPrimaryKeys(entity: EntityInfo): ReadonlyArray<{ Name: string }> {
+    if (Array.isArray(entity.PrimaryKeys) && entity.PrimaryKeys.length > 0) {
+        return entity.PrimaryKeys;
+    }
+    return entity.FirstPrimaryKey ? [entity.FirstPrimaryKey] : []; // first-pk-ok: fallback when test fixture omits PrimaryKeys array
+}
+
 function parseNodeCompositeKey(entity: EntityInfo, recordId: string): CompositeKey | null {
     const trimmed = recordId.trim();
-    if (!trimmed) {
+    const pkFields = getEntityPrimaryKeys(entity);
+    if (!trimmed || pkFields.length === 0) {
         return null;
     }
     try {
         const key = CompositeKey.FromURLSegment(entity, trimmed);
         if (
-            key.KeyValuePairs.length === entity.PrimaryKeys.length &&
-            entity.PrimaryKeys.every((pk) => {
+            key.KeyValuePairs.length === pkFields.length &&
+            pkFields.every((pk) => {
                 const pair = key.KeyValuePairs.find(
                     (kv) => kv.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase(),
                 );
@@ -887,8 +780,8 @@ function parseNodeCompositeKey(entity: EntityInfo, recordId: string): CompositeK
     } catch {
         // Fall through to bare single-column PK fallback
     }
-    if (entity.PrimaryKeys.length === 1 && !trimmed.includes('|')) {
-        return CompositeKey.FromKeyValuePair(entity.FirstPrimaryKey.Name, trimmed); // first-pk-ok: guarded by entity.PrimaryKeys.length === 1
+    if (pkFields.length === 1 && !trimmed.includes('|')) {
+        return CompositeKey.FromKeyValuePair(pkFields[0].Name, trimmed); // first-pk-ok: guarded by pkFields.length === 1
     }
     return null;
 }
@@ -906,7 +799,7 @@ function normalizeRecordIdPart(entity: EntityInfo | undefined, recordId: string)
 }
 
 function canonicalKeyValues(entity: EntityInfo, key: CompositeKey): string {
-    return entity.PrimaryKeys.map((pk) => {
+    return getEntityPrimaryKeys(entity).map((pk) => {
         const match = key.KeyValuePairs.find((kv) => kv.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase());
         return NormalizeUUID(String(match?.Value ?? ''));
     }).join('||');
@@ -926,7 +819,8 @@ function safeEntityLookup(
     }
     try {
         return provider.EntityByName(entityName) ?? undefined;
-    } catch {
+    } catch (err: unknown) {
+        LogError(`ResolveVisibility: EntityByName("${entityName}") threw: ${err instanceof Error ? err.message : String(err)}`);
         return undefined;
     }
 }
@@ -934,7 +828,8 @@ function safeEntityLookup(
 function safeEntityByID(provider: IMetadataProvider, entityId: string): EntityInfo | undefined {
     try {
         return provider.EntityByID(entityId) ?? undefined;
-    } catch {
+    } catch (err: unknown) {
+        LogError(`ResolveVisibility: EntityByID("${entityId}") threw: ${err instanceof Error ? err.message : String(err)}`);
         return undefined;
     }
 }

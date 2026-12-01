@@ -21,8 +21,8 @@
  */
 
 import {
-    CompositeKey, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, RunView, RunViewParams,
-    RunViewResult, UserInfo, type VisibilityNodeRef
+    CompositeKey, EmitConsolidatedVisibilityAuditEvent, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, HasRegisteredVisibilityRule, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, RunView, RunViewParams,
+    RunViewResult, UserInfo, type VisibilityDecision, type VisibilityNodeRef
 } from '@memberjunction/core';
 import {
     SearchEngineBase,
@@ -635,7 +635,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
             const beforePermCount = results.length;
             const permissionStats = { OriginGateRemoved: 0 };
-            results = await this.filterByPermissions(results, contextUser, permissionStats);
+            const requestAuditCollector = new Map<string, VisibilityDecision>();
+            results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
             if (permissionStats.OriginGateRemoved > 0) {
                 // By design, not a push-down gap: content derived from a record the user may not read.
                 const removed = permissionStats.OriginGateRemoved;
@@ -648,7 +649,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 // number should be zero (the safety net should never trim anything).
                 LogStatus(`SearchEngine: Residual permission filter removed ${lateFilteredCount} result(s) — consider tightening provider push-down.`);
             }
-            results = await this.FilterForAudience(results, params, contextUser);
+            results = await this.FilterForAudience(results, params, contextUser, requestAuditCollector);
+            const auditPrincipals = [contextUser, ...this.distinctReaders(params.Audience, contextUser)];
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.Search', auditPrincipals, requestAuditCollector, this.ProviderToUse);
 
             // MinScore was applied to the semantic lane before fusion (ApplySemanticFloor). The
             // fused Score is rank-based RRF, so it is deliberately not compared to MinScore here.
@@ -1081,7 +1084,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async FilterForAudience(
         results: SearchResultItem[],
         params: SearchParams,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        externalAuditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         const readers = this.distinctReaders(params.Audience, contextUser);
         if (readers.length === 0 || results.length === 0) return results;
@@ -1092,7 +1096,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 'storage hits are re-checked for the caller only; per-reader storage checks are a follow-up.');
         }
 
-        const survivors = await Promise.all(readers.map(reader => this.filterByPermissions(checkable, reader)));
+        const auditCollector = externalAuditCollector ?? new Map<string, VisibilityDecision>();
+        const survivors = await Promise.all(readers.map(reader => this.filterByPermissions(checkable, reader, undefined, auditCollector)));
         this.logAudienceNarrowing(readers, survivors, checkable.length);
         const keptByEveryReader = survivors.map(list => new Set(list.map(r => this.audienceIdentity(r))));
         const kept = checkable.filter(r => {
@@ -1100,9 +1105,13 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             return keptByEveryReader.every(set => set.has(identity));
         });
         // U3 / D6: Run unified ResolveVisibility across the full audience [contextUser, ...readers]
-        // for derived/provenance/delegated entities (Content Items/Chunks, Graph Concepts, Artifacts)
-        // so shared-source audience intersection and redaction match GraphEngine identically.
-        const audienceVerified = await this.verifyAudienceUnifiedVisibility(kept, [contextUser, ...readers]);
+        // for derived/provenance/delegated entities (Content Items/Chunks, Graph Concepts, Artifacts,
+        // AI Agents, AI Skills, Queries) so shared-source audience intersection and redaction match
+        // GraphEngine identically.
+        const audienceVerified = await this.verifyAudienceUnifiedVisibility(kept, [contextUser, ...readers], auditCollector);
+        if (!externalAuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.FilterForAudience', [contextUser, ...readers], auditCollector, this.ProviderToUse);
+        }
         // Every reader sees the same results, so each one's denied fields come out of all of them.
         return readers.reduce((projected, reader) => this.projectResultsForReader(projected, reader), audienceVerified);
     }
@@ -1115,6 +1124,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     private async verifyAudienceUnifiedVisibility(
         results: SearchResultItem[],
         principals: UserInfo[],
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0 || principals.length <= 1) {
             return results;
@@ -1147,6 +1157,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     Provider: this.ProviderToUse,
                     Caller: 'SearchEngine.FilterForAudience',
                     SkipBaseRowCheck: true,
+                    AuditCollector: auditCollector,
                     RunViewFactory: (p) => RunView.FromMetadataProvider(p),
                 },
             );
@@ -2791,7 +2802,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async filterByPermissions(
         results: SearchResultItem[],
         contextUser: UserInfo,
-        stats?: { OriginGateRemoved: number }
+        stats?: { OriginGateRemoved: number },
+        externalAuditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0) return results;
 
@@ -2802,14 +2814,19 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
         const byEntity = this.groupResultsByEntity(entityResults);
         const permitted: SearchResultItem[] = [];
+        const auditCollector = externalAuditCollector ?? new Map<string, VisibilityDecision>();
 
         const promises: Promise<void>[] = [this.filterStorageResults(storageResults, contextUser, permitted)];
         for (const [entityName, groupResults] of byEntity) {
             promises.push(
-                this.filterEntityResults(entityName, groupResults, contextUser, permitted, stats)
+                this.filterEntityResults(entityName, groupResults, contextUser, permitted, stats, auditCollector)
             );
         }
         await Promise.all(promises);
+
+        if (!externalAuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.FilterByPermissions', [contextUser], auditCollector, this.ProviderToUse);
+        }
 
         // Preserve the input order (which is the RRF/re-rank order). groupResultsByEntity
         // scrambles by entity; re-sort by original position so consumers still see the
@@ -2970,7 +2987,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         entityResults: SearchResultItem[],
         contextUser: UserInfo,
         permitted: SearchResultItem[],
-        stats?: { OriginGateRemoved: number }
+        stats?: { OriginGateRemoved: number },
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<void> {
         try {
             const md = this.ProviderToUse;
@@ -2997,7 +3015,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // A row the user may read is not yet a row they may be shown: content derived from a record they
             // cannot read is still theirs to miss, so the admitted rows pass the origin gate next.
             const ownRows = await this.admitOwnRows(entity, entityResults, rlsClause, contextUser);
-            const kept = await this.VerifyOriginRecords(entity, ownRows, contextUser);
+            const kept = await this.VerifyOriginRecords(entity, ownRows, contextUser, auditCollector);
             if (stats) stats.OriginGateRemoved += Math.max(0, ownRows.length - kept.length);
             permitted.push(...this.projectEntityResultsForReader(entity, kept, contextUser));
         } catch (error) {
@@ -3315,7 +3333,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async VerifyOriginRecords(
         entity: EntityInfo,
         results: SearchResultItem[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0) return results;
         if (!this.requiresUnifiedVisibilityGate(entity)) return results;
@@ -3330,6 +3349,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 Provider: this.ProviderToUse,
                 Caller: 'SearchEngine.VerifyOriginRecords',
                 SkipBaseRowCheck: true,
+                AuditCollector: auditCollector,
                 RunViewFactory: (p) => RunView.FromMetadataProvider(p),
             });
             const kept: SearchResultItem[] = [];
@@ -3356,24 +3376,43 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         }
     }
 
-    /** True when `entity` requires the unified U3 visibility gate (content family, concepts, or delegated artifacts). */
+    /** True when `entity` requires the unified U3 visibility gate (content family or any entity with a registered BaseVisibilityRule). */
     private requiresUnifiedVisibilityGate(entity: EntityInfo): boolean {
+        LoadCoreVisibilityRules();
         if (this.contentFamilyLevel(entity) !== null) {
             return true;
         }
-        const name = entity.Name?.trim();
-        return name === 'MJ: Graph Concepts' || name === 'MJ: Artifacts';
+        return HasRegisteredVisibilityRule(entity, this.ProviderToUse);
     }
 
-    /** Neutralizes title, record name, snippet, and raw metadata when `ResolveVisibility` returns `'Redacted'`. */
+    /**
+     * Constructs a redacted SearchResultItem from an explicit allow-list of non-sensitive fields
+     * whenever `ResolveVisibility` returns `'Redacted'` (Finding 353 — no spread, no Tags, no
+     * RelevantSpans, no RawMetadata, no Snippet, neutral Title/RecordName).
+     */
     private redactSearchResultItem(entity: EntityInfo, item: SearchResultItem): SearchResultItem {
         const neutral = NeutralGraphNodeLabel(entity.Name, item.RecordID);
         return {
-            ...item,
+            ID: item.ID,
+            EntityName: item.EntityName,
+            RecordID: item.RecordID,
+            SourceType: item.SourceType,
             Title: neutral,
-            ...(item.RecordName !== undefined ? { RecordName: neutral } : {}),
             Snippet: '',
-            RawMetadata: undefined,
+            Score: item.Score,
+            ScoreBreakdown: item.ScoreBreakdown,
+            Tags: [],
+            MatchedAt: item.MatchedAt,
+            ResultType: item.ResultType,
+            ...(item.EntityIcon !== undefined ? { EntityIcon: item.EntityIcon } : {}),
+            ...(item.RecordName !== undefined ? { RecordName: neutral } : {}),
+            ...(item.ProviderId !== undefined ? { ProviderId: item.ProviderId } : {}),
+            ...(item.ProviderLabel !== undefined ? { ProviderLabel: item.ProviderLabel } : {}),
+            ...(item.ProviderIcon !== undefined ? { ProviderIcon: item.ProviderIcon } : {}),
+            ...(item.FusionLane !== undefined ? { FusionLane: item.FusionLane } : {}),
+            ...(item.OriginatingScopeID !== undefined ? { OriginatingScopeID: item.OriginatingScopeID } : {}),
+            ...(item.OriginatingScopeName !== undefined ? { OriginatingScopeName: item.OriginatingScopeName } : {}),
+            ...(item.OriginatingScopes !== undefined ? { OriginatingScopes: item.OriginatingScopes } : {}),
         };
     }
 

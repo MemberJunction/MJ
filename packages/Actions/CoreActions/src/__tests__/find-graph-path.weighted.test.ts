@@ -44,7 +44,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
 
     it('rejects an unrecognized Strategy value with INVALID_PARAMETER', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
-        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
 
         const action = new FindGraphPathAction();
         const res = await action.Run(
@@ -62,7 +62,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
 
     it('rejects Strategy=HopFirst (explicit or default) combined with MaxPaths > 1 with INVALID_PARAMETER (Finding 280)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
-        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
 
         const action = new FindGraphPathAction();
         const explicitRes = await action.Run(
@@ -91,7 +91,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
 
     it('forwards Strategy=Weighted and clamped MaxPaths, returns MaxPathsUsed=5 and top-k Paths with multi-path PromptText (Finding 276)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
-        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Canon', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({ ID: 'G1', Name: 'MJ Canon', Status: 'Active' } as never);
 
         const path1: GraphPath = {
             Found: true,
@@ -167,7 +167,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
 
     it('returns NODE_LIMIT_REACHED and notes truncation in PromptText when Weighted search hits node budget (Finding 273)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
-        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
 
         const truncatedPath: GraphPath = {
             Found: true,
@@ -209,7 +209,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
 
     it('keeps ResultCode=SUCCESS with truncation note when HopFirst finds a path at MaxNodes, and returns NODE_LIMIT_REACHED when no path is found (Finding 317)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
-        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
         vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt').mockReturnValue('### Graph Path');
 
         const foundAtLimit: GraphPath = {
@@ -262,7 +262,7 @@ describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpo
 
     it('returns ENDPOINT_UNAVAILABLE with the unified message when start or end is inactive or unreadable (Finding 277)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
-        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
 
         vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue({
             Status: 'EndpointUnavailable',

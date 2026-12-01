@@ -820,6 +820,9 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
     }
 
     private async evaluateUseAccessErrorAsync(provider: GraphDataProvider): Promise<ValidationErrorInfo | null> {
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            return new ValidationErrorInfo('GraphID', 'GraphID on MJ: Graph Edges cannot be bound via transaction variables.', this.GraphID, ValidationErrorType.Failure);
+        }
         if (IsInGraphPipelineApprovalScope(this.ContextCurrentUser)) {
             return null;
         }

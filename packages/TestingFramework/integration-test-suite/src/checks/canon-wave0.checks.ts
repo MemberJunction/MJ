@@ -222,6 +222,60 @@ function roleScopedUser(ctx: IntegrationCheckContext, roleName: string, prefix: 
     });
 }
 
+async function createPersistedRoleUser(
+    ctx: IntegrationCheckContext,
+    roleName: string,
+    prefix: string,
+    cleanups: CleanupFn[],
+): Promise<UserInfo> {
+    const role = ctx.Provider.Roles.find((r) => r.Name === roleName);
+    Assert(role != null, `${roleName} role must exist in metadata`);
+
+    const tag = randomUUID().slice(0, 8);
+    const userEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+    userEntity.NewRecord();
+    userEntity.Name = `${prefix}-${tag}`;
+    userEntity.FirstName = 'Canon';
+    userEntity.LastName = `${roleName}-${tag}`;
+    userEntity.Email = `${prefix}-${tag}@integration.test`;
+    userEntity.Type = 'User';
+    userEntity.IsActive = true;
+    Assert(await userEntity.Save(), `Failed saving persisted ${roleName} user: ${userEntity.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        await deleteRecordChangesForUser(ctx, userEntity.ID);
+        await deleteRecordChangesForRecord(ctx, 'MJ: Users', userEntity.ID);
+        await userEntity.Delete();
+    });
+
+    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+    userRole.NewRecord();
+    userRole.UserID = userEntity.ID;
+    userRole.RoleID = role!.ID;
+    Assert(await userRole.Save(), `Failed assigning ${roleName} role: ${userRole.LatestResult?.CompleteMessage}`);
+    cleanups.push(async () => {
+        await deleteRecordChangesForRecord(ctx, 'MJ: User Roles', userRole.ID);
+        await userRole.Delete();
+    });
+
+    return new UserInfo(ctx.Provider, {
+        ID: userEntity.ID,
+        Name: userEntity.Name,
+        Email: userEntity.Email,
+        FirstName: userEntity.FirstName,
+        LastName: userEntity.LastName,
+        IsActive: true,
+        Type: 'User',
+        UserRoles: [
+            new UserRoleInfo({
+                UserID: userEntity.ID,
+                RoleID: role!.ID,
+                Role: role!.Name,
+                RoleName: role!.Name,
+            }),
+        ],
+    });
+}
+
 async function createThrowawayGraph(
     ctx: IntegrationCheckContext,
     graphTypeName: 'Canon' | 'Knowledge',
@@ -247,6 +301,8 @@ async function createThrowawayGraph(
     graph.Status = 'Active';
     Assert(await graph.Save(), `Failed to create throwaway ${graphTypeName} graph: ${graph.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
+        const gpTable = qTable(ctx, 'GraphPermission');
+        await execSql(ctx, `DELETE FROM ${gpTable} WHERE ${qIdent(ctx, 'GraphID')} = '${EscapeSQLString(graph.ID)}'`);
         await deleteRecordChangesForRecord(ctx, 'MJ: Graphs', graph.ID);
         await graph.Delete();
     });
@@ -624,9 +680,11 @@ export const CanonWave0Checks: NamedCheck[] = [
                     'MJ: Graphs UI ReadRLSFilterID must be bound in Wave 3 (D4)',
                 );
 
-                // 2. D4 regression guard: UI-only user reads MJ Canon via plain RunView and cannot see ungranted throwaway graph
+                // 2. D4 / A27 (Finding 363) regression guard:
+                // Persisted UI-only and Developer users read all 3 shipped graphs (MJ Canon, Library Knowledge,
+                // MJ Schema) via plain RunView and NEVER see an ungranted new throwaway graph.
                 const privateGraph = await createThrowawayGraph(ctx, 'Canon', `cw2-private-${suffix}`, cleanups);
-                const uiOnlyUser = roleScopedUser(ctx, 'UI', `cw2-ui-${suffix}`);
+                const uiOnlyUser = await createPersistedRoleUser(ctx, 'UI', `cw2-ui-${suffix}`, cleanups);
                 const uiGraphsRes = await rv.RunView<{ ID: string; Name: string }>(
                     {
                         EntityName: 'MJ: Graphs',
@@ -638,7 +696,25 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(uiGraphsRes.Success, `UI-only RunView of MJ: Graphs failed: ${uiGraphsRes.ErrorMessage}`);
                 const visibleGraphNames = new Set(uiGraphsRes.Results.map((g) => g.Name));
                 Assert(visibleGraphNames.has('MJ Canon'), 'UI-only user must read MJ Canon via plain RunView');
+                Assert(visibleGraphNames.has('Library Knowledge'), 'UI-only user must read Library Knowledge via plain RunView (A27 / Finding 363)');
+                Assert(visibleGraphNames.has('MJ Schema'), 'UI-only user must read MJ Schema via plain RunView (A27 / Finding 363)');
                 Assert(!visibleGraphNames.has(privateGraph.Name), 'UI-only user must NOT read an ungranted graph via plain RunView (D4)');
+
+                const devUser = await createPersistedRoleUser(ctx, 'Developer', `cw2-dev-${suffix}`, cleanups);
+                const devGraphsRes = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Graphs',
+                        Fields: ['ID', 'Name'],
+                        ResultType: 'simple',
+                    },
+                    devUser,
+                );
+                Assert(devGraphsRes.Success, `Developer RunView of MJ: Graphs failed: ${devGraphsRes.ErrorMessage}`);
+                const devGraphNames = new Set(devGraphsRes.Results.map((g) => g.Name));
+                Assert(devGraphNames.has('MJ Canon'), 'Developer user must read MJ Canon via plain RunView (A27)');
+                Assert(devGraphNames.has('Library Knowledge'), 'Developer user must read Library Knowledge via plain RunView (A27)');
+                Assert(devGraphNames.has('MJ Schema'), 'Developer user must read MJ Schema via plain RunView (A27)');
+                Assert(!devGraphNames.has(privateGraph.Name), 'Developer user must NOT read an ungranted new graph via plain RunView (A27)');
 
                 // 3. Restored (Finding #26): AuthoritativeFor edge type + its seeded endpoint rows
                 const authEdgeRes = await rv.RunView<{ ID: string; Name: string; AllowStored: boolean }>(
@@ -850,8 +926,16 @@ export const CanonWave0Checks: NamedCheck[] = [
                 const conceptEntity = ctx.Provider.EntityByName('MJ: Graph Concepts')!;
                 const chunkEntity = ctx.Provider.EntityByName('MJ: Content Item Chunks')!;
 
-                // 1. Governance inversion: non-steward writer cannot create Provisional concept
-                const contributor = roleScopedUser(ctx, 'Integration', `cw3-contrib-${suffix}`);
+                // 1. Governance inversion: non-steward writer (with per-graph Use on canonGraph) cannot create Provisional concept
+                const contributor = await createPersistedRoleUser(ctx, 'Integration', `cw3-contrib-${suffix}`, cleanups);
+                const contribUseGrant = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
+                contribUseGrant.NewRecord();
+                contribUseGrant.GraphID = canonGraph.ID;
+                contribUseGrant.UserID = contributor.ID;
+                contribUseGrant.RoleID = null;
+                contribUseGrant.PermissionLevel = 'Use';
+                Assert(await contribUseGrant.Save(), `Failed granting contributor Use on canonGraph: ${contribUseGrant.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => contribUseGrant.Delete());
                 const unapprovedProvisional = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', contributor);
                 unapprovedProvisional.NewRecord();
                 unapprovedProvisional.GraphID = canonGraph.ID;

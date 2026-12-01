@@ -1702,18 +1702,20 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         const admittedSeeds = new Map<string, GraphSeedNode>();
         const messages: string[] = [];
         for (const graphName of graphNames) {
-            const graph = GraphEngine.Instance.GetGraph(graphName);
-            const graphSeeds = graph
-                ? filterSeedsForGraph(params.Seeds, graph, conceptById)
-                : params.Seeds.map((s) => ({ EntityName: s.EntityName, RecordID: s.RecordID }));
-            if (graph && graphSeeds.length === 0) {
+            const graph = await GraphEngine.Instance.GetGraphForUser(graphName, contextUser, params.AudienceReaders, provider, 'Read');
+            if (!graph) {
+                messages.push(`Graph "${graphName}" was not found or is not active.`);
                 continue;
             }
-            const subgraph = await GraphEngine.Instance.Subgraph(graph ? graph.Name : graphName, graphSeeds, options, contextUser, provider);
+            const graphSeeds = filterSeedsForGraph(params.Seeds, graph, conceptById);
+            if (graphSeeds.length === 0) {
+                continue;
+            }
+            const subgraph = await GraphEngine.Instance.Subgraph(graph.Name, graphSeeds, options, contextUser, provider);
             if (subgraph.Message) {
                 messages.push(subgraph.Message);
             }
-            this.addSubgraph(subgraph, graph ? graph.Name : graphName, seedIndex, nodes, edges, admittedSeeds);
+            this.addSubgraph(subgraph, graph.Name, seedIndex, nodes, edges, admittedSeeds);
         }
         return {
             Nodes: Array.from(nodes.values()),

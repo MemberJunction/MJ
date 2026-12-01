@@ -1013,11 +1013,11 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
             [NODE_T, 'T'],
         ]);
         const chainEdges = [
-            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B, forwardPath: 'Index' }),
-            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C, forwardPath: 'Index' }),
-            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D, forwardPath: 'Index' }),
-            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X, forwardPath: 'Index' }),
-            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T, forwardPath: 'Index' }),
+            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T, forwardPath: 'IndexSeek' }),
         ];
         const res = await FindWeightedPathsDetailed({
             From: refNode(NODE_A),
@@ -1056,10 +1056,10 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         // Hidden neighbors NODE_C and NODE_D are not in `nodes` (invisible), while NODE_B is visible.
         // With MaxNodes=3 (A, T, B), the 2 hidden candidates must NOT trigger LimitReached.
         const edges = [
-            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B }),
-            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C }),
-            makeRefEdge({ id: 'e-ad', fromId: NODE_A, toId: NODE_D }),
-            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T }),
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'e-ad', fromId: NODE_A, toId: NODE_D, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T, forwardPath: 'IndexSeek' }),
         ];
         const res = await FindWeightedPathsDetailed({
             From: refNode(NODE_A),
@@ -1084,9 +1084,9 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         for (let i = 0; i < 1000; i++) {
             const id = `F0000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
             entries.push([id, `Neighbor_${i}`]);
-            edges.push(makeRefEdge({ id: `e-hub-${i}`, fromId: NODE_A, toId: id }));
+            edges.push(makeRefEdge({ id: `e-hub-${i}`, fromId: NODE_A, toId: id, forwardPath: 'IndexSeek' }));
         }
-        edges.push(makeRefEdge({ id: 'e-to-t', fromId: `F0000000-0000-4000-8000-${String(1).padStart(12, '0')}`, toId: NODE_T }));
+        edges.push(makeRefEdge({ id: 'e-to-t', fromId: `F0000000-0000-4000-8000-${String(1).padStart(12, '0')}`, toId: NODE_T, forwardPath: 'IndexSeek' }));
 
         const nodes = makeNodeMap(entries);
         const base = makeGraphCallbacks(nodes, edges);
@@ -1114,10 +1114,10 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
 
     it('Finding 319: pre-loads incoming Supersedes/PreferredOver edges via LoadDisfavorEdges even under Direction=Out', async () => {
         const edges: GraphEdgeView[] = [
-            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, weight: 0.9 }),
-            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T, weight: 0.9 }),
-            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C, weight: 0.9 }),
-            makeRefEdge({ id: 'e-ct', fromId: NODE_C, toId: NODE_T, weight: 0.9 }),
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek', weight: 0.9 }),
+            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T, forwardPath: 'IndexSeek', weight: 0.9 }),
+            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C, forwardPath: 'IndexSeek', weight: 0.9 }),
+            makeRefEdge({ id: 'e-ct', fromId: NODE_C, toId: NODE_T, forwardPath: 'IndexSeek', weight: 0.9 }),
         ];
         const disfavorEdge: GraphEdgeView = {
             ID: 'e-supersede-b',
