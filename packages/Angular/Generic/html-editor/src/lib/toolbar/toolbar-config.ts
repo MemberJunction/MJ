@@ -113,6 +113,9 @@ export function NormalizeHref(input: string): string {
     if (/^(\/|#|\?)/.test(value)) {
         return value;
     }
+    if (isBareHostWithPort(value)) {
+        return `https://${value}`;
+    }
     if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
         return IsSafeHref(value) ? value : '';
     }
@@ -120,6 +123,63 @@ export function NormalizeHref(input: string): string {
         return `mailto:${value}`;
     }
     return `https://${value}`;
+}
+
+/**
+ * Linear-time check for a bare `host:port[/path]` (e.g. `localhost:4200` or
+ * `example.com:8080/path`) so it is normalized with `https://` instead of being misread as an
+ * unknown URI scheme like `localhost:`.
+ */
+function isBareHostWithPort(value: string): boolean {
+    const colon = value.indexOf(':');
+    if (colon <= 0) {
+        return false;
+    }
+    const host = value.slice(0, colon);
+    const lowerHost = host.toLowerCase();
+    const isLocalhost = lowerHost === 'localhost';
+    if (!isLocalhost) {
+        if (!host.includes('.') || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
+            return false;
+        }
+    }
+    for (let i = 0; i < host.length; i += 1) {
+        const ch = host.charCodeAt(i);
+        const valid =
+            (ch >= 65 && ch <= 90) ||
+            (ch >= 97 && ch <= 122) ||
+            (ch >= 48 && ch <= 57) ||
+            ch === 45 || // '-'
+            ch === 46; // '.'
+        if (!valid) {
+            return false;
+        }
+    }
+    // Port must be 1..5 ASCII digits, followed by end-of-string or `/`, `?`, `#`.
+    let portEnd = colon + 1;
+    while (portEnd < value.length) {
+        const ch = value.charCodeAt(portEnd);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        portEnd += 1;
+    }
+    const portLen = portEnd - (colon + 1);
+    if (portLen === 0 || portLen > 5) {
+        return false;
+    }
+    if (portEnd < value.length) {
+        const next = value.charCodeAt(portEnd);
+        if (next !== 47 && next !== 63 && next !== 35) { // '/', '?', '#'
+            return false;
+        }
+    }
+    for (let i = portEnd; i < value.length; i += 1) {
+        if (value.charCodeAt(i) <= 32) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /** Linear-time check for a bare email address (`local@domain.tld`) with no whitespace or `/`. */

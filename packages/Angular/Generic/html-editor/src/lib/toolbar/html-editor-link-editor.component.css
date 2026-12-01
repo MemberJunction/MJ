@@ -31,3 +31,10 @@
     gap: var(--mj-space-1);
 }
 
+.mj-he-link-editor-error {
+    flex: 1 0 100%;
+    margin: 0;
+    font-size: var(--mj-text-xs);
+    color: var(--mj-status-error);
+}
+

@@ -32,7 +32,7 @@ engine and `<mj-html-editor>`, a `ControlValueAccessor` with a design-token tool
 pnpm add @memberjunction/ng-html-editor
 ```
 
-Peer dependencies: `@angular/common`, `@angular/core`, `@angular/forms` (^21.1.3). The
+Peer dependencies: `@angular/common`, `@angular/core`, `@angular/forms` (^21.2.22). The
 component is standalone — import `HtmlEditorComponent` into a standalone component's
 `imports` or an `NgModule`'s `imports`.
 
@@ -55,9 +55,11 @@ list of commands and `'separator'`s; `null` for the default set), `ShowToolbar`,
 `BeforePaste`/`AfterPaste` (the cancelable pair), `FocusChange`. The `Engine` getter exposes the full command surface for hosts
 that need more than the toolbar.
 
-Images: by default the component only emits `PasteImage` and inserts nothing — the host
-uploads the file and calls `Engine.InsertImage(url, alt)`. `ImagePaste="data-uri"` inlines
-the image instead; MJ forms use that, email composers should not. Ctrl/Cmd+K opens the link
+Images: by default (`ImagePaste="event"`), the component only emits `PasteImage` and inserts
+nothing — the host validates/uploads the file and calls `Engine.InsertImage(url, alt)`. MJ forms
+use `ImagePaste="event"` so pasted images pass through `ng-base-forms`'s `MaxStoredImageChars`
+and compress-to-fit guardrails. `ImagePaste="data-uri"` inlines images directly (bounded by
+`MaxImageDataUriChars`); email composers should prefer `"event"`. Ctrl/Cmd+K opens the link
 editor. Clicking below a trailing quote, list, table, or code block adds a line to type on;
 that is the user's explicit replacement for the automatic bottom-line pass the engine
 deliberately does not run.
@@ -76,8 +78,9 @@ deliberately does not run.
 | `AriaLabel` | `string` | `'HTML editor'` | Accessible name of the surface. |
 | `MinHeight` / `MaxHeight` | CSS length | `'10rem'` / `null` | Surface bounds; it scrolls beyond `MaxHeight`. |
 | `AutoFocus` | `boolean` | `false` | |
-| `Disabled` / `ReadOnly` | `boolean` | `false` | Disabled dims and disables the toolbar; read-only presents as content. |
-| `ImagePaste` | `'event' \| 'data-uri'` | `'event'` | See Images below. |
+| `Disabled` / `ReadOnly` | `boolean` | `false` | Disabled dims and disables the toolbar; read-only presents as focusable content and guards keyboard/clipboard input (programmatic `Engine.ExecuteCommand` calls remain the host's responsibility). |
+| `ImagePaste` | `'event' \| 'data-uri'` | `'event'` | See Images above. |
+| `MaxImageDataUriChars` | `number` | `200000` | Maximum data-URI character length allowed when `ImagePaste="data-uri"`. |
 
 | Output | Payload |
 |---|---|
@@ -94,18 +97,20 @@ Methods: `GetHTML()`, `SetHTML(html)`, `Focus()`, and the `Engine` getter for th
 `InsertPlainText`, `InsertImage`, `Undo`/`Redo`, `ModifyBlocks`, …).
 
 **`<mj-html-editor-toolbar>`** (`Engine`, `Items`, `Disabled`) and
-**`<mj-html-editor-link-editor>`** (`InitialHref`, `HasExistingLink`; `Apply`/`Remove`/`Cancel`)
+**`<mj-html-editor-link-editor>`** (`InitialHref`, `HasExistingLink`; `LinkApplyRequested`/`LinkRemoveRequested`/`LinkCancelRequested`)
 are exported for hosts composing their own chrome; each carries its own stylesheet.
 
 The toolbar is styled entirely from `--mj-*` tokens, so it follows the host theme and dark
 mode. It is one Tab stop with arrow-key navigation, every button has an accessible name and
 `aria-pressed` where it toggles, and a click never steals the editor's selection. The link
 editor is an inline popover under the toolbar — not a modal — with Apply on the left and
-Cancel on the right per MJ convention; bare hosts get `https://`, bare addresses `mailto:`.
+Cancel on the right per MJ convention; bare hosts (including `host:port`) get `https://`,
+bare addresses get `mailto:`, and disallowed schemes keep the popover open with an inline
+error.
 
 ## Dependencies
 
-- Peers: `@angular/common`, `@angular/core`, `@angular/forms` (^21.1.3)
+- Peers: `@angular/common`, `@angular/core`, `@angular/forms` (^21.2.22)
 - `@memberjunction/ng-ui-components` — `mjButton` for the link editor's actions
 - `dompurify` — the sanitize boundary
 - `tslib`
@@ -342,11 +347,11 @@ Three layers, cheapest first.
 2. **The Angular component in Explorer** — set `ExtendedType = 'HTML'` on any nvarchar(max)
    field of a low-risk entity in the Entity Fields admin form (metadata only, no migration),
    then open a record of that entity and edit it. Check the Visual / Source switch, that a
-   full `<html>` document opens in Source, that Save round-trips the HTML unchanged when you
-   change nothing, and that Record Changes shows a diff only where you edited. Note that
-   long-text fields **without** an `ExtendedType` already auto-detect HTML content and will
-   also open in the visual editor — the same fields that previously opened in the raw code
-   editor.
+   full `<html>` document or `<style>` block opens in Source, that Save round-trips the HTML
+   unchanged when you change nothing, and that Record Changes shows a diff only where you edited.
+   Note that long-text fields **without** an `ExtendedType` that auto-detect HTML content open in
+   **Source** by default (with Visual available via the toggle), so templates and snippets are
+   never silently rewritten on open.
 3. **Browser matrix** — `pnpm exec playwright install webkit firefox` once, then
    `PW_BROWSERS=all pnpm run test:live`. Chromium is the default; WebKit is Safari's engine,
    which is where forward-delete and selection behave differently.

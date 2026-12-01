@@ -54,6 +54,16 @@ describe('toolbar-config', () => {
         expect(NormalizeHref('java\tscript:alert(1)')).toBe('');
         expect(NormalizeHref('data:text/html,<script>alert(1)</script>')).toBe('');
         expect(NormalizeHref('vbscript:msgbox(1)')).toBe('');
+        expect(NormalizeHref('ftp://files.example.com')).toBe('');
+        expect(NormalizeHref('sms:+15551234')).toBe('');
+    });
+
+    it('treats bare host:port addresses as HTTPS hosts rather than unknown URI schemes', () => {
+        expect(NormalizeHref('localhost:4200')).toBe('https://localhost:4200');
+        expect(NormalizeHref('localhost:4200/docs?tab=1#top')).toBe('https://localhost:4200/docs?tab=1#top');
+        expect(NormalizeHref('example.com:8080/path')).toBe('https://example.com:8080/path');
+        expect(NormalizeHref('127.0.0.1:4142')).toBe('https://127.0.0.1:4142');
+        expect(NormalizeHref('http://localhost:4200')).toBe('http://localhost:4200');
     });
 
     it('handles bare email edge cases and pathological inputs linearly', () => {

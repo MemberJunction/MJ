@@ -23,22 +23,39 @@ describe('HtmlEditorLinkEditorComponent (DOM)', () => {
         expect(query(f, 'form')?.getAttribute('aria-labelledby')).toBeNull();
     });
 
-    it('applies a normalized address on submit', () => {
+    it('applies a normalized address on submit, including bare host:port', () => {
         const f = renderComponentFixture(HtmlEditorLinkEditorComponent);
         const applied = capture(f.componentInstance.LinkApplyRequested);
         typeInto(f, '.mj-he-link-editor-input', 'example.com/path');
         submit(f);
-        expect(applied).toEqual(['https://example.com/path']);
+        typeInto(f, '.mj-he-link-editor-input', 'localhost:4200/docs');
+        submit(f);
+        expect(applied).toEqual(['https://example.com/path', 'https://localhost:4200/docs']);
     });
 
-    it('rejects javascript: URLs instead of emitting LinkApplyRequested', () => {
+    it('keeps the popover open with aria-invalid and a visible error on rejected addresses', () => {
         const f = renderComponentFixture(HtmlEditorLinkEditorComponent);
         const applied = capture(f.componentInstance.LinkApplyRequested);
         const canceled = capture(f.componentInstance.LinkCancelRequested);
-        typeInto(f, '.mj-he-link-editor-input', 'javascript:alert(1)');
-        submit(f);
-        expect(applied).toEqual([]);
-        expect(canceled).toHaveLength(1);
+        const input = query(f, '.mj-he-link-editor-input') as HTMLInputElement;
+
+        for (const bad of ['javascript:alert(1)', 'ftp://example.com', 'sms:+15551234']) {
+            typeInto(f, '.mj-he-link-editor-input', bad);
+            submit(f);
+            f.detectChanges();
+            expect(applied).toEqual([]);
+            expect(canceled).toEqual([]);
+            expect(input.getAttribute('aria-invalid')).toBe('true');
+            const alert = query(f, '.mj-he-link-editor-error[role="alert"]');
+            expect(alert?.textContent?.trim().length).toBeGreaterThan(0);
+            expect(input.getAttribute('aria-describedby')).toBe(alert?.id);
+        }
+
+        // Editing the input clears the error state.
+        typeInto(f, '.mj-he-link-editor-input', 'https://example.com');
+        f.detectChanges();
+        expect(input.getAttribute('aria-invalid')).toBeNull();
+        expect(query(f, '.mj-he-link-editor-error')).toBeNull();
     });
 
     it('treats a blank address as Remove when linked, and as Cancel when not', () => {

@@ -37,6 +37,8 @@ let nextEditorId = 0;
                 type="text"
                 [id]="InputId"
                 [value]="Href"
+                [attr.aria-invalid]="ErrorMessage ? 'true' : null"
+                [attr.aria-describedby]="ErrorMessage ? ErrorId : null"
                 (input)="OnHrefInput($event)"
                 placeholder="https://example.com"
                 autocomplete="off"
@@ -51,6 +53,9 @@ let nextEditorId = 0;
                 <button mjButton variant="primary" size="sm" type="submit">Apply</button>
                 <button mjButton variant="outline" size="sm" type="button" (click)="OnCancel()">Cancel</button>
             </div>
+            @if (ErrorMessage) {
+                <p class="mj-he-link-editor-error" [id]="ErrorId" role="alert">{{ ErrorMessage }}</p>
+            }
         </form>
     `,
 })
@@ -58,6 +63,7 @@ export class HtmlEditorLinkEditorComponent implements AfterViewInit {
     /** The address to start from — the selection's current link, if any. */
     @Input() set InitialHref(value: string | null) {
         this.Href = value ?? '';
+        this.ErrorMessage = null;
     }
     get InitialHref(): string | null {
         return this.Href === '' ? null : this.Href;
@@ -77,8 +83,12 @@ export class HtmlEditorLinkEditorComponent implements AfterViewInit {
 
     /** The address as typed so far. */
     public Href = '';
+    /** Validation feedback shown inline when the user submits a disallowed or malformed address. */
+    public ErrorMessage: string | null = null;
     /** Unique id for the input, so the label can point at it. */
     public readonly InputId = `mj-he-link-input-${(nextEditorId += 1)}`;
+    /** Unique id for the inline validation alert linked via `aria-describedby`. */
+    public readonly ErrorId = `${this.InputId}-error`;
 
     public ngAfterViewInit(): void {
         this.FocusInput();
@@ -94,23 +104,34 @@ export class HtmlEditorLinkEditorComponent implements AfterViewInit {
         element.select();
     }
 
-    /** Keep `Href` in step with the input. */
+    /** Keep `Href` in step with the input and clear any prior validation message. */
     public OnHrefInput(event: Event): void {
         this.Href = (event.target as HTMLInputElement).value;
+        this.ErrorMessage = null;
     }
 
-    /** Apply: normalize and emit; a blank or unsafe address means Remove (if linked) or Cancel. */
+    /**
+     * Apply: normalize and emit; blank means Remove (if linked) or Cancel; a non-empty disallowed
+     * address keeps the popover open with an accessible inline error message.
+     */
     public OnSubmit(event: Event): void {
         event.preventDefault();
-        const href = NormalizeHref(this.Href);
-        if (href === '') {
-            if (this.HasExistingLink && this.Href.trim() === '') {
+        if (this.Href.trim() === '') {
+            this.ErrorMessage = null;
+            if (this.HasExistingLink) {
                 this.LinkRemoveRequested.emit();
             } else {
                 this.LinkCancelRequested.emit();
             }
             return;
         }
+        const href = NormalizeHref(this.Href);
+        if (href === '') {
+            this.ErrorMessage = 'Enter a valid http, https, mailto, tel, or relative address.';
+            this.FocusInput();
+            return;
+        }
+        this.ErrorMessage = null;
         this.LinkApplyRequested.emit(href);
     }
 

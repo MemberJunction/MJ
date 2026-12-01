@@ -51,7 +51,7 @@ class StubCodeEditorComponent {
   @Output() change = new EventEmitter<string>();
 }
 
-@Component({ standalone: true, selector: 'mj-html-editor', template: '<span class="stub-rich-text-editor">{{ Html }}</span>' })
+@Component({ standalone: true, selector: 'mj-html-editor', template: '<span class="stub-html-editor">{{ Html }}</span>' })
 class StubHtmlEditorComponent {
   @Input() Html = '';
   @Input() Config: Record<string, unknown> | null = null;
@@ -352,7 +352,7 @@ describe('MjFormFieldComponent (DOM)', () => {
       const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
       const changes = capture(f.componentInstance.ValueChange);
 
-      expect(text(f, '.stub-rich-text-editor')).toBe('<div>hello</div>');
+      expect(text(f, '.stub-html-editor')).toBe('<div>hello</div>');
       expect(query(f, '.stub-code-editor')).toBeNull();
       const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
       expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
@@ -373,7 +373,7 @@ describe('MjFormFieldComponent (DOM)', () => {
     it('opens a whole HTML document in Source by default', () => {
       const record = makeWidget({ Body: '<!DOCTYPE html><html><head><style>p{}</style></head><body><p>x</p></body></html>' });
       const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
-      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-html-editor')).toBeNull();
       expect(query(f, '.stub-code-editor')).not.toBeNull();
       const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
       expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
@@ -382,7 +382,7 @@ describe('MjFormFieldComponent (DOM)', () => {
     it('opens an HTML fragment containing <style> in Source by default so styles are not stripped', () => {
       const record = makeWidget({ Body: '<style>.banner { color: red; }</style><div class="banner">Hi</div>' });
       const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
-      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-html-editor')).toBeNull();
       expect(query(f, '.stub-code-editor')).not.toBeNull();
       const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
       expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
@@ -391,13 +391,13 @@ describe('MjFormFieldComponent (DOM)', () => {
     it('opens auto-detected HTML (ExtendedType = null) in Source by default so template syntax is not rewritten', () => {
       const record = makeWidget({ TemplateText: '<div><p>Hello {% if a < b %}world{% endif %}</p></div>' });
       const f = render({ Record: record, FieldName: 'TemplateText', Type: 'textarea', EditMode: true });
-      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-html-editor')).toBeNull();
       expect(query(f, '.stub-code-editor')).not.toBeNull();
       // The user can still opt into Visual mode via the toggle.
       const [visual] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
       visual.click();
       f.detectChanges();
-      expect(query(f, '.stub-rich-text-editor')).not.toBeNull();
+      expect(query(f, '.stub-html-editor')).not.toBeNull();
     });
 
     it('routes pasted images through MIME/size validation instead of uncapped inline data URIs', async () => {
@@ -408,7 +408,8 @@ describe('MjFormFieldComponent (DOM)', () => {
 
       // Unsupported MIME type is rejected with a validation error and never inserted.
       const badFile = new File(['x'], 'bad.bmp', { type: 'image/bmp' });
-      await f.componentInstance.OnHtmlEditorPasteImage({ File: badFile }, stub);
+      stub.PasteImage.emit({ File: badFile });
+      await Promise.resolve();
       expect(stub.Engine.InsertImage).not.toHaveBeenCalled();
       expect(f.componentInstance.ShowErrors).toBe(true);
     });
@@ -419,18 +420,18 @@ describe('MjFormFieldComponent (DOM)', () => {
       const [visual, source] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
       source.click();
       f.detectChanges();
-      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-html-editor')).toBeNull();
       expect(text(f, '.stub-code-editor')).toBe('<div>hello</div>');
       visual.click();
       f.detectChanges();
-      expect(query(f, '.stub-rich-text-editor')).not.toBeNull();
+      expect(query(f, '.stub-html-editor')).not.toBeNull();
     });
 
     it('still edits Markdown and Code fields as raw source', () => {
       const record = makeWidget({ Description: 'plain' });
       const f = render({ Record: record, FieldName: 'Description', Type: 'textarea', EditMode: true });
       expect(query(f, '.mj-forms-field-html-toggle')).toBeNull();
-      expect(query(f, '.stub-rich-text-editor')).toBeNull();
+      expect(query(f, '.stub-html-editor')).toBeNull();
     });
 
     it('renders a number input and change emits a numeric value (empty input emits null)', () => {

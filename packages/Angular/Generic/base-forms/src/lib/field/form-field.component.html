@@ -502,10 +502,11 @@
             (blur)="OnJsonBlur()"></textarea>
         }
         @else if (EditRichTextMode !== 'plain') {
-          <!-- Long-text with a rich format. HTML edits visually by default with a Source switch;
-               a field holding a whole document (<html>/<head>) opens in Source, because a visual
-               editor can only hold a body fragment and would drop the head on save. Markdown and
-               Code edit as raw source in the code editor. -->
+          <!-- Long-text with a rich format. Explicit ExtendedType = 'HTML' fields open visually
+               by default with a Source switch, unless the value holds a whole document
+               (<html>/<head>/<body>/doctype) or embedded <style> block. Auto-detected HTML fields
+               (ExtendedType = null) open in Source by default with Visual available via the toggle.
+               Markdown and Code edit as raw source in the code editor. -->
           @if (EditRichTextMode === 'html') {
             <mj-view-toggle
               class="mj-forms-field-html-toggle"

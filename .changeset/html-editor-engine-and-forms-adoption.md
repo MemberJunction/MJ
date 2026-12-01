@@ -27,4 +27,4 @@ HTML editor: editing engine, Angular component, clipboard, browser tier, and ado
 
 **Testing**
 
-- 662 jsdom specs (engine plus Angular DOM specs with axe scans), 1,655 in `ng-base-forms`, and 17 Chromium specs in `pnpm run test:live` (Playwright over an esbuild-bundled harness). `pnpm run playground` serves a manual smoke-test bench with a semantic diff against the loaded document.
+- Covered by three tiers: jsdom engine + Angular DOM specs (with axe scans) in `@memberjunction/ng-html-editor`, Angular DOM specs in `@memberjunction/ng-base-forms`, and real-Chromium Playwright specs (`pnpm run test:live`) over an esbuild-bundled harness. `pnpm run playground` serves a manual smoke-test bench with a semantic diff against the loaded document.
