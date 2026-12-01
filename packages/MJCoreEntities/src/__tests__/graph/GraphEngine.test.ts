@@ -417,7 +417,7 @@ describe('GraphEngine', () => {
             expect(edgeReads.every((r) => r.UserID === analyst.ID)).toBe(true);
             expect(edgeReads[0].Filter).toContain(`[GraphID] = '${IDS.GraphCanon}'`);
             expect(edgeReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
-            expect(edgeReads[0].OrderBy).toBe('[ID]');
+            expect(edgeReads[0].OrderBy).toBe('ID ASC');
         });
 
         it('serves an RLS-exempt caller from the cache with no per-step edge reads', async () => {

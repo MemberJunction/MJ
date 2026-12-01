@@ -1111,4 +1111,55 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         // Must resolve only endpoints (2) + bounded first batch (~10), NEVER all 1,000 hub neighbors
         expect(totalResolvedCandidates).toBeLessThanOrEqual(30);
     });
+
+    it('Finding 319: pre-loads incoming Supersedes/PreferredOver edges via LoadDisfavorEdges even under Direction=Out', async () => {
+        const edges: GraphEdgeView[] = [
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, weight: 0.9 }),
+            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T, weight: 0.9 }),
+            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C, weight: 0.9 }),
+            makeRefEdge({ id: 'e-ct', fromId: NODE_C, toId: NODE_T, weight: 0.9 }),
+        ];
+        const disfavorEdge: GraphEdgeView = {
+            ID: 'e-supersede-b',
+            GraphName: 'Schema',
+            TypeName: 'Supersedes',
+            Source: refNode(NODE_C),
+            Target: refNode(NODE_B),
+            IsDirected: true,
+            Weight: 1.0,
+            Description: 'C supersedes B',
+            Attributes: null,
+            Origin: 'Declared',
+            Status: 'Approved',
+            Confidence: null,
+        };
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B'],
+            [NODE_C, 'C'],
+            [NODE_T, 'T'],
+        ]);
+        const base = makeGraphCallbacks(nodes, edges);
+
+        const res = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 3,
+            MaxNodes: 20,
+            MaxPaths: 2,
+            MinWeight: 0,
+            Direction: 'Out',
+            NodeKey: DefaultGraphNodeKey,
+            GetEdgesForFrontier: base.GetEdgesForFrontier,
+            ResolveVisibleNodes: base.ResolveVisibleNodes,
+            LoadDisfavorEdges: async () => [disfavorEdge],
+        });
+
+        expect(res.Paths).toHaveLength(2);
+        // Path through C (not superseded) ranks ahead of path through superseded B (which moves to tier 2)!
+        expect(res.Paths[0].Nodes.map((n) => n.RecordID)).toEqual([NODE_A, NODE_C, NODE_T]);
+        expect(res.Paths[0].SemanticTier).toBe(1);
+        expect(res.Paths[1].Nodes.map((n) => n.RecordID)).toEqual([NODE_A, NODE_B, NODE_T]);
+        expect(res.Paths[1].SemanticTier).toBe(2);
+    });
 });

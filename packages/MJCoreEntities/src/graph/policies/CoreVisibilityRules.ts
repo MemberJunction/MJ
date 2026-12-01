@@ -1,0 +1,561 @@
+/**
+ * @fileoverview Core {@link BaseVisibilityRule} implementations registered in `@memberjunction/core-entities`
+ * for {@link ResolveVisibility} (U3 / D6):
+ * - `MJ: Artifacts` (MJ 6970 delegated document permissions + shares + collections via {@link ArtifactPermissionEngine})
+ * - `MJ: Graph Concepts` (`SourcedFrom` provenance chain + D31 `PublishNonHumanApprovals` + audience shared-source intersection)
+ * - `MJ: AI Agents` (`IsRestricted` + `MJ: AI Agent Permissions` via {@link FilterViewableAIAgentIds})
+ * - `MJ: AI Skills` (`MJ: AI Skill Permissions` via {@link FilterViewableAISkillIds})
+ * - `MJ: Queries` (`QueryInfo.UserCanRun` via `QueryEngine` / metadata)
+ *
+ * @module @memberjunction/core-entities
+ */
+
+import {
+    BaseVisibilityRule,
+    LogError,
+    type IRunViewProvider,
+    type RunViewResult,
+    type UserInfo,
+    type VisibilityNodeRef,
+    type VisibilityRuleContext,
+    type VisibilityRuleInput,
+    type VisibilityRuleOutcome,
+} from '@memberjunction/core';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import type { MJGraphConceptEntityType, MJGraphEdgeEntityType } from '../../generated/entities/__mj';
+import { ArtifactPermissionEngine } from '../../custom/ArtifactPermissionDelegate';
+import { GraphPermissionProvider } from '../../custom/PermissionProviders/GraphPermissionProvider';
+import { BuildSqlInClause } from '../BaseGraphEdgeProvider';
+import { GraphEngine } from '../GraphEngine';
+import {
+    FilterViewableAIAgentIds,
+    FilterViewableAISkillIds,
+    type AIAgentAccessRow,
+    type AISkillAccessRow,
+} from './AIAccessHelpers';
+
+const ARTIFACTS_ENTITY = 'MJ: Artifacts';
+const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const AI_AGENTS_ENTITY = 'MJ: AI Agents';
+const AI_SKILLS_ENTITY = 'MJ: AI Skills';
+const QUERIES_ENTITY = 'MJ: Queries';
+const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
+const MAX_VISIBILITY_PROVENANCE_ROWS = 5000; // Fail-closed upper bound on provenance rows per batch
+
+type WithID = { ID: string };
+type ConceptVisibilityRow = WithID &
+    Pick<MJGraphConceptEntityType, 'GraphID' | 'Status' | 'Origin' | 'ApprovalMode'>;
+type SourcedFromEdgeRow = WithID &
+    Pick<MJGraphEdgeEntityType, 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'>;
+
+interface ConceptSourceRefs {
+    Refs: VisibilityNodeRef[];
+    Unresolved: number;
+}
+
+function isRunViewProvider(provider: VisibilityRuleContext['Provider']): provider is VisibilityRuleContext['Provider'] & IRunViewProvider {
+    return 'RunView' in provider && typeof provider.RunView === 'function';
+}
+
+function isAdminPrincipal(user: UserInfo): boolean {
+    if (user.Type?.trim().toLowerCase() === 'owner') {
+        return true;
+    }
+    const adminRoles = new Set(['system administrator', 'administrator', 'admin', 'administration']);
+    return (user.UserRoles ?? []).some((ur) => adminRoles.has((ur.Role ?? '').trim().toLowerCase()));
+}
+
+/**
+ * Delegated document & share visibility rule for `MJ: Artifacts` (MJ 6970 / D6).
+ * Evaluates {@link ArtifactPermissionEngine.FilterReadableArtifactIDsBatch} across every principal
+ * in the audience so artifacts delegated to a host record (`DelegateEntityID` / `DelegateRecordID`)
+ * are visible only when every principal can read that host record.
+ */
+@RegisterClass(BaseVisibilityRule, ARTIFACTS_ENTITY)
+export class ArtifactVisibilityRule extends BaseVisibilityRule {
+    public override get DecidingStep() {
+        return 'DelegatedDocument' as const;
+    }
+
+    public async Evaluate(
+        nodes: readonly VisibilityRuleInput[],
+        ctx: VisibilityRuleContext,
+    ): Promise<Map<string, VisibilityRuleOutcome>> {
+        const out = new Map<string, VisibilityRuleOutcome>();
+        if (nodes.length === 0) {
+            return out;
+        }
+        const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
+        const perPrincipal = await Promise.all(
+            ctx.Principals.map((principal) =>
+                ArtifactPermissionEngine.Instance.FilterReadableArtifactIDsBatch(ctx.Provider, ids, principal),
+            ),
+        );
+
+        for (const node of nodes) {
+            const firstPerm = perPrincipal[0].PermissionsByArtifactID.get(node.CanonicalRecordID);
+            if (!firstPerm?.CanRead) {
+                const step = firstPerm?.Source === 'Delegate' ? 'DelegatedDocument' : 'RecordPermission';
+                out.set(node.Key, {
+                    Outcome: 'Hidden',
+                    DecidingStep: step,
+                    Reason: firstPerm?.Reason ?? 'Artifact access denied',
+                });
+                continue;
+            }
+            let audienceDenied = false;
+            for (let i = 1; i < perPrincipal.length; i++) {
+                const otherPerm = perPrincipal[i].PermissionsByArtifactID.get(node.CanonicalRecordID);
+                if (!otherPerm?.CanRead) {
+                    audienceDenied = true;
+                    break;
+                }
+            }
+            out.set(
+                node.Key,
+                audienceDenied
+                    ? { Outcome: 'Hidden', DecidingStep: 'AudienceIntersection', Reason: 'Artifact not readable by all audience readers' }
+                    : { Outcome: 'Allowed', DecidingStep: 'Allowed' },
+            );
+        }
+        return out;
+    }
+}
+
+/**
+ * Unified provenance & D31 visibility rule for `MJ: Graph Concepts` (U3 / D6 / D7 / D31).
+ *
+ * Rules:
+ * - `Approved` in an active Canon graph:
+ *   - If `ApprovalMode === 'Policy' || ApprovalMode === 'AI Reviewer'` and `graph.PublishNonHumanApprovals !== true` (D31):
+ *     stays bound to its sources' permissions unless every principal holds `Approve` on the graph (D43).
+ *     If no sources remain, hidden from non-approvers (D43).
+ *   - Otherwise (`ApprovalMode === 'Person'` or legacy pre-D42 approved concept, or `PublishNonHumanApprovals === true`): `'Allowed'`.
+ * - `Declared` with no recorded `SourcedFrom` edges: `'Allowed'`.
+ * - `Inferred` with no recorded `SourcedFrom` edges: `'Hidden'`.
+ * - Otherwise, evaluates all `SourcedFrom` target nodes via `ctx.ResolveSubNodes` across the FULL audience
+ *   `ctx.Principals` (shared-source intersection):
+ *   - Every source `'Allowed'` -> `'Allowed'`;
+ *   - At least one source `'Allowed'` or `'Redacted'` (and not all `'Allowed'`) -> `'Redacted'`;
+ *   - Zero sources visible to all principals -> `'Hidden'`.
+ */
+@RegisterClass(BaseVisibilityRule, GRAPH_CONCEPTS_ENTITY)
+export class GraphConceptVisibilityRule extends BaseVisibilityRule {
+    public override get DecidingStep() {
+        return 'DerivedContent' as const;
+    }
+
+    public async Evaluate(
+        nodes: readonly VisibilityRuleInput[],
+        ctx: VisibilityRuleContext,
+    ): Promise<Map<string, VisibilityRuleOutcome>> {
+        const out = new Map<string, VisibilityRuleOutcome>();
+        if (nodes.length === 0) {
+            return out;
+        }
+        const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
+        const conceptEntity = ctx.Provider.EntityByName(GRAPH_CONCEPTS_ENTITY);
+        if (!conceptEntity) {
+            return out;
+        }
+
+        // Read concept metadata and SourcedFrom edges as EVERY principal (intersection).
+        const perPrincipalConcepts = await Promise.all(
+            ctx.Principals.map((p) =>
+                readRuleRows<ConceptVisibilityRow>(
+                    ctx,
+                    p,
+                    GRAPH_CONCEPTS_ENTITY,
+                    ['ID', 'GraphID', 'Status', 'Origin', 'ApprovalMode'],
+                    BuildSqlInClause('ID', ids),
+                ),
+            ),
+        );
+        if (perPrincipalConcepts.some((r) => r === null)) {
+            return out;
+        }
+
+        const firstConceptMap = IndexByUUID(perPrincipalConcepts[0] ?? []);
+        const otherPrincipalConceptSets = perPrincipalConcepts.slice(1).map((rows) => new UUIDSet((rows ?? []).map((r) => r.ID)));
+        const survivingConceptIds: string[] = [];
+        for (const node of nodes) {
+            const firstRow = firstConceptMap.Get(node.CanonicalRecordID);
+            if (!firstRow) {
+                out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'RowLevelSecurity', Reason: 'Concept row not readable' });
+                continue;
+            }
+            const visibleToAll = otherPrincipalConceptSets.every((set) => set.Has(node.CanonicalRecordID));
+            if (!visibleToAll) {
+                out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'AudienceIntersection', Reason: 'Concept not readable by all audience readers' });
+                continue;
+            }
+            survivingConceptIds.push(node.CanonicalRecordID);
+        }
+
+        if (survivingConceptIds.length === 0) {
+            return out;
+        }
+
+        // Load SourcedFrom edges across principals. Note: SourcedFrom edges are read as the primary
+        // principal (and intersected if audience > 1); if any principal cannot read MJ: Graph Edges, fail closed.
+        const sourcedFromFilter =
+            `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND ` +
+            BuildSqlInClause('SourceRecordID', survivingConceptIds);
+        const perPrincipalEdges = await Promise.all(
+            ctx.Principals.map((p) =>
+                readRuleRows<SourcedFromEdgeRow>(
+                    ctx,
+                    p,
+                    'MJ: Graph Edges',
+                    ['ID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+                    sourcedFromFilter,
+                ),
+            ),
+        );
+        if (perPrincipalEdges.some((r) => r === null)) {
+            return out;
+        }
+
+        // Union of source edges seen by any principal so no principal can miss a private source edge
+        // that proves the concept was derived from hidden content.
+        const sourcesByConcept = new UUIDMap<ConceptSourceRefs>();
+        const seenEdgeKeys = new Set<string>();
+        for (const edgeList of perPrincipalEdges) {
+            for (const row of edgeList ?? []) {
+                const edgeKey = `${NormalizeUUID(row.SourceRecordID)}|${NormalizeUUID(row.TargetEntityID)}|${NormalizeUUID(row.TargetRecordID)}`;
+                if (seenEdgeKeys.has(edgeKey)) {
+                    continue;
+                }
+                seenEdgeKeys.add(edgeKey);
+                const bucket = sourcesByConcept.Get(row.SourceRecordID) ?? { Refs: [], Unresolved: 0 };
+                const targetEntity = ctx.Provider.EntityByID(row.TargetEntityID);
+                if (targetEntity) {
+                    bucket.Refs.push({ EntityName: targetEntity.Name, EntityID: targetEntity.ID, RecordID: row.TargetRecordID });
+                } else {
+                    bucket.Unresolved++;
+                }
+                sourcesByConcept.Set(row.SourceRecordID, bucket);
+            }
+        }
+
+        // Collect all source refs for concepts that actually need source checking.
+        const approverCache = new Map<string, boolean>();
+        const needsSourceCheck: Array<{ Node: VisibilityRuleInput; Concept: ConceptVisibilityRow; Sources: ConceptSourceRefs; NonHumanUnpublished: boolean }> = [];
+        const allSourceRefs: VisibilityNodeRef[] = [];
+
+        for (const node of nodes) {
+            if (out.has(node.Key)) {
+                continue;
+            }
+            const concept = firstConceptMap.Get(node.CanonicalRecordID);
+            if (!concept) {
+                continue;
+            }
+            const sources = sourcesByConcept.Get(concept.ID) ?? { Refs: [], Unresolved: 0 };
+            const isCanon = isActiveCanonGraph(concept.GraphID);
+
+            if (concept.Status === 'Approved' && isCanon) {
+                const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
+                if (!isNonHumanApproval || isPublishNonHumanEnabled(concept.GraphID)) {
+                    out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
+                    continue;
+                }
+                // D31 & D43: non-human approval with PublishNonHumanApprovals=false stays bound to sources
+                // unless every principal holds Approve on the graph.
+                const allApprove = await allPrincipalsApproveGraph(concept.GraphID, ctx, approverCache);
+                if (allApprove) {
+                    out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
+                    continue;
+                }
+                needsSourceCheck.push({ Node: node, Concept: concept, Sources: sources, NonHumanUnpublished: true });
+                allSourceRefs.push(...sources.Refs);
+                continue;
+            }
+
+            const total = sources.Refs.length + sources.Unresolved;
+            if (total === 0) {
+                out.set(
+                    node.Key,
+                    concept.Origin === 'Inferred'
+                        ? { Outcome: 'Hidden', DecidingStep: 'DerivedContent', Reason: 'Inferred concept has no verifiable sources' }
+                        : { Outcome: 'Allowed', DecidingStep: 'Allowed' },
+                );
+                continue;
+            }
+            needsSourceCheck.push({ Node: node, Concept: concept, Sources: sources, NonHumanUnpublished: false });
+            allSourceRefs.push(...sources.Refs);
+        }
+
+        if (needsSourceCheck.length === 0) {
+            return out;
+        }
+
+        const sourceDecisions = allSourceRefs.length > 0 ? await ctx.ResolveSubNodes(allSourceRefs) : new Map();
+
+        for (const entry of needsSourceCheck) {
+            const total = entry.Sources.Refs.length + entry.Sources.Unresolved;
+            if (total === 0) {
+                // D43: non-human unpublished approved concept with 0 remaining sources is hidden from non-approvers.
+                out.set(entry.Node.Key, {
+                    Outcome: 'Hidden',
+                    DecidingStep: 'DerivedContent',
+                    Reason: entry.NonHumanUnpublished
+                        ? 'Non-human approved concept has no remaining sources while PublishNonHumanApprovals is off'
+                        : 'Concept has no verifiable sources',
+                });
+                continue;
+            }
+
+            let allowedCount = 0;
+            let redactedCount = 0;
+            let hadDelegatedDeny = false;
+            let hadAudienceDeny = false;
+
+            for (const ref of entry.Sources.Refs) {
+                const dec = sourceDecisions.get(ctx.NodeKey(ref));
+                if (dec?.Outcome === 'Allowed') {
+                    allowedCount++;
+                } else if (dec?.Outcome === 'Redacted') {
+                    redactedCount++;
+                } else {
+                    if (dec?.DecidingStep === 'DelegatedDocument') hadDelegatedDeny = true;
+                    if (dec?.DecidingStep === 'AudienceIntersection') hadAudienceDeny = true;
+                }
+            }
+
+            if (allowedCount === total) {
+                out.set(entry.Node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
+            } else if (allowedCount + redactedCount > 0) {
+                out.set(entry.Node.Key, {
+                    Outcome: 'Redacted',
+                    DecidingStep: hadAudienceDeny ? 'AudienceIntersection' : hadDelegatedDeny ? 'DelegatedDocument' : 'DerivedContent',
+                    Reason: 'Only a subset of concept sources is visible to all readers',
+                });
+            } else {
+                out.set(entry.Node.Key, {
+                    Outcome: 'Hidden',
+                    DecidingStep: hadAudienceDeny ? 'AudienceIntersection' : hadDelegatedDeny ? 'DelegatedDocument' : 'DerivedContent',
+                    Reason: 'No concept source is visible to all readers',
+                });
+            }
+        }
+        return out;
+    }
+}
+
+/**
+ * Visibility rule for `MJ: AI Agents` (Finding 231 / 308 / 341).
+ */
+@RegisterClass(BaseVisibilityRule, AI_AGENTS_ENTITY)
+export class AIAgentVisibilityRule extends BaseVisibilityRule {
+    public async Evaluate(
+        nodes: readonly VisibilityRuleInput[],
+        ctx: VisibilityRuleContext,
+    ): Promise<Map<string, VisibilityRuleOutcome>> {
+        const out = new Map<string, VisibilityRuleOutcome>();
+        if (nodes.length === 0 || !isRunViewProvider(ctx.Provider)) {
+            return out;
+        }
+        const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
+        const perPrincipalViewable = await Promise.all(
+            ctx.Principals.map(async (principal): Promise<UUIDSet | null> => {
+                const rows = await readRuleRows<AIAgentAccessRow>(
+                    ctx,
+                    principal,
+                    AI_AGENTS_ENTITY,
+                    ['ID', 'OwnerUserID', 'BaseAgentID', 'IsRestricted'],
+                    BuildSqlInClause('ID', ids),
+                );
+                if (!rows) {
+                    return null;
+                }
+                return FilterViewableAIAgentIds(rows, principal, ctx.Provider as VisibilityRuleContext['Provider'] & IRunViewProvider);
+            }),
+        );
+        if (perPrincipalViewable.some((s) => s === null)) {
+            return out;
+        }
+        for (const node of nodes) {
+            const firstOk = perPrincipalViewable[0]!.Has(node.CanonicalRecordID);
+            if (!firstOk) {
+                out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'RecordPermission', Reason: 'AI Agent view permission denied' });
+                continue;
+            }
+            const allOk = perPrincipalViewable.slice(1).every((set) => set!.Has(node.CanonicalRecordID));
+            out.set(
+                node.Key,
+                allOk
+                    ? { Outcome: 'Allowed', DecidingStep: 'Allowed' }
+                    : { Outcome: 'Hidden', DecidingStep: 'AudienceIntersection', Reason: 'AI Agent not viewable by all audience readers' },
+            );
+        }
+        return out;
+    }
+}
+
+/**
+ * Visibility rule for `MJ: AI Skills` (Finding 231 / 308 / 341).
+ */
+@RegisterClass(BaseVisibilityRule, AI_SKILLS_ENTITY)
+export class AISkillVisibilityRule extends BaseVisibilityRule {
+    public async Evaluate(
+        nodes: readonly VisibilityRuleInput[],
+        ctx: VisibilityRuleContext,
+    ): Promise<Map<string, VisibilityRuleOutcome>> {
+        const out = new Map<string, VisibilityRuleOutcome>();
+        if (nodes.length === 0 || !isRunViewProvider(ctx.Provider)) {
+            return out;
+        }
+        const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
+        const perPrincipalViewable = await Promise.all(
+            ctx.Principals.map(async (principal): Promise<UUIDSet | null> => {
+                const rows = await readRuleRows<AISkillAccessRow>(
+                    ctx,
+                    principal,
+                    AI_SKILLS_ENTITY,
+                    ['ID', 'CreatedByUserID'],
+                    BuildSqlInClause('ID', ids),
+                );
+                if (!rows) {
+                    return null;
+                }
+                return FilterViewableAISkillIds(rows, principal, ctx.Provider as VisibilityRuleContext['Provider'] & IRunViewProvider);
+            }),
+        );
+        if (perPrincipalViewable.some((s) => s === null)) {
+            return out;
+        }
+        for (const node of nodes) {
+            const firstOk = perPrincipalViewable[0]!.Has(node.CanonicalRecordID);
+            if (!firstOk) {
+                out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'RecordPermission', Reason: 'AI Skill view permission denied' });
+                continue;
+            }
+            const allOk = perPrincipalViewable.slice(1).every((set) => set!.Has(node.CanonicalRecordID));
+            out.set(
+                node.Key,
+                allOk
+                    ? { Outcome: 'Allowed', DecidingStep: 'Allowed' }
+                    : { Outcome: 'Hidden', DecidingStep: 'AudienceIntersection', Reason: 'AI Skill not viewable by all audience readers' },
+            );
+        }
+        return out;
+    }
+}
+
+/**
+ * Visibility rule for `MJ: Queries`: enforces `QueryInfo.UserCanRun` when query metadata is present.
+ */
+@RegisterClass(BaseVisibilityRule, QUERIES_ENTITY)
+export class QueryVisibilityRule extends BaseVisibilityRule {
+    public async Evaluate(
+        nodes: readonly VisibilityRuleInput[],
+        ctx: VisibilityRuleContext,
+    ): Promise<Map<string, VisibilityRuleOutcome>> {
+        const out = new Map<string, VisibilityRuleOutcome>();
+        const queries = ctx.Provider.Queries ?? [];
+        const queryById = IndexByUUID(queries);
+        for (const node of nodes) {
+            const q = queryById.Get(node.CanonicalRecordID);
+            if (!q) {
+                // If metadata has no QueryInfo entry (e.g. opt-in query metadata not loaded), defer to entity RLS
+                out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
+                continue;
+            }
+            const firstOk = q.UserCanRun(ctx.Principals[0]);
+            if (!firstOk) {
+                out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'RecordPermission', Reason: 'Query permission denied' });
+                continue;
+            }
+            const allOk = ctx.Principals.slice(1).every((p) => q.UserCanRun(p));
+            out.set(
+                node.Key,
+                allOk
+                    ? { Outcome: 'Allowed', DecidingStep: 'Allowed' }
+                    : { Outcome: 'Hidden', DecidingStep: 'AudienceIntersection', Reason: 'Query not permitted for all audience readers' },
+            );
+        }
+        return out;
+    }
+}
+
+function isActiveCanonGraph(graphID: string): boolean {
+    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
+    const graph = graphsById.Get(graphID);
+    if (!graph || graph.Status !== 'Active') {
+        return false;
+    }
+    const graphTypesById = IndexByUUID(GraphEngine.Instance.GraphTypes);
+    const graphType = graphTypesById.Get(graph.GraphTypeID);
+    return graphType?.IsCanon === true;
+}
+
+function isPublishNonHumanEnabled(graphID: string): boolean {
+    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
+    return graphsById.Get(graphID)?.PublishNonHumanApprovals === true;
+}
+
+async function allPrincipalsApproveGraph(
+    graphID: string,
+    ctx: VisibilityRuleContext,
+    cache: Map<string, boolean>,
+): Promise<boolean> {
+    const cacheKey = NormalizeUUID(graphID);
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const permProvider = new GraphPermissionProvider();
+    for (const principal of ctx.Principals) {
+        if (isAdminPrincipal(principal)) {
+            continue;
+        }
+        const res = await permProvider.CheckPermission(principal, 'Graphs', graphID, 'Admin', ctx.Provider);
+        if (!res.Allowed) {
+            cache.set(cacheKey, false);
+            return false;
+        }
+    }
+    cache.set(cacheKey, true);
+    return true;
+}
+
+async function readRuleRows<T>(
+    ctx: VisibilityRuleContext,
+    principal: UserInfo,
+    entityName: string,
+    fields: string[],
+    filter: string,
+): Promise<T[] | null> {
+    const rv = ctx.CreateRunView();
+    const res: RunViewResult<T> = await rv.RunView<T>(
+        {
+            EntityName: entityName,
+            Fields: fields,
+            ExtraFilter: filter,
+            MaxRows: MAX_VISIBILITY_PROVENANCE_ROWS + 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        principal,
+    );
+    if (!res.Success) {
+        LogError(`CoreVisibilityRules: reading "${entityName}" failed for principal ${principal.ID}: ${res.ErrorMessage ?? 'unknown error'}`);
+        return null;
+    }
+    const rows = res.Results ?? [];
+    if (rows.length > MAX_VISIBILITY_PROVENANCE_ROWS) {
+        LogError(`CoreVisibilityRules: "${entityName}" returned more than ${MAX_VISIBILITY_PROVENANCE_ROWS} rows; failing closed.`);
+        return null;
+    }
+    return rows;
+}
+
+/** Tree-shaking anchor registering all core {@link BaseVisibilityRule} classes. */
+export function LoadCoreVisibilityRules(): void {
+    void ArtifactVisibilityRule;
+    void GraphConceptVisibilityRule;
+    void AIAgentVisibilityRule;
+    void AISkillVisibilityRule;
+    void QueryVisibilityRule;
+}

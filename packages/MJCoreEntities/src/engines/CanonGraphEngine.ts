@@ -92,6 +92,8 @@ export interface ConceptResolution {
     CoverageScore?: number;
     /** Non-empty explanation when semantic search failed closed (e.g., Canon embedding unconfigured). */
     UnavailableReason?: string;
+    /** True when vector candidate widening hit the safety ceiling with fewer than TopK visible hits (Finding 346 / D38). */
+    CeilingReached?: boolean;
 }
 
 /**

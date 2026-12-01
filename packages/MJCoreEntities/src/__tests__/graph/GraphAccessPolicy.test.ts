@@ -123,9 +123,9 @@ function provenanceRows(): Record<string, FakeRow[]> {
             { ID: P.ErdPrivate, EntityID: P.Documents, RecordID: P.DocPrivate },
         ],
         'MJ: Content Items': [
-            { ID: P.ItemPublic, Name: 'Public Handbook', EntityRecordDocumentID: P.ErdPublic },
-            { ID: P.ItemPrivate, Name: 'Board Pricing Memo', EntityRecordDocumentID: P.ErdPrivate },
-            { ID: P.ItemUpload, Name: 'Uploaded PDF', EntityRecordDocumentID: null },
+            { ID: P.ItemPublic, Name: 'Public Handbook', ParentID: null, RootParentID: P.ItemPublic, EntityRecordDocumentID: P.ErdPublic },
+            { ID: P.ItemPrivate, Name: 'Board Pricing Memo', ParentID: null, RootParentID: P.ItemPrivate, EntityRecordDocumentID: P.ErdPrivate },
+            { ID: P.ItemUpload, Name: 'Uploaded PDF', ParentID: null, RootParentID: P.ItemUpload, EntityRecordDocumentID: null },
         ],
         'MJ: Content Item Chunks': [
             { ID: P.ChunkPublic, ContentItemID: P.ItemPublic },
@@ -912,6 +912,26 @@ describe('Graph access policies', () => {
             });
             expect(doc).not.toContain('Linus');
             expect(doc).not.toContain('Canon link mentioning');
+
+            // 7. Wave 2 Review 18 note #1: missing AI Agent / AI Skill entity metadata fails closed (returns empty UUIDSet)
+            const emptyMetadataProvider = {
+                EntityByName: () => undefined,
+                EntityByID: () => undefined,
+                RunView: provider.RunView.bind(provider),
+                RunViews: provider.RunViews.bind(provider),
+            } as unknown as IMetadataProvider & IRunViewProvider;
+            const missingAgentRes = await FilterViewableAIAgentIds(
+                [{ ID: 'ag-1', OwnerUserID: analyst.ID, BaseAgentID: null, IsRestricted: false }],
+                analyst,
+                emptyMetadataProvider,
+            );
+            expect(missingAgentRes?.Size).toBe(0);
+            const missingSkillRes = await FilterViewableAISkillIds(
+                [{ ID: 'sk-1', CreatedByUserID: analyst.ID }],
+                analyst,
+                emptyMetadataProvider,
+            );
+            expect(missingSkillRes?.Size).toBe(0);
         });
     });
 });
