@@ -15,6 +15,12 @@ export interface ShellChromeVisibility {
     showGlobalSearch: boolean;
     showFloatingChat: boolean;
     showAppSwitcher: boolean;
+    /**
+     * The header app buttons (applications placed by `TopNavLocation`). Separate from
+     * `showAppSwitcher`, so a rule or preference can hide the full app list and keep the buttons a
+     * host chose for its users. Restricted participants get neither by default.
+     */
+    showNavBarApps: boolean;
     showNotifications: boolean;
     showAdminMenuItems: boolean;
     isRestrictedParticipant: boolean;
@@ -59,6 +65,7 @@ export interface ShellChromeUserPreferences {
     showGlobalSearch?: boolean;
     showFloatingChat?: boolean;
     showAppSwitcher?: boolean;
+    showNavBarApps?: boolean;
     showNotifications?: boolean;
     showAdminMenuItems?: boolean;
 }
@@ -109,6 +116,7 @@ export const UNRESTRICTED_SHELL_CHROME_VISIBILITY: Readonly<ShellChromeVisibilit
     showGlobalSearch: true,
     showFloatingChat: true,
     showAppSwitcher: true,
+    showNavBarApps: true,
     showNotifications: true,
     showAdminMenuItems: true,
     isRestrictedParticipant: false,
@@ -119,6 +127,7 @@ export const RESTRICTED_SHELL_CHROME_VISIBILITY: Readonly<ShellChromeVisibility>
     showGlobalSearch: false,
     showFloatingChat: false,
     showAppSwitcher: false,
+    showNavBarApps: false,
     showNotifications: false,
     showAdminMenuItems: false,
     isRestrictedParticipant: true,
@@ -132,6 +141,7 @@ const VISIBILITY_FLAG_KEYS: readonly (keyof Omit<ShellChromeVisibility, 'isRestr
     'showGlobalSearch',
     'showFloatingChat',
     'showAppSwitcher',
+    'showNavBarApps',
     'showNotifications',
     'showAdminMenuItems',
 ];
@@ -148,6 +158,7 @@ export function CreateDefaultShellChromePolicyConfig(): ShellChromePolicyConfig 
             showGlobalSearch: RESTRICTED_SHELL_CHROME_VISIBILITY.showGlobalSearch,
             showFloatingChat: RESTRICTED_SHELL_CHROME_VISIBILITY.showFloatingChat,
             showAppSwitcher: RESTRICTED_SHELL_CHROME_VISIBILITY.showAppSwitcher,
+            showNavBarApps: RESTRICTED_SHELL_CHROME_VISIBILITY.showNavBarApps,
             showNotifications: RESTRICTED_SHELL_CHROME_VISIBILITY.showNotifications,
             showAdminMenuItems: RESTRICTED_SHELL_CHROME_VISIBILITY.showAdminMenuItems,
         },
@@ -203,6 +214,7 @@ export function AreShellChromeVisibilitiesEqual(
         a.showGlobalSearch === b.showGlobalSearch &&
         a.showFloatingChat === b.showFloatingChat &&
         a.showAppSwitcher === b.showAppSwitcher &&
+        a.showNavBarApps === b.showNavBarApps &&
         a.showNotifications === b.showNotifications &&
         a.showAdminMenuItems === b.showAdminMenuItems &&
         a.isRestrictedParticipant === b.isRestrictedParticipant
@@ -223,8 +235,7 @@ export function ApplyShellChromeVisibilityToFlags(
         searchPreview: flags.searchPreview && visibility.showGlobalSearch,
         notifications: flags.notifications && visibility.showNotifications,
         appSwitcher: flags.appSwitcher && visibility.showAppSwitcher,
-        // Header app buttons switch apps too, so whoever may not switch apps loses them as well.
-        navBarApps: flags.navBarApps && visibility.showAppSwitcher,
+        navBarApps: flags.navBarApps && visibility.showNavBarApps,
         chatOverlay: flags.chatOverlay && visibility.showFloatingChat,
     };
 }

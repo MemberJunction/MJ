@@ -19,7 +19,8 @@ export interface ShellChromeFlags {
    * ('Left of App Switcher' / 'Left of User Menu'). Separate from {@link appSwitcher} so a host
    * can hide the switcher (the full app list) and still give users the app buttons it chose for
    * them, e.g. a two-app product toggling between its member and admin views. There is no
-   * Instance Config key: each application opts in through its own `TopNavLocation`.
+   * Instance Config key: each application opts in through its own `TopNavLocation`. The chrome
+   * policy service narrows it with `ShellChromeVisibility.showNavBarApps`.
    */
   navBarApps: boolean;
   appNav: boolean;
@@ -88,9 +89,9 @@ export function ApplyShellChromePolicy(baseline: ShellChromeFlags, policy: BaseS
     notifications: baseline.notifications && answer.notifications,
     appSwitcher: baseline.appSwitcher && answer.appSwitcher,
     appSwitcherStyle: answer.appSwitcherStyle ?? baseline.appSwitcherStyle,
-    // A policy written before this flag existed may build its answer without it; only an
-    // explicit `false` narrows, so such a policy keeps the app buttons it always had.
-    navBarApps: baseline.navBarApps && answer.navBarApps !== false,
+    // A policy written before this flag existed builds its answer without the key and keeps the
+    // app buttons it always had. When the key is there, only `true` keeps them, like the others.
+    navBarApps: baseline.navBarApps && ('navBarApps' in answer ? answer.navBarApps === true : true),
     appNav: baseline.appNav && answer.appNav,
     chatOverlay: baseline.chatOverlay && answer.chatOverlay,
     recordOpenStyle: baseline.recordOpenStyle,

@@ -236,6 +236,67 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
     });
 });
 
+describe('ShellComponent — header app buttons are gated separately from the app switcher', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    function stubInstanceConfig(appSwitcherEnabled = true): void {
+        vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
+        vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((key, def) =>
+            key === 'Shell.AppSwitcher.Enabled' ? appSwitcherEnabled : def ?? true);
+        vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) });
+    }
+
+    it('keeps the header app buttons when a host policy hides the switcher', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness(UNRESTRICTED_SHELL_CHROME_VISIBILITY, false);
+        Reflect.set(shell, 'chromePolicy', {
+            Resolve: (flags: ShellChromeFlags): ShellChromeFlags => ({ ...flags, appSwitcher: false }),
+        });
+
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(true);
+    });
+
+    it('keeps the header app buttons when Instance Config turns the switcher off', () => {
+        stubInstanceConfig(false);
+        const { shell } = createShellHarness(UNRESTRICTED_SHELL_CHROME_VISIBILITY, false);
+
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(true);
+    });
+
+    it('keeps the header app buttons when a role rule or preference hides only the switcher', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness({ ...UNRESTRICTED_SHELL_CHROME_VISIBILITY, showAppSwitcher: false }, false);
+
+        expect(shell.IsRestrictedParticipant).toBe(false);
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(true);
+    });
+
+    it('hides only the header app buttons when a role rule or preference says so', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness({ ...UNRESTRICTED_SHELL_CHROME_VISIBILITY, showNavBarApps: false }, false);
+
+        expect(shell.ShowAppSwitcher).toBe(true);
+        expect(shell.ShowNavBarApps).toBe(false);
+    });
+
+    it('a host policy cannot give the header app buttons back to a restricted participant', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness(RESTRICTED_SHELL_CHROME_VISIBILITY, false);
+        Reflect.set(shell, 'chromePolicy', {
+            Resolve: (flags: ShellChromeFlags): ShellChromeFlags => ({ ...flags, navBarApps: true, appSwitcher: true }),
+        });
+
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(false);
+    });
+});
+
 describe('BaseUserMenu — Admin Menu Item Scoping', () => {
     it('hides administrative and workspace-management items while keeping My Profile and Sign Out when showAdminMenuItems is false', async () => {
         const menu = new BaseUserMenu();

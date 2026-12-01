@@ -103,6 +103,18 @@ describe('BaseShellChromePolicy', () => {
     expect(flags.navBarApps).toBe(true);
   });
 
+  it('a policy that sets the field to undefined narrows like any other boolean', () => {
+    class UnresolvedPolicy extends BaseShellChromePolicy {
+      public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+        const answer: ShellChromeFlags = { ...flags };
+        // What `flags.navBarApps && this.org?.allowsSwitching` yields while the org is still loading.
+        Reflect.set(answer, 'navBarApps', undefined);
+        return answer;
+      }
+    }
+    expect(ApplyShellChromePolicy(allOn, new UnresolvedPolicy()).navBarApps).toBe(false);
+  });
+
   it('a policy cannot turn the header app buttons back on past the baseline', () => {
     class WidenNavBarAppsPolicy extends BaseShellChromePolicy {
       public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
