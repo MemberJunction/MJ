@@ -6,6 +6,7 @@
  */
 
 import { GOLD_SET_SCORER_VERSION, ScoreGoldSetExtraction } from './GoldSetScorer.js';
+import type { SurfaceNormalizationVersion } from './EquivalenceResolver.js';
 import type {
     CandidateExtractionSet,
     GoldSetCorpus,
@@ -21,6 +22,18 @@ import {
     type MetricDistributionStats,
     type ModelTierBaselineSnapshot,
 } from './ModelTierConfig.js';
+
+/** Immutable archive holding pre-D72 stored predictions so D73 scorer re-score verification never skips (Finding 216). */
+export interface PreD72PredictionsArchive {
+    readonly SchemaVersion: 'canon-wave1b-pre-d72-archive/v1';
+    readonly SourceCommit: string;
+    readonly Strong: ModelTierBaselineSnapshot;
+    readonly Draft: ModelTierBaselineSnapshot;
+    readonly DraftVariance: DraftTierVarianceReport;
+}
+
+/** Filename of the immutable pre-D72 predictions archive referenced by `wave1b-d73-scorer-rescore.json`. */
+export const PRE_D72_ARCHIVE_FILENAME = 'wave1b-pre-d72-predictions-archive.json';
 
 /** Strict metrics plus non-gating `NameMatchedTypeDiffers` under a single scorer version. */
 export interface ScorerVersionResultSummary {
@@ -111,6 +124,7 @@ function scoreUnchangedBaseline(
     corpus: GoldSetCorpus,
     baseline: ModelTierBaselineSnapshot,
     sourceArtifact: string,
+    rescoredVersion: SurfaceNormalizationVersion,
 ): TierScorerComparisonEntry {
     const candidate: CandidateExtractionSet = {
         ExtractorName: baseline.ExtractorName,
@@ -124,7 +138,7 @@ function scoreUnchangedBaseline(
         ExcludeSameAsFromScoredEdges: baseline.ScorerOptions.ExcludeSameAsFromScoredEdges,
     };
     const r13 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.3.0' });
-    const r14 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.4.0' });
+    const rCurrent = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: rescoredVersion });
     return {
         Tier: baseline.Tier,
         SourceArtifact: sourceArtifact,
@@ -132,22 +146,25 @@ function scoreUnchangedBaseline(
         PrimaryModelName: baseline.PrimaryModelName,
         EffortLevel: baseline.EffortLevel,
         V1_3_0: summarizeReport(r13),
-        V1_4_0: summarizeReport(r14),
+        V1_4_0: summarizeReport(rCurrent),
     };
 }
 
 /**
- * Re-scores unchanged stored STRONG, DRAFT, and 5-run DRAFT predictions side by side under
- * scorer `1.3.0` and `1.4.0` (D73) without mutating any stored predictions.
+ * Re-scores unchanged stored pre-D72 STRONG, DRAFT, and 5-run DRAFT predictions side by side under
+ * scorer `1.3.0` and `rescoredVersion` (default `GOLD_SET_SCORER_VERSION` = `'1.4.1'`) without mutating
+ * any stored predictions (D73 / Finding 216).
  */
 export function BuildD73ScorerRescoreArtifact(
     corpus: GoldSetCorpus,
     strongBaseline: ModelTierBaselineSnapshot,
     draftBaseline: ModelTierBaselineSnapshot,
     draftVariance: DraftTierVarianceReport,
+    sourceArtifact: string = PRE_D72_ARCHIVE_FILENAME,
+    rescoredVersion: SurfaceNormalizationVersion = GOLD_SET_SCORER_VERSION as SurfaceNormalizationVersion,
 ): D73ScorerRescoreArtifact {
-    const strong = scoreUnchangedBaseline(corpus, strongBaseline, 'wave1b-model-baseline-strong.json');
-    const draft = scoreUnchangedBaseline(corpus, draftBaseline, 'wave1b-model-baseline-draft.json');
+    const strong = scoreUnchangedBaseline(corpus, strongBaseline, `${sourceArtifact}#Strong`, rescoredVersion);
+    const draft = scoreUnchangedBaseline(corpus, draftBaseline, `${sourceArtifact}#Draft`, rescoredVersion);
     const baseOptions: GoldSetScorerOptions = { ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'] };
 
     const varianceRuns: DraftVarianceRunScorerComparison[] = draftVariance.Runs.map((run) => {
@@ -159,7 +176,7 @@ export function BuildD73ScorerRescoreArtifact(
             Documents: run.PredictedDocuments,
         };
         const r13 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.3.0' });
-        const r14 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.4.0' });
+        const rCurrent = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: rescoredVersion });
         return {
             RunIndex: run.RunIndex,
             RecordedAtIso: run.RecordedAtIso,
@@ -173,14 +190,14 @@ export function BuildD73ScorerRescoreArtifact(
                 NameMatchedTypeDiffersCount: r13.NameMatchedTypeDiffers.Count,
             },
             V1_4_0: {
-                ConceptPrecision: r14.MicroConceptMetrics.Precision,
-                ConceptRecall: r14.MicroConceptMetrics.Recall,
-                ConceptF1: r14.MicroConceptMetrics.F1,
-                EdgePrecision: r14.MicroEdgeMetrics.Precision,
-                EdgeRecall: r14.MicroEdgeMetrics.Recall,
-                EdgeF1: r14.MicroEdgeMetrics.F1,
-                NameMatchedTypeDiffersCount: r14.NameMatchedTypeDiffers.Count,
-                NameMatchedTypeDiffers: r14.NameMatchedTypeDiffers,
+                ConceptPrecision: rCurrent.MicroConceptMetrics.Precision,
+                ConceptRecall: rCurrent.MicroConceptMetrics.Recall,
+                ConceptF1: rCurrent.MicroConceptMetrics.F1,
+                EdgePrecision: rCurrent.MicroEdgeMetrics.Precision,
+                EdgeRecall: rCurrent.MicroEdgeMetrics.Recall,
+                EdgeF1: rCurrent.MicroEdgeMetrics.F1,
+                NameMatchedTypeDiffersCount: rCurrent.NameMatchedTypeDiffers.Count,
+                NameMatchedTypeDiffers: rCurrent.NameMatchedTypeDiffers,
             },
         };
     });
@@ -190,11 +207,11 @@ export function BuildD73ScorerRescoreArtifact(
         CorpusName: corpus.CorpusName,
         CorpusVersion: corpus.Version,
         BaselineScorerVersion: '1.3.0',
-        RescoredScorerVersion: GOLD_SET_SCORER_VERSION,
+        RescoredScorerVersion: rescoredVersion,
         Strong: strong,
         Draft: draft,
         DraftVariance: {
-            SourceArtifact: 'wave1b-draft-tier-variance.json',
+            SourceArtifact: `${sourceArtifact}#DraftVariance`,
             RunCount: varianceRuns.length,
             V1_3_0: {
                 ConceptRecallStats: ComputeMetricDistribution(varianceRuns.map((r) => r.V1_3_0.ConceptRecall)),
@@ -213,16 +230,28 @@ export function BuildD73ScorerRescoreArtifact(
     };
 }
 
-/** Deterministically verifies a committed {@link D73ScorerRescoreArtifact} against the stored baselines. */
+/** Deterministically verifies a committed {@link D73ScorerRescoreArtifact} against the archived pre-D72 baselines. */
 export function VerifyD73ScorerRescoreArtifact(
     artifact: D73ScorerRescoreArtifact,
     corpus: GoldSetCorpus,
     strongBaseline: ModelTierBaselineSnapshot,
     draftBaseline: ModelTierBaselineSnapshot,
     draftVariance: DraftTierVarianceReport,
+    sourceArtifact: string = PRE_D72_ARCHIVE_FILENAME,
 ): void {
-    const recomputed = BuildD73ScorerRescoreArtifact(corpus, strongBaseline, draftBaseline, draftVariance);
+    const pinnedRescored = artifact.RescoredScorerVersion;
+    if (pinnedRescored !== '1.4.0' && pinnedRescored !== '1.4.1') {
+        throw new Error(`Unsupported D73 RescoredScorerVersion '${pinnedRescored}'`);
+    }
+    const recomputed = BuildD73ScorerRescoreArtifact(
+        corpus,
+        strongBaseline,
+        draftBaseline,
+        draftVariance,
+        sourceArtifact,
+        pinnedRescored,
+    );
     if (JSON.stringify(artifact) !== JSON.stringify(recomputed)) {
-        throw new Error('D73 scorer rescore artifact drifted from deterministic recomputation over stored baselines');
+        throw new Error('D73 scorer rescore artifact drifted from deterministic recomputation over archived pre-D72 baselines');
     }
 }

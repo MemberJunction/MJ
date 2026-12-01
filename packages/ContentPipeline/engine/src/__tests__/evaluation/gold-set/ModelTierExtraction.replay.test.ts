@@ -39,6 +39,7 @@ import {
     CANON_DRAFT_AI_CONFIGURATION_NAME,
     CANON_STRONG_AI_CONFIGURATION_NAME,
     GRAPH_EXTRACTION_PROMPT_NAME,
+    PRE_D72_ARCHIVE_FILENAME,
     REAL_DOCS_GOLD_CORPUS,
     RunRealPipelineExtraction,
     VerifyD73ScorerRescoreArtifact,
@@ -48,6 +49,7 @@ import {
     type D73ScorerRescoreArtifact,
     type DraftTierVarianceReport,
     type ModelTierBaselineSnapshot,
+    type PreD72PredictionsArchive,
     type RealPipelineGoldCorpus,
     type ResolvedExtractionTierConfig,
 } from '../../../evaluation/gold-set/index.js';
@@ -487,11 +489,12 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
         expect(store.PersistedConcepts[0].Status).toBe('Proposed');
 
         const edgeTypes = new Set(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-        // D72 governs rule: Dues Grace Period Policy (ConceptType=Policy) grounds to MJ: Entities via Governs, not Describes.
-        for (const required of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Governs', 'Contradicts']) {
+        // Finding 214: section does not apply Dues Grace Period Policy to the unrelated Content Source Retention Policy entity.
+        for (const required of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Contradicts']) {
             expect(edgeTypes.has(required), `SG5 replay must persist '${required}' edge`).toBe(true);
         }
-        expect(edgeTypes.has('Describes'), 'D72: Policy concept must not emit Describes to MJ: Entities').toBe(false);
+        expect(edgeTypes.has('Governs'), 'SG5 must not emit Governs to unrelated entity').toBe(false);
+        expect(edgeTypes.has('Describes'), 'SG5 must not emit Describes for Policy concept').toBe(false);
     });
 
     const strongPath = resolve(GOLD_SET_DIR, 'wave1b-model-baseline-strong.json');
@@ -512,20 +515,25 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
             VerifyDraftTierVarianceReport(varianceReport, REAL_DOCS_GOLD_CORPUS.Version);
 
             const d73Path = resolve(GOLD_SET_DIR, 'wave1b-d73-scorer-rescore.json');
+            const preD72Path = resolve(GOLD_SET_DIR, PRE_D72_ARCHIVE_FILENAME);
             expect(existsSync(d73Path), 'Committed D73 rescore artifact wave1b-d73-scorer-rescore.json must exist (Finding 212)').toBe(true);
+            expect(existsSync(preD72Path), `Immutable pre-D72 archive ${PRE_D72_ARCHIVE_FILENAME} must exist (Finding 216)`).toBe(true);
             const d73Artifact = JSON.parse(readFileSync(d73Path, 'utf8')) as D73ScorerRescoreArtifact;
+            const preD72Archive = JSON.parse(readFileSync(preD72Path, 'utf8')) as PreD72PredictionsArchive;
             expect(d73Artifact.SchemaVersion).toBe('canon-wave1b-d73-scorer-rescore/v1');
             expect(d73Artifact.BaselineScorerVersion).toBe('1.3.0');
-            expect(d73Artifact.RescoredScorerVersion).toBe('1.4.0');
-            if (strongBaseline.ScorerVersion === '1.3.0' && draftBaseline.ScorerVersion === '1.3.0') {
-                VerifyD73ScorerRescoreArtifact(
-                    d73Artifact,
-                    REAL_DOCS_GOLD_CORPUS,
-                    strongBaseline,
-                    draftBaseline,
-                    varianceReport,
-                );
-            }
+            expect(d73Artifact.RescoredScorerVersion).toBe('1.4.1');
+            VerifyModelTierBaselineSnapshot(preD72Archive.Strong, REAL_DOCS_GOLD_CORPUS, 'STRONG');
+            VerifyModelTierBaselineSnapshot(preD72Archive.Draft, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
+            VerifyDraftTierVarianceReport(preD72Archive.DraftVariance, REAL_DOCS_GOLD_CORPUS.Version);
+            VerifyD73ScorerRescoreArtifact(
+                d73Artifact,
+                REAL_DOCS_GOLD_CORPUS,
+                preD72Archive.Strong,
+                preD72Archive.Draft,
+                preD72Archive.DraftVariance,
+                PRE_D72_ARCHIVE_FILENAME,
+            );
         },
     );
 });

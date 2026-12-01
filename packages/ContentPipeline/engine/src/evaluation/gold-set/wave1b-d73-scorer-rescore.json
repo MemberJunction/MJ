@@ -3,10 +3,10 @@
   "CorpusName": "Canon-Wave0-RealDocs-10",
   "CorpusVersion": "1.2.0",
   "BaselineScorerVersion": "1.3.0",
-  "RescoredScorerVersion": "1.4.0",
+  "RescoredScorerVersion": "1.4.1",
   "Strong": {
     "Tier": "STRONG",
-    "SourceArtifact": "wave1b-model-baseline-strong.json",
+    "SourceArtifact": "wave1b-pre-d72-predictions-archive.json#Strong",
     "RecordedAtIso": "2026-11-30T19:53:56.850Z",
     "PrimaryModelName": "Gemini 4 Neon",
     "EffortLevel": 100,
@@ -83,7 +83,7 @@
       }
     },
     "V1_4_0": {
-      "ScorerVersion": "1.4.0",
+      "ScorerVersion": "1.4.1",
       "MicroConceptMetrics": {
         "TruePositives": 23,
         "FalsePositives": 559,
@@ -173,7 +173,7 @@
   },
   "Draft": {
     "Tier": "DRAFT",
-    "SourceArtifact": "wave1b-model-baseline-draft.json",
+    "SourceArtifact": "wave1b-pre-d72-predictions-archive.json#Draft",
     "RecordedAtIso": "2026-11-30T20:00:58.373Z",
     "PrimaryModelName": "Gemini 4 Hydrogen",
     "EffortLevel": 20,
@@ -250,7 +250,7 @@
       }
     },
     "V1_4_0": {
-      "ScorerVersion": "1.4.0",
+      "ScorerVersion": "1.4.1",
       "MicroConceptMetrics": {
         "TruePositives": 23,
         "FalsePositives": 299,
@@ -331,7 +331,7 @@
     }
   },
   "DraftVariance": {
-    "SourceArtifact": "wave1b-draft-tier-variance.json",
+    "SourceArtifact": "wave1b-pre-d72-predictions-archive.json#DraftVariance",
     "RunCount": 5,
     "V1_3_0": {
       "ConceptRecallStats": {

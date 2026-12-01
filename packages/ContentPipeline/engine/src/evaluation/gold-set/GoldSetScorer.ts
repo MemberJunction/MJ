@@ -49,8 +49,8 @@ import type {
     Wave0BaselineSnapshot,
 } from './GoldSetTypes.js';
 
-/** Semantic version of the deterministic gold-set scorer algorithm (D73: singular/plural + arrow-to-"to" + NameMatchedTypeDiffers). */
-export const GOLD_SET_SCORER_VERSION = '1.4.0';
+/** Semantic version of the deterministic gold-set scorer algorithm (D73 + Findings 206, 209, 216, 217). */
+export const GOLD_SET_SCORER_VERSION = '1.4.1';
 
 /** Precision rounding factor (4 decimal places = 10_000) for deterministic floating-point stability across runtimes. */
 const METRIC_ROUNDING_SCALE = 10_000;
@@ -142,7 +142,7 @@ export function ScoreGoldSetExtraction(
     const resolvedOptions = ResolveGoldSetScorerOptions(options);
     const normalizationVersion: SurfaceNormalizationVersion =
         options.PinnedScorerVersion ??
-        (options.LegacyScorerVersion === '1.3.0' ? '1.3.0' : '1.4.0');
+        (options.LegacyScorerVersion === '1.3.0' ? '1.3.0' : '1.4.1');
     const effectiveScorerVersion =
         options.PinnedScorerVersion ??
         (normalizationVersion === '1.3.0' ? '1.3.0' : GOLD_SET_SCORER_VERSION);

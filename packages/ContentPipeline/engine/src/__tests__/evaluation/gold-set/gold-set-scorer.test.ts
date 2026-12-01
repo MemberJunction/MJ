@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+    AreConceptSurfaceLabelsEquivalent,
     CompareAgainstBaseline,
     ComputePrecisionRecallF1,
     CreateWave0BaselineSnapshot,
@@ -458,8 +459,8 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             expect(report.EquivalenceCollisions).toHaveLength(0);
         });
 
-        it('D73 (v1.4.0): matches singular/plural names and arrows (→, ->) as "to", rejects stem-sharing different words, keeps type & synonym rules strict, and reports non-gating NameMatchedTypeDiffers', () => {
-            expect(GOLD_SET_SCORER_VERSION).toBe('1.4.0');
+        it('D73 (v1.4.1): matches singular/plural names, arrows (→, ->) as "to" AND hyphen/space separator, pins 1.3.0/1.4.0/1.4.1 behavior, keeps type & synonym rules strict, and reports non-gating NameMatchedTypeDiffers', () => {
+            expect(GOLD_SET_SCORER_VERSION).toBe('1.4.1');
 
             // 1. Singular/plural spelling equivalence (regular -s, -ies/-y, -sses/-ss, -ches/-ch, -xes/-x, irregulars, -che exception)
             expect(NormalizeConceptSurfaceLabel('Vectorized Entities')).toBe(NormalizeConceptSurfaceLabel('Vectorized Entity'));
@@ -558,7 +559,7 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             };
 
             const report = ScoreGoldSetExtraction(d73Corpus, d73Candidate);
-            expect(report.ScorerVersion).toBe('1.4.0');
+            expect(report.ScorerVersion).toBe('1.4.1');
             expect(report.MicroConceptMetrics.TruePositives).toBe(2);
             expect(report.MicroConceptMetrics.FalsePositives).toBe(3);
             expect(report.MicroConceptMetrics.FalseNegatives).toBe(3);
@@ -574,6 +575,58 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
                     PredictedRawName: 'Vectorized Entity',
                 },
             ]);
+
+            // Findings 209 & 217: Request → Response matches BOTH Request to Response AND Request-Response (and Request Response) in v1.4.1,
+            // while non-arrow phrases ("Access to Data" vs "Access Data") stay distinct, and v1.4.0 stays pinned to pre-206/209 rules (Finding 216).
+            expect(AreConceptSurfaceLabelsEquivalent('Request → Response', 'Request-Response')).toBe(true);
+            expect(AreConceptSurfaceLabelsEquivalent('Request -> Response', 'Request-Response')).toBe(true);
+            expect(AreConceptSurfaceLabelsEquivalent('Request → Response', 'Request Response')).toBe(true);
+            expect(AreConceptSurfaceLabelsEquivalent('Request → Response', 'Request to Response')).toBe(true);
+            expect(AreConceptSurfaceLabelsEquivalent('Access to Data', 'Access Data')).toBe(false);
+            // Pinned v1.4.0 keeps pre-206 pluralizer (did not singularize APIs/Schemas) and pre-209 arrow rule:
+            expect(NormalizeConceptSurfaceLabel('APIs', '1.4.0')).toBe('apis');
+            expect(NormalizeConceptSurfaceLabel('APIs', '1.4.1')).toBe('api');
+            expect(AreConceptSurfaceLabelsEquivalent('Request → Response', 'Request-Response', '1.4.0')).toBe(false);
+            expect(AreConceptSurfaceLabelsEquivalent('Request → Response', 'Request-Response', '1.3.0')).toBe(true);
+
+            const arrowHyphenCorpus = buildMinimalCorpus([
+                {
+                    DocumentID: 'doc-arrow-hyphen',
+                    Title: 'Arrow vs Hyphen Doc',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-ah',
+                    ContentSourceName: 'Source AH',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [
+                        { CanonicalName: 'Request-Response', ConceptType: 'Process', Synonyms: [] },
+                    ],
+                    Edges: [],
+                },
+            ]);
+            const arrowPredReport = ScoreGoldSetExtraction(arrowHyphenCorpus, {
+                ExtractorName: 'ArrowExtractor',
+                Documents: [{ DocumentID: 'doc-arrow-hyphen', Concepts: [{ Name: 'Request → Response', ConceptType: 'Process' }], Edges: [] }],
+            });
+            expect(arrowPredReport.MicroConceptMetrics.TruePositives).toBe(1);
+            const reverseArrowCorpus = buildMinimalCorpus([
+                {
+                    DocumentID: 'doc-arrow-hyphen-rev',
+                    Title: 'Arrow Gold Doc',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-ah2',
+                    ContentSourceName: 'Source AH2',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [{ CanonicalName: 'Request → Response', ConceptType: 'Process', Synonyms: [] }],
+                    Edges: [],
+                },
+            ]);
+            const hyphenPredReport = ScoreGoldSetExtraction(reverseArrowCorpus, {
+                ExtractorName: 'HyphenExtractor',
+                Documents: [{ DocumentID: 'doc-arrow-hyphen-rev', Concepts: [{ Name: 'Request-Response', ConceptType: 'Process' }], Edges: [] }],
+            });
+            expect(hyphenPredReport.MicroConceptMetrics.TruePositives).toBe(1);
 
             // Finding 210: when the same gold key is BOTH strictly matched AND also emitted with a wrong type,
             // it must NOT be double-counted in NameMatchedTypeDiffers.

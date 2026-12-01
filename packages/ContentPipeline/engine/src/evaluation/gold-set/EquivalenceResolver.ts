@@ -26,10 +26,29 @@ const SAME_AS_NORMALIZED_EDGE_TYPE = NormalizeGraphEdgeTypeName('Same As');
 
 /**
  * Surface normalization rules version:
- * - `'1.4.0'` (current, D73): singular/plural noun equivalence + arrows (`→`, `->`) counted as `"to"`.
+ * - `'1.4.1'` (current, D73 + Findings 206, 209, 216, 217): expanded singular/plural noun equivalence + arrows (`→`, `->`) counted as `"to"` AND matching hyphen/space separators (`Request → Response` ↔ `Request-Response`).
+ * - `'1.4.0'` (pinned historical D73 replay): original D73 singular/plural + arrows (`→`, `->`) counted as `"to"`.
  * - `'1.3.0'` (legacy replay only): historical pre-D73 normalization used exclusively to replay archived `1.3.0` snapshots.
  */
-export type SurfaceNormalizationVersion = '1.3.0' | '1.4.0';
+export type SurfaceNormalizationVersion = '1.3.0' | '1.4.0' | '1.4.1';
+
+/** Historical v1.4.0 irregular plural table pinned for deterministic replay of `1.4.0` snapshots (Finding 216). */
+const V140_IRREGULAR_PLURAL_TO_SINGULAR: ReadonlyMap<string, string> = new Map([
+    ['indices', 'index'], ['matrices', 'matrix'], ['vertices', 'vertex'], ['appendices', 'appendix'],
+    ['analyses', 'analysis'], ['theses', 'thesis'], ['axes', 'axis'], ['diagnoses', 'diagnosis'],
+    ['hypotheses', 'hypothesis'], ['syntheses', 'synthesis'], ['criteria', 'criterion'], ['phenomena', 'phenomenon'],
+    ['corpora', 'corpus'], ['schemata', 'schema'], ['children', 'child'], ['people', 'person'],
+    ['women', 'woman'], ['leaves', 'leaf'], ['shelves', 'shelf'], ['halves', 'half'],
+    ['aliases', 'alias'], ['biases', 'bias'], ['canvases', 'canvas'], ['statuses', 'status'],
+    ['buses', 'bus'], ['viruses', 'virus'], ['focuses', 'focus'], ['bonuses', 'bonus'],
+    ['campuses', 'campus'], ['corpuses', 'corpus'], ['caches', 'cache'], ['niches', 'niche'], ['avalanches', 'avalanche'],
+]);
+
+/** Historical v1.4.0 invariant `-s` tokens pinned for deterministic replay of `1.4.0` snapshots (Finding 216). */
+const V140_INVARIANT_S_TOKENS: ReadonlySet<string> = new Set([
+    'series', 'species', 'news', 'always', 'perhaps', 'whereas', 'across', 'besides', 'towards',
+    'afterwards', 'backwards', 'forwards', 'upwards', 'downwards', 'sometimes', 'nowadays', 'otherwise',
+]);
 
 /** Standard irregular English noun plurals and `-ie` / `-che` / `-s`-stem plurals mapped strictly to their singular lemma (domain-neutral, no derivational stemming). */
 const IRREGULAR_PLURAL_TO_SINGULAR: ReadonlyMap<string, string> = new Map([
@@ -156,15 +175,39 @@ const MIN_PLURAL_STRIP_TOKEN_LENGTH = 4; // Protects short non-plural tokens end
 const MIN_CONSONANT_IES_LENGTH = 5; // Consonant + 'ies' requires at least 5 chars (e.g. 'entities')
 const MIN_ACHE_SUFFIX_LENGTH = 5; // 'aches' (5 chars) and compound '*aches' (e.g. 'headaches')
 
+/** Historical v1.4.0 singularizer pinned for exact replay of archived `1.4.0` baselines (Finding 216). */
+function singularizeEnglishTokenV140(token: string): string {
+    if (token.length < MIN_PLURAL_STRIP_TOKEN_LENGTH || V140_INVARIANT_S_TOKENS.has(token)) {
+        return token;
+    }
+    const irregular = V140_IRREGULAR_PLURAL_TO_SINGULAR.get(token);
+    if (irregular) {
+        return irregular;
+    }
+    if (token.length >= MIN_CONSONANT_IES_LENGTH && token.endsWith('ies') && !ENGLISH_VOWELS.has(token[token.length - 4])) {
+        return `${token.slice(0, -3)}y`;
+    }
+    if (
+        token.endsWith('sses') || token.endsWith('shes') || token.endsWith('xes') || token.endsWith('zzes') ||
+        (token.length > MIN_PLURAL_STRIP_TOKEN_LENGTH && token.endsWith('ches'))
+    ) {
+        return token.slice(0, -2);
+    }
+    if (token.endsWith('ss') || token.endsWith('us') || token.endsWith('is') || token.endsWith('as') || token.endsWith('os')) {
+        return token;
+    }
+    return token.endsWith('s') ? token.slice(0, -1) : token;
+}
+
 /**
- * Conservatively folds an English plural noun token to its singular form (D73 / Finding 206).
+ * Conservatively folds an English plural noun token to its singular form (D73 / Findings 206 & 216, v1.4.1).
  *
  * Strictly inflectional (singular/plural only): NEVER strips derivational suffixes such as `-ing`,
  * `-ed`, `-er`, `-or`, `-ion`, `-tion`, `-ation`, `-ment`, `-ity`, `-ive`, `-al`, or `-ly`, so
  * distinct words sharing a stem (e.g., `Configuration` vs `Configure`, `Derivation` vs `Derived`,
  * `Governance` vs `Governs`, `Caching` vs `Cache`) never collapse to the same token.
  */
-function singularizeEnglishToken(token: string): string {
+function singularizeEnglishTokenV141(token: string): string {
     if (token.length < MIN_PLURAL_STRIP_TOKEN_LENGTH || INVARIANT_OR_SINGULAR_S_TOKENS.has(token)) {
         return token;
     }
@@ -210,31 +253,77 @@ function singularizeEnglishToken(token: string): string {
     return token;
 }
 
-/**
- * Normalizes a concept name, synonym, or grounding artifact label into a canonical lookup key.
- *
- * Under `'1.4.0'` (default, D73):
- * 1. Counts an arrow (`→`, `->`) as the word `"to"`.
- * 2. Lowercases, expands `&` to `"and"`, replaces punctuation/separators with spaces, and collapses whitespace.
- * 3. Folds plural noun tokens to singular so singular and plural forms of a name count as the same.
- */
-export function NormalizeConceptSurfaceLabel(
-    label: string,
-    version: SurfaceNormalizationVersion = '1.4.0',
+const ARROW_SEPARATOR_PATTERN = /\u2192|->/g;
+
+function normalizeCleanedSurface(
+    preNormalized: string,
+    version: SurfaceNormalizationVersion,
 ): string {
-    const preNormalized =
-        version === '1.4.0'
-            ? label.trim().toLowerCase().replace(/\u2192|->/g, ' to ')
-            : label.trim().toLowerCase();
     const cleaned = preNormalized
         .replace(/&/g, ' and ')
         .replace(/[^a-z0-9]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-    if (version !== '1.4.0' || cleaned.length === 0) {
+    if (version === '1.3.0' || cleaned.length === 0) {
         return cleaned;
     }
-    return cleaned.split(' ').map(singularizeEnglishToken).join(' ');
+    const singularizer = version === '1.4.0' ? singularizeEnglishTokenV140 : singularizeEnglishTokenV141;
+    return cleaned.split(' ').map(singularizer).join(' ');
+}
+
+/**
+ * Normalizes a concept name, synonym, or grounding artifact label into a canonical lookup key.
+ *
+ * Under `'1.4.1'` (current, D73 + Findings 206/209/216/217) and pinned `'1.4.0'`:
+ * 1. Counts an arrow (`→`, `->`) as the word `"to"`.
+ * 2. Lowercases, expands `&` to `"and"`, replaces punctuation/separators with spaces, and collapses whitespace.
+ * 3. Folds plural noun tokens to singular using the version-pinned singularizer.
+ */
+export function NormalizeConceptSurfaceLabel(
+    label: string,
+    version: SurfaceNormalizationVersion = '1.4.1',
+): string {
+    const lower = label.trim().toLowerCase();
+    const preNormalized = version === '1.3.0' ? lower : lower.replace(ARROW_SEPARATOR_PATTERN, ' to ');
+    return normalizeCleanedSurface(preNormalized, version);
+}
+
+/**
+ * Returns all equivalent surface keys for `label` under `version`.
+ *
+ * Under `'1.4.1'` (Findings 209 & 217), a label containing an arrow (`→`, `->`) matches BOTH its
+ * `"to"` expansion (`Request → Response` ↔ `Request to Response`) AND its separator form
+ * (`Request → Response` ↔ `Request-Response` / `Request Response`), without conflating ordinary
+ * non-arrow phrases containing the word `"to"`.
+ */
+export function GetEquivalentConceptSurfaceKeys(
+    label: string,
+    version: SurfaceNormalizationVersion = '1.4.1',
+): readonly string[] {
+    const primary = NormalizeConceptSurfaceLabel(label, version);
+    if (primary.length === 0 || version !== '1.4.1') {
+        return primary.length === 0 ? [] : [primary];
+    }
+    const lower = label.trim().toLowerCase();
+    if (!/\u2192|->/.test(lower)) {
+        return [primary];
+    }
+    const separatorVariant = normalizeCleanedSurface(lower.replace(ARROW_SEPARATOR_PATTERN, ' '), version);
+    if (separatorVariant.length > 0 && separatorVariant !== primary) {
+        return [primary, separatorVariant];
+    }
+    return [primary];
+}
+
+/** Returns true when two concept surface labels match under `version` (Findings 209 & 217). */
+export function AreConceptSurfaceLabelsEquivalent(
+    left: string,
+    right: string,
+    version: SurfaceNormalizationVersion = '1.4.1',
+): boolean {
+    const leftKeys = GetEquivalentConceptSurfaceKeys(left, version);
+    const rightKeys = new Set(GetEquivalentConceptSurfaceKeys(right, version));
+    return leftKeys.some((k) => rightKeys.has(k));
 }
 
 /**
@@ -268,7 +357,7 @@ export class EquivalenceResolver {
     private readonly goldKeys = new Set<string>();
     private readonly normalizationVersion: SurfaceNormalizationVersion;
 
-    public constructor(normalizationVersion: SurfaceNormalizationVersion = '1.4.0') {
+    public constructor(normalizationVersion: SurfaceNormalizationVersion = '1.4.1') {
         this.normalizationVersion = normalizationVersion;
     }
 
@@ -396,13 +485,16 @@ export class EquivalenceResolver {
             Collisions: collisions,
             Resolve: (rawLabel: string): ResolvedConceptIdentity => {
                 const trimmed = rawLabel.trim();
-                const normalized = NormalizeConceptSurfaceLabel(trimmed, this.normalizationVersion);
-                const resolved = keyToResolved.get(normalized);
-                if (resolved) {
-                    return {
-                        ...resolved,
-                        RawLabel: trimmed,
-                    };
+                const keys = GetEquivalentConceptSurfaceKeys(trimmed, this.normalizationVersion);
+                const normalized = keys[0] ?? '';
+                for (const candidateKey of keys) {
+                    const resolved = keyToResolved.get(candidateKey);
+                    if (resolved) {
+                        return {
+                            ...resolved,
+                            RawLabel: trimmed,
+                        };
+                    }
                 }
                 return {
                     RawLabel: trimmed,
@@ -417,16 +509,22 @@ export class EquivalenceResolver {
 
     private ensureNode(rawLabel: string): string | null {
         const trimmed = rawLabel.trim();
-        const key = NormalizeConceptSurfaceLabel(trimmed, this.normalizationVersion);
-        if (key.length === 0) {
+        const keys = GetEquivalentConceptSurfaceKeys(trimmed, this.normalizationVersion);
+        if (keys.length === 0) {
             return null;
         }
-        if (!this.parent.has(key)) {
-            this.parent.set(key, key);
-            this.rank.set(key, 0);
-            this.displayLabelByKey.set(key, trimmed);
+        const primaryKey = keys[0];
+        for (const key of keys) {
+            if (!this.parent.has(key)) {
+                this.parent.set(key, key);
+                this.rank.set(key, 0);
+                this.displayLabelByKey.set(key, trimmed);
+            }
+            if (key !== primaryKey) {
+                this.unionKeys(primaryKey, key);
+            }
         }
-        return key;
+        return primaryKey;
     }
 
     private findRoot(key: string): string {

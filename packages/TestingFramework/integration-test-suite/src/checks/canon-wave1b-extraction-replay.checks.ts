@@ -74,6 +74,7 @@ import {
     KNOWN_GRAPH_EDGE_TYPES,
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
     ManagedPromptConceptSynthesizer,
+    PRE_D72_ARCHIVE_FILENAME,
     REAL_DOCS_GOLD_CORPUS,
     RaiseJudgedPrecisionAuditRequest,
     ReadJudgedPrecisionAuditReport,
@@ -90,6 +91,7 @@ import {
     type DraftTierVarianceReport,
     type JudgedPrecisionSnapshot,
     type ModelTierBaselineSnapshot,
+    type PreD72PredictionsArchive,
 } from '@memberjunction/content-pipeline';
 import { UUIDSet } from '@memberjunction/global';
 import {
@@ -349,17 +351,25 @@ async function checkBaselineReplayExactParity(): Promise<void> {
     );
 
     const d73RescorePath = join(goldSetDir, 'wave1b-d73-scorer-rescore.json');
+    const preD72ArchivePath = join(goldSetDir, PRE_D72_ARCHIVE_FILENAME);
     Assert(existsSync(d73RescorePath), 'D73 scorer rescore artifact wave1b-d73-scorer-rescore.json must exist');
+    Assert(existsSync(preD72ArchivePath), `Immutable pre-D72 archive ${PRE_D72_ARCHIVE_FILENAME} must exist (Finding 216)`);
     const d73Rescore = JSON.parse(readFileSync(d73RescorePath, 'utf8')) as D73ScorerRescoreArtifact;
+    const preD72Archive = JSON.parse(readFileSync(preD72ArchivePath, 'utf8')) as PreD72PredictionsArchive;
     AssertEqual(d73Rescore.SchemaVersion, 'canon-wave1b-d73-scorer-rescore/v1', 'D73 rescore SchemaVersion');
     AssertEqual(d73Rescore.BaselineScorerVersion, '1.3.0', 'D73 rescore BaselineScorerVersion');
-    AssertEqual(d73Rescore.RescoredScorerVersion, '1.4.0', 'D73 rescore RescoredScorerVersion');
-    const strongBaseline = JSON.parse(readFileSync(join(goldSetDir, 'wave1b-model-baseline-strong.json'), 'utf8')) as ModelTierBaselineSnapshot;
-    const draftBaseline = JSON.parse(readFileSync(join(goldSetDir, 'wave1b-model-baseline-draft.json'), 'utf8')) as ModelTierBaselineSnapshot;
-    const draftVariance = JSON.parse(readFileSync(join(goldSetDir, 'wave1b-draft-tier-variance.json'), 'utf8')) as DraftTierVarianceReport;
-    if (strongBaseline.ScorerVersion === '1.3.0' && draftBaseline.ScorerVersion === '1.3.0') {
-        VerifyD73ScorerRescoreArtifact(d73Rescore, REAL_DOCS_GOLD_CORPUS, strongBaseline, draftBaseline, draftVariance);
-    }
+    AssertEqual(d73Rescore.RescoredScorerVersion, '1.4.1', 'D73 rescore RescoredScorerVersion');
+    VerifyModelTierBaselineSnapshot(preD72Archive.Strong, REAL_DOCS_GOLD_CORPUS, 'STRONG');
+    VerifyModelTierBaselineSnapshot(preD72Archive.Draft, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
+    VerifyDraftTierVarianceReport(preD72Archive.DraftVariance, REAL_DOCS_GOLD_CORPUS.Version);
+    VerifyD73ScorerRescoreArtifact(
+        d73Rescore,
+        REAL_DOCS_GOLD_CORPUS,
+        preD72Archive.Strong,
+        preD72Archive.Draft,
+        preD72Archive.DraftVariance,
+        PRE_D72_ARCHIVE_FILENAME,
+    );
 }
 
 async function checkDraftVarianceAndJudgeArtifacts(): Promise<void> {
@@ -574,11 +584,11 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
     AssertEqual(summary!.PersistedConceptCount, 1, 'SG5 replay PersistedConceptCount');
 
     const edgeTypes = new Set<string>(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-    // D72 governs rule: Dues Grace Period Policy (ConceptType=Policy) grounds to MJ: Entities via Governs, not Describes.
-    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Governs', 'Contradicts']) {
+    // Finding 214: section does not apply Dues Grace Period Policy to the unrelated Content Source Retention Policy entity.
+    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Contradicts']) {
         Assert(edgeTypes.has(requiredEdge), `SG5 replay edges must include '${requiredEdge}'`);
     }
-    Assert(!edgeTypes.has('Describes'), 'D72: Policy concept must emit Governs (not Describes) to MJ: Entities');
+    Assert(!edgeTypes.has('Governs') && !edgeTypes.has('Describes'), 'SG5 must not ground Dues Grace Period Policy to unrelated entity');
 }
 
 async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Promise<void> {

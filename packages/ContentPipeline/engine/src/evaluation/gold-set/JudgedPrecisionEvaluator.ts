@@ -106,8 +106,10 @@ export interface EvaluateJudgedPrecisionOptions {
     readonly RawModelOutputs?: readonly RawDocumentExtractionOutput[];
     /** Optional pre-built extraction-section lookup (takes precedence over `RawModelOutputs` when supplied). */
     readonly ExtractedSectionLookup?: ExtractedSectionLookup;
-    /** Optional custom judge runner for deterministic unit testing of aggregation and vendor checks. */
+    /** Custom judge runner for deterministic unit testing of aggregation and vendor checks. */
     readonly JudgeRunner?: IExtractionJudgeRunner;
+    readonly JudgePromptTemplateSha256?: string; // Active DB template SHA-256 of judge prompt (Finding 218)
+    readonly ExtractionPromptTemplateSha256?: string; // Active DB template SHA-256 of extraction prompt (Finding 218)
 }
 
 /** Error raised when a D49 judge model returns malformed or incomplete JSON. */
@@ -883,17 +885,12 @@ export async function EvaluateExtractionPrecisionWithJudge(
     const edgeVerdicts = verdicts.filter((v) => v.ItemKind === 'edge');
     const conceptSupportedCount = conceptVerdicts.filter((v) => v.Supported).length;
     const edgeSupportedCount = edgeVerdicts.filter((v) => v.Supported).length;
-    const conceptJudgedPrecision =
-        conceptVerdicts.length > 0 ? RoundEvaluationMetric(conceptSupportedCount / conceptVerdicts.length) : null;
-    const edgeJudgedPrecision =
-        edgeVerdicts.length > 0 ? RoundEvaluationMetric(edgeSupportedCount / edgeVerdicts.length) : null;
+    const conceptJudgedPrecision = conceptVerdicts.length > 0 ? RoundEvaluationMetric(conceptSupportedCount / conceptVerdicts.length) : null;
+    const edgeJudgedPrecision = edgeVerdicts.length > 0 ? RoundEvaluationMetric(edgeSupportedCount / edgeVerdicts.length) : null;
 
     const auditCount = Math.max(1, Math.ceil(totalEvaluated * HUMAN_AUDIT_REQUIRED_SHARE));
-    const allIndices = Array.from({ length: totalEvaluated }, (_, idx) => idx);
     const humanAuditIndices = SelectSeededRandomSample(
-        allIndices,
-        auditCount,
-        `${sampleSeed}::human-audit`,
+        Array.from({ length: totalEvaluated }, (_, idx) => idx), auditCount, `${sampleSeed}::human-audit`,
     ).sort((a, b) => a - b);
 
     return {
@@ -907,6 +904,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
         ExtractorTier: options.ExtractorTier,
         ExtractorModelName: options.ExtractorModelName,
         ExtractorVendorName: options.ExtractorVendorNames.join(', '),
+        ...(options.JudgePromptTemplateSha256 ? { JudgePromptTemplateSha256: options.JudgePromptTemplateSha256 } : {}),
+        ...(options.ExtractionPromptTemplateSha256 ? { ExtractionPromptTemplateSha256: options.ExtractionPromptTemplateSha256 } : {}),
         SampleSeed: sampleSeed,
         HumanAuditStatus: 'pending',
         HumanAuditRequiredShare: HUMAN_AUDIT_REQUIRED_SHARE,

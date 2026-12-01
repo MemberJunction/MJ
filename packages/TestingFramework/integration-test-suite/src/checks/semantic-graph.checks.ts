@@ -737,11 +737,11 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     AssertEqual(saved.Concept.ParentConceptName, 'Membership Governance', 'ParentConceptName');
 
     const edgeTypes = new Set<string>(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-    // D72 governs rule: Policy grounds to MJ: Entities via Governs, not Describes.
-    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Governs', 'Contradicts']) {
+    // Finding 214: section does not apply Dues Grace Period Policy to the unrelated Content Source Retention Policy entity.
+    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Contradicts']) {
         Assert(edgeTypes.has(requiredEdge), `Synthesized edges must include '${requiredEdge}', got [${Array.from(edgeTypes).join(', ')}]`);
     }
-    Assert(!edgeTypes.has('Describes'), `D72: Policy must emit Governs (not Describes), got [${Array.from(edgeTypes).join(', ')}]`);
+    Assert(!edgeTypes.has('Governs') && !edgeTypes.has('Describes'), `SG5 must not ground Dues Grace Period Policy to unrelated entity, got [${Array.from(edgeTypes).join(', ')}]`);
 }
 
 // ─── SG6: Executable Canon Deterministic DAG Similarity & Promotion Discovery ─

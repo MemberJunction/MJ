@@ -151,6 +151,8 @@ export interface RealPipelineRunOptions {
     readonly ModelTier?: ExtractionModelTier;
     /** Optional extractor label stamped on the returned {@link CandidateExtractionSet}. */
     readonly ExtractorName?: string;
+    /** Optional per-document cost cap (USD) forwarded to `GraphOverlay.MaxCostPerRunUSD` (defaults to stage default). */
+    readonly MaxCostPerRunUSD?: number;
 }
 
 /**
@@ -424,6 +426,7 @@ async function runThreeStagesForDocument(
                 GroundingMode: 'full-canon',
                 ConceptMatchThreshold: DEFAULT_CONCEPT_MATCH_THRESHOLD,
                 ...(options.AIConfigurationID ? { AIConfigurationID: options.AIConfigurationID } : {}),
+                ...(typeof options.MaxCostPerRunUSD === 'number' ? { MaxCostPerRunUSD: options.MaxCostPerRunUSD } : {}),
             },
             GraphOverlayStore: store,
             ModelExtractor: recorder,

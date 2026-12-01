@@ -147,6 +147,10 @@ export interface ModelTierBaselineSnapshot {
     readonly ExtractorName: string;
     readonly ScorerVersion: string;
     readonly ScorerOptions: GoldSetScorerOptions;
+    /** Active DB `MJ: Template Contents` SHA-256 of the extraction prompt used for this run (Finding 218). */
+    readonly PromptTemplateSha256?: string;
+    /** Per-document cost cap (USD) passed to the evaluation rig for this run (Finding 218 / 7307204197). */
+    readonly MaxCostPerDocUSD?: number;
     readonly SpendTelemetry: CorpusRunSpendTelemetry;
     readonly ScoreReport: GoldSetScoreReport;
     readonly PredictedDocuments: readonly CandidateDocumentExtraction[];
@@ -193,6 +197,10 @@ export interface DraftTierVarianceReport {
     readonly EffortLevel: number | null;
     readonly CorpusName: string;
     readonly CorpusVersion: string;
+    /** Active DB `MJ: Template Contents` SHA-256 of the extraction prompt shared across all DRAFT runs (Finding 218). */
+    readonly PromptTemplateSha256?: string;
+    /** Per-document cost cap (USD) passed to the evaluation rig across all DRAFT runs (Finding 218 / 7307204197). */
+    readonly MaxCostPerDocUSD?: number;
     readonly RunCount: number;
     readonly TotalSpendUSD: number;
     readonly AnyCostUnknown: boolean;
@@ -289,6 +297,10 @@ export interface JudgedPrecisionSnapshot extends JudgedPrecisionSummary {
     readonly ExtractorTier: ExtractionModelTier;
     readonly ExtractorModelName: string;
     readonly ExtractorVendorName: string;
+    /** Active DB `MJ: Template Contents` SHA-256 of the D49 judge prompt used for this run (Finding 218). */
+    readonly JudgePromptTemplateSha256?: string;
+    /** Active DB `MJ: Template Contents` SHA-256 of the extraction prompt that produced the judged predictions (Finding 218). */
+    readonly ExtractionPromptTemplateSha256?: string;
     /** Deterministic PRNG seed used to select the judged sample without positional bias (Finding 132). */
     readonly SampleSeed: string;
     /** D49 human spot-audit status (`'pending'` until human audit verdicts are recorded; Finding 145). */
@@ -544,6 +556,8 @@ export function BuildModelTierBaselineSnapshot(
     candidate: CandidateExtractionSet,
     scorerOptions: GoldSetScorerOptions = { ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'] },
     recordedAtIso: string = new Date().toISOString(),
+    promptTemplateSha256?: string,
+    maxCostPerDocUSD?: number,
 ): ModelTierBaselineSnapshot {
     AssertNoEphemeralConceptIDsInDocuments(candidate.Documents, `BuildModelTierBaselineSnapshot(${tierConfig.Tier})`);
     const scoreReport = ScoreGoldSetExtraction(corpus, candidate, scorerOptions);
@@ -564,6 +578,8 @@ export function BuildModelTierBaselineSnapshot(
         ExtractorName: candidate.ExtractorName,
         ScorerVersion: GOLD_SET_SCORER_VERSION,
         ScorerOptions: scorerOptions,
+        ...(promptTemplateSha256 ? { PromptTemplateSha256: promptTemplateSha256 } : {}),
+        ...(typeof maxCostPerDocUSD === 'number' ? { MaxCostPerDocUSD: maxCostPerDocUSD } : {}),
         SpendTelemetry: spendTelemetry,
         ScoreReport: scoreReport,
         PredictedDocuments: candidate.Documents,
@@ -611,7 +627,7 @@ export function VerifyModelTierBaselineSnapshot(
         Documents: baseline.PredictedDocuments,
     };
     const replayOptions: GoldSetScorerOptions =
-        baseline.ScorerVersion === '1.3.0' || baseline.ScorerVersion === '1.4.0'
+        baseline.ScorerVersion === '1.3.0' || baseline.ScorerVersion === '1.4.0' || baseline.ScorerVersion === '1.4.1'
             ? { ...baseline.ScorerOptions, PinnedScorerVersion: baseline.ScorerVersion }
             : baseline.ScorerOptions;
     const rescored = ScoreGoldSetExtraction(corpus, candidate, replayOptions);
@@ -688,6 +704,8 @@ export function BuildDraftTierVarianceReport(
         EffortLevel: first.EffortLevel,
         CorpusName: first.CorpusName,
         CorpusVersion: first.CorpusVersion,
+        ...(first.PromptTemplateSha256 ? { PromptTemplateSha256: first.PromptTemplateSha256 } : {}),
+        ...(typeof first.MaxCostPerDocUSD === 'number' ? { MaxCostPerDocUSD: first.MaxCostPerDocUSD } : {}),
         RunCount: runs.length,
         TotalSpendUSD: Math.round(rawTotalSpend * COST_ROUNDING_SCALE) / COST_ROUNDING_SCALE,
         AnyCostUnknown: runs.some((r) => r.SpendTelemetry.CostUnknown),

@@ -17,6 +17,7 @@
  *   --judge-only              Skip extraction; re-judge the committed wave1b-model-baseline-strong.json
  *   --skip-judge              Skip D49 judging after extraction
  *   --cache-dir=<path>        Directory for per-document resumable cache (default: <repoRoot>/.canon-eval-cache)
+ *   --max-cost-per-doc=<USD>  Optional per-document cost cap override passed to the eval rig (stage default: $5.00 USD)
  *   --max-concepts-per-doc=N  Max concepts per doc sampled by D49 judge (default: 5)
  *   --max-edges-per-doc=N     Max semantic edges per doc sampled by D49 judge (default: 5)
  *   --sample-seed=<seed>      Explicit deterministic PRNG seed for D49 judge sampling
@@ -65,6 +66,7 @@ interface RunnerCliOptions {
     readonly JudgeOnly: boolean;
     readonly SkipJudge: boolean;
     readonly CacheDir: string;
+    readonly MaxCostPerDocUSD: number | undefined;
     readonly MaxConceptsPerDoc: number;
     readonly MaxEdgesPerDoc: number;
     readonly SampleSeed: string | undefined;
@@ -86,6 +88,7 @@ interface TierCacheKey {
 
 interface CachedDocExtraction {
     readonly CacheKey?: TierCacheKey;
+    readonly CompletedAtIso?: string;
     readonly Document: CandidateDocumentExtraction;
     readonly RawOutput: RawDocumentExtractionOutput;
 }
@@ -93,6 +96,7 @@ interface CachedDocExtraction {
 const DRAFT_RUN_COUNT = 5; // D59 mandates at least five draft-tier runs to measure variance and spread
 const DOC_CONCURRENCY = 10; // Parallelism across the 10 independent gold-set guides
 const MAX_DOC_ATTEMPTS = 3; // Retry budget for transient LLM/provider errors per document
+const STAGE_DEFAULT_COST_CAP_USD = 5; // Default GraphStage MaxCostPerRunUSD when --max-cost-per-doc is not passed
 const RETRY_BASE_BACKOFF_MS = 5_000; // Linear backoff multiplier (5s, 10s) between transient retries
 const DEFAULT_MAX_CONCEPTS_PER_DOC = 5; // 5 concepts * 10 docs = 50 sampled concepts for D49 judge
 const DEFAULT_MAX_EDGES_PER_DOC = 5; // 5 semantic edges * 10 docs = 50 sampled edges for D49 judge
@@ -125,6 +129,7 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
     let judgeOnly = false;
     let skipJudge = false;
     let cacheDir = join(repoRoot, '.canon-eval-cache');
+    let maxCostPerDocUSD: number | undefined;
     let maxConceptsPerDoc = DEFAULT_MAX_CONCEPTS_PER_DOC;
     let maxEdgesPerDoc = DEFAULT_MAX_EDGES_PER_DOC;
     let sampleSeed: string | undefined;
@@ -155,6 +160,12 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
             tier = val;
         } else if (arg.startsWith('--cache-dir=')) {
             cacheDir = resolve(arg.slice('--cache-dir='.length));
+        } else if (arg.startsWith('--max-cost-per-doc=')) {
+            const parsed = Number.parseFloat(arg.slice('--max-cost-per-doc='.length));
+            if (!Number.isFinite(parsed) || parsed <= 0) {
+                throw new Error(`Invalid positive USD amount for --max-cost-per-doc: '${arg}'`);
+            }
+            maxCostPerDocUSD = parsed;
         } else if (arg.startsWith('--max-concepts-per-doc=')) {
             maxConceptsPerDoc = parsePositiveIntArg(arg.slice('--max-concepts-per-doc='.length), '--max-concepts-per-doc');
         } else if (arg.startsWith('--max-edges-per-doc=')) {
@@ -171,6 +182,7 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
         JudgeOnly: judgeOnly,
         SkipJudge: skipJudge,
         CacheDir: cacheDir,
+        MaxCostPerDocUSD: maxCostPerDocUSD,
         MaxConceptsPerDoc: maxConceptsPerDoc,
         MaxEdgesPerDoc: maxEdgesPerDoc,
         SampleSeed: sampleSeed,
@@ -389,6 +401,7 @@ async function runSingleDocWithRetry(
     label: string,
     index: number,
     total: number,
+    maxCostPerDocUSD?: number,
 ): Promise<CachedDocExtraction> {
     const cacheDir = join(cacheRoot, formatTierCacheDirName(cacheKey), label);
     mkdirSync(cacheDir, { recursive: true });
@@ -422,6 +435,7 @@ async function runSingleDocWithRetry(
                 ContextUser: user,
                 ModelTier: tier,
                 AIConfigurationID: configID,
+                ...(typeof maxCostPerDocUSD === 'number' ? { MaxCostPerRunUSD: maxCostPerDocUSD } : {}),
             });
             const d = out.Documents[0];
             const raw = out.RawModelOutputs?.[0] ?? { DocumentID: doc.DocumentID, Sections: [] };
@@ -435,12 +449,20 @@ async function runSingleDocWithRetry(
                     ResolvedModelID: resolvedRuntimeModelID,
                     ...(runtimeModelIDs.length > 0 ? { ActualRuntimeModelIDs: runtimeModelIDs } : {}),
                 };
-                const entry: CachedDocExtraction = { CacheKey: persistedCacheKey, Document: d, RawOutput: raw };
+                const entry: CachedDocExtraction = {
+                    CacheKey: persistedCacheKey,
+                    CompletedAtIso: new Date().toISOString(),
+                    Document: d,
+                    RawOutput: raw,
+                };
                 writeFileAtomically(cacheFile, JSON.stringify(entry, null, 2) + '\n');
                 console.log(
                     `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
                 );
                 return entry;
+            }
+            if (d.GraphStageMessage?.toLowerCase().includes('cost cap')) {
+                throw new Error(`Stopped at cost cap for '${doc.DocumentID}': ${d.GraphStageMessage}`);
             }
             console.warn(
                 `  [${label}] (${index + 1}/${total}) ${doc.DocumentID} attempt ${attempt}: status=${d.GraphStageStatus} unknown=${d.CostUnknown} msg=${d.GraphStageMessage} — retrying...`,
@@ -466,7 +488,8 @@ async function runCorpusConcurrent(
     user: UserInfo,
     provider: IMetadataProvider,
     label: string,
-): Promise<CandidateExtractionSet> {
+    maxCostPerDocUSD?: number,
+): Promise<{ readonly Candidate: CandidateExtractionSet; readonly CompletedAtIso: string }> {
     const docs = REAL_DOCS_GOLD_CORPUS.Documents;
     const results: CachedDocExtraction[] = new Array(docs.length);
     let cursor = 0;
@@ -487,16 +510,26 @@ async function runCorpusConcurrent(
                 label,
                 idx,
                 docs.length,
+                maxCostPerDocUSD,
             );
         }
     }
 
     await Promise.all(Array.from({ length: Math.min(DOC_CONCURRENCY, docs.length) }, () => worker()));
+    const completedTimestamps = results
+        .map((r) => r.CompletedAtIso)
+        .filter((ts): ts is string => typeof ts === 'string' && ts.length > 0)
+        .sort();
+    const completedAtIso =
+        completedTimestamps.length > 0 ? completedTimestamps[completedTimestamps.length - 1] : new Date().toISOString();
     return {
-        ExtractorName: `Wave1b-${tier}`,
-        Documents: results.map((r) => r.Document),
-        GlobalSameAsLinks: [],
-        RawModelOutputs: results.map((r) => r.RawOutput),
+        Candidate: {
+            ExtractorName: `Wave1b-${tier}`,
+            Documents: results.map((r) => r.Document),
+            GlobalSameAsLinks: [],
+            RawModelOutputs: results.map((r) => r.RawOutput),
+        },
+        CompletedAtIso: completedAtIso,
     };
 }
 
@@ -505,8 +538,9 @@ async function main(): Promise<void> {
     const goldDir = join(repoRoot, 'packages/ContentPipeline/engine/src/evaluation/gold-set');
     const cli = parseCliArgs(process.argv.slice(2), repoRoot);
 
+    const effectiveMaxCostPerDocUSD = cli.MaxCostPerDocUSD ?? STAGE_DEFAULT_COST_CAP_USD;
     console.log(
-        `Canon Wave 1b Baseline Runner: tier=${cli.Tier} judgeOnly=${cli.JudgeOnly} skipJudge=${cli.SkipJudge} cacheDir=${cli.CacheDir}`,
+        `Canon Wave 1b Baseline Runner: tier=${cli.Tier} judgeOnly=${cli.JudgeOnly} skipJudge=${cli.SkipJudge} maxCostPerDoc=$${effectiveMaxCostPerDocUSD} cacheDir=${cli.CacheDir}`,
     );
     console.log('Bootstrapping AI & DB...');
     const ctx = await BootstrapAI();
@@ -535,7 +569,7 @@ async function main(): Promise<void> {
         console.log(
             `STRONG resolved: ${strongConfig.ConfigurationName} -> ${strongConfig.PrimaryBinding.ModelName} (modelID=${strongCacheKey.ResolvedModelID}, effort=${String(strongConfig.PrimaryBinding.EffortLevel)}, vendor=${strongConfig.PrimaryBinding.VendorName}, cacheKey=${formatTierCacheDirName(strongCacheKey)})`,
         );
-        const strongCandidate = await runCorpusConcurrent(
+        const strongRun = await runCorpusConcurrent(
             'STRONG',
             strongConfig.ConfigurationID,
             repoRoot,
@@ -544,8 +578,17 @@ async function main(): Promise<void> {
             user,
             provider,
             'STRONG',
+            cli.MaxCostPerDocUSD,
         );
-        strongSnapshot = BuildModelTierBaselineSnapshot(strongConfig, REAL_DOCS_GOLD_CORPUS, strongCandidate);
+        strongSnapshot = BuildModelTierBaselineSnapshot(
+            strongConfig,
+            REAL_DOCS_GOLD_CORPUS,
+            strongRun.Candidate,
+            undefined,
+            strongRun.CompletedAtIso,
+            activeDbTemplateSha256,
+            effectiveMaxCostPerDocUSD,
+        );
         VerifyModelTierBaselineSnapshot(strongSnapshot, REAL_DOCS_GOLD_CORPUS, 'STRONG');
         writeFileAtomically(strongPath, JSON.stringify(strongSnapshot, null, 2) + '\n');
         totalSpendUSD += strongSnapshot.SpendTelemetry.TotalCostUSD;
@@ -568,7 +611,7 @@ async function main(): Promise<void> {
         const draftSnapshots: ModelTierBaselineSnapshot[] = [];
         for (let i = 0; i < DRAFT_RUN_COUNT; i++) {
             console.log(`\n  --- DRAFT run ${i + 1}/${DRAFT_RUN_COUNT} ---`);
-            const cand = await runCorpusConcurrent(
+            const runOut = await runCorpusConcurrent(
                 'DRAFT',
                 draftConfig.ConfigurationID,
                 repoRoot,
@@ -577,8 +620,17 @@ async function main(): Promise<void> {
                 user,
                 provider,
                 `DRAFT_${i + 1}`,
+                cli.MaxCostPerDocUSD,
             );
-            const snap = BuildModelTierBaselineSnapshot(draftConfig, REAL_DOCS_GOLD_CORPUS, cand);
+            const snap = BuildModelTierBaselineSnapshot(
+                draftConfig,
+                REAL_DOCS_GOLD_CORPUS,
+                runOut.Candidate,
+                undefined,
+                runOut.CompletedAtIso,
+                draftTemplateSha256,
+                effectiveMaxCostPerDocUSD,
+            );
             VerifyModelTierBaselineSnapshot(snap, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
             draftSnapshots.push(snap);
             if (i === 0) {
@@ -588,7 +640,8 @@ async function main(): Promise<void> {
                 `  DRAFT #${i + 1} DONE: Concept P=${snap.ScoreReport.MicroConceptMetrics.Precision} R=${snap.ScoreReport.MicroConceptMetrics.Recall} F1=${snap.ScoreReport.MicroConceptMetrics.F1} | Edge P=${snap.ScoreReport.MicroEdgeMetrics.Precision} R=${snap.ScoreReport.MicroEdgeMetrics.Recall} F1=${snap.ScoreReport.MicroEdgeMetrics.F1} | Calls=${snap.SpendTelemetry.ModelCallCount} PromptRuns=${snap.SpendTelemetry.PromptRunIDs.length} Cost=$${snap.SpendTelemetry.TotalCostUSD}`,
             );
         }
-        const variance = BuildDraftTierVarianceReport(draftSnapshots);
+        const varianceGeneratedAtIso = draftSnapshots[draftSnapshots.length - 1]?.RecordedAtIso ?? new Date().toISOString();
+        const variance = BuildDraftTierVarianceReport(draftSnapshots, varianceGeneratedAtIso);
         VerifyDraftTierVarianceReport(variance, REAL_DOCS_GOLD_CORPUS.Version);
         writeFileAtomically(variancePath, JSON.stringify(variance, null, 2) + '\n');
         totalSpendUSD += variance.TotalSpendUSD;
@@ -611,8 +664,9 @@ async function main(): Promise<void> {
         const extractorVendors =
             strongVendorNames.length > 0 ? strongVendorNames : [strongSnapshot.PrimaryVendorName];
         const judgeConfig = await ResolveExtractionJudgeConfig(undefined, user, provider, undefined, extractorVendors);
+        const judgeTemplateSha256 = await computeActiveDbPromptTemplateSha256(judgeConfig.PromptID, user, provider);
         console.log(
-            `JUDGE resolved: ${judgeConfig.ConfigurationName} -> ${judgeConfig.PrimaryBinding.ModelName} (${judgeConfig.PrimaryBinding.VendorName}), ${judgeConfig.AllBindings.length} binding(s) verified distinct from [${extractorVendors.join(', ')}]`,
+            `JUDGE resolved: ${judgeConfig.ConfigurationName} -> ${judgeConfig.PrimaryBinding.ModelName} (${judgeConfig.PrimaryBinding.VendorName}), ${judgeConfig.AllBindings.length} binding(s) verified distinct from [${extractorVendors.join(', ')}], templateSha256=${judgeTemplateSha256.slice(0, 12)}`,
         );
 
         const judged = await EvaluateExtractionPrecisionWithJudge(
@@ -627,6 +681,10 @@ async function main(): Promise<void> {
                 ExtractorVendorNames: extractorVendors,
                 MaxConceptsPerDocument: cli.MaxConceptsPerDoc,
                 MaxEdgesPerDocument: cli.MaxEdgesPerDoc,
+                JudgePromptTemplateSha256: judgeTemplateSha256,
+                ...(strongSnapshot.PromptTemplateSha256
+                    ? { ExtractionPromptTemplateSha256: strongSnapshot.PromptTemplateSha256 }
+                    : {}),
                 ...(strongSnapshot.RawModelOutputs ? { RawModelOutputs: strongSnapshot.RawModelOutputs } : {}),
                 ...(cli.SampleSeed ? { SampleSeed: cli.SampleSeed } : {}),
             },
