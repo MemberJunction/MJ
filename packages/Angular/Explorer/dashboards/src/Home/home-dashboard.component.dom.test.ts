@@ -3297,5 +3297,70 @@ describe('HomeDashboardComponent (DOM)', () => {
       await settleAndRender(fixture);
       expect(fixture.componentInstance.HasCardGridUserOverrides).toBe(false);
     });
+
+    it('renders icon-only gear Customize button in View Mode, primary Done button in Customize Mode, and toggles Standard vs Full Width live with Reset support', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+      });
+
+      // View Mode: upper-right Customize button is icon-only fa-gear (no "Customize" text) with accessible tooltip/aria-label
+      const customizeBtn = Query(fixture, '.home-card-grid-customize-btn') as HTMLButtonElement;
+      expect(customizeBtn).not.toBeNull();
+      expect(customizeBtn.classList.contains('home-card-grid-customize-btn--icon-only')).toBe(true);
+      expect(customizeBtn.querySelector('.fa-gear')).not.toBeNull();
+      expect(customizeBtn.textContent?.trim()).toBe('');
+      expect(customizeBtn.getAttribute('aria-label')).toContain('Customize Home');
+      expect(customizeBtn.getAttribute('title')).toContain('Customize Home');
+
+      // Standard width by default
+      const overview = Query(fixture, '.home-overview--card-grid') as HTMLElement;
+      expect(overview.getAttribute('data-layout-width')).toBe('standard');
+      expect(overview.classList.contains('home-overview--full-width')).toBe(false);
+
+      // Enter Customize Mode -> primary Done button + Standard | Full Width toggle visible in Layer Bar
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(customizeBtn.textContent?.trim()).toContain('Done');
+      expect(customizeBtn.querySelector('.fa-check')).not.toBeNull();
+
+      const standardBtn = Query(fixture, '.layer-width-btn[data-layout-width="standard"]') as HTMLButtonElement;
+      const fullBtn = Query(fixture, '.layer-width-btn[data-layout-width="full"]') as HTMLButtonElement;
+      expect(standardBtn).not.toBeNull();
+      expect(fullBtn).not.toBeNull();
+      expect(standardBtn.getAttribute('aria-checked')).toBe('true');
+      expect(fullBtn.getAttribute('aria-checked')).toBe('false');
+
+      // Click Full Width -> container updates live instantaneously and marks personal width customization
+      Click(fixture, '.layer-width-btn[data-layout-width="full"]');
+      await settleAndRender(fixture);
+
+      expect(fixture.componentInstance.HomeEffectiveLayoutWidth).toBe('full');
+      expect(fixture.componentInstance.HomeCardGridOverrides.layoutWidth).toBe('full');
+      expect(overview.getAttribute('data-layout-width')).toBe('full');
+      expect(overview.classList.contains('home-overview--full-width')).toBe(true);
+      expect(fullBtn.getAttribute('aria-checked')).toBe('true');
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: +1 customization');
+
+      // Exit Customize Mode -> icon-only gear shows subtle active dot + count pill (still no "Customize" text)
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(customizeBtn.querySelector('.fa-gear')).not.toBeNull();
+      expect(customizeBtn.querySelector('.customize-active-dot')).not.toBeNull();
+      expect(customizeBtn.querySelector('.customize-count-pill')?.textContent?.trim()).toBe('1');
+      expect(customizeBtn.textContent).not.toContain('Customize');
+      expect(overview.classList.contains('home-overview--full-width')).toBe(true);
+
+      // Re-enter Customize Mode and Reset -> restores Standard width
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      Click(fixture, '.home-card-grid-layer-bar .layer-reset-btn');
+      fixture.detectChanges();
+      Click(fixture, '.layer-reset-confirm-btn');
+      await settleAndRender(fixture);
+
+      expect(fixture.componentInstance.HomeEffectiveLayoutWidth).toBe('standard');
+      expect(fixture.componentInstance.HomeCardGridOverrides.layoutWidth).toBeUndefined();
+      expect(overview.classList.contains('home-overview--full-width')).toBe(false);
+    });
   });
 });

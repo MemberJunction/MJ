@@ -44,6 +44,17 @@ export const DEFAULT_DATA_VIEW_COL_SPAN = 6; // Half-width card gives tables, qu
 /** Default explicit height (px) for built-in Data & Views parts added to Card Grid (snapped to 48px micro-rows). */
 export const DEFAULT_DATA_VIEW_HEIGHT_PX = 384; // 8 × 48px micro-rows provides comfortable height for grids and embeds
 
+/** Horizontal container width mode for Card Grid dashboards (`'standard'` centered max-width vs `'full'` edge-to-edge). */
+export type CardGridLayoutWidth = 'standard' | 'full';
+
+/** Default horizontal container width mode for Card Grid dashboards. */
+export const DEFAULT_CARD_GRID_LAYOUT_WIDTH: CardGridLayoutWidth = 'standard';
+
+/** Type guard validating a Card Grid horizontal container width value (`'standard' | 'full'`). */
+export function IsCardGridLayoutWidth(value: JsonValue | undefined): value is CardGridLayoutWidth {
+    return value === 'standard' || value === 'full';
+}
+
 /** Built-in non-Component dashboard part types supported natively on Card Grid via `PartType.DriverClass`. */
 const BUILT_IN_DATA_VIEW_PART_TYPES = new Set<string>(['view', 'query', 'artifact', 'weburl']);
 
@@ -130,6 +141,8 @@ export interface CardGridBaseLayout {
     columns?: number;
     /** Grid gap in pixels (defaults to {@link DEFAULT_CARD_GRID_GAP_PX}). */
     gapPx?: number;
+    /** Horizontal container width (`'standard'` centered max-width or `'full'` edge-to-edge). */
+    layoutWidth?: CardGridLayoutWidth;
     /** Ordered placements in this base layout. */
     placements: CardGridPlacement[];
 }
@@ -172,6 +185,8 @@ export interface CardGridUserOverrides {
     placements: Record<string, CardGridUserPlacementOverride>;
     /** Optional user-added widget placements appended onto the winning base layout (always unlocked). */
     addedPlacements?: CardGridPlacement[]; // case-violation-ok-legacy-back-compat: matches CardGridUserOverrides.placements JSON schema
+    /** Optional per-user horizontal container width override (`'standard'` or `'full'`). */
+    layoutWidth?: CardGridLayoutWidth; // case-violation-ok-legacy-back-compat: matches CardGridUserOverrides.placements JSON schema
 }
 
 /**
@@ -270,6 +285,8 @@ export interface CardGridLayoutConfig {
     columns?: number;
     /** Default grid gap in pixels across layers (defaults to 16). */
     gapPx?: number;
+    /** Default horizontal container width across layers (`'standard'` by default). */
+    layoutWidth?: CardGridLayoutWidth;
     /** Default widget host surface (defaults to `'dashboard'`). */
     surface?: WidgetSurface;
     /** When true, placements default to frameless chrome in view mode (blending seamlessly with page canvas). */
@@ -349,6 +366,8 @@ export interface ResolvedCardGridLayout {
     Columns: number;
     /** Effective grid gap in pixels. */
     GapPx: number;
+    /** Effective horizontal container width (`'standard'` centered max-width or `'full'` edge-to-edge). */
+    LayoutWidth: CardGridLayoutWidth;
     /** Visible resolved placements sorted deterministically by `order`, then `placementId`. */
     Placements: ResolvedCardGridPlacement[];
     /** Placement IDs whose user overrides were ignored because `locked === true`. */
@@ -378,14 +397,21 @@ export function ResolveLayeredCardGridLayout(
 ): ResolvedCardGridLayout {
     const defaultColumns = normalizePositiveInt(config?.columns, DEFAULT_CARD_GRID_COLUMNS);
     const defaultGap = normalizeNonNegativeInt(config?.gapPx, DEFAULT_CARD_GRID_GAP_PX);
+    const defaultLayoutWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(config?.layoutWidth)
+        ? config.layoutWidth
+        : DEFAULT_CARD_GRID_LAYOUT_WIDTH;
     const defaultSurface: WidgetSurface = options.surface ?? config?.surface ?? 'dashboard';
 
     if (!config) {
+        const overrideWidth = IsCardGridLayoutWidth(options.userOverrides?.layoutWidth)
+            ? options.userOverrides.layoutWidth
+            : defaultLayoutWidth;
         return {
             WinningScope: 'global',
             WinningRoleId: null,
             Columns: defaultColumns,
             GapPx: defaultGap,
+            LayoutWidth: overrideWidth,
             Placements: [],
             IgnoredLockedOverrides: [],
         };
@@ -396,8 +422,14 @@ export function ResolveLayeredCardGridLayout(
     const baseLayerOrigin: 'role' | 'global' = winningRole ? 'role' : 'global';
     const columns = normalizePositiveInt(winningBase.columns, defaultColumns);
     const gapPx = normalizeNonNegativeInt(winningBase.gapPx, defaultGap);
+    const baseLayoutWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(winningBase.layoutWidth)
+        ? winningBase.layoutWidth
+        : defaultLayoutWidth;
     const defaultFrameless = config.frameless === true;
     const overrides = options.userOverrides ?? config.userOverrides ?? null;
+    const layoutWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(overrides?.layoutWidth)
+        ? overrides.layoutWidth
+        : baseLayoutWidth;
 
     const ignoredLockedOverrides: string[] = [];
     const resolved: ResolvedCardGridPlacement[] = [];
@@ -448,6 +480,7 @@ export function ResolveLayeredCardGridLayout(
         WinningRoleId: winningRole ? winningRole.roleId : null,
         Columns: columns,
         GapPx: gapPx,
+        LayoutWidth: layoutWidth,
         Placements: resolved,
         IgnoredLockedOverrides: ignoredLockedOverrides,
     };
@@ -577,6 +610,7 @@ export function AddCardGridUserWidget(
         Overrides: {
             placements: clonedCurrent.placements,
             addedPlacements: nextAdded,
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Placement: clonePlacement(newPlacement),
         Applied: true,
@@ -684,6 +718,7 @@ export function AddCardGridUserPart(
         Overrides: {
             placements: clonedCurrent.placements,
             addedPlacements: nextAdded,
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Placement: clonePlacement(newPlacement),
         Applied: true,
@@ -734,6 +769,7 @@ export function UpdateCardGridUserPlacementConfig(
             Overrides: {
                 placements: nextPlacements,
                 addedPlacements: nextAdded,
+                ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
             },
             Applied: true,
         };
@@ -781,6 +817,7 @@ export function RemoveCardGridUserWidget(
         Overrides: {
             placements: nextPlacements,
             ...(nextAdded.length > 0 ? { addedPlacements: nextAdded } : {}),
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Removed: true,
     };
@@ -856,9 +893,34 @@ export function ApplyCardGridPlacementOverride(
                 [patch.placementId]: merged,
             },
             ...(clonedCurrent.addedPlacements ? { addedPlacements: clonedCurrent.addedPlacements } : {}),
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Applied: true,
     };
+}
+
+/**
+ * Pure, immutable helper that updates the user's personal horizontal container width override
+ * (`'standard' | 'full'`). Clears the override when it matches the winning base layer's width
+ * so personal override counts stay accurate.
+ */
+export function SetCardGridUserLayoutWidth(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    layoutWidth: CardGridLayoutWidth,
+    userRoleIds?: readonly string[],
+): CardGridUserOverrides {
+    const next = cloneUserOverrides(currentOverrides);
+    const baseResolved = ResolveLayeredCardGridLayout(config, {
+        userRoleIds,
+        userOverrides: { placements: {} },
+    });
+    if (layoutWidth === baseResolved.LayoutWidth) {
+        delete next.layoutWidth;
+    } else {
+        next.layoutWidth = layoutWidth;
+    }
+    return next;
 }
 
 /**
@@ -1038,9 +1100,12 @@ function mergePlacementConfig(
 function cloneUserOverrides(overrides: CardGridUserOverrides | null | undefined): CardGridUserOverrides {
     const placements = clonePlacementsMap(overrides?.placements);
     const addedPlacements = overrides?.addedPlacements?.map(clonePlacement);
-    return addedPlacements && addedPlacements.length > 0
-        ? { placements, addedPlacements }
-        : { placements };
+    const layoutWidth = IsCardGridLayoutWidth(overrides?.layoutWidth) ? overrides.layoutWidth : undefined;
+    return {
+        placements,
+        ...(addedPlacements && addedPlacements.length > 0 ? { addedPlacements } : {}),
+        ...(layoutWidth ? { layoutWidth } : {}),
+    };
 }
 
 function clonePlacementsMap(
@@ -1275,6 +1340,15 @@ export function ValidateCardGridLayout(
         });
     }
 
+    if (layout.layoutWidth !== undefined && !IsCardGridLayoutWidth(layout.layoutWidth)) {
+        errors.push({
+            Code: 'INVALID_GRID_CONFIG',
+            Layer: 'root',
+            Field: 'cardGrid.layoutWidth',
+            Message: `Unsupported Card Grid layoutWidth "${String(layout.layoutWidth)}". Expected "standard" or "full".`,
+        });
+    }
+
     const rootColumns = normalizePositiveInt(layout.columns, DEFAULT_CARD_GRID_COLUMNS);
 
     if (layout.globalLayout) {
@@ -1316,6 +1390,14 @@ function validateLayer(
             Layer: layerName,
             Field: 'columns',
             Message: `Layer "${layerName}" columns must be a positive integer.`,
+        });
+    }
+    if (layer.layoutWidth !== undefined && !IsCardGridLayoutWidth(layer.layoutWidth)) {
+        errors.push({
+            Code: 'INVALID_GRID_CONFIG',
+            Layer: layerName,
+            Field: 'layoutWidth',
+            Message: `Layer "${layerName}" has unsupported layoutWidth "${String(layer.layoutWidth)}". Expected "standard" or "full".`,
         });
     }
     const maxCols = normalizePositiveInt(layer.columns, defaultColumns);
@@ -1536,9 +1618,12 @@ export async function LoadCardGridUserOverrides(
         if (IsJsonObject(parsed) && IsJsonObject(parsed['placements'])) {
             const placements = extractValidatedOverrides(parsed['placements']);
             const addedPlacements = extractValidatedAddedPlacements(parsed['addedPlacements']);
-            return addedPlacements.length > 0
-                ? { ...placements, addedPlacements }
-                : placements;
+            const layoutWidth = IsCardGridLayoutWidth(parsed['layoutWidth']) ? parsed['layoutWidth'] : undefined;
+            return {
+                ...placements,
+                ...(addedPlacements.length > 0 ? { addedPlacements } : {}),
+                ...(layoutWidth ? { layoutWidth } : {}),
+            };
         }
         return { placements: {} };
     } catch {
